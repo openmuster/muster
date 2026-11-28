@@ -217,10 +217,14 @@ What helps an agent finish an issue:
 - **Say how to check it.** The triage writes the spec as a title, what to
   change and why, and how to check it works. The closer the issue is to that,
   the less the triage has to guess.
-- **Order dependent issues yourself.** Every issue in Todo gets its own run,
-  at once, each starting from the default branch. Move an issue that builds
-  on another to Todo once the other's pull request is merged. Issues that
-  touch different code can go together.
+- **Mark what an issue depends on as "blocked by".** Every issue in Todo
+  gets its own run, each starting from the default branch, unless Linear
+  says another issue blocks it. Its card then waits, held `waiting-on`, and
+  says which issues it waits on. An issue whose pull request the loop opened
+  counts as not done until you remove the relation; any other is done once
+  it is Done or Canceled in Linear
+  ([Wait for the issues a card depends on](./20-a-feedback-loop.md#wait-for-the-issues-a-card-depends-on)).
+  Issues that touch different code can go together.
 - **Cap the spend.** `mu budget cards 50` stops new work on cards once they
   have cost $50 in all.
 - **Linear's labels and fields are for your own filters.** Labels, the
