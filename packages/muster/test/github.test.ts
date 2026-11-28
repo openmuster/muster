@@ -138,6 +138,21 @@ describe('GitHub in a sandbox', () => {
       expect(made('# 1. Step one\n## Notes')).toBe('# 1. Step one\n## Notes')
     })
 
+    it("names no issue by its key, so Linear's integration links and closes nothing, and leaves lower-case code as it is", () => {
+      // Linear reads a key as letters and digits, a hyphen, and a number; after "Fixes" it closes the issue on merge.
+      for (const said of ['Fixes ENG-999', 'closes ABC1-2', 'Refs X-1']) {
+        const text = made(said)!
+        expect(text).not.toMatch(/\b[A-Z][A-Z0-9]{0,9}-\d/)
+        expect(text).toBe(said.replace('-', '\u2011'))
+      }
+      expect(made('Runs on node-22 and es-2020.')).toBe('Runs on node-22 and es-2020.')
+      // Nor through an image muster shows: its alt text, or its path, which GitHub reads back from %2D.
+      const sha = 'c'.repeat(40)
+      const shown = pullDescription('![Fixes ENG-999](docs/ENG-999.png)', repo, { sha, files: new Set(['docs/ENG-999.png']) })!
+      expect(shown).toBe(`![Fixes ENG\u2011999](https://github.com/acme/web/blob/${sha}/docs/ENG%2D999.png?raw=true)`)
+      expect(shown).not.toMatch(/\b[A-Z][A-Z0-9]{0,9}-\d/)
+    })
+
     it('drops an image on any other host for its alt text, so GitHub fetches nothing the agent chose', () => {
       const text = made('![the inbox](https://evil.example/track.png) ![a](http://acme.github.io/x.png "t") ![b](//evil.example/y.png) ![c](https://github.com/acme/web-evil/raw/main/z.png) ![d](https://github.com.evil.example/acme/web/z.png) ![e](https://github.com/acme/web/../../other/repo/raw/main/z.png)')!
       expect(text).not.toMatch(/evil\.example|github\.io|web-evil|other\/repo/)
@@ -199,12 +214,14 @@ describe('GitHub in a sandbox', () => {
       for (const forged of [`![b](https://github.com/acme/web/blob/${sha}/b.png?raw=true)`, `![b](https://github.com/other/repo/blob/${sha}/b.png?raw=true)`, `![b](https://github.com/acme/web/blob/${sha}/../secret.png?raw=true)`, `![b][p]\n[p]: https://github.com/acme/web/blob/${sha}/b.png?raw=true`]) {
         expect(pullDescription(forged, repo, pushed)).not.toMatch(/!\[[^\]]*\]\(https:\/\/|^\s*\[[^\]]+\]:/m)
       }
-      // The one muster rewrote renders, under an alt text of letters, digits, spaces and . - _ alone, at most 100 of them.
+      // The one muster rewrote renders, under an alt text of letters, digits, spaces and . - _ alone, at most 100
+      // of them, with an issue key's hyphen made the lookalike one.
       const shown = (alt: string) => pullDescription(`![${alt}](b.png)`, repo, pushed)
       expect(shown('&#64;x www.evil.example')).toBe(`![64x www.evil.example](https://github.com/acme/web/blob/${sha}/b.png?raw=true)`)
       for (const alt of ['owner/repo#1', 'https://github.com/o/r/issues/1', 'Fixes GH-1', '@octocat', '&commat;x', '<b>x</b>', 'café 1_2-3.png']) {
-        expect(shown(alt)!.match(/^!\[([^\]]*)\]\(/)![1]).toMatch(/^[\p{L}\p{N} ._-]*$/u)
+        expect(shown(alt)!.match(/^!\[([^\]]*)\]\(/)![1]).toMatch(/^[\p{L}\p{N} ._\u2011-]*$/u)
       }
+      expect(shown('Fixes GH-1')).toMatch(/^!\[Fixes GH\u20111\]/)
       expect(shown('owner/repo#1')).toMatch(/^!\[ownerrepo1\]/)
       expect(shown('a'.repeat(150))!.match(/^!\[(a*)\]/)![1]).toHaveLength(100)
     })

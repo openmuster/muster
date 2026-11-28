@@ -484,6 +484,17 @@ describe('the daemon starts a requested workflow', () => {
       expect(await pullTitle(team, task.id, OWNER)).toBe(`Show the 'count' in ＜b＞ ${'x'.repeat(47)}…`)
     })
 
+    it("a pull request's title names no issue by its key, so a spec's first line links and closes nothing in Linear", async () => {
+      const titled: Workflow = { ...release, steps: [{ key: 'a', text: 'Do it.', title: '{on.title}' }] }
+      const { team, rec } = await ready([titled])
+      const root = await team.post({ channel: 'work/app', text: 'report' })
+      const spec = await team.reply({ to: root.id, text: 'Fixes ENG-12 on node-22\n\nthe rest' })
+      const { seq } = await team.workflowRequest({ name: 'release', on: spec.id })
+      await runWorkflows(team, [titled], rec.deps)
+      const task = (await tasksIn(team, `work/app/release-${seq}`))[0]!
+      expect(await pullTitle(team, task.id, OWNER)).toBe('Fixes ENG\u201112 on node-22')
+    })
+
     it('a task with no title is named by its first line, as before', async () => {
       const { team, rec } = await ready([quoting])
       const root = await team.post({ channel: 'work/app', text: 'report' })
