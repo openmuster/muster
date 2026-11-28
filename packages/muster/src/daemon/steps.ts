@@ -44,29 +44,19 @@ const IMAGE = /!\[([^\]\n]*)\]\(\s*<?([^\s)>]*)>?(?:\s+(?:"[^"\n]*"|'[^'\n]*'|\(
 /** An issue, pull request or discussion on GitHub by its address, up to the slash before its number. */
 const ISSUE_URL = /(github\.com\/[^\s/]+\/[^\s/]+\/(?:issues|pulls?|discussions))\/(?=\d)/gi
 
-/** Whether an image's address is a file of this repository on GitHub, rather than any other host's. */
-function onRepo(url: string, repo: { slug: string }): boolean {
-  let parsed: URL
-  try {
-    parsed = new URL(url)
-  } catch {
-    return false
-  }
-  if (parsed.protocol !== 'https:' || (parsed.hostname !== 'github.com' && parsed.hostname !== 'raw.githubusercontent.com')) return false
-  return parsed.pathname.split('/').slice(1, 3).join('/').toLowerCase() === repo.slug.toLowerCase()
-}
-
 /** Whether an image's address is a path, read against the repository: no scheme, no host, not from its root. */
 const relative = (url: string) => url !== '' && !/^[a-z][a-z0-9+.-]*:/i.test(url) && !url.startsWith('/') && !url.startsWith('\\')
 
 /** How many images one description may show from the pushed commit: each is a longer address than it was written as. */
 const IMAGES_MAX = 20
-/** How long a shown image's alt text may be, in characters. */
+/** How long a shown image's alt text, and its path, may be, in characters: twenty of them stay far under GitHub's limit. */
 const ALT_MAX = 100
+const PATH_MAX = 200
 
 /**
  * An image's relative address as a path in the repository: `./` and `.` segments dropped, percent-escapes read.
- * Null for one that climbs out with `..`, or that a path can't be (a backslash, a control character).
+ * Only letters, digits, spaces and `. - _` in each segment, so its address, escaped, holds nothing markdown
+ * reads (no `)`, `'`, `*`). Null for any other, one that climbs out with `..`, or one over PATH_MAX.
  */
 function repoPath(url: string): string | null {
   if (!relative(url)) return null
@@ -77,8 +67,9 @@ function repoPath(url: string): string | null {
     return null
   }
   const parts = path.split('/').filter((part) => part !== '' && part !== '.')
-  if (parts.length === 0 || parts.includes('..') || /[\\\u0000-\u001F]/.test(path)) return null
-  return parts.join('/')
+  if (parts.length === 0 || parts.includes('..') || !parts.every((part) => /^[\p{L}\p{N} ._-]+$/u.test(part))) return null
+  const joined = parts.join('/')
+  return joined.length <= PATH_MAX ? joined : null
 }
 
 /** The repository paths a description's relative images name, to look up in the pushed commit. */
@@ -92,31 +83,35 @@ export function imagePaths(text: string): string[] {
 }
 
 /**
- * Text made inert for GitHub's markdown. `&` goes first, so no character reference (`&#64;`, `&commat;`,
- * `&#x2F;`) turns back into what the rules after it break. Then `defuse`; then no link definition, reference
- * (`[y][x]`), bare address (`https://`, `www.`), issue or pull request reference is left for GitHub to read.
+ * Text made inert for GitHub's markdown. Rather than find each way markdown links, it takes away what every
+ * one is made of. `&` goes first, so no character reference (`&#64;`) is read back into what follows. `defuse`
+ * takes `@` (mentions) and `<` `>` (HTML, autolinks). Every `[` and `]` is made fullwidth, so no link, image,
+ * reference, definition or footnote forms, wherever it sits. `://`, `www.`, `mailto:` and `xmpp:` lose
+ * the character GitHub's autolinks need. `#<n>`, `GH-<n>` and an issue's address refer to nothing, so no
+ * closing keyword has an issue to close.
  */
 function inert(text: string): string {
   return defuse(text.replaceAll('&', '\uFF06'))
-    .replace(/^(\s*\[[^\]\n]+\])\s*:/gm, '$1\uFF1A')
-    .replaceAll('][', '] [')
-    .replace(/\b([a-z][a-z0-9+.-]*):\/\//gi, '$1\uFF1A//')
-    .replace(/\b(www)\./gi, '$1\uFF0E')
+    .replaceAll('[', '\uFF3B')
+    .replaceAll(']', '\uFF3D')
+    .replaceAll('://', '\uFF1A//')
+    .replace(/(www)\./gi, '$1\uFF0E')
+    .replace(/(mailto|xmpp):/gi, '$1\uFF1A')
     .replace(/#(?=\d)/g, '\uFF03')
-    .replace(/\b(GH)-(?=\d)/gi, '$1\u2011')
+    .replace(/(GH)-(?=\d)/gi, '$1\u2011')
     .replace(ISSUE_URL, '$1\u2215')
 }
 
 /**
  * The description an agent wrote for its pull request, made inert before muster posts it under the App's
- * name: an image on any other host is dropped for its alt text, so GitHub fetches nothing the agent chose;
- * no character reference is read; `@` mentions nobody; no HTML, link, link definition, image or bare address
- * renders; `#123`, `owner/repo#123`, `GH-123` and an issue's or pull request's address refer to nothing, so
- * no issue is linked, notified or closed by a closing keyword (`Fixes #12` names no issue). At most DESCRIPTION_MAX characters. Null when nothing is left.
+ * name. It lets known good markdown through rather than block known bad: everything is made `inert`, and the
+ * only markup that renders is what muster itself puts back afterwards. At most DESCRIPTION_MAX characters.
+ * Null when nothing is left.
  *
- * The one image that does render is a relative path that is a file in `pushed`, the commit just pushed: it
- * becomes that file's address pinned to the commit (`github.com/<repo>/blob/<sha>/<path>?raw=true`), which
- * GitHub shows to whoever may read the repository. Any other relative path stays as text, like the rest.
+ * What it puts back: an image whose relative path is a file in `pushed`, the commit pushed for this run,
+ * as that file's address pinned to the commit (`github.com/<repo>/blob/<sha>/<path>?raw=true`), which
+ * GitHub shows to whoever may read the repository. Any other relative image stays as text; an image at
+ * any other address is replaced by its alt text, so its address isn't in the text at all.
  */
 export function pullDescription(text: string, repo: { slug: string }, pushed?: { sha: string; files: ReadonlySet<string> }): string | null {
   const plain = text.replace(/\r\n?/g, '\n').replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '').trim()
@@ -131,7 +126,7 @@ export function pullDescription(text: string, repo: { slug: string }, pushed?: {
       shown.push(`![${Array.from(alt.replace(/[^\p{L}\p{N} ._-]/gu, '')).slice(0, ALT_MAX).join('')}](https://github.com/${repo.slug}/blob/${sha}/${path.split('/').map(encodeURIComponent).join('/')}?raw=true)`)
       return `\u0000${shown.length - 1}\u0000`
     }
-    return onRepo(url, repo) || relative(url) ? whole : alt
+    return relative(url) ? whole : alt
   })
   const safe = inert(kept).trim()
   if (!safe) return null

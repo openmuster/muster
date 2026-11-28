@@ -185,6 +185,16 @@ With `--push`, once the agent is done, `mu run`:
 The pull request's address is on the task as a `pr` label and a reply. If
 nothing changed, there's no pull request.
 
+`--push` needs `mu run` to stay attached. It doesn't work with `--detach`,
+nor with `--ready` without `--loop`, whose tasks would share one checkout.
+On Cloudflare, a `--push` run is waited on, like a Vercel one, and the
+Worker keeps the container for up to 15 minutes after the agent exits for
+`mu run` to read; `mu run` removes it as soon as it has.
+
+Without `--push`, `mu run` uses a GitHub App that is set to clone a private
+repository, the same way, and pushes nothing. A public repository the App
+isn't installed on is cloned without it.
+
 ### Let the agent describe the pull request
 
 The pull request's body is one line from muster: the task, the profile and
@@ -197,8 +207,9 @@ is muster's line alone.
 `mu run` reads the file once the agent is done, up to 256 KB; a bigger one
 isn't read. It posts the description under muster's line, made inert first:
 
-- no character reference (`&#64;`) is read, an `@` mentions nobody, and no
-  HTML, link, link definition, image or bare address renders;
+- no character reference (`&#64;`) is read, and an `@` mentions nobody;
+- every `[` and `]` is made fullwidth, so no link, image, link definition or
+  footnote forms, and no HTML or bare address renders;
 - an image on any other host is replaced by its alt text, so GitHub fetches
   nothing the agent chose;
 - `#123`, `owner/repo#123`, `GH-123` and the address of an issue or pull
@@ -206,29 +217,19 @@ isn't read. It posts the description under muster's line, made inert first:
   nothing;
 - it is cut at 20,000 characters.
 
-The one image that renders is a relative path, such as
-`![the inbox](docs/inbox.png)`, to a file in the commit just pushed: `mu run`
-rewrites it to that file's address pinned to the commit, which GitHub shows
-to anyone who can read the repository. A path that isn't in the commit, or
-climbs out of the repository, stays as text, and at most 20 are shown. A
-shown image's alt text keeps letters, digits, spaces and `. - _` alone, up
-to 100 characters.
+The one image that renders is a relative path to a file in the pushed
+commit, such as `![the inbox](docs/inbox.png)`. `mu run` rewrites it to that
+file's address, pinned to the commit. GitHub shows it to anyone who can read
+the repository. A path that isn't in the commit, or climbs out of the
+repository, stays as text, and at most 20 are shown. A shown image's path
+and alt text keep letters, digits, spaces and `. - _` alone, up to 200 and
+100 characters.
 
 In the round that opens the pull request, the description follows muster's
 line in the body. In a later round, it is a comment on the pull request:
 the body, and anything a person wrote in it, stays as it is. A comment
 GitHub refuses doesn't fail the run: the change is pushed, and `mu run`
 prints a warning and replies on the task with `comment_failed`.
-
-`--push` needs `mu run` to stay attached. It doesn't work with `--detach`,
-nor with `--ready` without `--loop`, whose tasks would share one checkout.
-On Cloudflare, a `--push` run is waited on, like a Vercel one, and the
-Worker keeps the container for up to 15 minutes after the agent exits for
-`mu run` to read; `mu run` removes it as soon as it has.
-
-Without `--push`, `mu run` uses a GitHub App that is set to clone a private
-repository, the same way, and pushes nothing. A public repository the App
-isn't installed on is cloned without it.
 
 ### Another round on the same pull request
 

@@ -184,8 +184,9 @@ export async function pushBundle(options: { repo: { slug: string }; token: strin
     await git('fetch', '-q', '--end-of-options', join(dir, 'mu.bundle'), 'HEAD:refs/mu/head')
     if (!(await git('merge-base', '--is-ancestor', options.base, 'refs/mu/head').then(() => true, () => false))) throw notBuilt()
     // Moved only from where it was when the run started: an empty expectation means it must not exist yet.
-    await git('push', '-q', `--force-with-lease=refs/heads/${options.branch}:${options.expect ?? ''}`, '--end-of-options', remote, `refs/mu/head:refs/heads/${options.branch}`)
+    // Read before the push, so a branch that moved is never reported as one that didn't.
     const head = (await git('rev-parse', '--verify', 'refs/mu/head^{commit}')).stdout.trim()
+    await git('push', '-q', `--force-with-lease=refs/heads/${options.branch}:${options.expect ?? ''}`, '--end-of-options', remote, `refs/mu/head:refs/heads/${options.branch}`)
     // Which of `paths` are files in the pushed commit, read here, from what was pushed: no call to GitHub.
     const files = new Set<string>()
     if (options.paths?.length) {

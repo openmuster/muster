@@ -141,9 +141,9 @@ describe('GitHub in a sandbox', () => {
       const text = made('![the inbox](https://evil.example/track.png) ![a](http://acme.github.io/x.png "t") ![b](//evil.example/y.png) ![c](https://github.com/acme/web-evil/raw/main/z.png) ![d](https://github.com.evil.example/acme/web/z.png) ![e](https://github.com/acme/web/../../other/repo/raw/main/z.png)')!
       expect(text).not.toMatch(/evil\.example|github\.io|web-evil|other\/repo/)
       expect(text).toBe('the inbox a b c d e')
-      // One on this repository, or a path in it, stays as text: no image renders.
-      expect(made('![shot](https://github.com/ACME/Web/blob/abc/shot.png?raw=true)')).toBe('！[shot] (https：//github.com/ACME/Web/blob/abc/shot.png?raw=true)')
-      expect(made('![shot](docs/shot.png)')).toBe('！[shot] (docs/shot.png)')
+      // A path in the repository stays as text, and one on this repository's own address is dropped too: no image renders.
+      expect(made('![shot](https://github.com/ACME/Web/blob/abc/shot.png?raw=true)')).toBe('shot')
+      expect(made('![shot](docs/shot.png)')).toBe('！［shot］ (docs/shot.png)')
     })
 
     it('shows an image by its path only when that path is a file in the commit pushed, from that commit', () => {
@@ -152,13 +152,18 @@ describe('GitHub in a sandbox', () => {
       const pin = (path: string) => `https://github.com/acme/web/blob/${sha}/${path}?raw=true`
       expect(pullDescription('![the inbox @ 12](./docs/shot%20one.png "t") and ![b](b.png)', repo, pushed)).toBe(`![the inbox  12](${pin('docs/shot%20one.png')}) and ![b](${pin('b.png')})`)
       // Not in the commit: left as text, like any other path.
-      expect(pullDescription('![gone](docs/gone.png)', repo, pushed)).toBe('！[gone] (docs/gone.png)')
+      expect(pullDescription('![gone](docs/gone.png)', repo, pushed)).toBe('！［gone］ (docs/gone.png)')
       // A path that climbs out, or starts at a root, is never one of the repository's, whatever the commit holds.
       const escaping = { sha, files: new Set(['b.png', '../b.png', 'x/../b.png']) }
       for (const url of ['../b.png', 'x/../b.png', 'x/%2e%2e/b.png', '/b.png', '//evil.example/b.png', '\\\\evil\\b.png']) expect(pullDescription(`![b](${url})`, repo, escaping)).not.toContain('raw=true')
       // An image on another host is still dropped, and an odd commit ID shows nothing.
       expect(pullDescription('![x](https://evil.example/b.png) ![b](b.png)', repo, pushed)).toBe(`x ![b](${pin('b.png')})`)
-      expect(pullDescription('![b](b.png)', repo, { sha: 'HEAD', files: pushed.files })).toBe('！[b] (b.png)')
+      expect(pullDescription('![b](b.png)', repo, { sha: 'HEAD', files: pushed.files })).toBe('！［b］ (b.png)')
+      // A path whose characters would close the link early, or a long one, isn't shown: nothing follows a link GitHub reads.
+      for (const name of ['a)(www.evil.example', 'a)(GH-12', "a'b", 'a*b', 'x'.repeat(201)]) {
+        const url = name.replaceAll('(', '%28').replaceAll(')', '%29')
+        expect(pullDescription(`![b](${url})`, repo, { sha, files: new Set([name]) })).not.toContain('raw=true')
+      }
       // At most 20 are shown; the rest stay as text.
       expect(pullDescription('![b](b.png) '.repeat(25), repo, pushed)!.match(/raw=true/g)).toHaveLength(20)
       // The marks they are held aside with are nothing the text itself can write.
@@ -173,11 +178,18 @@ describe('GitHub in a sandbox', () => {
     })
 
     it('links nothing: no reference-style link or image, and no bare address GitHub would link', () => {
-      const text = made('![y][x] and [z][x] and [w]\n\n[x]: https://evil.example/img.png\n   [w]: <https://evil.example/w>\nSee https://evil.example/a, http://evil.example/b, www.evil.example/c and <https://evil.example/d>.')!
+      const text = made('![y][x] and [z][x] and [w] and [v]\n\n[x]: https://evil.example/img.png\n   [w]: <https://evil.example/w>\n- [v]: //evil.example/v\nSee https://evil.example/a, http://evil.example/b, www.evil.example/c and <https://evil.example/d>.')!
       // A definition, a reference to one, an autolink and a bare address are all broken.
-      expect(text).not.toMatch(/^\s*\[[^\]]+\]:/m)
-      expect(text).not.toContain('][')
-      expect(text).not.toMatch(/https?:\/\/|www\./i)
+      expect(text).not.toMatch(/[[\]]|:\/\/|www\./i)
+    })
+
+    it('lets no bracket through, wherever it sits, nor an address GitHub links after _, *, ~ or (', () => {
+      for (const written of ['> [x]: https://evil.example/q\n[x]', '- [x]: //evil.example/l\n[x]', '[a\\]b]: https://evil.example/e\n[a\\]b]', 'a footnote[^1]\n\n[^1]: https://evil.example/f']) {
+        expect(made(written)).not.toMatch(/[[\]]/)
+      }
+      for (const written of ['_https://x.y_', '(www.x.y)', '*www.x.y*', '~http://x.y~', 'WWW.x.y', 'mailto:ada@x.y', 'xmpp:ada@x.y/home', 'write to ada@x.y']) {
+        expect(made(written)).not.toMatch(/:\/\/|www\.|mailto:|xmpp:|@/i)
+      }
     })
 
     it('shows only the images muster rewrote: one the agent wrote as a pinned address shows nothing', () => {
