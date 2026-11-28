@@ -1,7 +1,7 @@
 import { Failure } from '../failure.ts'
 import type { Board } from '../handle.ts'
 import { WORKFLOWS_PROFILE, type BoardEvent } from '../model.ts'
-import { cut, defuse, fenced, noStepResults, PUSH_LABEL, STEP_LABEL, TITLE_LABEL, WORKERS_LABEL } from './runs.ts'
+import { cut, defuse, fenced, issueRefs, noStepResults, PUSH_LABEL, REFS_LABEL, STEP_LABEL, TITLE_LABEL, WORKERS_LABEL } from './runs.ts'
 import { STEP_RESULT } from './workflows.ts'
 
 /**
@@ -24,10 +24,34 @@ export async function madeLabels(team: Board, id: number, owner: string): Promis
  */
 export async function pullTitle(team: Board, id: number, owner: string): Promise<string> {
   const made = (await madeLabels(team, id, owner))?.[TITLE_LABEL]
-  if (typeof made === 'string' && made.trim()) return made.trim().slice(0, 72)
+  if (typeof made === 'string' && made.trim()) return unkeyed(made.trim().slice(0, 72))
   const thread = await team.readThread({ id }).catch(() => null)
-  return (thread?.message.text.split('\n')[0] ?? '').trim().slice(0, 72) || `Task #${id}`
+  return unkeyed((thread?.message.text.split('\n')[0] ?? '').trim().slice(0, 72)) || `Task #${id}`
 }
+
+/**
+ * The issues a worker's pull request for a task refers to: the step's `refs` as the daemon recorded it when it
+ * made the task, checked again, never a label as it is now. None for a task the daemon didn't make.
+ */
+export async function pullRefs(team: Board, id: number, owner: string): Promise<string[]> {
+  const made = (await madeLabels(team, id, owner))?.[REFS_LABEL]
+  return (typeof made === 'string' ? issueRefs(made) : null) ?? []
+}
+
+/**
+ * An issue key in the shape Linear, Jira and GitHub's `GH-` read (`ENG-123`), up to its hyphen: in any case,
+ * of any length, after anything but a letter or digit (`_ENG-1` too). Text such as `node-22` matches as
+ * well, and gets the lookalike hyphen: a description is read, not copied as code.
+ */
+const ISSUE_KEY = /(?<![A-Za-z0-9])([A-Za-z][A-Za-z0-9]*)-(?=\d)/g
+
+/**
+ * Text that names no issue by its key: the hyphen of `ENG-123`, `eng-123` or `GH-123` made a non-breaking
+ * one (U+2011), which looks the same. Linear's GitHub integration would otherwise link the
+ * issue, and close it on merge after a closing word ("Fixes ENG-123"). Only muster names an issue: a
+ * workflow step's `refs` (`pullRefs`).
+ */
+const unkeyed = (text: string) => text.replace(ISSUE_KEY, '$1\u2011')
 
 /**
  * Where the agent may write task `task`'s pull request description, in its sandbox: outside the checkout, so
@@ -88,18 +112,17 @@ export function imagePaths(text: string): string[] {
  * one is made of. `&` goes first, so no character reference (`&#64;`) is read back into what follows. `defuse`
  * takes `@` (mentions) and `<` `>` (HTML, autolinks). Every `[` and `]` is made fullwidth, so no link, image,
  * reference, definition or footnote forms, wherever it sits. `://`, `www.`, `mailto:` and `xmpp:` lose
- * the character GitHub's autolinks need. `#<n>`, `GH-<n>` and an issue's address refer to nothing, so no
- * closing keyword has an issue to close.
+ * the character GitHub's autolinks need. `#<n>`, an issue key (`GH-<n>`, `ENG-<n>`: `unkeyed`) and an
+ * issue's address refer to nothing, so no closing keyword has an issue to close.
  */
 function inert(text: string): string {
-  return defuse(text.replaceAll('&', '\uFF06'))
+  return unkeyed(defuse(text.replaceAll('&', '\uFF06')))
     .replaceAll('[', '\uFF3B')
     .replaceAll(']', '\uFF3D')
     .replaceAll('://', '\uFF1A//')
     .replace(/(www)\./gi, '$1\uFF0E')
     .replace(/(mailto|xmpp):/gi, '$1\uFF1A')
     .replace(/#(?=\d)/g, '\uFF03')
-    .replace(/(GH)-(?=\d)/gi, '$1\u2011')
     .replace(ISSUE_URL, '$1\u2215')
 }
 
@@ -124,7 +147,8 @@ export function pullDescription(text: string, repo: { slug: string }, pushed?: {
     const path = repoPath(url)
     if (path && sha && pushed!.files.has(path) && shown.length < IMAGES_MAX) {
       // Its alt text is held to letters, digits, spaces and . - _, so nothing in it is markup or a reference.
-      shown.push(`![${Array.from(alt.replace(/[^\p{L}\p{N} ._-]/gu, '')).slice(0, ALT_MAX).join('')}](https://github.com/${repo.slug}/blob/${sha}/${path.split('/').map(encodeURIComponent).join('/')}?raw=true)`)
+      // Neither its alt text nor its path names an issue by its key: the path's hyphen there is escaped, which GitHub reads back.
+      shown.push(`![${unkeyed(Array.from(alt.replace(/[^\p{L}\p{N} ._-]/gu, '')).slice(0, ALT_MAX).join(''))}](https://github.com/${repo.slug}/blob/${sha}/${path.split('/').map((part) => encodeURIComponent(part).replace(ISSUE_KEY, '$1%2D')).join('/')}?raw=true)`)
       return `\u0000${shown.length - 1}\u0000`
     }
     return relative(url) ? whole : alt

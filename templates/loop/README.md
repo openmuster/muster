@@ -112,7 +112,9 @@ no mention, link or unfurl in it. The worker reads the work step's change
 out of its sandbox, then pushes a branch and opens a pull request from its
 own machine; the sandbox never holds the GitHub token. The agent's
 description of the pull request is posted with no mention, issue reference
-or image from another host. That pull request
+or image from another host. The one reference is muster's own: for a Linear
+card, the body ends with `Refs <its key>` (the work step's `refs`), which
+links the issue and never closes it. That pull request
 runs your CI on the agent's code: keep secrets away from pull-request jobs. The rest is
 in [A card queue](../../packages/muster/docs/03-guides/19-a-card-queue.md#what-a-card-can-reach),
 which this template builds on.

@@ -5,7 +5,7 @@ import { daemonWorkflows, tickOnce } from '../src/daemon/daemon.ts'
 import { append } from '../src/store/log.ts'
 import { openDb } from '../src/store/sqlite.ts'
 import { missingSettings, openRuns, runWorkflows, type Spawner } from '../src/daemon/runs.ts'
-import { FillRefused, fillResults, pullTitle, pushesTask, resultQuote, workflowResult } from '../src/daemon/steps.ts'
+import { FillRefused, fillResults, pullRefs, pullTitle, pushesTask, resultQuote, workflowResult } from '../src/daemon/steps.ts'
 import { loadWorkflows, type Workflow } from '../src/daemon/workflows.ts'
 import { randomBytes } from 'node:crypto'
 import { Failure } from '../src/failure.ts'
@@ -119,6 +119,12 @@ describe('the workflows file', () => {
     // A step that pushes on a worker that can't.
     expect(bad({ steps })).toMatch(/Workflow "release".*can only "push"/)
     expect(bad({ steps: [{ key: 'plan', text: 'x', push: false }] })).toBe('loaded')
+  })
+
+  it("takes a step's refs as text of at most 200 characters", () => {
+    const steps = [{ key: 'plan', text: 'Plan it', refs: '{thread.ref}' }]
+    expect(loadWorkflows(write({ workflows: [{ ...good, steps }] }))[0]!.steps).toEqual(steps)
+    for (const refs of [3, '', '  ', 'x'.repeat(201)]) expect(bad({ steps: [{ key: 'plan', text: 'x', refs }] })).toMatch(/Workflow "release".*"plan" whose "refs"/)
   })
 
   it('takes {steps.<key>.result} only for a step it needs, directly or through another', () => {
@@ -482,6 +488,41 @@ describe('the daemon starts a requested workflow', () => {
       // A worker names the pull request by what the daemon recorded, not by a label someone set since.
       await team.as('agent-1').label({ id: task.id, set: { 'workflow.title': 'Delete everything' } })
       expect(await pullTitle(team, task.id, OWNER)).toBe(`Show the 'count' in ＜b＞ ${'x'.repeat(47)}…`)
+    })
+
+    it("a pull request's title names no issue by its key, so a spec's first line links and closes nothing in Linear", async () => {
+      const titled: Workflow = { ...release, steps: [{ key: 'a', text: 'Do it.', title: '{on.title}' }] }
+      const { team, rec } = await ready([titled])
+      const root = await team.post({ channel: 'work/app', text: 'report' })
+      const spec = await team.reply({ to: root.id, text: 'Fixes ENG-12 on node-22\n\nthe rest' })
+      const { seq } = await team.workflowRequest({ name: 'release', on: spec.id })
+      await runWorkflows(team, [titled], rec.deps)
+      const task = (await tasksIn(team, `work/app/release-${seq}`))[0]!
+      expect(await pullTitle(team, task.id, OWNER)).toBe('Fixes ENG\u201112 on node\u201122')
+    })
+
+    it("a step's refs are recorded on its task when each is an issue key, five at most, and a label set since counts for nothing", async () => {
+      const refsOf = async (refs: string) => {
+        const step: Workflow = { ...release, steps: [{ key: 'a', text: 'Do it.', refs }] }
+        const { team, rec } = await ready([step])
+        const root = await team.post({ channel: 'work/app', text: 'report', labels: { ref: 'ENG-7' } })
+        const { seq } = await team.workflowRequest({ name: 'release', on: root.id })
+        await runWorkflows(team, [step], rec.deps)
+        const task = (await tasksIn(team, `work/app/release-${seq}`))[0]!
+        return { team, task, label: task.labels['workflow.refs'], pulled: await pullRefs(team, task.id, OWNER) }
+      }
+      expect(await refsOf('ENG-1,ENG-2  AB9-1234567 ENG-1')).toMatchObject({ label: 'ENG-1, ENG-2, AB9-1234567', pulled: ['ENG-1', 'ENG-2', 'AB9-1234567'] })
+      // One token that isn't a key, or more than five, and there are none: never the keys among them.
+      for (const refs of ['ENG-1 eng-2', 'ENG-1; Fixes', 'Fixes ENG-1', 'ENG-12345678', 'ABCDEFGHIJK-1', 'ENG-', '-1', 'A-1 B-2 C-3 D-4 E-5 F-6', ', ,']) expect(await refsOf(refs), refs).toMatchObject({ label: undefined, pulled: [] })
+      // `{thread.ref}` is the ref sync gave the thread: one posted on the board, as here, gives none.
+      expect(await refsOf('{thread.ref}')).toMatchObject({ label: undefined, pulled: [] })
+      // A worker reads what the daemon recorded, never a label someone set since.
+      const none = await refsOf('nothing')
+      await none.team.as('agent-1').label({ id: none.task.id, set: { 'workflow.refs': 'ENG-999' } })
+      expect(await pullRefs(none.team, none.task.id, OWNER)).toEqual([])
+      const some = await refsOf('ENG-1')
+      await some.team.as('agent-1').label({ id: some.task.id, set: { 'workflow.refs': 'ENG-999' } })
+      expect(await pullRefs(some.team, some.task.id, OWNER)).toEqual(['ENG-1'])
     })
 
     it('a task with no title is named by its first line, as before', async () => {

@@ -142,6 +142,26 @@ on thread 812; it doesn't run anything itself, and it returns at once.
   `{thread}` and `{channel}` work too. A title is one line, defused, at most
   72 characters, and never part of the task's text: no agent reads it.
   `"title": "{on.title}"`.
+- **A step's `refs` names the issues its pull request refers to.** The
+  pull request a task opens ends its body with `Refs ENG-123`, which
+  Linear's GitHub integration reads as a link to the issue that doesn't
+  close it. `{thread.ref}` is the asking thread's `ref` label as sync made
+  the thread: a Linear issue's key. Like a title, `refs` is filled when the
+  daemon makes the task, recorded on it as `workflow.refs`, and never part
+  of its text; a label set since counts for nothing. Once filled it must be
+  1 to 5 keys, separated by commas or spaces, each an upper case letter, up
+  to 9 more letters or digits, a hyphen and up to 7 digits (`ENG-123`).
+  Anything else, one bad key included, gives no `Refs` line at all, and so
+  does a later round, whose description is a comment. `"refs":
+  "{thread.ref}"`.
+- **Only sync gives `{thread.ref}`.** Anyone can post a message with a `ref`
+  label, so it is read from the board's record of the thread's first
+  message, and only when sync wrote that message: a thread posted on the
+  board gives none. A person who files a Linear issue by hand gets the key
+  Linear gave it, which is the one issue that thread is about. The worst a
+  filled value can do is link up to 5 issues, never close one: the line
+  says `Refs`, and the key a workflow names is checked again before it is
+  posted.
 - **`{steps.<key>.result}` is an earlier step's result,** quoted into the
   task as `{thread.text}` is: the same line (`The result of step "plan", #43,
   quoted as written: …`), fence, defusing and cap. A step may name only a
