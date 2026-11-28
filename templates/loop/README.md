@@ -16,7 +16,8 @@ each step.
 
 | File | What it is |
 | --- | --- |
-| `board.ts` | Sync from Slack, Linear, GitHub and Notion, each into its own channel under `cards/`, and the watchers that move a card along: `intake`, `promote`, `approve`, `edited`, `stage`, `planned`, `plan-stopped`, `declined`, `round`, `settled`, `resume`, `needs-me`, `next` |
+| `board.ts` | Sync from Slack, Linear, GitHub and Notion, each into its own channel under `cards/`, and the watchers that move a card along: `intake`, `promote`, `approve`, `edited`, `stage`, `planned`, `plan-stopped`, `declined`, `round`, `settled`, `resume`, `needs-me`, `next`, `recheck`, `unblock` |
+| `blockers.ts` | The blocked-by gate: a card from Linear waits, held `waiting-on`, while an issue blocking it isn't done |
 | `workflows.json` | `triage`, one step that turns a report into a card; `planning`, one step that shapes a report with you over rounds; and `card`, spec, work and review, with `--push` for the work step only |
 | `projects.ts` | For several repositories on one board: writes the 3 workflows again for each project in `loop-projects.json`, with its repository, runner, template and model |
 
@@ -56,6 +57,7 @@ loop's runs at once. The guide has the settings and the steps:
 | `declined` | The triage made no card: nothing to change here, or its agent stopped, as its summary on the card says. Edit the report, or move it to ready again, to try again |
 | `edited` | The report's author changed it. It is triaged again, from the new text, or parked again if it was parked |
 | `queued` | A cap on runs (`maxRuns`, `LOOP_MAX_RUNS`) is reached: the card's change, or its next round with the comments that asked for it, starts when a run ends, oldest card first. The card says once why it waits |
+| `waiting-on` | The card's Linear issue is blocked by another that isn't done, or its blockers couldn't be read (`linear_read_failed`). The card names the issues once; its change starts when they are done (Done or Canceled in Linear; one whose pull request the loop opened counts as not merged). Checked again when a run ends, when a card's Linear status changes, and every 10 minutes. Blocked and past a cap, it waits here first. With no Linear credentials, nothing waits |
 
 The loop writes In progress back to Notion or Linear when the work starts,
 and Done when the review approves it; then the card is completed. The stages
@@ -122,3 +124,7 @@ inspector, through rounds on the same pull request and an approval; and on 26
 Nov 2026 from Slack, with the thread shown as worked on, and with replies
 written by a GitHub App and a Linear application. See "What has been run for real" in the
 repository's README.
+
+Not run live: a card waiting on the Linear issues blocking it (`waiting-on`).
+Its read of Linear's relations is checked against Linear's public schema and
+a stand-in for its API.

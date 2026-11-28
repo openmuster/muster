@@ -49,6 +49,8 @@ flowchart LR
   - `edited`: its author changed the report
   - `queued`: its change, or its next round, waits for a run to end, under a
     cap on runs
+  - `waiting-on`: its change waits for the Linear issues blocking it to be
+    done
 - **Each source has its own channel.** The channels are under `cards/`:
   `cards/slack`, `cards/linear`, `cards/github`, `cards/notion`,
   `cards/app`. A card's runs are in channels under the card's own, so the
@@ -160,6 +162,43 @@ The mapping is `SOURCES` in `board.ts`, by sync key. To replace an entry, set
 ```bash
 export LOOP_STAGES='{"nt":{"type":"notion","token":"NOTION_TOKEN","stages":{"inbox":"backlog","go":"ready"},"write":{"working":"doing","done":"shipped"}}}'
 ```
+
+## Wait for the issues a card depends on
+
+A card from Linear waits while an issue blocking it isn't done. The loop
+reads the card's "blocked by" relations through Linear's API, with the same
+credentials it writes statuses with, when the card's change is about to
+start. With no Linear credentials, the loop reads nothing and nothing waits.
+
+When a blocker is done:
+
+- **Canceled or Duplicate:** always done.
+- **An issue whose change the loop opened a pull request for:** not done,
+  even once the loop writes it Done. The card says "its pull request isn't
+  merged". The loop doesn't read GitHub yet, so to start the card, remove the
+  relation in Linear once you have merged the pull request.
+- **Any other issue:** done when Linear says it is Done. This covers an
+  issue on a team the board doesn't sync, a card whose run changed nothing,
+  and an issue someone finished by hand.
+
+How a card waits:
+
+- **It is held `waiting-on`, and says once which issues it waits on.** The
+  line names each issue by its identifier and why it waits. When some of
+  them are done, the card names the ones left, once.
+- **Only the start waits.** The triage runs as before, so the spec is on the
+  card when the blockers are done. A card already `working` goes on, and its
+  rounds start as before.
+- **The loop checks again on 3 occasions.** When any run of the loop ends,
+  when a card's Linear status changes, and every 10 minutes from one
+  schedule in `loop/recheck`, which no sync maps. The schedule finds what
+  sends the board nothing: an issue on another team, a relation removed in
+  Linear, a board that was down. The loop makes the schedule when the first
+  card waits, and cancels it once none do.
+- **Two issues blocking each other both wait.** Each card says the other
+  waits on it too: remove one of the 2 relations in Linear.
+- **A blocked card moves like a parked one.** Move its issue to Backlog and
+  it is parked; back to Todo, and the loop triages it again.
 
 ## Plan a card with an agent
 
@@ -326,6 +365,9 @@ once on the card, and starts when a run ends, oldest card first:
 - **A change, or a round, that waits is held `queued`.** Your comments wait
   with it, and the round takes them when it starts.
 - **A planning round that waits stays in `planning`.**
+- **A card both blocked and past a cap is held `waiting-on` first.** It
+  names its blockers, and only once they are done waits for a place, held
+  `queued`.
 - **A task you answered while every place is taken is held `queued` too.** It
   goes on before any card when a run ends.
 
@@ -381,6 +423,17 @@ Symptoms, causes and fixes:
   to ready again, to try again; or cancel it. The loop declines a triage
   whose agent stopped (out of time, a usage limit) the same way, and its
   summary says so.
+
+- **A card says `waiting: its blockers couldn't be read from Linear
+  (linear_read_failed)`.** Linear refused or didn't answer the loop's read of
+  its relations within 15 seconds, or the issue has more than 500 relations,
+  more than the loop reads. The card is held `waiting-on`, and the loop tries
+  again every 10 minutes. Check the Linear credentials in `SOURCES` can read
+  the team's issues.
+- **A card waits on an issue that is Done.** The loop opened a pull request
+  for that issue's change, and counts it as not merged. Merge it, then
+  remove the relation in Linear
+  ([Wait for the issues a card depends on](#wait-for-the-issues-a-card-depends-on)).
 
 ## Related guides
 
