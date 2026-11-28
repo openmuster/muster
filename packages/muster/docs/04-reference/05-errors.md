@@ -187,6 +187,8 @@ claimed answers `task_ready`, with the claim to run first.
 | `pull_request_failed` | The branch is pushed, and GitHub didn't open the pull request |
 | `github_app_not_installed` | The GitHub App isn't installed on the run's repository |
 | `github_app_failed` | GitHub refused the App's request: its ID and key don't match, or it lacks a permission the run needs |
+| `github_app_missing` | `pullRequests` was given no token, and there is no GitHub App in the environment to ask one of |
+| `github_read_failed` | `pullRequests` couldn't read the repository's default branch or a branch's pull requests: the App lacks Pull requests: read, GitHub didn't answer, or there were more than 500 |
 | `board_not_reachable` | A sandbox can't reach that board: it needs an HTTPS address |
 | `invalid_session` | Not a session ID |
 | `platform_refused` | A platform didn't do what was asked |

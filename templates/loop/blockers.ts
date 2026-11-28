@@ -1,13 +1,15 @@
 // The loop's blocked-by gate: a card's change waits while the issues blocking it aren't done. Only Linear says
 // what blocks what for now, through its API, with the same credentials the loop writes statuses with. Without
-// them the gate is off. The board module, board.ts, hands in what this reads the board with (`Loop`), so this
-// file imports nothing of it, and only the start of a change is gated: a card already working is never stopped.
+// them the gate is off. An issue whose card's work has a pull request is done once GitHub says it is merged,
+// read with the GitHub App the workers push with. The board module, board.ts, hands in what this reads the board
+// with (`Loop`), so this file imports nothing of it, and only the start of a change is gated: a card already
+// working is never stopped.
 //
 // A card held `waiting-on` is checked again when any run ends, when a card's Linear status changes, and every
 // RECHECK_EVERY_S by one schedule in RECHECK_CHANNEL, which catches what sends no event: an issue off the board,
 // a relation removed, a restart.
 import { createHash } from 'node:crypto'
-import type { Board, By, Message, Watch } from '@openmuster/muster'
+import { pullRequests, type Board, type By, type Message, type Watch } from '@openmuster/muster'
 
 /** How often the cards waiting on other issues are checked again. */
 export const RECHECK_EVERY_S = 600
@@ -24,6 +26,9 @@ export const WAITING_ON = 'waiting-on'
 /** What a card says when its blockers couldn't be read: a fixed code, never what Linear answered. */
 const READ_FAILED = 'linear_read_failed'
 
+/** The codes a failed read of GitHub is said with: the reader's own refusals, and any other as `github_read_failed`. */
+const GITHUB_CODES = new Set(['github_app_missing', 'github_app_not_installed', 'github_app_failed', 'github_read_failed', 'runner_not_configured'])
+
 /** The holds a card's change starts from: after its triage, an approval, a cap, or its blockers. */
 const STARTS_FROM = new Set(['triage', 'approval', 'duplicate', 'queued', WAITING_ON])
 
@@ -35,6 +40,8 @@ export type Loop<S extends { type: string }> = {
   sourceOf: (key: string) => S | undefined
   signed: (source: S, write: (authorization: string) => Promise<unknown>) => Promise<void>
   answer: (response: Response) => Promise<any>
+  /** The repository a card's `card` workflow pushes its work to (`workers.repo`), or null when it pushes none. */
+  workRepo: (channel: string) => string | null
   /** A card's newest `card` run, with its work task. */
   latestRun: (team: Board, card: Message, owner: string) => Promise<{ work?: { id: number } } | null>
   latestSpec: (team: Board, card: number, owner: string) => Promise<Message | null>
@@ -52,7 +59,7 @@ export type Loop<S extends { type: string }> = {
 type Unmet = { identifier: string; why: string }
 
 /** The gate's answer: the blockers not met, a read that failed, or null when there is no gate. */
-type Gate = { unmet: Unmet[] } | { failed: string } | null
+type Gate = { unmet: Unmet[] } | { failed: string; from: 'Linear' | 'GitHub' } | null
 
 /**
  * The issues blocking another in Linear: the relations whose target it is (Linear can't filter them by type, so
@@ -78,7 +85,10 @@ export function blockers<S extends { type: string }>(loop: Loop<S>) {
 
   /**
    * The card sync made from an issue, by the board's own record of each card's first message, never a label: a
-   * `ref` anyone can set, or take off, must not make an issue on the board look like one off it.
+   * `ref` anyone can set, or take off, must not make an issue on the board look like one off it. Its cost: one
+   * read of the log for every card on the board, for each blocker, on every wake (a run ending, a status change,
+   * the schedule). Cheap for tens of cards; an index of issue to card, kept as cards are made, is the fix if a
+   * board holds thousands.
    */
   async function cardOf(team: Board, key: string, external: string, owner: string): Promise<number | null> {
     for (const path of (await team.channels()).channels.map((each) => each.path).filter(loop.isCardChannel)) {
@@ -92,33 +102,37 @@ export function blockers<S extends { type: string }>(loop: Loop<S>) {
   }
 
   /**
-   * Whether the loop opened a pull request for an issue's card's current work: a `pr` set on its newest run's
-   * work task, ever, by the board's record, so a label taken off later still counts, and only by a principal
-   * that claimed the task, as the worker that pushes does: anyone else's label counts for nothing. Until the
-   * loop reads GitHub, a pull request it opened counts as not merged.
+   * Whether the pull request for a blocker card's current work is merged, read from GitHub: the newest one from
+   * its branch, `mu/task-<work task>`, merged into the default branch, and none open from it (a round after a
+   * merge pushes to the same branch again). The repository is the card workflow's own, never a label. 'none'
+   * when there is no pull request to wait for: the workflow pushes nothing, no run worked the card, or its work
+   * changed nothing. Otherwise 'met', why it isn't, or the code GitHub's read failed with.
    */
-  async function prOpened(team: Board, card: number, owner: string): Promise<boolean> {
-    const work = (await loop.latestRun(team, (await team.readThread({ id: card })).message, owner))?.work?.id
-    if (work === undefined) return false
-    const claimed = new Set<string>()
-    const labelled: { by: By; data: unknown }[] = []
-    for (let after = work - 1; ; ) {
-      const page = await team.events({ after, filter: { re: work, types: ['task.claimed', 'labels.changed'] }, limit: 200 })
-      for (const event of page.events) {
-        if ((event.data as { id?: unknown }).id !== work) continue
-        if (event.type === 'task.claimed') claimed.add(event.by.principal)
-        else labelled.push(event)
-      }
-      if (page.events.length < 200 || page.cursor <= after) break
-      after = page.cursor
+  async function merged(team: Board, card: number, owner: string): Promise<'none' | 'met' | string | { failed: string }> {
+    const message = (await team.readThread({ id: card })).message
+    const repo = loop.workRepo(message.channel)
+    if (repo === null) return 'none'
+    const work = (await loop.latestRun(team, message, owner))?.work?.id
+    if (work === undefined) return 'none'
+    let read: Awaited<ReturnType<typeof pullRequests>>
+    try {
+      read = await pullRequests({ repo, head: `mu/task-${work}`, ...(process.env.MUSTER_GITHUB_API ? { api: process.env.MUSTER_GITHUB_API } : {}) })
+    } catch (error) {
+      const reason = (error as { reason?: unknown })?.reason
+      return { failed: typeof reason === 'string' && GITHUB_CODES.has(reason) ? reason : 'github_read_failed' }
     }
-    return labelled.some((event) => claimed.has(event.by.principal) && 'pr' in ((event.data as { set?: Record<string, string> }).set ?? {}))
+    if (read.pulls.length === 0) return 'none'
+    if (read.pulls.some((pull) => pull.state === 'open')) return 'its pull request is open'
+    const newest = read.pulls[0]!
+    if (!newest.merged) return 'its pull request was closed without merging'
+    if (newest.base !== read.defaultBranch) return 'its pull request was merged into a branch other than the default'
+    return 'met'
   }
 
   /**
    * Which of a card's blockers aren't met. Canceled (or a duplicate) is always met. One whose card's current work
-   * the loop opened a pull request for waits for it to be merged. Any other, off the board or with no pull request,
-   * is met once Linear says it is done.
+   * has a pull request is met once it is merged, whatever Linear says. Any other, off the board or with no pull
+   * request, is met once Linear says it is done.
    */
   async function gate(team: Board, card: number, owner: string): Promise<Gate> {
     const linear = await linearOf(team, card)
@@ -146,7 +160,7 @@ export function blockers<S extends { type: string }>(loop: Loop<S>) {
         nodes = all
       })
     } catch {
-      return { failed: READ_FAILED }
+      return { failed: READ_FAILED, from: 'Linear' }
     }
     // Nothing to sign with: Linear can't be asked, and the gate is off.
     if (nodes === undefined) return null
@@ -158,7 +172,10 @@ export function blockers<S extends { type: string }>(loop: Loop<S>) {
       if (state === 'canceled' || state === 'duplicate') continue
       const identifier = String(issue.identifier ?? issue.id).slice(0, 40)
       const on = await cardOf(team, linear.key, `issue:${issue.id}`, owner)
-      if (on !== null && (await prOpened(team, on, owner))) unmet.push({ identifier, why: "its pull request isn't merged" })
+      const pull = on === null ? 'none' : await merged(team, on, owner)
+      if (typeof pull === 'object') return { failed: pull.failed, from: 'GitHub' }
+      if (pull === 'met') continue
+      if (pull !== 'none') unmet.push({ identifier, why: pull })
       else if (state !== 'completed') {
         const cycle = (issue.inverseRelations?.nodes ?? []).some((each) => each?.type === 'blocks' && each.issue?.id === linear.issue)
         unmet.push({ identifier, why: cycle ? 'which waits on this one too: remove one of the two relations in Linear' : "it isn't done in Linear" })
@@ -200,7 +217,7 @@ export function blockers<S extends { type: string }>(loop: Loop<S>) {
     const found = await gate(team, card, owner)
     if (found === null || ('unmet' in found && found.unmet.length === 0)) return false
     const failed = 'failed' in found
-    const reason = failed ? `waiting: its blockers couldn't be read from Linear (${found.failed})` : `waiting on ${found.unmet.map((each) => each.identifier).join(', ')}`
+    const reason = failed ? `waiting: its blockers couldn't be read from ${found.from} (${found.failed})` : `waiting on ${found.unmet.map((each) => each.identifier).join(', ')}`
     const held = await loop.serial(async () => {
       if (!(await starts(team, card, spec, owner, name))) return false
       // The schedule first: a run cut off after the hold, which its retry wouldn't take up again, still leaves the card a wake.
@@ -210,7 +227,7 @@ export function blockers<S extends { type: string }>(loop: Loop<S>) {
       return true
     })
     if (!held) return true
-    if (failed) await loop.note(team, card, `waiting: its blockers couldn't be read from Linear (${found.failed}). It tries again in ${RECHECK_EVERY_S / 60} minutes.`, 'blockers-unread')
+    if (failed) await loop.note(team, card, `waiting: its blockers couldn't be read from ${found.from} (${found.failed}). It tries again in ${RECHECK_EVERY_S / 60} minutes.`, `blockers-unread-${found.failed}`)
     else {
       const set = found.unmet.map((each) => each.identifier).join(',')
       // Said once for each set: a narrower set, once some are done, is said again.

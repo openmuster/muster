@@ -173,10 +173,13 @@ start. With no Linear credentials, the loop reads nothing and nothing waits.
 When a blocker is done:
 
 - **Canceled or Duplicate:** always done.
-- **An issue whose change the loop opened a pull request for:** not done,
-  even once the loop writes it Done. The card says "its pull request isn't
-  merged". The loop doesn't read GitHub yet, so to start the card, remove the
-  relation in Linear once you have merged the pull request.
+- **An issue whose card's work has a pull request:** done once that pull
+  request is merged into the default branch, whatever Linear says. The loop
+  writes Done when the review approves, before anyone merges, so Linear's
+  Done isn't enough here. The loop reads the pull requests from the work's
+  branch on GitHub with the GitHub App the workers push with, and the card
+  says why it still waits: the pull request is open, was closed without
+  merging, or was merged into another branch.
 - **Any other issue:** done when Linear says it is Done. This covers an
   issue on a team the board doesn't sync, a card whose run changed nothing,
   and an issue someone finished by hand.
@@ -430,10 +433,14 @@ Symptoms, causes and fixes:
   more than the loop reads. The card is held `waiting-on`, and the loop tries
   again every 10 minutes. Check the Linear credentials in `SOURCES` can read
   the team's issues.
-- **A card waits on an issue that is Done.** The loop opened a pull request
-  for that issue's change, and counts it as not merged. Merge it, then
-  remove the relation in Linear
-  ([Wait for the issues a card depends on](#wait-for-the-issues-a-card-depends-on)).
+- **A card waits on an issue that is Done.** That issue's pull request isn't
+  merged into the default branch yet, as the card says. Merge it: the card
+  starts within 10 minutes, or when the next run ends.
+- **A card says `waiting: its blockers couldn't be read from GitHub`.** The
+  code says why: `github_app_missing` (no `GITHUB_APP_ID` and key where the
+  board runs), `github_app_not_installed`, `github_app_failed`, or
+  `github_read_failed` (the App lacks Pull requests: read, or GitHub didn't
+  answer). See [Errors](../04-reference/05-errors.md).
 
 ## Related guides
 
