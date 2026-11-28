@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process'
 import { chmodSync, existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { createHmac } from 'node:crypto'
+import { createHmac, generateKeyPairSync } from 'node:crypto'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { tickOnce } from '../src/daemon/daemon.ts'
 import { openRuns, type Spawner } from '../src/daemon/runs.ts'
@@ -731,6 +731,8 @@ describe('templates/loop', () => {
       { id: 'st-done', name: 'Done' },
       { id: 'st-canceled', name: 'Canceled' },
     ]
+    /** The GitHub App's private key, made once for the file: the loop signs its token request with it. */
+    let appKey: string | undefined
     /** Each state's type, as Linear's API gives it. */
     const TYPES: Record<string, string> = { Triage: 'triage', Backlog: 'backlog', Todo: 'unstarted', 'In Progress': 'started', Done: 'completed', Canceled: 'canceled', Icebox: 'backlog' }
     /** The fields the loop may read of an issue's blockers. Linear refuses a field its schema hasn't got, and so does this. */
@@ -759,6 +761,15 @@ describe('templates/loop', () => {
       const written: { issue: string; state: string }[] = []
       const related: { a: string; b: string }[] = []
       /** `ended`: app tokens Linear has ended, as it does when one is asked for with other scopes. */
+      /**
+       * GitHub's API, for the repository the template's card workflow pushes to: its default branch, the pull
+       * requests from each branch (`pulls`, newest last), and `status`, an answer it gives instead, as a refusal.
+       */
+      appKey ??= generateKeyPairSync('rsa', { modulusLength: 2048 }).privateKey.export({ type: 'pkcs8', format: 'pem' }).toString()
+      Object.assign(process.env, { GITHUB_APP_ID: '42', GITHUB_APP_PRIVATE_KEY: appKey, MUSTER_GITHUB_API: 'https://gh.example' })
+      type Pull = { number: number; state: 'open' | 'closed'; merged: boolean; base?: string }
+      const github = { defaultBranch: 'main', pulls: new Map<string, Pull[]>(), status: 200, installed: true, asked: [] as unknown[] }
+      const SLUG = 'your-org/your-repo'
       const api = { failingWrites: false, failingReads: false, ended: new Set<string>(), onRead: undefined as (() => Promise<void>) | undefined, reads: 0 }
       /** Each issue's identifier and state's name, as Linear has them, and which issue blocks which. */
       const issues = new Map<string, { identifier: string; state: string }>()
@@ -773,6 +784,20 @@ describe('templates/loop', () => {
       const signed: string[] = []
       const minted: string[] = []
       vi.stubGlobal('fetch', (async (url: string, init: RequestInit) => {
+        if (String(url).startsWith('https://gh.example/')) {
+          const { pathname, searchParams } = new URL(String(url))
+          if (pathname === `/repos/${SLUG}/installation`) return github.installed ? Response.json({ id: 7 }) : Response.json({ message: 'Not Found' }, { status: 404 })
+          if (pathname === '/app/installations/7/access_tokens') return (github.asked.push(JSON.parse(String(init.body)).permissions), Response.json({ token: 'ghs_read', expires_at: '2030-01-01T00:00:00Z' }))
+          if (new Headers(init.headers).get('authorization') !== 'Bearer ghs_read') return Response.json({ message: 'Bad credentials' }, { status: 401 })
+          if (github.status !== 200) return Response.json({ message: 'secret github detail' }, { status: github.status })
+          if (pathname === `/repos/${SLUG}`) return Response.json({ default_branch: github.defaultBranch })
+          if (pathname === `/repos/${SLUG}/pulls`) {
+            const head = (searchParams.get('head') ?? '').replace(/^your-org:/, '')
+            const pulls = [...(github.pulls.get(head) ?? [])].reverse()
+            return Response.json(pulls.map((pull) => ({ number: pull.number, state: pull.state, merged_at: pull.merged ? '2026-01-02T00:00:00Z' : null, base: { ref: pull.base ?? 'main' }, head: { ref: head, repo: { full_name: SLUG } }, created_at: new Date(Date.UTC(2026, 0, 1, 0, pull.number)).toISOString(), html_url: `https://github.com/${SLUG}/pull/${pull.number}` })))
+          }
+          return Response.json({ message: 'Not Found' }, { status: 404 })
+        }
         if (String(url).endsWith('/oauth/token')) {
           minted.push(String(init.body))
           return Response.json({ access_token: `app-token-${minted.length}`, expires_in: 2_592_000 })
@@ -828,7 +853,7 @@ describe('templates/loop', () => {
       /** In Linear, `blocker` blocks `blocked`, as its "blocked by" says on `blocked`. */
       const block = (blocker: string, blocked: string, type = 'blocks') => void relations.push({ type, from: blocker, to: blocked })
       const unblock = (blocker: string, blocked: string) => void relations.splice(relations.findIndex((each) => each.from === blocker && each.to === blocked), 1)
-      return { ...made, file, move, send, written, related, sent, signed, minted, api, channel, issues, offBoard, block, unblock }
+      return { ...made, file, move, send, written, related, sent, signed, minted, api, channel, issues, offBoard, block, unblock, github }
     }
     /** Whether a triage was asked for on the card, by the board's record of the request. */
     const triaged = async (made: Awaited<ReturnType<typeof fromLinear>>, card: number) => (await made.team.events({ after: 0, filter: { types: ['workflow.requested'], re: card } })).events.some((event) => (event.data as { name: string }).name === 'triage')
@@ -1363,47 +1388,106 @@ describe('templates/loop', () => {
         expect(await made.card(card)).toMatchObject({ hold: { kind: 'working' } })
       })
 
-      it("an issue whose change the loop opened a pull request for still blocks once the loop writes it Done: its pull request isn't merged", async () => {
+      /**
+       * An issue worked to the end by the loop: its card's run approved, and Done written to Linear by the loop, as
+       * it does before anyone merges. Then a card blocked by it, its change about to start.
+       */
+      const blockedByWorked = async () => {
         const made = await fromLinear()
         const blocker = await made.file('Todo')
         await specced(made, blocker.card)
         const run = (await made.run(blocker.card, 'card'))!
-        // The work pushed, and its pull request was opened.
-        await made.team.as('agent-1').label({ id: run.work!.id, set: { pr: 'https://github.com/your-org/your-repo/pull/7' } })
         for (const key of ['spec', 'work']) await made.complete(run[key]!.id, `${key} done`)
         await made.complete(run.review!.id, 'approve')
         await made.tick()
         expect(made.issues.get(blocker.id)!.state).toBe('Done')
         await made.move(blocker.id, 'Done')
-        // Someone takes the label off: what the board recorded still counts.
-        await made.team.label({ id: run.work!.id, unset: ['pr'] })
         const { id, card } = await made.file('Todo')
         made.block(blocker.id, id)
+        // The branch is the work task's, not the card's.
+        return { made, card, blocker: made.issues.get(blocker.id)!.identifier, branch: `mu/task-${run.work!.id}`, work: run.work!.id, blockerCard: blocker.card }
+      }
+
+      it('an issue whose pull request is merged into the default branch is met: the card starts', async () => {
+        const { made, card, branch, blockerCard } = await blockedByWorked()
+        made.github.pulls.set(branch, [{ number: 7, state: 'closed', merged: true }])
+        // A branch named for the card, not its work task, is someone else's: its open pull request counts for nothing.
+        made.github.pulls.set(`mu/task-${blockerCard}`, [{ number: 8, state: 'open', merged: false }])
+        await specced(made, card)
+        expect(await made.card(card)).toMatchObject({ hold: { kind: 'working' } })
+        // Read with a token that may only read pull requests.
+        expect(made.github.asked).toEqual([{ pull_requests: 'read', metadata: 'read' }])
+      })
+
+      it('an issue Done in Linear whose pull request is open still blocks, and starts once it is merged', async () => {
+        const { made, card, blocker, branch } = await blockedByWorked()
+        made.github.pulls.set(branch, [{ number: 7, state: 'open', merged: false }])
         await specced(made, card)
         expect(await made.card(card)).toMatchObject({ hold: { kind: 'waiting-on' } })
-        expect(await said(made, card)).toEqual([`waiting on ${made.issues.get(blocker.id)!.identifier} (its pull request isn't merged): the change starts once they are done.`])
+        expect(await said(made, card)).toEqual([`waiting on ${blocker} (its pull request is open): the change starts once they are done.`])
+        made.github.pulls.set(branch, [{ number: 7, state: 'closed', merged: true }])
         await later(made)
-        expect(await changes(made, card)).toBe(0)
-        // Canceled is always met, pull request or not.
-        await made.move(blocker.id, 'Canceled')
         expect(await made.card(card)).toMatchObject({ hold: { kind: 'working' } })
       })
 
-      it('a pr label set by anyone but the principal that worked the task counts for nothing', async () => {
-        const made = await fromLinear()
-        const blocker = await made.file('Todo')
-        await specced(made, blocker.card)
-        const run = (await made.run(blocker.card, 'card'))!
-        // Its work changed nothing, and opened no pull request; someone else labels it as if it had.
-        await made.as('lin:user:u-bob').label({ id: run.work!.id, set: { pr: 'https://github.com/your-org/your-repo/pull/9' } })
-        for (const key of ['spec', 'work']) await made.complete(run[key]!.id, `${key} done`)
-        await made.complete(run.review!.id, 'approve')
-        await made.tick()
-        await made.move(blocker.id, 'Done')
-        const { id, card } = await made.file('Todo')
-        made.block(blocker.id, id)
+      it('a pull request closed without merging still blocks, and the card says so; Canceled in Linear is met anyway', async () => {
+        const { made, card, blocker, branch } = await blockedByWorked()
+        made.github.pulls.set(branch, [{ number: 7, state: 'closed', merged: false }])
+        await specced(made, card)
+        expect(await made.card(card)).toMatchObject({ hold: { kind: 'waiting-on' } })
+        expect(await said(made, card)).toEqual([`waiting on ${blocker} (its pull request was closed without merging): the change starts once they are done.`])
+        const id = [...made.issues.entries()].find(([, each]) => each.identifier === blocker)![0]
+        await made.move(id, 'Canceled')
+        expect(await made.card(card)).toMatchObject({ hold: { kind: 'working' } })
+      })
+
+      it('an older merged pull request with a newer open one from the same branch still blocks', async () => {
+        const { made, card, blocker, branch } = await blockedByWorked()
+        made.github.pulls.set(branch, [{ number: 7, state: 'closed', merged: true }, { number: 9, state: 'open', merged: false }])
+        await specced(made, card)
+        expect(await said(made, card)).toEqual([`waiting on ${blocker} (its pull request is open): the change starts once they are done.`])
+      })
+
+      it('a pull request merged into a branch other than the default still blocks', async () => {
+        const { made, card, blocker, branch } = await blockedByWorked()
+        made.github.pulls.set(branch, [{ number: 7, state: 'closed', merged: true, base: 'release' }])
+        await specced(made, card)
+        expect(await said(made, card)).toEqual([`waiting on ${blocker} (its pull request was merged into a branch other than the default): the change starts once they are done.`])
+      })
+
+      it("a branch with no pull request, as a run that changed nothing leaves it, is met on Linear's Done, whatever a pr label says", async () => {
+        const { made, card, work } = await blockedByWorked()
+        await made.as('lin:user:u-bob').label({ id: work, set: { pr: 'https://github.com/your-org/your-repo/pull/9' } })
         await specced(made, card)
         expect(await made.card(card)).toMatchObject({ hold: { kind: 'working' } })
+      })
+
+      it("GitHub refusing the read, or the App not installed, makes the card wait, with a code and none of GitHub's words", async () => {
+        const { made, card, branch } = await blockedByWorked()
+        made.github.pulls.set(branch, [{ number: 7, state: 'closed', merged: true }])
+        made.github.status = 403
+        await specced(made, card)
+        expect(await made.card(card)).toMatchObject({ hold: { kind: 'waiting-on', reason: "waiting: its blockers couldn't be read from GitHub (github_read_failed)" } })
+        made.github.status = 200
+        made.github.installed = false
+        await later(made)
+        const notes = await said(made, card)
+        expect(notes).toEqual([
+          "waiting: its blockers couldn't be read from GitHub (github_read_failed). It tries again in 10 minutes.",
+          "waiting: its blockers couldn't be read from GitHub (github_app_not_installed). It tries again in 10 minutes.",
+        ])
+        expect(notes.join('\n')).not.toContain('secret github detail')
+        made.github.installed = true
+        await later(made)
+        expect(await made.card(card)).toMatchObject({ hold: { kind: 'working' } })
+      })
+
+      it('with no GitHub App to read with, a blocker with a pull request makes the card wait', async () => {
+        const { made, card } = await blockedByWorked()
+        delete process.env.GITHUB_APP_ID
+        delete process.env.GITHUB_APP_PRIVATE_KEY
+        await specced(made, card)
+        expect(await said(made, card)).toEqual(["waiting: its blockers couldn't be read from GitHub (github_app_missing). It tries again in 10 minutes."])
       })
 
       it('a blocker past the first page of relations still blocks, and relations past the last page read make the card wait', async () => {
@@ -1506,6 +1590,22 @@ describe('templates/loop', () => {
         await made.tick()
         expect(await made.card(card)).toMatchObject({ hold: { kind: 'working' } })
         expect(await changes(made, card)).toBe(1)
+      })
+
+      it("a card with several blockers on the board reads the board's cards once to find them, not once for each", async () => {
+        const made = await fromLinear()
+        const blockers = [await made.file('Backlog'), await made.file('Backlog'), await made.file('Backlog'), await made.file('Backlog')]
+        const { id, card } = await made.file('Todo')
+        for (const blocker of blockers) made.block(blocker.id, id)
+        await specced(made, card)
+        expect(await made.card(card)).toMatchObject({ hold: { kind: 'waiting-on' } })
+        // One wake by the schedule: the cards waiting listed, the cards by issue read once for all 4 blockers, and
+        // the cards waiting listed again, to see whether the schedule can stop. Once per blocker would be 6.
+        const scans = vi.spyOn(made.backend, 'channels')
+        const scheduled = { type: 'message.posted', by: { principal: OWNER, profile: 'loop' }, data: {} }
+        await watch.recheck.run(context(made, scheduled))
+        expect(scans).toHaveBeenCalledTimes(3)
+        expect(await made.card(card)).toMatchObject({ hold: { kind: 'waiting-on' } })
       })
 
       it('two wakes at the same time start the change once', async () => {

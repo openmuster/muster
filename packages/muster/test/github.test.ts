@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { claude, vercel } from '../src/index.ts'
+import { pullRequests, type PullRequest } from '@openmuster/muster'
 import type { VercelRule } from '../src/runner/cloud.ts'
 import { execFileSync } from 'node:child_process'
 import { chmodSync, existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -342,5 +343,24 @@ describe('GitHub in a sandbox', () => {
       head = odd
       expect((await vercel({ Sandbox: { create: async () => made } }).start(request)).checkout).toBeUndefined()
     }
+  })
+
+  it("pullRequests, from '@openmuster/muster', reads a branch's pull requests newest first, and the default branch, and nothing else", async () => {
+    const asked: string[] = []
+    const fake = (async (url: string, init: RequestInit) => {
+      asked.push(`${init.method ?? 'GET'} ${url} ${new Headers(init.headers).get('authorization')}`)
+      if (url === 'https://gh.example/repos/acme/web') return Response.json({ default_branch: 'main' })
+      const pull = (number: number, at: string, extra: object = {}) => ({ number, state: 'closed', merged_at: null, base: { ref: 'main' }, head: { ref: 'mu/task-12', repo: { full_name: 'acme/web' } }, created_at: at, html_url: `https://github.com/acme/web/pull/${number}`, ...extra })
+      // Out of order, and one from a fork's branch of the same name, which isn't this repository's.
+      return Response.json([pull(3, '2026-01-01T00:00:00Z', { merged_at: '2026-01-02T00:00:00Z' }), pull(5, '2026-01-03T00:00:00Z', { state: 'open' }), pull(4, '2026-01-02T00:00:00Z', { head: { ref: 'mu/task-12', repo: { full_name: 'evil/web' } } })])
+    }) as typeof fetch
+    const read = await pullRequests({ repo: 'https://github.com/acme/web', head: 'mu/task-12', token: 'ghs_x', api: 'https://gh.example', fetch: fake })
+    expect(read.defaultBranch).toBe('main')
+    expect(read.pulls.map((each: PullRequest) => [each.number, each.state, each.merged, each.base])).toEqual([[5, 'open', false, 'main'], [3, 'closed', true, 'main']])
+    expect(asked).toEqual(['GET https://gh.example/repos/acme/web Bearer ghs_x', 'GET https://gh.example/repos/acme/web/pulls?state=all&head=acme%3Amu%2Ftask-12&sort=created&direction=desc&per_page=100&page=1 Bearer ghs_x'])
+    // A refusal is a Failure with a reason, and nothing GitHub said.
+    const refused = (async () => Response.json({ message: 'secret' }, { status: 403 })) as unknown as typeof fetch
+    await expect(pullRequests({ repo: 'https://github.com/acme/web', head: 'mu/task-12', token: 'ghs_x', api: 'https://gh.example', fetch: refused })).rejects.toMatchObject({ reason: 'github_read_failed' })
+    await expect(pullRequests({ repo: 'https://github.com/acme/web', head: 'mu/task-12', env: {}, fetch: refused })).rejects.toMatchObject({ reason: 'github_app_missing' })
   })
 })

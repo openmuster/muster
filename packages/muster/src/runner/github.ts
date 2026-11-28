@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { promisify } from 'node:util'
 import { Failure } from '../failure.ts'
 import type { VercelRule } from './cloud.ts'
+import { githubApp, installationToken } from './github-app.ts'
 
 /** A repository on github.com, as `owner/name`, from its HTTPS clone address. Null when it isn't one. */
 export function githubRepo(url: string): { owner: string; name: string; slug: string } | null {
@@ -115,6 +116,58 @@ export async function branchState(options: { repo: { slug: string }; token: stri
   // A ref that isn't exactly this branch, or a commit ID that isn't one, is no answer.
   if (head?.ref !== `refs/heads/${options.branch}` || typeof head.object?.sha !== 'string' || !COMMIT.test(head.object.sha)) throw failed(options.branch)
   return { defaultBranch, head: head.object.sha }
+}
+
+/** A pull request as `pullRequests` reads it. */
+export type PullRequest = { number: number; state: 'open' | 'closed'; merged: boolean; mergedAt: string | null; base: string; createdAt: string; url: string }
+
+/** The most pages of pull requests read for one branch. Past them the read fails rather than answer from part of them. */
+const PULL_PAGES_MAX = 5
+
+/**
+ * The pull requests opened from `head` on a GitHub repository, newest first, and the repository's default branch.
+ * It reads and writes nothing else. With `token`, it reads with that; without, with a token it asks the GitHub
+ * App in `env` (GITHUB_APP_ID, and GITHUB_APP_KEY_FILE or GITHUB_APP_PRIVATE_KEY) for, that may only read pull
+ * requests on this one repository. `repo` is its HTTPS clone address, as a workflow's `workers.repo` gives it.
+ */
+export async function pullRequests(options: { repo: string; head: string; token?: string; env?: NodeJS.ProcessEnv; api?: string; fetch?: typeof fetch }): Promise<{ defaultBranch: string; pulls: PullRequest[] }> {
+  const doFetch = options.fetch ?? fetch
+  const api = (options.api ?? 'https://api.github.com').replace(/\/$/, '')
+  const repo = githubRepo(options.repo)
+  if (!repo) throw new Failure('github_read_failed', `${options.repo} isn't a github.com repository's HTTPS address.`)
+  if (!BRANCH_NAME.test(options.head)) throw new Failure('github_read_failed', `${options.head} isn't a branch name.`)
+  let token = options.token
+  if (token === undefined) {
+    const app = githubApp(options.env ?? process.env)
+    if (!app) throw new Failure('github_app_missing', 'Reading pull requests needs a GitHub App: GITHUB_APP_ID, and its private key.', { hint: 'Set GITHUB_APP_ID and GITHUB_APP_KEY_FILE, as for --push.' })
+    token = (await installationToken(app, repo, { pull_requests: 'read', metadata: 'read' }, { api, fetch: doFetch })).token
+  }
+  const headers = { authorization: `Bearer ${token}`, accept: 'application/vnd.github+json', 'user-agent': 'muster', 'x-github-api-version': '2022-11-28' }
+  const failed = (what: string, status?: number) => new Failure('github_read_failed', `Reading ${what} of ${repo.slug} on GitHub failed${status ? `: HTTP ${status}` : ''}.`, { hint: 'The GitHub App needs Pull requests: read on the repository.' })
+  const about = await doFetch(`${api}/repos/${repo.slug}`, { headers, signal: AbortSignal.timeout(30_000) }).catch(() => null)
+  if (!about?.ok) throw failed('the default branch', about?.status)
+  const defaultBranch = ((await about.json().catch(() => null)) as { default_branch?: unknown } | null)?.default_branch
+  if (typeof defaultBranch !== 'string' || !BRANCH_NAME.test(defaultBranch)) throw failed('the default branch')
+  const pulls: PullRequest[] = []
+  for (let page = 1; ; page++) {
+    if (page > PULL_PAGES_MAX) throw failed(`the pull requests from ${options.head}`)
+    const query = `state=all&head=${encodeURIComponent(`${repo.owner}:${options.head}`)}&sort=created&direction=desc&per_page=100&page=${page}`
+    const listed = await doFetch(`${api}/repos/${repo.slug}/pulls?${query}`, { headers, signal: AbortSignal.timeout(30_000) }).catch(() => null)
+    if (!listed?.ok) throw failed(`the pull requests from ${options.head}`, listed?.status)
+    const body = (await listed.json().catch(() => null)) as unknown
+    if (!Array.isArray(body)) throw failed(`the pull requests from ${options.head}`)
+    for (const each of body as Record<string, any>[]) {
+      // Only what was opened from this repository's own branch: GitHub's head filter, checked again here.
+      if (each?.head?.ref !== options.head || each.head?.repo?.full_name !== repo.slug) continue
+      if (typeof each.number !== 'number' || (each.state !== 'open' && each.state !== 'closed') || typeof each.base?.ref !== 'string' || typeof each.created_at !== 'string') throw failed(`the pull requests from ${options.head}`)
+      const mergedAt = typeof each.merged_at === 'string' ? each.merged_at : null
+      pulls.push({ number: each.number, state: each.state, merged: mergedAt !== null, mergedAt, base: each.base.ref, createdAt: each.created_at, url: String(each.html_url ?? '') })
+    }
+    if (body.length < 100) break
+  }
+  // Newest first, by when each was opened, then by number: the order GitHub gives, not taken on trust.
+  pulls.sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.number - a.number)
+  return { defaultBranch, pulls }
 }
 
 /** The most a sandbox's changes may weigh, as a bundle. */

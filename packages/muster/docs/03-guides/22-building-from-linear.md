@@ -220,9 +220,12 @@ What helps an agent finish an issue:
 - **Mark what an issue depends on as "blocked by".** Every issue in Todo
   gets its own run, each starting from the default branch, unless Linear
   says another issue blocks it. Its card then waits, held `waiting-on`, and
-  says which issues it waits on. An issue whose pull request the loop opened
-  counts as not done until you remove the relation; any other is done once
-  it is Done or Canceled in Linear
+  says which issues it waits on. An issue the loop worked is done once its
+  pull request is merged: the newest pull request from its work's branch,
+  `mu/task-<id>`, merged into the repository's default branch, and none open
+  from that branch. The loop writes Done to Linear when the review approves,
+  before the merge, so it reads GitHub for these. Any other issue is done
+  once it is Done or Canceled in Linear
   ([Wait for the issues a card depends on](./20-a-feedback-loop.md#wait-for-the-issues-a-card-depends-on)).
   Issues that touch different code can go together.
 - **Cap the spend.** `mu budget cards 50` stops new work on cards once they

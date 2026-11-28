@@ -678,7 +678,27 @@ function request(team: Board, card: number, owner: string, name: string, what: s
 }
 
 /** The blocked-by gate, reading the board with this module's own readers. */
-const gate = blockers({ madeOf, sourceOf: (key) => sources()[key], signed, answer, latestRun, latestSpec, requestsOn, isCardChannel, startWork, rehold, note, serial, ownerOf, ours })
+const gate = blockers({
+  madeOf,
+  sourceOf: (key) => sources()[key],
+  signed,
+  answer,
+  // The repository the card workflow pushes to, from workflows.json: never the `pr` label, which anyone may set.
+  workRepo: (channel) => {
+    const workflow = loadWorkflows(workflowsPath()).find((each) => each.name === flow('card', projectOf(channel)))
+    return workflow?.workers.repo && (workflow.workers.push || workflow.steps.some((step) => step.push === true)) ? workflow.workers.repo : null
+  },
+  latestRun,
+  latestSpec,
+  requestsOn,
+  isCardChannel,
+  startWork,
+  rehold,
+  note,
+  serial,
+  ownerOf,
+  ours,
+})
 
 const ENDED = new Set(['completed', 'failed', 'canceled'])
 
