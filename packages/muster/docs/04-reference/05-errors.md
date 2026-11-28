@@ -185,6 +185,7 @@ claimed answers `task_ready`, with the claim to run first.
 | `push_failed` | Pushing the agent's branch from the sandbox failed |
 | `push_conflict` | The task's branch moved while the agent worked, or the agent's change doesn't build on where its checkout started: the branch was left as it was, and the tasks that wait on it are held |
 | `pull_request_failed` | The branch is pushed, and GitHub didn't open the pull request |
+| `comment_failed` | A later round's change is pushed, and GitHub didn't take the agent's description as a comment on the pull request. Never an error: `mu run` warns and replies on the task, and the run goes on |
 | `github_app_not_installed` | The GitHub App isn't installed on the run's repository |
 | `github_app_failed` | GitHub refused the App's request: its ID and key don't match, or it lacks a permission the run needs |
 | `board_not_reachable` | A sandbox can't reach that board: it needs an HTTPS address |

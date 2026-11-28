@@ -195,6 +195,43 @@ Without `--push`, `mu run` uses a GitHub App that is set to clone a private
 repository, the same way, and pushes nothing. A public repository the App
 isn't installed on is cloned without it.
 
+### Let the agent describe the pull request
+
+The pull request's body is one line from muster: the task, the profile and
+the runner. To say more, have the agent write a description to
+`/tmp/mu-pull-request-<id>.md` in its sandbox, where `<id>` is its task's
+number. The file is outside the checkout, so it is never committed. Tell the
+agent what to put there in the task or the prompt: what changed, how it was
+checked. With no such file, or an empty one, the body is muster's line
+alone.
+
+`mu run` reads the file once the agent is done, up to 256 KB; a bigger one
+isn't read. Then it removes the file, so a later round starts with none. It posts the description under muster's line, made inert first:
+
+- no character reference (`&#64;`) is read, and an `@` mentions nobody;
+- every `[` and `]` is made fullwidth, so no link, image, link definition or
+  footnote forms, and no HTML or bare address renders;
+- an image on any other host is replaced by its alt text, so GitHub fetches
+  nothing the agent chose;
+- `#123`, `owner/repo#123`, `GH-123` and the address of an issue or pull
+  request refer to nothing, so a closing keyword (`Fixes #12`) closes
+  nothing;
+- it is cut at 20,000 characters.
+
+The one image that renders is a relative path to a file in the pushed
+commit, such as `![the inbox](docs/inbox.png)`. `mu run` rewrites it to that
+file's address, pinned to the commit. GitHub shows it to anyone who can read
+the repository. A path that isn't in the commit, or climbs out of the
+repository, stays as text, and at most 20 are shown. A shown image's path
+and alt text keep letters, digits, spaces and `. - _` alone, up to 200 and
+100 characters.
+
+In the round that opens the pull request, the description follows muster's
+line in the body. In a later round, it is a comment on the pull request:
+the body, and anything a person wrote in it, stays as it is. A comment
+GitHub refuses doesn't fail the run: the change is pushed, and `mu run`
+prints a warning and replies on the task with `comment_failed`.
+
 ### Another round on the same pull request
 
 A task run again after it pushed, reopened with `mu tasks reopen 12 --round`

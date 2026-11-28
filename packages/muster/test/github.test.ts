@@ -5,7 +5,8 @@ import { execFileSync } from 'node:child_process'
 import { chmodSync, existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { Failure } from '../src/failure.ts'
-import { BUNDLE, BUNDLE_MAX, gitRules, githubRepo, openPullRequest, pushBundle } from '../src/runner/github.ts'
+import { BUNDLE, BUNDLE_MAX, commentOnPullRequest, gitRules, githubRepo, openPullRequest, pushBundle } from '../src/runner/github.ts'
+import { DESCRIPTION_MAX, pullDescription } from '../src/daemon/steps.ts'
 import { tempDir } from './helpers.ts'
 
 /** What Vercel Sandbox's proxy does with one request under these rules: the first that matches handles it. */
@@ -79,16 +80,140 @@ describe('GitHub in a sandbox', () => {
     const fetcher = (async (url: string | URL | Request, init?: RequestInit) => {
       asked.push({ url: String(url), method: init?.method ?? 'GET', auth: new Headers(init?.headers).get('authorization'), body: init?.body ? JSON.parse(String(init.body)) : null })
       if (init?.method === 'POST') return answer === 201 ? Response.json({ html_url: 'https://github.com/acme/web/pull/5' }, { status: 201 }) : new Response('{}', { status: answer })
-      return Response.json([{ html_url: 'https://github.com/acme/web/pull/4' }])
+      return Response.json([{ html_url: 'https://github.com/acme/web/pull/4', number: 4 }])
     }) as typeof fetch
     const options = { repo, token: 'ghp_secret', head: 'mu/task-12', base: 'main', title: 'Fix the login redirect', body: 'Task #12', fetch: fetcher }
-    expect(await openPullRequest(options)).toBe('https://github.com/acme/web/pull/5')
+    expect(await openPullRequest(options)).toEqual({ url: 'https://github.com/acme/web/pull/5', number: null, created: true })
     expect(asked[0]).toMatchObject({ url: 'https://api.github.com/repos/acme/web/pulls', method: 'POST', auth: 'Bearer ghp_secret', body: { head: 'mu/task-12', base: 'main', title: 'Fix the login redirect' } })
     answer = 422
-    expect(await openPullRequest(options)).toBe('https://github.com/acme/web/pull/4')
+    // Found, not made: the caller is told, so it never takes the body it sent as written.
+    expect(await openPullRequest(options)).toEqual({ url: 'https://github.com/acme/web/pull/4', number: 4, created: false })
     expect(asked.at(-1)!.url).toBe('https://api.github.com/repos/acme/web/pulls?state=open&head=acme%3Amu%2Ftask-12')
     answer = 403
     expect(await openPullRequest(options).catch((error) => error.reason)).toBe('pull_request_failed')
+  })
+
+  it('comments on a pull request from here, and says when GitHub didn\'t take it rather than failing', async () => {
+    const asked: { url: string; method: string; body: any }[] = []
+    let answer: number | 'down' = 201
+    const fetcher = (async (url: string | URL | Request, init?: RequestInit) => {
+      asked.push({ url: String(url), method: init?.method ?? 'GET', body: JSON.parse(String(init?.body)) })
+      if (answer === 'down') throw new TypeError('fetch failed')
+      return new Response('{}', { status: answer })
+    }) as typeof fetch
+    const options = { repo, token: 'ghp_secret', number: 4, body: 'round two', fetch: fetcher }
+    expect(await commentOnPullRequest(options)).toBe(true)
+    expect(asked[0]).toEqual({ url: 'https://api.github.com/repos/acme/web/issues/4/comments', method: 'POST', body: { body: 'round two' } })
+    answer = 403
+    expect(await commentOnPullRequest(options)).toBe(false)
+    answer = 'down'
+    expect(await commentOnPullRequest(options)).toBe(false)
+  })
+
+  describe('the description an agent writes for its pull request', () => {
+    const made = (text: string) => pullDescription(text, repo)
+
+    it('is nothing when the file holds nothing', () => {
+      expect(made('')).toBeNull()
+      expect(made(' \n\r\n\t')).toBeNull()
+    })
+
+    it('keeps what the agent wrote as text', () => {
+      expect(made('## What changed\n\nThe inbox shows a count.\r\n\n- `pnpm test` passes')).toBe('## What changed\n\nThe inbox shows a count.\n\n- `pnpm test` passes')
+    })
+
+    it('mentions nobody, and renders no HTML or link', () => {
+      const text = made('Thanks @octocat and @acme/core. <img src="https://evil.example/t.png"> <!-- hi --> [docs](https://evil.example)')!
+      expect(text).not.toMatch(/@|<|>|\]\(/)
+      expect(text).toContain('octocat')
+    })
+
+    it('refers to no issue or pull request, so no closing keyword closes one', () => {
+      const text = made('Fixes #12. closes acme/web#3, resolves: other/repo#9\nFixed GH-7 and gh-8.\nResolves https://github.com/acme/web/issues/4 and see https://github.com/other/repo/pull/5#issuecomment-1 or github.com/acme/web/discussions/6')!
+      // GitHub reads a reference as #<digits>, GH-<digits>, or an address ending /issues/<n>, /pull/<n> or /discussions/<n>.
+      expect(text).not.toMatch(/#\d|\bGH-\d|\/(issues|pulls?|discussions)\/\d/i)
+      expect(text).toContain('Fixes ＃12')
+      // A heading is still a heading.
+      expect(made('# 1. Step one\n## Notes')).toBe('# 1. Step one\n## Notes')
+    })
+
+    it('drops an image on any other host for its alt text, so GitHub fetches nothing the agent chose', () => {
+      const text = made('![the inbox](https://evil.example/track.png) ![a](http://acme.github.io/x.png "t") ![b](//evil.example/y.png) ![c](https://github.com/acme/web-evil/raw/main/z.png) ![d](https://github.com.evil.example/acme/web/z.png) ![e](https://github.com/acme/web/../../other/repo/raw/main/z.png)')!
+      expect(text).not.toMatch(/evil\.example|github\.io|web-evil|other\/repo/)
+      expect(text).toBe('the inbox a b c d e')
+      // A path in the repository stays as text, and one on this repository's own address is dropped too: no image renders.
+      expect(made('![shot](https://github.com/ACME/Web/blob/abc/shot.png?raw=true)')).toBe('shot')
+      expect(made('![shot](docs/shot.png)')).toBe('！［shot］ (docs/shot.png)')
+    })
+
+    it('shows an image by its path only when that path is a file in the commit pushed, from that commit', () => {
+      const sha = 'c'.repeat(40)
+      const pushed = { sha, files: new Set(['docs/shot one.png', 'b.png']) }
+      const pin = (path: string) => `https://github.com/acme/web/blob/${sha}/${path}?raw=true`
+      expect(pullDescription('![the inbox @ 12](./docs/shot%20one.png "t") and ![b](b.png)', repo, pushed)).toBe(`![the inbox  12](${pin('docs/shot%20one.png')}) and ![b](${pin('b.png')})`)
+      // Not in the commit: left as text, like any other path.
+      expect(pullDescription('![gone](docs/gone.png)', repo, pushed)).toBe('！［gone］ (docs/gone.png)')
+      // A path that climbs out, or starts at a root, is never one of the repository's, whatever the commit holds.
+      const escaping = { sha, files: new Set(['b.png', '../b.png', 'x/../b.png']) }
+      for (const url of ['../b.png', 'x/../b.png', 'x/%2e%2e/b.png', '/b.png', '//evil.example/b.png', '\\\\evil\\b.png']) expect(pullDescription(`![b](${url})`, repo, escaping)).not.toContain('raw=true')
+      // An image on another host is still dropped, and an odd commit ID shows nothing.
+      expect(pullDescription('![x](https://evil.example/b.png) ![b](b.png)', repo, pushed)).toBe(`x ![b](${pin('b.png')})`)
+      expect(pullDescription('![b](b.png)', repo, { sha: 'HEAD', files: pushed.files })).toBe('！［b］ (b.png)')
+      // A path whose characters would close the link early, or a long one, isn't shown: nothing follows a link GitHub reads.
+      for (const name of ['a)(www.evil.example', 'a)(GH-12', "a'b", 'a*b', 'x'.repeat(201)]) {
+        const url = name.replaceAll('(', '%28').replaceAll(')', '%29')
+        expect(pullDescription(`![b](${url})`, repo, { sha, files: new Set([name]) })).not.toContain('raw=true')
+      }
+      // At most 20 are shown; the rest stay as text.
+      expect(pullDescription('![b](b.png) '.repeat(25), repo, pushed)!.match(/raw=true/g)).toHaveLength(20)
+      // The marks they are held aside with are nothing the text itself can write.
+      expect(pullDescription('\u00000\u0000 ![b](b.png)', repo, pushed)).toBe(`0 ![b](${pin('b.png')})`)
+    })
+
+    it('reads no character reference GitHub would turn back into a mention, a reference or markup', () => {
+      const text = made('&#64;octocat &commat;octocat &#x40;acme/core &#35;12 &num;12 acme/web&#x23;3 https:&#x2F;&#47;evil.example &lt;img src=x&gt; &#60;b&#62;')!
+      // Each reference is left as text: no & is left for GitHub to read one from.
+      expect(text).not.toContain('&')
+      expect(text).toContain('＆#64;octocat'.replace('#', '＃'))
+    })
+
+    it('links nothing: no reference-style link or image, and no bare address GitHub would link', () => {
+      const text = made('![y][x] and [z][x] and [w] and [v]\n\n[x]: https://evil.example/img.png\n   [w]: <https://evil.example/w>\n- [v]: //evil.example/v\nSee https://evil.example/a, http://evil.example/b, www.evil.example/c and <https://evil.example/d>.')!
+      // A definition, a reference to one, an autolink and a bare address are all broken.
+      expect(text).not.toMatch(/[[\]]|:\/\/|www\./i)
+    })
+
+    it('lets no bracket through, wherever it sits, nor an address GitHub links after _, *, ~ or (', () => {
+      for (const written of ['> [x]: https://evil.example/q\n[x]', '- [x]: //evil.example/l\n[x]', '[a\\]b]: https://evil.example/e\n[a\\]b]', 'a footnote[^1]\n\n[^1]: https://evil.example/f']) {
+        expect(made(written)).not.toMatch(/[[\]]/)
+      }
+      for (const written of ['_https://x.y_', '(www.x.y)', '*www.x.y*', '~http://x.y~', 'WWW.x.y', 'mailto:ada@x.y', 'xmpp:ada@x.y/home', 'write to ada@x.y']) {
+        expect(made(written)).not.toMatch(/:\/\/|www\.|mailto:|xmpp:|@/i)
+      }
+    })
+
+    it('shows only the images muster rewrote: one the agent wrote as a pinned address shows nothing', () => {
+      const sha = 'c'.repeat(40)
+      const pushed = { sha, files: new Set(['b.png']) }
+      for (const forged of [`![b](https://github.com/acme/web/blob/${sha}/b.png?raw=true)`, `![b](https://github.com/other/repo/blob/${sha}/b.png?raw=true)`, `![b](https://github.com/acme/web/blob/${sha}/../secret.png?raw=true)`, `![b][p]\n[p]: https://github.com/acme/web/blob/${sha}/b.png?raw=true`]) {
+        expect(pullDescription(forged, repo, pushed)).not.toMatch(/!\[[^\]]*\]\(https:\/\/|^\s*\[[^\]]+\]:/m)
+      }
+      // The one muster rewrote renders, under an alt text of letters, digits, spaces and . - _ alone, at most 100 of them.
+      const shown = (alt: string) => pullDescription(`![${alt}](b.png)`, repo, pushed)
+      expect(shown('&#64;x www.evil.example')).toBe(`![64x www.evil.example](https://github.com/acme/web/blob/${sha}/b.png?raw=true)`)
+      for (const alt of ['owner/repo#1', 'https://github.com/o/r/issues/1', 'Fixes GH-1', '@octocat', '&commat;x', '<b>x</b>', 'café 1_2-3.png']) {
+        expect(shown(alt)!.match(/^!\[([^\]]*)\]\(/)![1]).toMatch(/^[\p{L}\p{N} ._-]*$/u)
+      }
+      expect(shown('owner/repo#1')).toMatch(/^!\[ownerrepo1\]/)
+      expect(shown('a'.repeat(150))!.match(/^!\[(a*)\]/)![1]).toHaveLength(100)
+    })
+
+    it('is cut at its limit, whatever the agent wrote', () => {
+      const text = made('é'.repeat(DESCRIPTION_MAX + 50))!
+      expect(Array.from(text)).toHaveLength(DESCRIPTION_MAX)
+      expect(text.endsWith('\u2026')).toBe(true)
+      expect(made('a'.repeat(DESCRIPTION_MAX))).toBe('a'.repeat(DESCRIPTION_MAX))
+    })
   })
 
   it('reads the agent\'s changes out as a bundle without running the hooks or config it left, and the bundle pushes from here', async () => {

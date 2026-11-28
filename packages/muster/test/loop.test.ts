@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process'
 import { chmodSync, existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -5,7 +6,7 @@ import { createHmac } from 'node:crypto'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { tickOnce } from '../src/daemon/daemon.ts'
 import { openRuns, type Spawner } from '../src/daemon/runs.ts'
-import { fillResults } from '../src/daemon/steps.ts'
+import { descriptionFile, fillResults } from '../src/daemon/steps.ts'
 import { board, file, linear, LINEAR_SCOPES, loadWorkflows, notion, type Board, type FileOptions } from '../src/index.ts'
 import { watch } from '../../../templates/loop/board.ts'
 import { projectWorkflows, readProjects } from '../../../templates/loop/projects.ts'
@@ -96,6 +97,31 @@ describe('templates/loop', () => {
     // The work's pull request and commit are titled by the spec's title, which its text doesn't carry.
     expect(work.work!.labels['workflow.title']).toBe('Show the stack count beside each stack')
     expect(work.work!.text.split('\n')[0]).toBe(`Make the change for card #${report.id}.`)
+  })
+
+  it("the work step asks for the pull request's description where the run reads it, and its change file holds an image the review can apply", () => {
+    const card = (JSON.parse(readFileSync(join(loop, 'workflows.json'), 'utf8')).workflows as { name: string; steps: { key: string; text: string }[] }[]).find((each) => each.name === 'card')!
+    const work = card.steps.find((step) => step.key === 'work')!.text
+    // The run reads it at descriptionFile(<task>), the path the prompt names with the agent's own task number.
+    expect(work).toContain(`Write the pull request's description to ${descriptionFile(0).replace('0', '<this task>')}`)
+    // The work step's own command, run in a checkout with a committed PNG; the review applies it with plain git apply.
+    const made = work.match(/git add -A && (.+?) > \/tmp\/change\.diff/)![1]!
+    const git = (cwd: string, ...args: string[]) => execFileSync('git', ['-C', cwd, '-c', 'user.name=t', '-c', 'user.email=t@e', ...args], { encoding: 'utf8' }).trim()
+    const origin = tempDir()
+    git(origin, 'init', '-q', '-b', 'main')
+    writeFileSync(join(origin, 'README.md'), 'hello\n')
+    git(origin, 'add', '-A')
+    git(origin, 'commit', '-q', '-m', 'base')
+    const checkout = tempDir()
+    execFileSync('git', ['clone', '-q', origin, checkout])
+    const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0x0d, 0x49, 0x48, 0x44, 0x52, 0, 0xff, 0xfe, 0])
+    writeFileSync(join(checkout, 'shot.png'), png)
+    const diff = join(tempDir(), 'change.diff')
+    execFileSync('sh', ['-c', `git add -A && ${made} > ${diff}`], { cwd: checkout })
+    const review = tempDir()
+    execFileSync('git', ['clone', '-q', origin, review])
+    git(review, 'apply', diff)
+    expect(readFileSync(join(review, 'shot.png'))).toEqual(png)
   })
 
   it("an outsider's report waits for a trusted person's approval: anyone else's label does nothing", async () => {
