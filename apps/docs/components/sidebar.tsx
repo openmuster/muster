@@ -103,15 +103,15 @@ function Views() {
       <div className={`${layer} ${view ? shown : `${hidden} translate-x-3`}`} inert={view === undefined}>
         {section && (
           <>
-            {/* The whole row goes back, the way a row opens a section: chevron at the start, name centred. */}
+            {/* The whole row goes back, the way a row opens a section: chevron at the start, name beside it. */}
             <button
               type="button"
-              className="mb-1 grid cursor-pointer grid-cols-[1rem_1fr_1rem] items-center gap-2 rounded-md px-2.5 py-1.5 font-medium text-fd-muted-foreground transition-colors hover:bg-fd-accent hover:text-fd-foreground"
+              className="mb-1 flex w-full cursor-pointer items-center gap-2 rounded-md px-2.5 py-1.5 font-medium text-fd-muted-foreground transition-colors hover:bg-fd-accent hover:text-fd-foreground"
               data-focus="back"
               onClick={() => go(undefined, section.id)}
             >
-              <ChevronLeft className="size-4" aria-hidden />
-              <span className="truncate text-center">
+              <ChevronLeft className="size-4 shrink-0" aria-hidden />
+              <span className="min-w-0 truncate text-left">
                 <span className="sr-only">Back from </span>
                 {section.name}
               </span>
