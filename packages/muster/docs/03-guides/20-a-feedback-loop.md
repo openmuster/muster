@@ -270,6 +270,55 @@ A round's reply on the card says which comments it took; comments too long
 for one round wait for the next. A card that is done comes back the same
 way: a trusted reply reopens it, and its status is In progress again.
 
+## Screenshots in pull requests
+
+A pull request can show a round's screenshots, in a private repository too,
+with no bucket, storage account or extra secret. The images are files
+committed with the change: they live in the repository, and whoever can read
+it can see them. The loop's workflows don't say which screenshots to take.
+The project's own spec does, in `AGENTS.md` or `SPEC.md` in its repository.
+
+Tell the agents there:
+
+- **Where to save them:** a folder in the repository, such as
+  `docs/screenshots/card-<card>/`. They are committed, so they are merged
+  with the change. Pick a path you are happy to keep, or prune it after the
+  merge.
+- **To attach each one to the work task too:** with
+  `mu reply <task> "<what it shows>" --attach <file>`. The loop copies them
+  onto the card, and from there to its mirrors in Slack and Linear.
+- **To link them from the description:** in
+  `/tmp/mu-pull-request-<task>.md`, by relative path, such as
+  `![inbox dark](docs/screenshots/card-12/inbox-dark.png)`. muster rewrites
+  each to the file's address, pinned to the pushed commit, so it renders in
+  the pull request. At most 20 are shown, and each part of a path keeps
+  letters, digits, spaces and `. - _` alone. The rules are in
+  [Let the agent describe the pull request](./06-sandboxed-agents.md#let-the-agent-describe-the-pull-request).
+- **Which themes:** light and dark, if you want both.
+
+The review step checks them. It downloads the images the work task
+attached that round, and the ones the change commits, and looks at each. It
+compares them with the spec and the project's spec: the screenshots asked
+for are there, they show the change, and light and dark are both there when
+asked for. A missing or wrong screenshot is something to change, not an
+approve. When the project's spec asks for none, the work takes none and the
+review skips this.
+
+For example, in the project's spec:
+
+```markdown AGENTS.md
+## Screenshots
+
+Every pull request that changes the UI includes screenshots of the screens
+it touches, in light and dark. `pnpm demo` runs the app with sample data.
+
+- Save them in `docs/screenshots/card-<card>/`, one PNG per screen and
+  theme, named like `inbox-dark.png`.
+- Attach each to your task: `mu reply <task> "<what it shows>" --attach <file>`.
+- Link each from the pull request's description by its relative path:
+  `![inbox dark](docs/screenshots/card-12/inbox-dark.png)`.
+```
+
 ## Run several repositories on one board
 
 Each repository is a project. A project's cards are in its own channel,
