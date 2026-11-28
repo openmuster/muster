@@ -979,6 +979,26 @@ describe('templates/loop', () => {
       expect((await made.team.readThread({ id: run.work!.id })).task).toMatchObject({ state: 'ready', rounds: 1 })
     })
 
+    it("the work step refers its pull request to the card's Linear issue by the key sync gave it, and a card filed on the board with a ref of its own to none", async () => {
+      const made = await fromLinear()
+      const { card } = await made.file('Todo')
+      const key = (await made.team.readThread({ id: card })).message.labels.ref!
+      expect(key).toMatch(/^ENG-\d+$/)
+      await made.complete((await made.run(card, 'triage'))!.triage!.id, SPEC)
+      await made.tick()
+      const run = (await made.run(card, 'card'))!
+      // Only the step that pushes, as the daemon made it: the runner ends the pull request's body with `Refs <key>`.
+      expect(run.work!.labels['workflow.refs']).toBe(key)
+      expect(run.spec!.labels['workflow.refs']).toBeUndefined()
+      expect(run.review!.labels['workflow.refs']).toBeUndefined()
+      // A card posted on the board names any ref it likes, but nothing says sync wrote it: its work refers to nothing.
+      const posted = await made.as('lin:user:u-ada').post({ channel: made.channel, text: 'Stack counts', labels: { ref: 'ENG-999' } })
+      await made.tick()
+      await made.complete((await made.run(posted.id, 'triage'))!.triage!.id, SPEC)
+      await made.tick()
+      expect((await made.run(posted.id, 'card'))!.work!.labels['workflow.refs']).toBeUndefined()
+    })
+
     it("with the sync's Linear app set up, the loop writes as that app, even with a personal key also set: its token is asked for once", async () => {
       const made = await fromLinear()
       // The personal key stays in the environment, as it does on a board that moved its sync to the app.

@@ -216,6 +216,12 @@ isn't read. Then it removes the file, so a later round starts with none. It post
 - `#123`, `owner/repo#123`, `GH-123` and the address of an issue or pull
   request refer to nothing, so a closing keyword (`Fixes #12`) closes
   nothing;
+- an issue key such as `ENG-123`, a letter, more letters or digits, a
+  hyphen and a number, in any case, gets a non-breaking hyphen (U+2011)
+  that looks the same, so Linear's GitHub integration links nothing, and
+  `Fixes ENG-123` closes nothing on merge; text of the same shape, such as
+  `node-22`, gets it too, so code copied from the description may need its
+  hyphen typed again;
 - it is cut at 20,000 characters.
 
 The one image that renders is a relative path to a file in the pushed
@@ -224,10 +230,14 @@ file's address, pinned to the commit. GitHub shows it to anyone who can read
 the repository. A path that isn't in the commit, or climbs out of the
 repository, stays as text, and at most 20 are shown. A shown image's path
 and alt text keep letters, digits, spaces and `. - _` alone, up to 200 and
-100 characters.
+100 characters, and name no issue key either. The pull request's title and
+commit message name no issue key in the same way.
 
 In the round that opens the pull request, the description follows muster's
-line in the body. In a later round, it is a comment on the pull request:
+line in the body. When the task's workflow step has `refs`, the body ends
+with a line such as `Refs ENG-123`, added after the description is made
+inert, so that key alone links: see
+[Workflows](../01-concepts/16-workflows.md#asking-for-a-run). In a later round, it is a comment on the pull request:
 the body, and anything a person wrote in it, stays as it is. A comment
 GitHub refuses doesn't fail the run: the change is pushed, and `mu run`
 prints a warning and replies on the task with `comment_failed`.

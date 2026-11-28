@@ -5,7 +5,7 @@ import { configDir } from '../cli/claims.ts'
 import { Failure } from '../failure.ts'
 import { githubRepo } from '../runner/github.ts'
 
-export type WorkflowStep = { key: string; text: string; needs?: string[]; for?: string; labels?: Record<string, string>; push?: boolean; title?: string }
+export type WorkflowStep = { key: string; text: string; needs?: string[]; for?: string; labels?: Record<string, string>; push?: boolean; title?: string; refs?: string }
 export type Workers = { count: number; agent: 'claude' | 'codex'; as: string; runner?: 'local' | 'vercel' | 'cloudflare' | 'e2b'; repo?: string; push?: boolean; cwd?: string; timeout?: string; template?: string; model?: string }
 /** `suggest`: the daemon says on the thread what it would start, and starts nothing. Left out, or `run`, it starts the run. */
 export type Workflow = { name: string; description: string; who: string[]; channels: string[]; steps: WorkflowStep[]; workers: Workers; timeout?: string; mode?: 'run' | 'suggest' }
@@ -98,8 +98,9 @@ export function loadWorkflows(path = workflowsPath()): Workflow[] {
       if (raw.labels !== undefined && (!isObject(raw.labels) || !Object.values(raw.labels).every((label) => typeof label === 'string'))) fail(`has a step "${key}" whose "labels" aren't k:v strings.`)
       if (raw.push !== undefined && typeof raw.push !== 'boolean') fail(`has a step "${key}" whose "push" isn't true or false.`)
       if (raw.title !== undefined && (typeof raw.title !== 'string' || !raw.title.trim() || raw.title.length > 200)) fail(`has a step "${key}" whose "title" isn't text of at most 200 characters.`)
+      if (raw.refs !== undefined && (typeof raw.refs !== 'string' || !raw.refs.trim() || raw.refs.length > 200)) fail(`has a step "${key}" whose "refs" isn't text of at most 200 characters.`)
       seen.add(key)
-      return { key, text: raw.text as string, ...(raw.needs !== undefined ? { needs: raw.needs as string[] } : {}), ...(raw.for !== undefined ? { for: raw.for as string } : {}), ...(raw.labels !== undefined ? { labels: raw.labels as Record<string, string> } : {}), ...(raw.push !== undefined ? { push: raw.push as boolean } : {}), ...(raw.title !== undefined ? { title: raw.title as string } : {}) }
+      return { key, text: raw.text as string, ...(raw.needs !== undefined ? { needs: raw.needs as string[] } : {}), ...(raw.for !== undefined ? { for: raw.for as string } : {}), ...(raw.labels !== undefined ? { labels: raw.labels as Record<string, string> } : {}), ...(raw.push !== undefined ? { push: raw.push as boolean } : {}), ...(raw.title !== undefined ? { title: raw.title as string } : {}), ...(raw.refs !== undefined ? { refs: raw.refs as string } : {}) }
     })
     const refused = unreachableResult(steps)
     if (refused) fail(refused)

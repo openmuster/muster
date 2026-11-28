@@ -112,6 +112,37 @@ export const PUSH_LABEL = 'workflow.push'
 export const TITLE_LABEL = 'workflow.title'
 /** The name a run's workers act under (`workers.as`), as the daemon labelled each task when it made it. */
 export const WORKERS_LABEL = 'workflow.workers'
+/** A step's `refs`, filled and checked as the daemon made its task: the issues its pull request refers to. */
+export const REFS_LABEL = 'workflow.refs'
+
+/** How many issues one pull request may refer to. */
+const REFS_MAX = 5
+
+/**
+ * The issue keys a step's filled `refs` names, comma- or space-separated: each `ENG-123`, an upper case letter,
+ * up to nine more letters or digits, a hyphen and up to seven digits, and at most REFS_MAX of them. Anything
+ * else in it, or none, and it names none at all: a key that isn't one is never half taken.
+ */
+export function issueRefs(value: string): string[] | null {
+  const keys = value.split(/[\s,]+/).filter(Boolean)
+  if (keys.length === 0 || keys.length > REFS_MAX || !keys.every((key) => /^[A-Z][A-Z0-9]{0,9}-\d{1,7}$/.test(key))) return null
+  return [...new Set(keys)]
+}
+
+/**
+ * `{thread.ref}`: the asking thread's `ref` label as sync made the thread, the issue's key for a Linear issue
+ * (`ENG-123`). Read from the board's record of the thread's first message, and only when sync wrote it: a
+ * message posted on the board can't carry where it came from, so a `ref` someone filed by hand, or set since,
+ * counts for nothing. Empty for any other thread.
+ */
+async function syncedRef(team: Board, thread: number): Promise<string> {
+  const made = (await team.events({ after: thread - 1, filter: { types: ['message.posted'] }, limit: 1 })).events[0]
+  if (made === undefined || made.seq !== thread) return ''
+  const data = made.data as { labels?: Record<string, unknown>; origin?: { key?: unknown } }
+  const key = data.origin?.key
+  if (typeof key !== 'string' || made.by.profile !== null || (made.by.principal !== key && !made.by.principal.startsWith(`${key}:user:`))) return ''
+  return typeof data.labels?.ref === 'string' ? data.labels.ref : ''
+}
 
 /** Where the daemon keeps its place among the board's workflow requests. */
 export const REQUESTS_CURSOR = 'workflow:requests'
@@ -861,13 +892,16 @@ async function start(team: Board, writer: Board, workflow: Workflow, on: Request
   const onText = asked && workflow.steps.some((step) => step.text.includes('{on.text}')) ? askedQuote(asked) : undefined
   // A step's title is never in its text, so no agent reads it as the operator's: the runner names a pull request by it.
   const titleOf = (title: string) => titleLine(title.replaceAll('{on.title}', asked ? asked.text.split('\n').map((each) => each.trim()).find(Boolean) ?? '' : '').replaceAll('{thread}', String(on.thread)).replaceAll('{channel}', on.channel))
+  // A step's issue references, like its title, are never in its text: the runner puts them under the agent's description.
+  const ref = workflow.steps.some((step) => step.refs?.includes('{thread.ref}')) ? await syncedRef(team, on.thread) : ''
+  const refsOf = (refs: string) => issueRefs(refs.replaceAll('{thread.ref}', ref))?.join(', ')
   // Whether a step says its own `push`: then every task says whether it pushes, as the board's own record
   // of what the daemon made, which the worker reads from the task's first event and never from its labels now.
   const perStep = workflow.steps.some((step) => step.push !== undefined)
   const tasks: PlanTask[] = workflow.steps.map((step) => ({
     key: step.key,
     text: fillStep(step.text, { thread: on.thread, ...(threadText !== undefined ? { threadText } : {}), ...(onText !== undefined ? { onText } : {}), channel: on.channel, run, args: on.args }),
-    labels: { ...step.labels, ...labels, [STEP_LABEL]: step.key, [WORKERS_LABEL]: workflow.workers.as, ...(perStep ? { [PUSH_LABEL]: String(step.push ?? workflow.workers.push === true) } : {}), ...(step.title !== undefined && titleOf(step.title) ? { [TITLE_LABEL]: titleOf(step.title) } : {}) },
+    labels: { ...step.labels, ...labels, [STEP_LABEL]: step.key, [WORKERS_LABEL]: workflow.workers.as, ...(perStep ? { [PUSH_LABEL]: String(step.push ?? workflow.workers.push === true) } : {}), ...(step.title !== undefined && titleOf(step.title) ? { [TITLE_LABEL]: titleOf(step.title) } : {}), ...(step.refs !== undefined && refsOf(step.refs) ? { [REFS_LABEL]: refsOf(step.refs)! } : {}) },
     ...(step.needs ? { needs: step.needs } : {}),
     ...(step.for !== undefined ? { for: step.for } : {}),
   }))

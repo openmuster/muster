@@ -253,7 +253,11 @@ Move the issue to Todo. On the issue you see, in order:
    `agent: true` is set.
 4. **The summary:** when the run ends, each step's result and the pull
    request's address. The work pushes `mu/task-<id>` and opens the pull
-   request, titled with the card's title.
+   request, titled with the card's title. Its body ends with `Refs ENG-123`,
+   the issue's key, so Linear's GitHub integration shows the pull request on
+   the issue. It says `Refs`, never `Fixes`: the loop sets the issue's status
+   itself, and a closing word would have Linear set it to Done on merge too.
+   An issue key the agent writes in its description links nothing.
 5. **The screenshots:** the round's, uploaded to Linear and linked from the
    comment. Experimental: files sent through an OAuth app haven't been
    checked against a live workspace.
