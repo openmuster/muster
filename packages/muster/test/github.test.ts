@@ -142,7 +142,7 @@ describe('GitHub in a sandbox', () => {
       expect(text).not.toMatch(/evil\.example|github\.io|web-evil|other\/repo/)
       expect(text).toBe('the inbox a b c d e')
       // One on this repository, or a path in it, stays as text: no image renders.
-      expect(made('![shot](https://github.com/ACME/Web/blob/abc/shot.png?raw=true)')).toBe('！[shot] (https://github.com/ACME/Web/blob/abc/shot.png?raw=true)')
+      expect(made('![shot](https://github.com/ACME/Web/blob/abc/shot.png?raw=true)')).toBe('！[shot] (https：//github.com/ACME/Web/blob/abc/shot.png?raw=true)')
       expect(made('![shot](docs/shot.png)')).toBe('！[shot] (docs/shot.png)')
     })
 
@@ -150,7 +150,7 @@ describe('GitHub in a sandbox', () => {
       const sha = 'c'.repeat(40)
       const pushed = { sha, files: new Set(['docs/shot one.png', 'b.png']) }
       const pin = (path: string) => `https://github.com/acme/web/blob/${sha}/${path}?raw=true`
-      expect(pullDescription('![the inbox @ 12](./docs/shot%20one.png "t") and ![b](b.png)', repo, pushed)).toBe(`![the inbox ＠ 12](${pin('docs/shot%20one.png')}) and ![b](${pin('b.png')})`)
+      expect(pullDescription('![the inbox @ 12](./docs/shot%20one.png "t") and ![b](b.png)', repo, pushed)).toBe(`![the inbox  12](${pin('docs/shot%20one.png')}) and ![b](${pin('b.png')})`)
       // Not in the commit: left as text, like any other path.
       expect(pullDescription('![gone](docs/gone.png)', repo, pushed)).toBe('！[gone] (docs/gone.png)')
       // A path that climbs out, or starts at a root, is never one of the repository's, whatever the commit holds.
@@ -163,6 +163,37 @@ describe('GitHub in a sandbox', () => {
       expect(pullDescription('![b](b.png) '.repeat(25), repo, pushed)!.match(/raw=true/g)).toHaveLength(20)
       // The marks they are held aside with are nothing the text itself can write.
       expect(pullDescription('\u00000\u0000 ![b](b.png)', repo, pushed)).toBe(`0 ![b](${pin('b.png')})`)
+    })
+
+    it('reads no character reference GitHub would turn back into a mention, a reference or markup', () => {
+      const text = made('&#64;octocat &commat;octocat &#x40;acme/core &#35;12 &num;12 acme/web&#x23;3 https:&#x2F;&#47;evil.example &lt;img src=x&gt; &#60;b&#62;')!
+      // Each reference is left as text: no & is left for GitHub to read one from.
+      expect(text).not.toContain('&')
+      expect(text).toContain('＆#64;octocat'.replace('#', '＃'))
+    })
+
+    it('links nothing: no reference-style link or image, and no bare address GitHub would link', () => {
+      const text = made('![y][x] and [z][x] and [w]\n\n[x]: https://evil.example/img.png\n   [w]: <https://evil.example/w>\nSee https://evil.example/a, http://evil.example/b, www.evil.example/c and <https://evil.example/d>.')!
+      // A definition, a reference to one, an autolink and a bare address are all broken.
+      expect(text).not.toMatch(/^\s*\[[^\]]+\]:/m)
+      expect(text).not.toContain('][')
+      expect(text).not.toMatch(/https?:\/\/|www\./i)
+    })
+
+    it('shows only the images muster rewrote: one the agent wrote as a pinned address shows nothing', () => {
+      const sha = 'c'.repeat(40)
+      const pushed = { sha, files: new Set(['b.png']) }
+      for (const forged of [`![b](https://github.com/acme/web/blob/${sha}/b.png?raw=true)`, `![b](https://github.com/other/repo/blob/${sha}/b.png?raw=true)`, `![b](https://github.com/acme/web/blob/${sha}/../secret.png?raw=true)`, `![b][p]\n[p]: https://github.com/acme/web/blob/${sha}/b.png?raw=true`]) {
+        expect(pullDescription(forged, repo, pushed)).not.toMatch(/!\[[^\]]*\]\(https:\/\/|^\s*\[[^\]]+\]:/m)
+      }
+      // The one muster rewrote renders, under an alt text of letters, digits, spaces and . - _ alone, at most 100 of them.
+      const shown = (alt: string) => pullDescription(`![${alt}](b.png)`, repo, pushed)
+      expect(shown('&#64;x www.evil.example')).toBe(`![64x www.evil.example](https://github.com/acme/web/blob/${sha}/b.png?raw=true)`)
+      for (const alt of ['owner/repo#1', 'https://github.com/o/r/issues/1', 'Fixes GH-1', '@octocat', '&commat;x', '<b>x</b>', 'café 1_2-3.png']) {
+        expect(shown(alt)!.match(/^!\[([^\]]*)\]\(/)![1]).toMatch(/^[\p{L}\p{N} ._-]*$/u)
+      }
+      expect(shown('owner/repo#1')).toMatch(/^!\[ownerrepo1\]/)
+      expect(shown('a'.repeat(150))!.match(/^!\[(a*)\]/)![1]).toHaveLength(100)
     })
 
     it('is cut at its limit, whatever the agent wrote', () => {

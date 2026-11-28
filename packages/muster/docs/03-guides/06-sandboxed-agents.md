@@ -197,7 +197,8 @@ is muster's line alone.
 `mu run` reads the file once the agent is done, up to 256 KB; a bigger one
 isn't read. It posts the description under muster's line, made inert first:
 
-- an `@` mentions nobody, and no HTML, link or image renders;
+- no character reference (`&#64;`) is read, an `@` mentions nobody, and no
+  HTML, link, link definition, image or bare address renders;
 - an image on any other host is replaced by its alt text, so GitHub fetches
   nothing the agent chose;
 - `#123`, `owner/repo#123`, `GH-123` and the address of an issue or pull
@@ -209,7 +210,9 @@ The one image that renders is a relative path, such as
 `![the inbox](docs/inbox.png)`, to a file in the commit just pushed: `mu run`
 rewrites it to that file's address pinned to the commit, which GitHub shows
 to anyone who can read the repository. A path that isn't in the commit, or
-climbs out of the repository, stays as text, and at most 20 are shown.
+climbs out of the repository, stays as text, and at most 20 are shown. A
+shown image's alt text keeps letters, digits, spaces and `. - _` alone, up
+to 100 characters.
 
 In the round that opens the pull request, the description follows muster's
 line in the body. In a later round, it is a comment on the pull request:

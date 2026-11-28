@@ -61,6 +61,8 @@ const relative = (url: string) => url !== '' && !/^[a-z][a-z0-9+.-]*:/i.test(url
 
 /** How many images one description may show from the pushed commit: each is a longer address than it was written as. */
 const IMAGES_MAX = 20
+/** How long a shown image's alt text may be, in characters. */
+const ALT_MAX = 100
 
 /**
  * An image's relative address as a path in the repository: `./` and `.` segments dropped, percent-escapes read.
@@ -90,11 +92,27 @@ export function imagePaths(text: string): string[] {
 }
 
 /**
+ * Text made inert for GitHub's markdown. `&` goes first, so no character reference (`&#64;`, `&commat;`,
+ * `&#x2F;`) turns back into what the rules after it break. Then `defuse`; then no link definition, reference
+ * (`[y][x]`), bare address (`https://`, `www.`), issue or pull request reference is left for GitHub to read.
+ */
+function inert(text: string): string {
+  return defuse(text.replaceAll('&', '\uFF06'))
+    .replace(/^(\s*\[[^\]\n]+\])\s*:/gm, '$1\uFF1A')
+    .replaceAll('][', '] [')
+    .replace(/\b([a-z][a-z0-9+.-]*):\/\//gi, '$1\uFF1A//')
+    .replace(/\b(www)\./gi, '$1\uFF0E')
+    .replace(/#(?=\d)/g, '\uFF03')
+    .replace(/\b(GH)-(?=\d)/gi, '$1\u2011')
+    .replace(ISSUE_URL, '$1\u2215')
+}
+
+/**
  * The description an agent wrote for its pull request, made inert before muster posts it under the App's
  * name: an image on any other host is dropped for its alt text, so GitHub fetches nothing the agent chose;
- * `defuse` makes `@` mention nobody, and no HTML, link or image render; `#123`, `owner/repo#123`, `GH-123` and
- * an issue's or pull request's address refer to nothing, so no issue is linked, notified or closed by a
- * closing keyword (`Fixes #12` names no issue). At most DESCRIPTION_MAX characters. Null when nothing is left.
+ * no character reference is read; `@` mentions nobody; no HTML, link, link definition, image or bare address
+ * renders; `#123`, `owner/repo#123`, `GH-123` and an issue's or pull request's address refer to nothing, so
+ * no issue is linked, notified or closed by a closing keyword (`Fixes #12` names no issue). At most DESCRIPTION_MAX characters. Null when nothing is left.
  *
  * The one image that does render is a relative path that is a file in `pushed`, the commit just pushed: it
  * becomes that file's address pinned to the commit (`github.com/<repo>/blob/<sha>/<path>?raw=true`), which
@@ -109,19 +127,16 @@ export function pullDescription(text: string, repo: { slug: string }, pushed?: {
   const kept = plain.replace(IMAGE, (whole, alt: string, url: string) => {
     const path = repoPath(url)
     if (path && sha && pushed!.files.has(path) && shown.length < IMAGES_MAX) {
-      shown.push(`![${defuse(alt).replaceAll('#', '\uFF03')}](https://github.com/${repo.slug}/blob/${sha}/${path.split('/').map(encodeURIComponent).join('/')}?raw=true)`)
+      // Its alt text is held to letters, digits, spaces and . - _, so nothing in it is markup or a reference.
+      shown.push(`![${Array.from(alt.replace(/[^\p{L}\p{N} ._-]/gu, '')).slice(0, ALT_MAX).join('')}](https://github.com/${repo.slug}/blob/${sha}/${path.split('/').map(encodeURIComponent).join('/')}?raw=true)`)
       return `\u0000${shown.length - 1}\u0000`
     }
     return onRepo(url, repo) || relative(url) ? whole : alt
   })
-  const inert = defuse(kept)
-    .replace(/#(?=\d)/g, '\uFF03')
-    .replace(/\b(GH)-(?=\d)/gi, '$1\u2011')
-    .replace(ISSUE_URL, '$1\u2215')
-    .trim()
-  if (!inert) return null
+  const safe = inert(kept).trim()
+  if (!safe) return null
   // A mark the cut split in two is dropped, not shown in part.
-  return cut(inert, DESCRIPTION_MAX).replace(/\u0000(\d+)\u0000/g, (_, at: string) => shown[Number(at)]!).replace(/\u0000\d*/g, '')
+  return cut(safe, DESCRIPTION_MAX).replace(/\u0000(\d+)\u0000/g, (_, at: string) => shown[Number(at)]!).replace(/\u0000\d*/g, '')
 }
 
 /**
