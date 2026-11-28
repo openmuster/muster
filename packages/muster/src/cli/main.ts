@@ -17,7 +17,7 @@ import { leftover, refuseRetired } from '../config/retired.ts'
 import { DAEMON_SPEC, SERVE_SPEC, chooseModule, defaultModule, endLaunch, invokedAs, launchGuard, loadBoard, loadsModule, refusal, self as thisCopy, type ModulePath } from './module.ts'
 import { boardPath, file } from '../backend/file.ts'
 import { loadWorkflows, workflowsPath } from '../daemon/workflows.ts'
-import { FillRefused, fillResults, pullTitle, pushesTask } from '../daemon/steps.ts'
+import { DESCRIPTION_READ_MAX, descriptionFile, FillRefused, fillResults, imagePaths, pullDescription, pullTitle, pushesTask } from '../daemon/steps.ts'
 import { DROPPED, HOOKS_LEASE, armHooks, ping, why } from '../daemon/hooks.ts'
 import { GAVE_UP, checkWrite } from '../daemon/check.ts'
 import * as guard from '../daemon/guard.ts'
@@ -30,7 +30,7 @@ import { tmpdir } from 'node:os'
 import { conformance } from '../conformance.ts'
 import { e2b } from '../runner/e2b.ts'
 import { SANDBOX_ENV, cloudflare, vercel, type BaseRecord, type CloudRun, type CloudRunner } from '../runner/cloud.ts'
-import { BUNDLE, BUNDLE_MAX, branchState, githubRepo, openPullRequest, pushBundle } from '../runner/github.ts'
+import { BUNDLE, BUNDLE_MAX, branchState, commentOnPullRequest, githubRepo, openPullRequest, pushBundle } from '../runner/github.ts'
 import { githubApp, installationToken, type GithubApp } from '../runner/github-app.ts'
 import { cpSync, existsSync, mkdirSync, readdirSync, renameSync, statSync, writeFileSync } from 'node:fs'
 import { basename } from 'node:path'
@@ -2290,6 +2290,9 @@ async function heldUnpushed(run: Run, task: number, failure: Failure): Promise<v
  * then pushed to `mu/task-<id>` from this machine, from a repository that never ran anything of the
  * agent's, and the pull request opened from here. No sandbox the agent ran in ever holds the token. Null
  * when nothing changed.
+ *
+ * A description the agent wrote to descriptionFile(task), made inert, follows muster's own line: as the body of a
+ * pull request this run opens, or as a comment on one an earlier round opened, whose body is never changed.
  */
 async function pushChanges(run: Run, started: CloudRun, options: { task: number; runner: string; repo: { slug: string; owner: string; name: string }; app: GithubApp; profile: string; branches?: { defaultBranch: string; head: string | null }; api?: string; remote?: string }): Promise<string | null> {
   if (!started.exec || !started.close || !started.readFile) throw new Failure('push_unsupported', "This sandbox can't be pushed from: its SDK can't change its policy, run a command in it, or read a file from it.", { hint: 'For Vercel: npm i @vercel/sandbox@latest. For Cloudflare: deploy the current templates/cloudflare-runner.' })
@@ -2310,12 +2313,26 @@ async function pushChanges(run: Run, started: CloudRun, options: { task: number;
   // Read with this side's limit: what the sandbox says about its size is not taken on trust.
   const bundle = await started.readFile(out, BUNDLE_MAX)
   if (!bundle) throw new Failure('push_failed', `The agent's changes are missing, or over ${BUNDLE_MAX / 1024 / 1024} MB as a bundle: nothing was pushed.`)
+  // Read like the bundle, and optional: a file that is missing, too big or unreadable leaves muster's line alone.
+  const described = descriptionFile(options.task)
+  const written = (await started.readFile(described, DESCRIPTION_READ_MAX).catch(() => null))?.toString('utf8') ?? ''
+  // Gone once read, whatever comes of the push: a later round in the same sandbox starts with no description.
+  await started.exec({ cmd: 'rm', args: ['-f', described] }).catch(() => {})
   // Made now, on this machine, for this repository, to write its contents and open the pull request.
   const { token } = await installationToken(options.app, options.repo, { contents: 'write', pull_requests: 'write' }, options.api ? { api: options.api } : {})
   // The branch moves only from where it was when the run started: no branch then, or the commit the sandbox began on.
-  await pushBundle({ repo: options.repo, token, bundle, base: started.checkout.sha, branch, expect: options.branches?.head ?? null, ...(options.remote ? { remote: options.remote } : {}) })
+  const pushed = await pushBundle({ repo: options.repo, token, bundle, base: started.checkout.sha, branch, expect: options.branches?.head ?? null, paths: imagePaths(written), ...(options.remote ? { remote: options.remote } : {}) })
+  // Its images of files in the commit just pushed are shown from that commit.
+  const description = pullDescription(written, options.repo, { sha: pushed.head, files: pushed.files })
   // Against the default branch, also when the checkout started on the task's own branch.
-  const url = await openPullRequest({ repo: options.repo, token, head: branch, base: options.branches?.defaultBranch ?? started.checkout.branch, title, body: `Task #${options.task} on the board, worked by ${options.profile} in a ${options.runner} sandbox.`, ...(options.api ? { api: options.api } : {}) })
+  const line = `Task #${options.task} on the board, worked by ${options.profile} in a ${options.runner} sandbox.`
+  const body = description ? `${line}\n\n${description}` : line
+  const { url, number, created } = await openPullRequest({ repo: options.repo, token, head: branch, base: options.branches?.defaultBranch ?? started.checkout.branch, title, body, ...(options.api ? { api: options.api } : {}) })
+  // A later round's description is a comment: the body, and anything a person wrote in it, stays as it is.
+  if (!created && description && !(number !== null && (await commentOnPullRequest({ repo: options.repo, token, number, body, ...(options.api ? { api: options.api } : {}) })))) {
+    run.io.err(`warning: the agent's description wasn't posted on ${url} (comment_failed); the change is pushed`)
+    await run.team.reply({ to: options.task, text: `The agent's description for this round wasn't posted on the pull request (comment_failed). The change is pushed.` }).catch(() => {})
+  }
   // A refusal said on an earlier run is over: the change is on the branch now.
   await run.team.label({ id: options.task, set: { pr: url }, unset: ['push'] }).catch(() => {})
   await run.team.reply({ to: options.task, text: `Pull request: ${url}` }).catch(() => {})

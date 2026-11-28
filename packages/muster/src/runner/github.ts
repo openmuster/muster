@@ -50,7 +50,8 @@ export function gitRules(repo: { slug: string }, token: string): Record<string, 
 
 /**
  * Opens a pull request from `head` into `base`, from this machine with the token as it is: the sandbox
- * never reaches GitHub's API. One already open for the branch is answered with its own address.
+ * never reaches GitHub's API. One already open for the branch is answered with its own address, and
+ * `created` false: its body is left as it is.
  */
 export async function openPullRequest(options: {
   repo: { slug: string; owner: string }
@@ -61,18 +62,32 @@ export async function openPullRequest(options: {
   body: string
   api?: string
   fetch?: typeof fetch
-}): Promise<string> {
+}): Promise<{ url: string; number: number | null; created: boolean }> {
   const doFetch = options.fetch ?? fetch
   const api = (options.api ?? 'https://api.github.com').replace(/\/$/, '')
   const headers = { authorization: `Bearer ${options.token}`, accept: 'application/vnd.github+json', 'content-type': 'application/json', 'user-agent': 'muster', 'x-github-api-version': '2022-11-28' }
   const made = await doFetch(`${api}/repos/${options.repo.slug}/pulls`, { method: 'POST', headers, body: JSON.stringify({ title: options.title, body: options.body, head: options.head, base: options.base }), signal: AbortSignal.timeout(30_000) })
-  if (made.ok) return ((await made.json()) as { html_url: string }).html_url
+  const answer = (pull: { html_url: string; number?: unknown }, created: boolean) => ({ url: pull.html_url, number: Number.isSafeInteger(pull.number) ? (pull.number as number) : null, created })
+  if (made.ok) return answer((await made.json()) as { html_url: string }, true)
   if (made.status === 422) {
     const open = await doFetch(`${api}/repos/${options.repo.slug}/pulls?state=open&head=${encodeURIComponent(`${options.repo.owner}:${options.head}`)}`, { headers, signal: AbortSignal.timeout(30_000) })
     const [found] = open.ok ? ((await open.json()) as { html_url: string }[]) : []
-    if (found) return found.html_url
+    if (found) return answer(found, false)
   }
   throw new Failure('pull_request_failed', `GitHub didn't open a pull request for ${options.head}: HTTP ${made.status}.`, { hint: 'The branch is pushed: open one by hand. A 403 or 404 usually means the token may not write pull requests on this repository.' })
+}
+
+/**
+ * Comments on pull request `number`, from this machine: how a later round's description reaches a pull
+ * request whose body is never changed. False when GitHub didn't take it, for any reason: a comment is
+ * never worth failing a run that pushed.
+ */
+export async function commentOnPullRequest(options: { repo: { slug: string }; token: string; number: number; body: string; api?: string; fetch?: typeof fetch }): Promise<boolean> {
+  const doFetch = options.fetch ?? fetch
+  const api = (options.api ?? 'https://api.github.com').replace(/\/$/, '')
+  const headers = { authorization: `Bearer ${options.token}`, accept: 'application/vnd.github+json', 'content-type': 'application/json', 'user-agent': 'muster', 'x-github-api-version': '2022-11-28' }
+  const made = await doFetch(`${api}/repos/${options.repo.slug}/issues/${options.number}/comments`, { method: 'POST', headers, body: JSON.stringify({ body: options.body }), signal: AbortSignal.timeout(30_000) }).catch(() => null)
+  return made?.ok ?? false
 }
 
 const COMMIT = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/
@@ -132,12 +147,14 @@ const run = promisify(execFile)
  * The push only moves the branch from where it was when the run started (`expect`, or no branch at all when
  * that is null) to a commit that carries on from `base`: a branch someone moved in the meantime, or a change
  * that doesn't build on where its checkout started, is refused (`push_conflict`) and nothing is overwritten.
+ *
+ * It answers with the commit pushed, and which of `paths` are files in it.
  */
 /** How much of what git and the remote said about a push that failed is passed on: its last lines, up to this many characters. */
 const PUSH_SAID_LINES = 12
 const PUSH_SAID_MAX = 800
 
-export async function pushBundle(options: { repo: { slug: string }; token: string; bundle: Buffer; base: string; branch: string; expect: string | null; remote?: string }): Promise<void> {
+export async function pushBundle(options: { repo: { slug: string }; token: string; bundle: Buffer; base: string; branch: string; expect: string | null; remote?: string; paths?: string[] }): Promise<{ head: string; files: Set<string> }> {
   // Each of these reaches git as an argument: none may look like an option, and the bundle is held to its size here too.
   if (!COMMIT.test(options.base)) throw new Failure('push_failed', "The commit the checkout started from isn't a commit ID.")
   if (options.expect !== null && !COMMIT.test(options.expect)) throw new Failure('push_failed', `Where ${options.branch} was when the run started isn't a commit ID.`)
@@ -167,7 +184,17 @@ export async function pushBundle(options: { repo: { slug: string }; token: strin
     await git('fetch', '-q', '--end-of-options', join(dir, 'mu.bundle'), 'HEAD:refs/mu/head')
     if (!(await git('merge-base', '--is-ancestor', options.base, 'refs/mu/head').then(() => true, () => false))) throw notBuilt()
     // Moved only from where it was when the run started: an empty expectation means it must not exist yet.
+    // Read before the push, so a branch that moved is never reported as one that didn't.
+    const head = (await git('rev-parse', '--verify', 'refs/mu/head^{commit}')).stdout.trim()
     await git('push', '-q', `--force-with-lease=refs/heads/${options.branch}:${options.expect ?? ''}`, '--end-of-options', remote, `refs/mu/head:refs/heads/${options.branch}`)
+    // Which of `paths` are files in the pushed commit, read here, from what was pushed: no call to GitHub.
+    const files = new Set<string>()
+    if (options.paths?.length) {
+      const listed = await run('git', ['-C', dir, 'ls-tree', '-r', '-z', '--name-only', 'refs/mu/head', '--', ...options.paths], { env: { ...env, GIT_LITERAL_PATHSPECS: '1' }, maxBuffer: 16 * 1024 * 1024, timeout: 120_000 }).catch(() => null)
+      const wanted = new Set(options.paths)
+      for (const path of listed?.stdout.split('\0') ?? []) if (wanted.has(path)) files.add(path)
+    }
+    return { head, files }
   } catch (error) {
     if (error instanceof Failure) throw error
     // What the remote said and what git made of it, whole: the line that says why a push was refused comes before

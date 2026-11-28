@@ -395,7 +395,11 @@ What shows up as a card runs:
   approval, a task blocked on a decision, or a round that is done. A line
   about a project's card starts with the project's name:
   `acme: card #12 needs your approval`.
-- **The pull request:** one per card, with a commit per round.
+- **The pull request:** one per card, with a commit per round. The work
+  agent writes its description: what changed, how it was checked, and the
+  screenshots the way the project's spec asks for them. A later round's
+  description is a comment on it. See
+  [Let the agent describe the pull request](./06-sandboxed-agents.md#let-the-agent-describe-the-pull-request).
 
 ## When not to use the loop
 

@@ -1,7 +1,7 @@
 import { Failure } from '../failure.ts'
 import type { Board } from '../handle.ts'
 import { WORKFLOWS_PROFILE, type BoardEvent } from '../model.ts'
-import { fenced, noStepResults, PUSH_LABEL, STEP_LABEL, TITLE_LABEL, WORKERS_LABEL } from './runs.ts'
+import { cut, defuse, fenced, noStepResults, PUSH_LABEL, STEP_LABEL, TITLE_LABEL, WORKERS_LABEL } from './runs.ts'
 import { STEP_RESULT } from './workflows.ts'
 
 /**
@@ -27,6 +27,112 @@ export async function pullTitle(team: Board, id: number, owner: string): Promise
   if (typeof made === 'string' && made.trim()) return made.trim().slice(0, 72)
   const thread = await team.readThread({ id }).catch(() => null)
   return (thread?.message.text.split('\n')[0] ?? '').trim().slice(0, 72) || `Task #${id}`
+}
+
+/**
+ * Where the agent may write task `task`'s pull request description, in its sandbox: outside the checkout, so
+ * it is never committed, and named for the task, so a sandbox that works several never posts one task's on
+ * another's pull request. The run removes it once read, so a later round of the same task starts with none.
+ */
+export const descriptionFile = (task: number): string => `/tmp/mu-pull-request-${task}.md`
+/** How much of that file is read: a bigger one isn't read at all, and the pull request gets muster's line alone. */
+export const DESCRIPTION_READ_MAX = 256 * 1024
+/** How long a description may be once made inert, in characters: well under GitHub's 65,536 for a body. */
+export const DESCRIPTION_MAX = 20_000
+
+/** A markdown image written inline, `![alt](url "title")`: its alt text and its address. */
+const IMAGE = /!\[([^\]\n]*)\]\(\s*<?([^\s)>]*)>?(?:\s+(?:"[^"\n]*"|'[^'\n]*'|\([^)\n]*\)))?\s*\)/g
+/** An issue, pull request or discussion on GitHub by its address, up to the slash before its number. */
+const ISSUE_URL = /(github\.com\/[^\s/]+\/[^\s/]+\/(?:issues|pulls?|discussions))\/(?=\d)/gi
+
+/** Whether an image's address is a path, read against the repository: no scheme, no host, not from its root. */
+const relative = (url: string) => url !== '' && !/^[a-z][a-z0-9+.-]*:/i.test(url) && !url.startsWith('/') && !url.startsWith('\\')
+
+/** How many images one description may show from the pushed commit: each is a longer address than it was written as. */
+const IMAGES_MAX = 20
+/** How long a shown image's alt text, and its path, may be, in characters: twenty of them stay far under GitHub's limit. */
+const ALT_MAX = 100
+const PATH_MAX = 200
+
+/**
+ * An image's relative address as a path in the repository: `./` and `.` segments dropped, percent-escapes read.
+ * Only letters, digits, spaces and `. - _` in each segment, so its address, escaped, holds nothing markdown
+ * reads (no `)`, `'`, `*`). Null for any other, one that climbs out with `..`, or one over PATH_MAX.
+ */
+function repoPath(url: string): string | null {
+  if (!relative(url)) return null
+  let path: string
+  try {
+    path = decodeURIComponent(url.split(/[?#]/)[0]!)
+  } catch {
+    return null
+  }
+  const parts = path.split('/').filter((part) => part !== '' && part !== '.')
+  if (parts.length === 0 || parts.includes('..') || !parts.every((part) => /^[\p{L}\p{N} ._-]+$/u.test(part))) return null
+  const joined = parts.join('/')
+  return joined.length <= PATH_MAX ? joined : null
+}
+
+/** The repository paths a description's relative images name, to look up in the pushed commit. */
+export function imagePaths(text: string): string[] {
+  const paths = new Set<string>()
+  for (const match of text.matchAll(IMAGE)) {
+    const path = repoPath(match[2]!)
+    if (path) paths.add(path)
+  }
+  return [...paths].slice(0, 1000)
+}
+
+/**
+ * Text made inert for GitHub's markdown. Rather than find each way markdown links, it takes away what every
+ * one is made of. `&` goes first, so no character reference (`&#64;`) is read back into what follows. `defuse`
+ * takes `@` (mentions) and `<` `>` (HTML, autolinks). Every `[` and `]` is made fullwidth, so no link, image,
+ * reference, definition or footnote forms, wherever it sits. `://`, `www.`, `mailto:` and `xmpp:` lose
+ * the character GitHub's autolinks need. `#<n>`, `GH-<n>` and an issue's address refer to nothing, so no
+ * closing keyword has an issue to close.
+ */
+function inert(text: string): string {
+  return defuse(text.replaceAll('&', '\uFF06'))
+    .replaceAll('[', '\uFF3B')
+    .replaceAll(']', '\uFF3D')
+    .replaceAll('://', '\uFF1A//')
+    .replace(/(www)\./gi, '$1\uFF0E')
+    .replace(/(mailto|xmpp):/gi, '$1\uFF1A')
+    .replace(/#(?=\d)/g, '\uFF03')
+    .replace(/(GH)-(?=\d)/gi, '$1\u2011')
+    .replace(ISSUE_URL, '$1\u2215')
+}
+
+/**
+ * The description an agent wrote for its pull request, made inert before muster posts it under the App's
+ * name. It lets known good markdown through rather than block known bad: everything is made `inert`, and the
+ * only markup that renders is what muster itself puts back afterwards. At most DESCRIPTION_MAX characters.
+ * Null when nothing is left.
+ *
+ * What it puts back: an image whose relative path is a file in `pushed`, the commit pushed for this run,
+ * as that file's address pinned to the commit (`github.com/<repo>/blob/<sha>/<path>?raw=true`), which
+ * GitHub shows to whoever may read the repository. Any other relative image stays as text; an image at
+ * any other address is replaced by its alt text, so its address isn't in the text at all.
+ */
+export function pullDescription(text: string, repo: { slug: string }, pushed?: { sha: string; files: ReadonlySet<string> }): string | null {
+  const plain = text.replace(/\r\n?/g, '\n').replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '').trim()
+  if (!plain) return null
+  // Each image shown is held aside as a NUL-numbered mark, which the text can't hold, and put back once the rest is inert.
+  const shown: string[] = []
+  const sha = pushed && /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(pushed.sha) ? pushed.sha : null
+  const kept = plain.replace(IMAGE, (whole, alt: string, url: string) => {
+    const path = repoPath(url)
+    if (path && sha && pushed!.files.has(path) && shown.length < IMAGES_MAX) {
+      // Its alt text is held to letters, digits, spaces and . - _, so nothing in it is markup or a reference.
+      shown.push(`![${Array.from(alt.replace(/[^\p{L}\p{N} ._-]/gu, '')).slice(0, ALT_MAX).join('')}](https://github.com/${repo.slug}/blob/${sha}/${path.split('/').map(encodeURIComponent).join('/')}?raw=true)`)
+      return `\u0000${shown.length - 1}\u0000`
+    }
+    return relative(url) ? whole : alt
+  })
+  const safe = inert(kept).trim()
+  if (!safe) return null
+  // A mark the cut split in two is dropped, not shown in part.
+  return cut(safe, DESCRIPTION_MAX).replace(/\u0000(\d+)\u0000/g, (_, at: string) => shown[Number(at)]!).replace(/\u0000\d*/g, '')
 }
 
 /**
