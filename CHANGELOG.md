@@ -3,6 +3,48 @@
 What changed for people who use muster, newest first. Security fixes say which
 versions are affected.
 
+## 0.3.1-alpha.6
+
+### Added
+
+- A card in the feedback loop that came from a Linear issue waits, held
+  `waiting-on`, until the issues blocking it are done, and says once which
+  it waits on. A blocker the loop worked counts once its newest pull request
+  is merged into the default branch and none from its branch is open. Any
+  other blocker counts once Linear says it is done; a canceled one always
+  does. The card is checked again when a run ends, when a card's Linear
+  status changes, and every 10 minutes. With no Linear credentials there is
+  no gate. Only the start is gated: a card already working is never stopped.
+  See "Write issues an agent can finish" in the Linear guide.
+- `pullRequests({ repo, head })` reads the pull requests opened from a
+  branch, and the repository's default branch, with a GitHub App token that
+  may only read pull requests on that repository.
+- A run that pushes can carry a description the agent wrote to
+  `/tmp/mu-pull-request-<task>.md` in its sandbox: the pull request's body
+  under muster's own line when the run opens it, and a comment on a later
+  round, so the body a person may have edited is never changed. muster makes
+  it inert: no mentions, links, autolinks, HTML, issue references or
+  external images. The one thing that renders is an image whose relative
+  path is a file in the pushed commit, shown from that commit, which works
+  in private repositories too.
+- A workflow step's `refs`, such as `"{thread.ref}"`, ends the pull
+  request's body with `Refs ENG-123`. `{thread.ref}` is the card's issue key
+  only when the sync made the card; one set by hand gives nothing. The loop
+  uses it, so its pull requests link back to their Linear issues without
+  closing them.
+- The loop's review looks at the round's screenshots against the spec, and
+  asks for a change when the ones the project's spec asks for are missing or
+  wrong. See "Screenshots in pull requests" in the feedback loop guide.
+
+### Changed
+
+- The loop and queue templates attach the change for the review with
+  `git diff --binary`, so a committed image survives `git apply`.
+- An issue key the agent writes (`ENG-123`, any case) is made inert in the
+  description, the pull request's title and its commit's subject, so it
+  links or closes nothing in Linear's GitHub integration. No released
+  version is affected: the description is new in this release.
+
 ## 0.3.1-alpha.5
 
 ### Added
