@@ -94,6 +94,10 @@ first. Write them as a brief to an agent, not as a description for people:
 - **A way for the agent to see its work:** a demo mode that runs in a plain
   browser with sample data, so the agent can build, test and screenshot it in
   a sandbox with no credentials.
+- **Where screenshots go:** committed in the repository, attached to the
+  work task, and linked from the pull request's description. The review
+  checks them. See
+  [Screenshots in pull requests](../../packages/muster/docs/03-guides/20-a-feedback-loop.md#screenshots-in-pull-requests).
 
 ## What a card can reach
 

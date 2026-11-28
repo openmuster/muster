@@ -181,7 +181,9 @@ What the example has:
 - **A way for the agent to see its work:** a demo mode with sample data lets
   an agent build, test and screenshot in a sandbox with no credentials. The
   work agent takes the screenshots the spec asks for, and no others: a spec
-  that asks for none gets none.
+  that asks for none gets none. To show them in the pull request too, and
+  have the review check them, see
+  [Screenshots in pull requests](./20-a-feedback-loop.md#screenshots-in-pull-requests).
 
 ## Plan a feature with an agent
 
