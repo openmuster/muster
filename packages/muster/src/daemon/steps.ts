@@ -39,18 +39,19 @@ export async function pullRefs(team: Board, id: number, owner: string): Promise<
 }
 
 /**
- * An issue key in the shape Linear, Jira and GitHub's `GH-` read (`ENG-123`), up to its hyphen. Upper case
- * only, so code such as `node-22` is left as it is.
+ * An issue key in the shape Linear, Jira and GitHub's `GH-` read (`ENG-123`), up to its hyphen: in any case,
+ * of any length, after anything but a letter or digit (`_ENG-1` too). Text such as `node-22` matches as
+ * well, and gets the lookalike hyphen: a description is read, not copied as code.
  */
-const ISSUE_KEY = /\b([A-Z][A-Z0-9]{0,9})-(?=\d)/g
+const ISSUE_KEY = /(?<![A-Za-z0-9])([A-Za-z][A-Za-z0-9]*)-(?=\d)/g
 
 /**
- * Text that names no issue by its key: the hyphen of `ENG-123`, and of `GH-123` in either case, made a
- * non-breaking one (U+2011), which looks the same. Linear's GitHub integration would otherwise link the
+ * Text that names no issue by its key: the hyphen of `ENG-123`, `eng-123` or `GH-123` made a non-breaking
+ * one (U+2011), which looks the same. Linear's GitHub integration would otherwise link the
  * issue, and close it on merge after a closing word ("Fixes ENG-123"). Only muster names an issue: a
  * workflow step's `refs` (`pullRefs`).
  */
-const unkeyed = (text: string) => text.replace(/(GH)-(?=\d)/gi, '$1\u2011').replace(ISSUE_KEY, '$1\u2011')
+const unkeyed = (text: string) => text.replace(ISSUE_KEY, '$1\u2011')
 
 /**
  * Where the agent may write task `task`'s pull request description, in its sandbox: outside the checkout, so

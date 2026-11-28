@@ -138,14 +138,17 @@ describe('GitHub in a sandbox', () => {
       expect(made('# 1. Step one\n## Notes')).toBe('# 1. Step one\n## Notes')
     })
 
-    it("names no issue by its key, so Linear's integration links and closes nothing, and leaves lower-case code as it is", () => {
+    it("names no issue by its key, in any case or length, so Linear's integration links and closes nothing", () => {
       // Linear reads a key as letters and digits, a hyphen, and a number; after "Fixes" it closes the issue on merge.
-      for (const said of ['Fixes ENG-999', 'closes ABC1-2', 'Refs X-1']) {
+      for (const said of ['Fixes ENG-999', 'closes ABC1-2', 'Refs X-1', 'fixes eng-123', 'see _ENG-1', 'Fixes VERYLONGTEAMKEY-1']) {
         const text = made(said)!
-        expect(text).not.toMatch(/\b[A-Z][A-Z0-9]{0,9}-\d/)
+        expect(text).not.toMatch(/[A-Za-z][A-Za-z0-9]*-\d/)
         expect(text).toBe(said.replace('-', '\u2011'))
       }
-      expect(made('Runs on node-22 and es-2020.')).toBe('Runs on node-22 and es-2020.')
+      // Lower case text in that shape too: the hyphen looks the same, and a description is read, not copied.
+      expect(made('Runs on node-22.')).toBe('Runs on node\u201122.')
+      // A hyphen that follows no letter is left: 2026-11-28, -1.
+      expect(made('On 2026-11-28, -1.')).toBe('On 2026-11-28, -1.')
       // Nor through an image muster shows: its alt text, or its path, which GitHub reads back from %2D.
       const sha = 'c'.repeat(40)
       const shown = pullDescription('![Fixes ENG-999](docs/ENG-999.png)', repo, { sha, files: new Set(['docs/ENG-999.png']) })!

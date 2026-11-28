@@ -498,7 +498,7 @@ describe('the daemon starts a requested workflow', () => {
       const { seq } = await team.workflowRequest({ name: 'release', on: spec.id })
       await runWorkflows(team, [titled], rec.deps)
       const task = (await tasksIn(team, `work/app/release-${seq}`))[0]!
-      expect(await pullTitle(team, task.id, OWNER)).toBe('Fixes ENG\u201112 on node-22')
+      expect(await pullTitle(team, task.id, OWNER)).toBe('Fixes ENG\u201112 on node\u201122')
     })
 
     it("a step's refs are recorded on its task when each is an issue key, five at most, and a label set since counts for nothing", async () => {

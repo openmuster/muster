@@ -216,10 +216,12 @@ isn't read. Then it removes the file, so a later round starts with none. It post
 - `#123`, `owner/repo#123`, `GH-123` and the address of an issue or pull
   request refer to nothing, so a closing keyword (`Fixes #12`) closes
   nothing;
-- an issue key such as `ENG-123`, upper case letters and digits before a
-  hyphen and a number, gets a non-breaking hyphen (U+2011) that looks the
-  same, so Linear's GitHub integration links nothing, and `Fixes ENG-123`
-  closes nothing on merge; lower case text such as `node-22` stays as it is;
+- an issue key such as `ENG-123`, a letter, more letters or digits, a
+  hyphen and a number, in any case, gets a non-breaking hyphen (U+2011)
+  that looks the same, so Linear's GitHub integration links nothing, and
+  `Fixes ENG-123` closes nothing on merge; text of the same shape, such as
+  `node-22`, gets it too, so code copied from the description may need its
+  hyphen typed again;
 - it is cut at 20,000 characters.
 
 The one image that renders is a relative path to a file in the pushed
