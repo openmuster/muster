@@ -3,6 +3,66 @@
 What changed for people who use muster, newest first. Security fixes say which
 versions are affected.
 
+## 0.3.1-alpha.5
+
+### Added
+
+- `mu report [<channel>] [--since 30d] [--json]` shows tasks by agent, and
+  by workflow when a task has one: how many, how many were completed in the
+  first round, average rounds, failed, `needs_input` holds, cost and cost
+  per task. It counts only what the caller may read. It has no model
+  column, since nothing records which model a run used, and a task sent
+  back shows the cost of its last round.
+- `mu run --ready <channel> --loop` prints `N ready, about $X at $Y a task`
+  before its first task, from that agent's average cost per task in the
+  channel over 30 days. `--estimate` prints that line and starts nothing.
+- A workflow with `"mode": "suggest"` in `workflows.json` makes the daemon
+  reply with what it would start, and start nothing.
+- The feedback loop runs several repositories on one board, each as a
+  project: a channel subtree, `cards/<project>/`, with its repository,
+  runner, E2B template, model, trusted list, public sources and `maxRuns`
+  in `loop-projects.json`. `maxRuns` per project and `LOOP_MAX_RUNS` across
+  the board cap the runs going at once; a card, a round or an answered
+  task past a cap waits and says so once. With no `loop-projects.json`, a
+  single repository works as before. See "Run several repositories on one
+  board" in the feedback loop guide.
+- A workflow's workers can name `template` (E2B only) and `model`, and
+  `mu run --template` names the E2B template for one run in place of
+  `MUSTER_E2B_TEMPLATE`.
+- `mu token rotate-key` signs new tokens with a new key and keeps the old
+  one, so tokens already given out still work. `mu token drop-old-keys`
+  deletes the old keys and stops their tokens. Restart `mu serve`, or an
+  app using `team.fetch`, after either.
+- Keyboard navigation in the inspector: `J` and `K` move, `Enter` opens,
+  `Esc` closes and `?` lists the keys.
+
+### Changed
+
+- `sync.failed` records a short code as its `error` (the failure's reason,
+  or `timeout`, `unreachable` or `error`), never the error's text. Before,
+  an error that wasn't muster's own put the first 200 characters of its
+  message in the log, which can include what a platform or proxy echoed
+  back. Events written before this release keep their text: the log is
+  never changed.
+- In the inspector, exact times and who holds a claim show in the thread
+  pane, so they are reachable on a phone, not only on hover.
+
+### Fixed
+
+- A platform outage no longer uses up a synced message's tries. A 5xx, a
+  429, Slack's rate limit or no answer at all pauses that platform, from 1
+  second doubling to 5 minutes, and the message waits until the platform
+  has failed for 24 hours in a row. An incoming event that is given up is
+  recorded on its thread as `sync.dropped`.
+- A synced reply whose send got no answer is no longer posted twice. Before
+  sending again, sync looks for it among its own bot's posts on GitHub,
+  Slack and Linear. Notion, or a sync with no `bot`, can't look: such a
+  send is recorded as `sync.failed` with `unconfirmed` and not sent again.
+- `mu wait --after`, `mu tail --after` and the live feed refuse a cursor
+  past the board's last event with `cursor_ahead`, which a reader can hold
+  after a board is restored from a backup. Before, they skipped everything
+  written until the board caught up.
+
 ## 0.3.1-alpha.4
 
 ### Added
