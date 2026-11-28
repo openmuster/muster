@@ -232,7 +232,10 @@ and alt text keep letters, digits, spaces and `. - _` alone, up to 200 and
 commit message name no issue key in the same way.
 
 In the round that opens the pull request, the description follows muster's
-line in the body. In a later round, it is a comment on the pull request:
+line in the body. When the task's workflow step has `refs`, the body ends
+with a line such as `Refs ENG-123`, added after the description is made
+inert, so that key alone links: see
+[Workflows](../01-concepts/16-workflows.md#asking-for-a-run). In a later round, it is a comment on the pull request:
 the body, and anything a person wrote in it, stays as it is. A comment
 GitHub refuses doesn't fail the run: the change is pushed, and `mu run`
 prints a warning and replies on the task with `comment_failed`.

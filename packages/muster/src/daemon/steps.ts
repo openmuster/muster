@@ -1,7 +1,7 @@
 import { Failure } from '../failure.ts'
 import type { Board } from '../handle.ts'
 import { WORKFLOWS_PROFILE, type BoardEvent } from '../model.ts'
-import { cut, defuse, fenced, noStepResults, PUSH_LABEL, STEP_LABEL, TITLE_LABEL, WORKERS_LABEL } from './runs.ts'
+import { cut, defuse, fenced, issueRefs, noStepResults, PUSH_LABEL, REFS_LABEL, STEP_LABEL, TITLE_LABEL, WORKERS_LABEL } from './runs.ts'
 import { STEP_RESULT } from './workflows.ts'
 
 /**
@@ -30,6 +30,15 @@ export async function pullTitle(team: Board, id: number, owner: string): Promise
 }
 
 /**
+ * The issues a worker's pull request for a task refers to: the step's `refs` as the daemon recorded it when it
+ * made the task, checked again, never a label as it is now. None for a task the daemon didn't make.
+ */
+export async function pullRefs(team: Board, id: number, owner: string): Promise<string[]> {
+  const made = (await madeLabels(team, id, owner))?.[REFS_LABEL]
+  return (typeof made === 'string' ? issueRefs(made) : null) ?? []
+}
+
+/**
  * An issue key in the shape Linear, Jira and GitHub's `GH-` read (`ENG-123`), up to its hyphen. Upper case
  * only, so code such as `node-22` is left as it is.
  */
@@ -39,7 +48,7 @@ const ISSUE_KEY = /\b([A-Z][A-Z0-9]{0,9})-(?=\d)/g
  * Text that names no issue by its key: the hyphen of `ENG-123`, and of `GH-123` in either case, made a
  * non-breaking one (U+2011), which looks the same. Linear's GitHub integration would otherwise link the
  * issue, and close it on merge after a closing word ("Fixes ENG-123"). Only muster names an issue: a
- * workflow's `refs`.
+ * workflow step's `refs` (`pullRefs`).
  */
 const unkeyed = (text: string) => text.replace(/(GH)-(?=\d)/gi, '$1\u2011').replace(ISSUE_KEY, '$1\u2011')
 

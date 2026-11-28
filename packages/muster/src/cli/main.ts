@@ -17,7 +17,7 @@ import { leftover, refuseRetired } from '../config/retired.ts'
 import { DAEMON_SPEC, SERVE_SPEC, chooseModule, defaultModule, endLaunch, invokedAs, launchGuard, loadBoard, loadsModule, refusal, self as thisCopy, type ModulePath } from './module.ts'
 import { boardPath, file } from '../backend/file.ts'
 import { loadWorkflows, workflowsPath } from '../daemon/workflows.ts'
-import { DESCRIPTION_READ_MAX, descriptionFile, FillRefused, fillResults, imagePaths, pullDescription, pullTitle, pushesTask } from '../daemon/steps.ts'
+import { DESCRIPTION_READ_MAX, descriptionFile, FillRefused, fillResults, imagePaths, pullDescription, pullRefs, pullTitle, pushesTask } from '../daemon/steps.ts'
 import { DROPPED, HOOKS_LEASE, armHooks, ping, why } from '../daemon/hooks.ts'
 import { GAVE_UP, checkWrite } from '../daemon/check.ts'
 import * as guard from '../daemon/guard.ts'
@@ -2292,12 +2292,15 @@ async function heldUnpushed(run: Run, task: number, failure: Failure): Promise<v
  * when nothing changed.
  *
  * A description the agent wrote to descriptionFile(task), made inert, follows muster's own line: as the body of a
- * pull request this run opens, or as a comment on one an earlier round opened, whose body is never changed.
+ * pull request this run opens, or as a comment on one an earlier round opened, whose body is never changed. The
+ * body this run opens ends with the step's `refs` (`pullRefs`), as `Refs ENG-123`; a later round's comment doesn't.
  */
 async function pushChanges(run: Run, started: CloudRun, options: { task: number; runner: string; repo: { slug: string; owner: string; name: string }; app: GithubApp; profile: string; branches?: { defaultBranch: string; head: string | null }; api?: string; remote?: string }): Promise<string | null> {
   if (!started.exec || !started.close || !started.readFile) throw new Failure('push_unsupported', "This sandbox can't be pushed from: its SDK can't change its policy, run a command in it, or read a file from it.", { hint: 'For Vercel: npm i @vercel/sandbox@latest. For Cloudflare: deploy the current templates/cloudflare-runner.' })
   if (!started.checkout) throw new Failure('push_failed', "Where the checkout started couldn't be read from the sandbox, so its changes can't be told apart: nothing was pushed.")
-  const title = await pullTitle(run.team, options.task, (await run.team.whoami()).principal)
+  const owner = (await run.team.whoami()).principal
+  const title = await pullTitle(run.team, options.task, owner)
+  const refs = await pullRefs(run.team, options.task, owner)
   const branch = `mu/task-${options.task}`
   await started.close()
   const out = `/tmp/mu-task-${options.task}.bundle`
@@ -2327,7 +2330,10 @@ async function pushChanges(run: Run, started: CloudRun, options: { task: number;
   // Against the default branch, also when the checkout started on the task's own branch.
   const line = `Task #${options.task} on the board, worked by ${options.profile} in a ${options.runner} sandbox.`
   const body = description ? `${line}\n\n${description}` : line
-  const { url, number, created } = await openPullRequest({ repo: options.repo, token, head: branch, base: options.branches?.defaultBranch ?? started.checkout.branch, title, body, ...(options.api ? { api: options.api } : {}) })
+  // The step's issue references, checked keys alone, close the body that opens it, outside what was made inert, so
+  // they link. `Refs`, never `Fixes`: the issue's status is the workflow's to set, and a closing word would set it on merge.
+  const opening = refs.length > 0 ? `${body}\n\nRefs ${refs.join(', ')}` : body
+  const { url, number, created } = await openPullRequest({ repo: options.repo, token, head: branch, base: options.branches?.defaultBranch ?? started.checkout.branch, title, body: opening, ...(options.api ? { api: options.api } : {}) })
   // A later round's description is a comment: the body, and anything a person wrote in it, stays as it is.
   if (!created && description && !(number !== null && (await commentOnPullRequest({ repo: options.repo, token, number, body, ...(options.api ? { api: options.api } : {}) })))) {
     run.io.err(`warning: the agent's description wasn't posted on ${url} (comment_failed); the change is pushed`)

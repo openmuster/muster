@@ -730,6 +730,94 @@ export const Sandbox = { async create(template, options) {
     }
   })
 
+  it("vercel: --push ends the body it opens with the step's refs as the daemon recorded them, outside what is made inert, and a later round's comment doesn't repeat them", async () => {
+    const git = (cwd: string, ...args: string[]) => execFileSync('git', ['-C', cwd, '-c', 'user.name=t', '-c', 'user.email=t@e', ...args], { encoding: 'utf8' }).trim()
+    const work = tempDir()
+    const remote = join(tempDir(), 'web.git')
+    git(work, 'init', '-q', '-b', 'main')
+    writeFileSync(join(work, 'README.md'), 'hello\n')
+    git(work, 'add', '-A')
+    git(work, 'commit', '-q', '-m', 'base')
+    const base = git(work, 'rev-parse', 'HEAD')
+    execFileSync('git', ['clone', '-q', '--bare', work, remote])
+    /** A change on top of `from`, as the sandbox hands it back. */
+    const change = (from: string, text: string) => {
+      git(work, 'checkout', '-q', '--detach', from)
+      writeFileSync(join(work, 'README.md'), text)
+      git(work, 'commit', '-q', '-am', text)
+      const out = join(tempDir(), 'mu.bundle')
+      execFileSync('git', ['-C', work, 'bundle', 'create', out, `${from}..HEAD`], { stdio: 'ignore' })
+      return readFileSync(out).toString('base64')
+    }
+    const got: any[] = []
+    const opened = new Map<string, number>()
+    const api = createServer((req, res) => {
+      let body = ''
+      req.on('data', (chunk) => (body += chunk))
+      req.on('end', () => {
+        const parsed = body ? JSON.parse(body) : null
+        const json = (status: number, value: unknown) => res.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(value))
+        if (req.url === '/repos/acme/web/installation') return json(200, { id: 9 })
+        const branches = branchAnswer(remote, req.url)
+        if (branches) return json(...branches)
+        if (req.url === '/app/installations/9/access_tokens') return json(201, { token: parsed.permissions.contents === 'write' ? 'ghs_write' : 'ghs_read', expires_at: '2030-01-01T00:00:00Z' })
+        got.push({ url: req.url, method: req.method, body: parsed })
+        if (req.method === 'POST' && req.url === '/repos/acme/web/pulls') {
+          if (opened.has(parsed.head)) return json(422, { message: 'A pull request already exists' })
+          opened.set(parsed.head, opened.size + 1)
+          return json(201, { html_url: `https://github.com/acme/web/pull/${opened.size}`, number: opened.size })
+        }
+        if (req.method === 'GET' && req.url?.startsWith('/repos/acme/web/pulls?')) {
+          const head = new URLSearchParams(req.url.split('?')[1]).get('head')?.split(':').pop() ?? ''
+          const number = opened.get(head)
+          return json(200, number ? [{ html_url: `https://github.com/acme/web/pull/${number}`, number }] : [])
+        }
+        if (req.method === 'POST' && /^\/repos\/acme\/web\/issues\/\d+\/comments$/.test(req.url ?? '')) return json(201, {})
+        json(404, {})
+      })
+    })
+    await new Promise<void>((resolve) => api.listen(0, '127.0.0.1', resolve))
+    const dir = tempDir()
+    /** A task as the daemon makes a run's: as `workflows`, with the labels it records. */
+    const made = async (labels: string[]) => JSON.parse((await cli(dir, ['tasks', 'create', 'work/web', 'Fix the README', '--as', 'workflows', ...labels.flatMap((label) => ['--label', label]), '--json'])).stdout).task.id as number
+    const env = { MUSTER_SANDBOX_URL: 'https://board.example.com/api/board', MUSTER_VERCEL_BASE: 'off', ...appEnv(), MUSTER_GITHUB_API: `http://127.0.0.1:${(api.address() as { port: number }).port}`, MUSTER_GITHUB_REMOTE: remote }
+    const push = async (task: number, from: string, text: string, description?: string) => {
+      const sdk = fakeSdk(tempDir(), { checkout: `${from}\n${from === base ? 'main' : 'HEAD'}`, bundled: 'bundle', file: change(from, text), ...(description !== undefined ? { tmp: agentTmp(task, description) } : {}) })
+      const ran = await cli(dir, ['run', String(task), '--runner', 'vercel', '--agent', 'claude', '--as', 'fixer', '--repo', 'https://github.com/acme/web.git', '--no-install', '--push', '--json'], { env: { ...env, ...sdk.env } })
+      expect(ran.code, ran.stderr).toBe(0)
+      return git(remote, 'rev-parse', `refs/heads/mu/task-${task}`)
+    }
+    const bodyOf = (task: number) => got.find((each) => each.method === 'POST' && each.url === '/repos/acme/web/pulls' && each.body.head === `mu/task-${task}`)!.body.body as string
+    const line = (task: number) => `Task #${task} on the board, worked by fixer in a Vercel sandbox.`
+    try {
+      // A Linear card's work step: the agent's own "Fixes ENG-999" is made inert, and muster's line names the card's issue.
+      const linked = await made(['workflow.refs=ENG-123'])
+      const first = await push(linked, base, 'one\n', 'Fixes ENG-999.')
+      expect(bodyOf(linked)).toBe(`${line(linked)}\n\nFixes ENG\u2011999.\n\nRefs ENG-123`)
+      expect(bodyOf(linked).match(/\b[A-Z][A-Z0-9]*-\d+/g)).toEqual(['ENG-123'])
+      // Round two: a comment, with no Refs line; the body is never changed.
+      await push(linked, first, 'two\n', 'Round two.')
+      expect(got.filter((each) => each.url?.endsWith('/comments')).map((each) => each.body.body)).toEqual([`${line(linked)}\n\nRound two.`])
+      expect(got.some((each) => each.method === 'PATCH')).toBe(false)
+      // With no description, muster's line and the Refs line alone.
+      const bare = await made(['workflow.refs=ENG-1, ENG-2'])
+      await push(bare, base, 'bare\n')
+      expect(bodyOf(bare)).toBe(`${line(bare)}\n\nRefs ENG-1, ENG-2`)
+      // No refs recorded (a card with no ref), one that isn't a key, or a label someone set after the task was made: no Refs line.
+      const none = await made([])
+      const invalid = await made(['workflow.refs=ENG-1 Fixes'])
+      const later = await made([])
+      await cli(dir, ['label', String(later), 'workflow.refs=ENG-666', '--as', 'agent-1'])
+      expect(JSON.parse((await cli(dir, ['read', String(later), '--json'])).stdout).message.labels['workflow.refs']).toBe('ENG-666')
+      for (const task of [none, invalid, later]) {
+        await push(task, base, `task ${task}\n`, 'Done.')
+        expect(bodyOf(task)).toBe(`${line(task)}\n\nDone.`)
+      }
+    } finally {
+      api.close()
+    }
+  })
+
   it("vercel: a description is read for its own task only, and once: a sandbox's next task, or the task's next round, that writes none posts none", async () => {
     const git = (cwd: string, ...args: string[]) => execFileSync('git', ['-C', cwd, '-c', 'user.name=t', '-c', 'user.email=t@e', ...args], { encoding: 'utf8' }).trim()
     const work = tempDir()
