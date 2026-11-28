@@ -705,9 +705,15 @@ describe('templates/loop', () => {
       { id: 'st-done', name: 'Done' },
       { id: 'st-canceled', name: 'Canceled' },
     ]
+    /** Each state's type, as Linear's API gives it. */
+    const TYPES: Record<string, string> = { Triage: 'triage', Backlog: 'backlog', Todo: 'unstarted', 'In Progress': 'started', Done: 'completed', Canceled: 'canceled', Icebox: 'backlog' }
+    /** The fields the loop may read of an issue's blockers. Linear refuses a field its schema hasn't got, and so does this. */
+    const RELATION_FIELDS = new Set(['issue', 'inverseRelations', 'pageInfo', 'hasNextPage', 'endCursor', 'nodes', 'type', 'id', 'identifier', 'state'])
     /**
      * A card from Linear, through its sync: webhooks in, signed, and Linear's API standing in for what the loop
-     * writes back (`written`: the states issues were moved to). `failing` makes every write-back fail.
+     * writes back (`written`: the states issues were moved to) and for what blocks what (`relations`, each issue's
+     * state in `issues`). `failingWrites` makes every write-back fail, `failingReads` every read of blockers;
+     * `onRead` runs during one, as something done meanwhile.
      */
     const fromLinear = async () => {
       const channel = `cards/linear-${++sources}`
@@ -727,7 +733,16 @@ describe('templates/loop', () => {
       const written: { issue: string; state: string }[] = []
       const related: { a: string; b: string }[] = []
       /** `ended`: app tokens Linear has ended, as it does when one is asked for with other scopes. */
-      const api = { failing: false, ended: new Set<string>() }
+      const api = { failingWrites: false, failingReads: false, ended: new Set<string>(), onRead: undefined as (() => Promise<void>) | undefined, reads: 0 }
+      /** Each issue's identifier and state's name, as Linear has them, and which issue blocks which. */
+      const issues = new Map<string, { identifier: string; state: string }>()
+      const relations: { type: string; from: string; to: string }[] = []
+      const node = (id: string, depth: number): unknown => ({
+        id,
+        identifier: issues.get(id)?.identifier ?? id,
+        state: { type: TYPES[issues.get(id)?.state ?? 'Todo'] ?? 'unstarted' },
+        ...(depth > 0 ? { inverseRelations: { nodes: relations.filter((each) => each.to === id).map((each) => ({ type: each.type, issue: node(each.from, depth - 1) })) } } : {}),
+      })
       /** How each write to Linear was signed, and the app tokens asked for. */
       const signed: string[] = []
       const minted: string[] = []
@@ -739,13 +754,27 @@ describe('templates/loop', () => {
         signed.push(new Headers(init.headers).get('authorization') ?? '')
         if (api.ended.has(new Headers(init.headers).get('authorization') ?? '')) return Response.json({ errors: [{ message: 'Authentication required' }] }, { status: 401 })
         const { query, variables } = JSON.parse(String(init.body))
-        if (api.failing) return Response.json({ errors: [{ message: 'not allowed' }] }, { status: 400 })
+        if (String(query).includes('inverseRelations')) {
+          api.reads++
+          const unknown = (String(query).replace(/^\s*query\s*\([^)]*\)/, '').replace(/\([^)]*\)/g, '').match(/[A-Za-z_]+/g) ?? []).filter((field) => !RELATION_FIELDS.has(field))
+          if (unknown.length > 0) return Response.json({ errors: [{ message: `Cannot query field "${unknown[0]}" on type "Issue".` }] }, { status: 400 })
+          if (api.onRead) await api.onRead()
+          if (api.failingReads) return Response.json({ errors: [{ message: 'secret upstream detail' }] }, { status: 500 })
+          // Fifty a page, as the loop asks, from the cursor it gives.
+          const all = (node(variables.id, 2) as { inverseRelations: { nodes: unknown[] } }).inverseRelations.nodes
+          const from = variables.after ? Number(variables.after) : 0
+          const nodes = all.slice(from, from + 50)
+          return Response.json({ data: { issue: { inverseRelations: { nodes, pageInfo: { hasNextPage: from + 50 < all.length, endCursor: String(from + nodes.length) } } } } })
+        }
+        if (api.failingWrites) return Response.json({ errors: [{ message: 'not allowed' }] }, { status: 400 })
         if (String(query).includes('issueRelationCreate')) return (related.push(variables), Response.json({ data: { issueRelationCreate: { success: true } } }))
         if (String(query).includes('issueUpdate')) {
           written.push({ issue: variables.id, state: STATES.find((state) => state.id === variables.state)!.name })
+          if (issues.has(variables.id)) issues.get(variables.id)!.state = STATES.find((state) => state.id === variables.state)!.name
           return Response.json({ data: { issueUpdate: { success: true } } })
         }
-        return Response.json({ data: { issue: { team: { states: { nodes: STATES } } } } })
+        if (String(query).includes('states')) return Response.json({ data: { issue: { team: { states: { nodes: STATES } } } } })
+        return Response.json({ errors: [{ message: `the stand-in for Linear doesn't answer ${String(query).slice(0, 60)}` }] }, { status: 400 })
       }) as typeof fetch)
       let at = 0
       const send = async (payload: unknown) => {
@@ -757,13 +786,23 @@ describe('templates/loop', () => {
       const file = async (state: string, creator = 'u-ada') => {
         const n = ++sources
         const id = `iss-${n}`
+        issues.set(id, { identifier: `ENG-${n}`, state })
         await send({ type: 'Issue', action: 'create', data: { id, identifier: `ENG-${n}`, title: 'Stack counts', description: 'show them', team: { key: 'ENG' }, creatorId: creator, state: { name: state } } })
         const root = (await made.team.readChannel({ channel })).threads.find((thread) => thread.message.labels.ref === `ENG-${n}`)!.message
         return { id, card: root.id }
       }
       /** The issue moved to a state in Linear, by `who`. */
-      const move = (id: string, state: string, who = 'u-ada') => send({ type: 'Issue', action: 'update', actor: { id: who }, data: { id, team: { key: 'ENG' }, state: { name: state }, updatedAt: new Date(Date.now() + ++at * 1000).toISOString() } })
-      return { ...made, file, move, send, written, related, sent, signed, minted, api, channel }
+      const move = (id: string, state: string, who = 'u-ada') => (issues.has(id) && (issues.get(id)!.state = state), send({ type: 'Issue', action: 'update', actor: { id: who }, data: { id, team: { key: 'ENG' }, state: { name: state }, updatedAt: new Date(Date.now() + ++at * 1000).toISOString() } }))
+      /** An issue only in Linear: on a team the board doesn't sync, say. Its state changes send the board nothing. */
+      const offBoard = (state: string) => {
+        const n = ++sources
+        issues.set(`iss-${n}`, { identifier: `OPS-${n}`, state })
+        return { id: `iss-${n}`, identifier: `OPS-${n}`, set: (to: string) => void (issues.get(`iss-${n}`)!.state = to) }
+      }
+      /** In Linear, `blocker` blocks `blocked`, as its "blocked by" says on `blocked`. */
+      const block = (blocker: string, blocked: string, type = 'blocks') => void relations.push({ type, from: blocker, to: blocked })
+      const unblock = (blocker: string, blocked: string) => void relations.splice(relations.findIndex((each) => each.from === blocker && each.to === blocked), 1)
+      return { ...made, file, move, send, written, related, sent, signed, minted, api, channel, issues, offBoard, block, unblock }
     }
     /** Whether a triage was asked for on the card, by the board's record of the request. */
     const triaged = async (made: Awaited<ReturnType<typeof fromLinear>>, card: number) => (await made.team.events({ after: 0, filter: { types: ['workflow.requested'], re: card } })).events.some((event) => (event.data as { name: string }).name === 'triage')
@@ -926,7 +965,7 @@ describe('templates/loop', () => {
     it("a status the loop can't write is said on the card, the card goes on, and a comment made meanwhile still starts the next round", async () => {
       const made = await fromLinear()
       const { card } = await made.file('Todo')
-      made.api.failing = true
+      made.api.failingWrites = true
       await made.complete((await made.run(card, 'triage'))!.triage!.id, SPEC)
       await made.tick()
       expect(await made.card(card)).toMatchObject({ hold: { kind: 'working' } })
@@ -1226,6 +1265,313 @@ describe('templates/loop', () => {
         await made.move(made.issue, 'Todo')
         const triage = (await made.run(made.cardId, 'triage'))!.triage!
         expect(triage.text).not.toContain('The card as planned')
+      })
+    })
+
+    describe('blocked by', () => {
+      type Made = Awaited<ReturnType<typeof fromLinear>>
+      /** The triage of a card done, with a spec: its change starts now, or waits. */
+      const specced = async (made: Made, card: number) => {
+        // By the card's own request: its issues' cards share a channel, so the newest run there may be another card's.
+        const asked = (await made.team.events({ after: 0, filter: { types: ['workflow.requested'], re: card } })).events.filter((event) => (event.data as { name: string }).name === 'triage').at(-1)!
+        const channel = `${(await made.team.readThread({ id: card })).message.channel}/triage-${asked.seq}`
+        await made.complete((await made.team.taskList({ channel, state: 'all' })).tasks[0]!.id, SPEC)
+        await made.tick()
+      }
+      /** What the loop itself said on a card. */
+      const said = async (made: Made, card: number) => (await made.team.readThread({ id: card })).replies.filter((reply) => reply.by.profile === 'loop').map((reply) => reply.text)
+      /** How many times the card's change was asked for, by the board's record. */
+      const changes = async (made: Made, card: number) => (await made.team.events({ after: 0, filter: { types: ['workflow.requested'], re: card } })).events.filter((event) => (event.data as { name: string }).name === 'card').length
+      /** Ten minutes on, and the recheck schedule goes off. */
+      const later = async (made: Made) => {
+        made.time.advance(600_000)
+        await made.tick()
+      }
+      const rechecks = async (made: Made) => (await made.team.scheduleList()).schedules.filter((each) => each.channel === 'loop/recheck')
+      /** A watcher run by hand, as the host runs it. */
+      const context = (made: Made, event: unknown, as = 'intake') => ({ event, board: made.team.as(as), signal: new AbortController().signal, watcher: { name: 'x', as }, attempt: 1 }) as never
+
+      it("a card blocked by an issue that isn't done waits, says once which, and starts when Linear says it is done", async () => {
+        const made = await fromLinear()
+        const blocker = await made.file('Backlog')
+        const { id, card } = await made.file('Todo')
+        made.block(blocker.id, id)
+        // A related issue doesn't block it.
+        made.block(made.offBoard('In Progress').id, id, 'related')
+        await specced(made, card)
+        expect(await made.card(card)).toMatchObject({ state: 'blocked', hold: { kind: 'waiting-on', reason: `waiting on ${made.issues.get(blocker.id)!.identifier}` } })
+        expect(await changes(made, card)).toBe(0)
+        expect(made.written).toEqual([])
+        const waits = [`waiting on ${made.issues.get(blocker.id)!.identifier} (it isn't done in Linear): the change starts once they are done.`]
+        expect(await said(made, card)).toEqual(waits)
+        // Moved along, but not done: still waiting, and said once.
+        await made.move(blocker.id, 'In Progress')
+        expect(await made.card(card)).toMatchObject({ hold: { kind: 'waiting-on' } })
+        expect(await said(made, card)).toEqual(waits)
+        // Done in Linear, by hand: its webhook wakes the card, which starts.
+        await made.move(blocker.id, 'Done')
+        expect(await made.card(card)).toMatchObject({ hold: { kind: 'working' } })
+        expect(await changes(made, card)).toBe(1)
+        expect(made.written).toEqual([{ issue: id, state: 'In Progress' }])
+      })
+
+      it('a blocker canceled is met; a narrower set of blockers is said again, the same set never twice', async () => {
+        const made = await fromLinear()
+        const first = made.offBoard('In Progress')
+        const second = made.offBoard('Todo')
+        const { id, card } = await made.file('Todo')
+        made.block(first.id, id)
+        made.block(second.id, id)
+        await specced(made, card)
+        expect(await made.card(card)).toMatchObject({ hold: { kind: 'waiting-on', reason: `waiting on ${first.identifier}, ${second.identifier}` } })
+        first.set('Canceled')
+        await later(made)
+        await later(made)
+        expect(await made.card(card)).toMatchObject({ hold: { kind: 'waiting-on', reason: `waiting on ${second.identifier}` } })
+        expect(await said(made, card)).toEqual([
+          `waiting on ${first.identifier} (it isn't done in Linear), ${second.identifier} (it isn't done in Linear): the change starts once they are done.`,
+          `waiting on ${second.identifier} (it isn't done in Linear): the change starts once they are done.`,
+        ])
+        second.set('Canceled')
+        await later(made)
+        expect(await made.card(card)).toMatchObject({ hold: { kind: 'working' } })
+      })
+
+      it("an issue whose change the loop opened a pull request for still blocks once the loop writes it Done: its pull request isn't merged", async () => {
+        const made = await fromLinear()
+        const blocker = await made.file('Todo')
+        await specced(made, blocker.card)
+        const run = (await made.run(blocker.card, 'card'))!
+        // The work pushed, and its pull request was opened.
+        await made.team.as('agent-1').label({ id: run.work!.id, set: { pr: 'https://github.com/your-org/your-repo/pull/7' } })
+        for (const key of ['spec', 'work']) await made.complete(run[key]!.id, `${key} done`)
+        await made.complete(run.review!.id, 'approve')
+        await made.tick()
+        expect(made.issues.get(blocker.id)!.state).toBe('Done')
+        await made.move(blocker.id, 'Done')
+        // Someone takes the label off: what the board recorded still counts.
+        await made.team.label({ id: run.work!.id, unset: ['pr'] })
+        const { id, card } = await made.file('Todo')
+        made.block(blocker.id, id)
+        await specced(made, card)
+        expect(await made.card(card)).toMatchObject({ hold: { kind: 'waiting-on' } })
+        expect(await said(made, card)).toEqual([`waiting on ${made.issues.get(blocker.id)!.identifier} (its pull request isn't merged): the change starts once they are done.`])
+        await later(made)
+        expect(await changes(made, card)).toBe(0)
+        // Canceled is always met, pull request or not.
+        await made.move(blocker.id, 'Canceled')
+        expect(await made.card(card)).toMatchObject({ hold: { kind: 'working' } })
+      })
+
+      it('a pr label set by anyone but the principal that worked the task counts for nothing', async () => {
+        const made = await fromLinear()
+        const blocker = await made.file('Todo')
+        await specced(made, blocker.card)
+        const run = (await made.run(blocker.card, 'card'))!
+        // Its work changed nothing, and opened no pull request; someone else labels it as if it had.
+        await made.as('lin:user:u-bob').label({ id: run.work!.id, set: { pr: 'https://github.com/your-org/your-repo/pull/9' } })
+        for (const key of ['spec', 'work']) await made.complete(run[key]!.id, `${key} done`)
+        await made.complete(run.review!.id, 'approve')
+        await made.tick()
+        await made.move(blocker.id, 'Done')
+        const { id, card } = await made.file('Todo')
+        made.block(blocker.id, id)
+        await specced(made, card)
+        expect(await made.card(card)).toMatchObject({ hold: { kind: 'working' } })
+      })
+
+      it('a blocker past the first page of relations still blocks, and relations past the last page read make the card wait', async () => {
+        const made = await fromLinear()
+        const blocker = made.offBoard('In Progress')
+        const { id, card } = await made.file('Todo')
+        for (let n = 0; n < 50; n++) made.block(made.offBoard('In Progress').id, id, 'related')
+        made.block(blocker.id, id)
+        await specced(made, card)
+        expect(await made.card(card)).toMatchObject({ hold: { kind: 'waiting-on', reason: `waiting on ${blocker.identifier}` } })
+        // More relations than the loop reads: it can't tell what blocks the card, so the card waits.
+        const crowded = await made.file('Todo')
+        for (let n = 0; n < 501; n++) made.block(made.offBoard('Done').id, crowded.id, 'related')
+        await specced(made, crowded.card)
+        expect(await made.card(crowded.card)).toMatchObject({ hold: { kind: 'waiting-on' } })
+        expect(await said(made, crowded.card)).toEqual(["waiting: its blockers couldn't be read from Linear (linear_read_failed). It tries again in 10 minutes."])
+      })
+
+      it('an issue off the board done in Linear sends nothing: the schedule finds it, after a restart too, made once and stopped once nothing waits', async () => {
+        const made = await fromLinear()
+        const blocker = made.offBoard('In Progress')
+        const a = await made.file('Todo')
+        const b = await made.file('Todo')
+        made.block(blocker.id, a.id)
+        made.block(blocker.id, b.id)
+        await specced(made, a.card)
+        await specced(made, b.card)
+        expect(await made.card(a.card)).toMatchObject({ hold: { kind: 'waiting-on' } })
+        expect(await made.card(b.card)).toMatchObject({ hold: { kind: 'waiting-on' } })
+        expect((await rechecks(made)).map((each) => ({ every: each.every, by: each.by.profile }))).toEqual([{ every: 600, by: 'loop' }])
+        blocker.set('Done')
+        // The board restarts: a new host, with no webhook since.
+        const restarted = board({ backend: made.backend, watch })
+        await restarted.deliver()
+        made.time.advance(600_000)
+        await restarted.scheduleTick()
+        await restarted.deliver()
+        expect(await made.card(a.card)).toMatchObject({ hold: { kind: 'working' } })
+        expect(await made.card(b.card)).toMatchObject({ hold: { kind: 'working' } })
+        expect(await rechecks(made)).toEqual([])
+      })
+
+      it('a run ending anywhere wakes a waiting card, with no cap set', async () => {
+        const made = await fromLinear()
+        const blocker = made.offBoard('In Progress')
+        const { id, card } = await made.file('Todo')
+        made.block(blocker.id, id)
+        await specced(made, card)
+        const other = await made.file('Todo')
+        blocker.set('Done')
+        expect(await made.card(card)).toMatchObject({ hold: { kind: 'waiting-on' } })
+        // Another card's triage ends: no schedule went off, and the card starts.
+        await specced(made, other.card)
+        expect(await made.card(card)).toMatchObject({ hold: { kind: 'working' } })
+      })
+
+      it("with no Linear credentials there is no gate: the card starts, and Linear isn't asked", async () => {
+        const made = await fromLinear()
+        delete process.env.LINEAR_API_KEY
+        const blocker = made.offBoard('In Progress')
+        const { id, card } = await made.file('Todo')
+        made.block(blocker.id, id)
+        await specced(made, card)
+        expect(await made.card(card)).toMatchObject({ hold: { kind: 'working' } })
+        expect(made.api.reads).toBe(0)
+      })
+
+      it("blockers Linear won't give: the card waits, says so once with a code and none of Linear's words, and the schedule tries again", async () => {
+        const made = await fromLinear()
+        const { card } = await made.file('Todo')
+        made.api.failingReads = true
+        await specced(made, card)
+        expect(await made.card(card)).toMatchObject({ hold: { kind: 'waiting-on' } })
+        await later(made)
+        const notes = await said(made, card)
+        expect(notes).toEqual(["waiting: its blockers couldn't be read from Linear (linear_read_failed). It tries again in 10 minutes."])
+        expect(notes.join('\n')).not.toContain('secret upstream detail')
+        made.api.failingReads = false
+        await later(made)
+        expect(await made.card(card)).toMatchObject({ hold: { kind: 'working' } })
+      })
+
+      it('a card blocked and past a cap names its blockers first, then waits for a place once they are done', async () => {
+        const made = await fromLinear()
+        const blocker = made.offBoard('In Progress')
+        // Not trusted: its triage ends at an approval, with no change after it to take the place.
+        const holder = await made.file('Todo', 'u-bob')
+        const { id, card } = await made.file('Todo')
+        made.block(blocker.id, id)
+        process.env.LOOP_MAX_RUNS = '1'
+        await specced(made, card)
+        expect(await made.card(card)).toMatchObject({ hold: { kind: 'waiting-on' } })
+        expect(await said(made, card)).toEqual([`waiting on ${blocker.identifier} (it isn't done in Linear): the change starts once they are done.`])
+        blocker.set('Done')
+        await later(made)
+        expect(await made.card(card)).toMatchObject({ hold: { kind: 'queued' } })
+        expect((await said(made, card)).at(-1)).toBe('waiting: 1 run is going on the board, so the change starts when one ends')
+        await specced(made, holder.card)
+        expect(await made.card(holder.card)).toMatchObject({ hold: { kind: 'approval' } })
+        await made.tick()
+        expect(await made.card(card)).toMatchObject({ hold: { kind: 'working' } })
+        expect(await changes(made, card)).toBe(1)
+      })
+
+      it('two wakes at the same time start the change once', async () => {
+        const made = await fromLinear()
+        const blocker = made.offBoard('In Progress')
+        const { id, card } = await made.file('Todo')
+        made.block(blocker.id, id)
+        await specced(made, card)
+        blocker.set('Done')
+        const scheduled = { type: 'message.posted', by: { principal: OWNER, profile: 'loop' }, data: {} }
+        await Promise.all([watch.recheck.run(context(made, scheduled)), watch.recheck.run(context(made, scheduled))])
+        expect(await changes(made, card)).toBe(1)
+        expect(await made.card(card)).toMatchObject({ hold: { kind: 'working' } })
+      })
+
+      it("an edit while its blockers are read wins: the change doesn't start on the old spec, and the card is triaged again", async () => {
+        const made = await fromLinear()
+        const blocker = made.offBoard('In Progress')
+        const { id, card } = await made.file('Todo')
+        made.block(blocker.id, id)
+        await specced(made, card)
+        blocker.set('Done')
+        made.api.onRead = async () => {
+          made.api.onRead = undefined
+          await made.as('lin:user:u-ada').edit({ id: card, text: 'Stack counts, and totals' })
+        }
+        await later(made)
+        await made.tick()
+        expect(await changes(made, card)).toBe(0)
+        expect(await made.card(card)).toMatchObject({ hold: { kind: 'triage' } })
+        expect((await made.run(card, 'triage'))!.triage!.text).toContain('and totals')
+      })
+
+      it("an edit while its blockers are read, still not done, wins too: the card is triaged again, not held waiting", async () => {
+        const made = await fromLinear()
+        const blocker = made.offBoard('In Progress')
+        const { id, card } = await made.file('Todo')
+        made.block(blocker.id, id)
+        made.api.onRead = async () => {
+          made.api.onRead = undefined
+          await made.as('lin:user:u-ada').edit({ id: card, text: 'Stack counts, and totals' })
+        }
+        await specced(made, card)
+        await made.tick()
+        expect(await made.card(card)).toMatchObject({ hold: { kind: 'triage' } })
+        expect(await said(made, card)).toEqual([])
+      })
+
+      it('two issues blocking each other: both wait, and each says so', async () => {
+        const made = await fromLinear()
+        const a = await made.file('Todo')
+        const b = await made.file('Todo')
+        made.block(a.id, b.id)
+        made.block(b.id, a.id)
+        await specced(made, a.card)
+        await specced(made, b.card)
+        expect(await made.card(a.card)).toMatchObject({ hold: { kind: 'waiting-on' } })
+        expect(await made.card(b.card)).toMatchObject({ hold: { kind: 'waiting-on' } })
+        expect(await said(made, a.card)).toEqual([`waiting on ${made.issues.get(b.id)!.identifier} (which waits on this one too: remove one of the two relations in Linear): the change starts once they are done.`])
+        expect(await said(made, b.card)).toEqual([`waiting on ${made.issues.get(a.id)!.identifier} (which waits on this one too: remove one of the two relations in Linear): the change starts once they are done.`])
+      })
+
+      it("a waiting card stays waiting when places free up, isn't sent to planning, and moves with its status like any parked card", async () => {
+        const made = await fromLinear()
+        process.env.LOOP_MAX_RUNS = '5'
+        const blocker = made.offBoard('In Progress')
+        const { id, card } = await made.file('Todo')
+        made.block(blocker.id, id)
+        await specced(made, card)
+        // Another card's triage ends: the waiting card is tried again, and still waits.
+        await specced(made, (await made.file('Todo')).card)
+        expect(await made.card(card)).toMatchObject({ hold: { kind: 'waiting-on' } })
+        expect((await made.team.events({ after: 0, filter: { types: ['workflow.requested'], re: card } })).events.map((event) => (event.data as { name: string }).name)).toEqual(['triage'])
+        await made.move(id, 'Backlog')
+        expect(await made.card(card)).toMatchObject({ hold: { kind: 'backlog' } })
+        await made.move(id, 'Todo')
+        expect(await made.card(card)).toMatchObject({ hold: { kind: 'triage' } })
+      })
+
+      it('a card already working is never stopped by a blocker added later: a reply still starts its next round', async () => {
+        const made = await fromLinear()
+        const { id, card } = await made.file('Todo')
+        await specced(made, card)
+        made.block(made.offBoard('In Progress').id, id)
+        const run = (await made.run(card, 'card'))!
+        for (const key of ['spec', 'work']) await made.complete(run[key]!.id, `${key} done`)
+        await made.complete(run.review!.id, 'The count is black; the spec says grey.')
+        await made.tick()
+        const comment = await made.as('lin:user:u-ada').reply({ to: card, text: 'make it grey' })
+        await made.tick()
+        expect(await made.card(card)).toMatchObject({ hold: { kind: 'working' } })
+        expect((await made.team.readThread({ id: card })).replies.at(-1)!.text).toBe(`round 2: taking #${comment.id}`)
       })
     })
 

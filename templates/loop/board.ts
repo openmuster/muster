@@ -17,6 +17,8 @@
 //   duplicate  the triage found the same request on another card: approved=yes from someone trusted works it anyway
 //   declined   the triage made no card (nothing to change here, or its agent stopped): edit the report, or move
 //              it to ready again, to try again
+//   queued     a cap on runs is reached: its change, or its next round, starts when a run ends
+//   waiting-on its change waits for the Linear issues blocking it to be done (blockers.ts), and starts then
 //
 // A card's stage follows its status where its source has one (a Notion page's Status, a Linear issue's state:
 // SOURCES below), and otherwise a `stage` label a trusted person sets (backlog, planning or ready; ready when
@@ -29,6 +31,7 @@ import { spawn, spawnSync } from 'node:child_process'
 import { readFileSync, statSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { board, env, fenced, github, linear, LINEAR_SCOPES, loadWorkflows, notion, slack, workflowResult, workflowsPath, type Board, type By, type Message, type Watch } from '@openmuster/muster'
+import { blockers, WAITING_ON } from './blockers.ts'
 import { readProjects, type Project } from './projects.ts'
 
 /** The sync keys below whose authors are named by a login someone else could take later: `gh`, GitHub's. */
@@ -323,7 +326,10 @@ async function startWork(team: Board, card: number, spec: number, owner: string)
   const { message, task } = await team.readThread({ id: card })
   const name = flow('card', projectOf(message.channel))
   if (!(await requestsOn(team, card, owner, name)).some((request) => request.on === spec)) {
-    const waiting = await request(team, card, owner, name, 'the change', `${spec}`, async () => spec)
+    // Its blockers first, looked up outside serial(); then, inside it, only if it still starts on this spec.
+    if (await gate.holds(team, card, spec, owner, name)) return
+    const waiting = await request(team, card, owner, name, 'the change', `${spec}`, async () => spec, () => gate.starts(team, card, spec, owner, name))
+    if (waiting === false) return
     if (waiting !== null) {
       if (task?.hold?.kind !== 'queued') await rehold(team, card, 'queued', `waiting: ${waiting}`)
       return
@@ -363,7 +369,7 @@ const sources = (): Record<string, Source> => {
 const slug = (text: string) => text.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40)
 
 /** The holds a card's stage moves it out of. Not `working`, nor a hold a person or an agent put it in. */
-const MOVABLE = new Set(['backlog', 'planning', 'triage', 'approval', 'edited', 'declined', 'duplicate', 'queued'])
+const MOVABLE = new Set(['backlog', 'planning', 'triage', 'approval', 'edited', 'declined', 'duplicate', 'queued', WAITING_ON])
 
 /** A card held `queued` for its next round, not for its first change: the reason tells the two apart. */
 const ROUND_WAITS = 'the next round waits for a run to end'
@@ -654,10 +660,12 @@ function serial<T>(take: () => Promise<T>): Promise<T> {
 
 /**
  * Asks for the `name` workflow on the message `on()` gives, unless a cap is reached: then the card says once why
- * `what` waits (`key` tells the times apart), and this returns that reason. A run that ends starts it.
+ * `what` waits (`key` tells the times apart), and this returns that reason. A run that ends starts it. With
+ * `still`, false, and nothing asked, when it says the run shouldn't start any more.
  */
-function request(team: Board, card: number, owner: string, name: string, what: string, key: string, on: () => Promise<number>): Promise<string | null> {
+function request(team: Board, card: number, owner: string, name: string, what: string, key: string, on: () => Promise<number>, still?: () => Promise<boolean>): Promise<string | null | false> {
   const ask = async () => {
+    if (still && !(await still())) return false
     const waiting = await busy(team, owner, projectOf((await team.readThread({ id: card })).message.channel))
     if (waiting !== null) {
       await note(team, card, `waiting: ${waiting}, so ${what} starts when one ends`, `wait-${name}-${key}`)
@@ -668,6 +676,9 @@ function request(team: Board, card: number, owner: string, name: string, what: s
   }
   return serial(ask)
 }
+
+/** The blocked-by gate, reading the board with this module's own readers. */
+const gate = blockers({ madeOf, sourceOf: (key) => sources()[key], signed, answer, latestRun, latestSpec, requestsOn, isCardChannel, startWork, rehold, note, serial, ownerOf, ours })
 
 const ENDED = new Set(['completed', 'failed', 'canceled'])
 
@@ -866,9 +877,9 @@ async function nextRound(team: Board, cardId: number): Promise<boolean> {
 
 /**
  * Starts what waited for a place: first a run's task answered while every place was taken, then the cards,
- * oldest first: a change or a round held `queued`, a triage not yet asked for, and a planning not yet asked
- * for or with a round waiting. Each checks for a place itself, so one that still has none waits for the next
- * run to end.
+ * oldest first: a change or a round held `queued`, a change held `waiting-on` (its blockers are read again),
+ * a triage not yet asked for, and a planning not yet asked for or with a round waiting. Each checks for a place
+ * itself, so one that still has none waits for the next run to end.
  */
 async function startWaiting(team: Board): Promise<void> {
   const owner = await ownerOf(team)
@@ -884,11 +895,12 @@ async function startWaiting(team: Board): Promise<void> {
   for (const path of (await team.channels()).channels.map((each) => each.path).filter(isCardChannel)) {
     for (const task of (await team.taskList({ channel: path, state: 'blocked', limit: 1000 })).tasks) {
       const hold = task.hold?.kind ?? ''
-      if (task.channel === path && task.owner.principal === owner && task.owner.profile === 'intake' && ['queued', 'triage', 'planning'].includes(hold)) waiting.push({ id: task.id, channel: path, hold, round: waitsForRound(task.hold) })
+      if (task.channel === path && task.owner.principal === owner && task.owner.profile === 'intake' && ['queued', 'triage', 'planning', WAITING_ON].includes(hold)) waiting.push({ id: task.id, channel: path, hold, round: waitsForRound(task.hold) })
     }
   }
   for (const card of waiting.sort((a, b) => a.id - b.id)) {
     if (card.round) await nextRound(team, card.id)
+    else if (card.hold === WAITING_ON) await gate.wakeOne(team, card.id, owner)
     else if (card.hold === 'queued') {
       const spec = await latestSpec(team, card.id, owner)
       if (spec !== null) await startWork(team, card.id, spec.id, owner)
@@ -1157,20 +1169,24 @@ export const watch = {
 
   // A task of a card's run waits for a person: you are told its ID, and nothing it says.
   'needs-me': {
-    tail: { channel: 'cards/', types: ['task.blocked'], kinds: ['!triage', '!approval', '!working', '!backlog', '!planning', '!done', '!declined', '!duplicate', '!queued'] },
+    tail: { channel: 'cards/', types: ['task.blocked'], kinds: ['!triage', '!approval', '!working', '!backlog', '!planning', '!done', '!declined', '!duplicate', '!queued', `!${WAITING_ON}`] },
     run: ({ event }) => notify(`task #${event.task!.id} is blocked: mu read ${event.task!.id}`, event.task!.channel),
   },
 
   // A run's task ended, or waits for a person: its place is free, and the oldest card waiting for one starts.
-  // Only with a maxRuns or LOOP_MAX_RUNS set: without, nothing waits.
+  // With a maxRuns or LOOP_MAX_RUNS set; without, only the cards waiting on other issues are tried again.
   next: {
     tail: { channel: 'cards/', types: ['task.completed', 'task.failed', 'task.canceled', 'task.blocked'] },
     as: 'intake',
     run: async ({ event, board: team }) => {
       if (runOf(event.task!.channel) === null) return
       if (caps() !== null) await startWaiting(team)
+      else await gate.wake(team)
     },
   },
+
+  // The cards waiting on other issues, tried again: every RECHECK_EVERY_S, and when a card's Linear status changes.
+  ...gate.watch,
 } satisfies Record<string, Watch>
 
 /**
