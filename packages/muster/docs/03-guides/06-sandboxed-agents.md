@@ -199,13 +199,14 @@ isn't installed on is cloned without it.
 
 The pull request's body is one line from muster: the task, the profile and
 the runner. To say more, have the agent write a description to
-`/tmp/mu-pull-request.md` in its sandbox, outside the checkout, so it is
-never committed. Tell it what to put there in the task or the prompt: what
-changed, how it was checked. With no such file, or an empty one, the body
-is muster's line alone.
+`/tmp/mu-pull-request-<id>.md` in its sandbox, where `<id>` is its task's
+number. The file is outside the checkout, so it is never committed. Tell the
+agent what to put there in the task or the prompt: what changed, how it was
+checked. With no such file, or an empty one, the body is muster's line
+alone.
 
 `mu run` reads the file once the agent is done, up to 256 KB; a bigger one
-isn't read. It posts the description under muster's line, made inert first:
+isn't read. Then it removes the file, so a later round starts with none. It posts the description under muster's line, made inert first:
 
 - no character reference (`&#64;`) is read, and an `@` mentions nobody;
 - every `[` and `]` is made fullwidth, so no link, image, link definition or

@@ -17,7 +17,7 @@ import { leftover, refuseRetired } from '../config/retired.ts'
 import { DAEMON_SPEC, SERVE_SPEC, chooseModule, defaultModule, endLaunch, invokedAs, launchGuard, loadBoard, loadsModule, refusal, self as thisCopy, type ModulePath } from './module.ts'
 import { boardPath, file } from '../backend/file.ts'
 import { loadWorkflows, workflowsPath } from '../daemon/workflows.ts'
-import { DESCRIPTION_FILE, DESCRIPTION_READ_MAX, FillRefused, fillResults, imagePaths, pullDescription, pullTitle, pushesTask } from '../daemon/steps.ts'
+import { DESCRIPTION_READ_MAX, descriptionFile, FillRefused, fillResults, imagePaths, pullDescription, pullTitle, pushesTask } from '../daemon/steps.ts'
 import { DROPPED, HOOKS_LEASE, armHooks, ping, why } from '../daemon/hooks.ts'
 import { GAVE_UP, checkWrite } from '../daemon/check.ts'
 import * as guard from '../daemon/guard.ts'
@@ -2291,7 +2291,7 @@ async function heldUnpushed(run: Run, task: number, failure: Failure): Promise<v
  * agent's, and the pull request opened from here. No sandbox the agent ran in ever holds the token. Null
  * when nothing changed.
  *
- * A description the agent wrote to DESCRIPTION_FILE, made inert, follows muster's own line: as the body of a
+ * A description the agent wrote to descriptionFile(task), made inert, follows muster's own line: as the body of a
  * pull request this run opens, or as a comment on one an earlier round opened, whose body is never changed.
  */
 async function pushChanges(run: Run, started: CloudRun, options: { task: number; runner: string; repo: { slug: string; owner: string; name: string }; app: GithubApp; profile: string; branches?: { defaultBranch: string; head: string | null }; api?: string; remote?: string }): Promise<string | null> {
@@ -2314,7 +2314,10 @@ async function pushChanges(run: Run, started: CloudRun, options: { task: number;
   const bundle = await started.readFile(out, BUNDLE_MAX)
   if (!bundle) throw new Failure('push_failed', `The agent's changes are missing, or over ${BUNDLE_MAX / 1024 / 1024} MB as a bundle: nothing was pushed.`)
   // Read like the bundle, and optional: a file that is missing, too big or unreadable leaves muster's line alone.
-  const written = (await started.readFile(DESCRIPTION_FILE, DESCRIPTION_READ_MAX).catch(() => null))?.toString('utf8') ?? ''
+  const described = descriptionFile(options.task)
+  const written = (await started.readFile(described, DESCRIPTION_READ_MAX).catch(() => null))?.toString('utf8') ?? ''
+  // Gone once read, whatever comes of the push: a later round in the same sandbox starts with no description.
+  await started.exec({ cmd: 'rm', args: ['-f', described] }).catch(() => {})
   // Made now, on this machine, for this repository, to write its contents and open the pull request.
   const { token } = await installationToken(options.app, options.repo, { contents: 'write', pull_requests: 'write' }, options.api ? { api: options.api } : {})
   // The branch moves only from where it was when the run started: no branch then, or the commit the sandbox began on.

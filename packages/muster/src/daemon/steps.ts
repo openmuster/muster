@@ -30,10 +30,11 @@ export async function pullTitle(team: Board, id: number, owner: string): Promise
 }
 
 /**
- * Where the agent may write its pull request's description, in its sandbox: outside the checkout, so it is
- * never committed, and gone with the sandbox, so no round reads another's.
+ * Where the agent may write task `task`'s pull request description, in its sandbox: outside the checkout, so
+ * it is never committed, and named for the task, so a sandbox that works several never posts one task's on
+ * another's pull request. The run removes it once read, so a later round of the same task starts with none.
  */
-export const DESCRIPTION_FILE = '/tmp/mu-pull-request.md'
+export const descriptionFile = (task: number): string => `/tmp/mu-pull-request-${task}.md`
 /** How much of that file is read: a bigger one isn't read at all, and the pull request gets muster's line alone. */
 export const DESCRIPTION_READ_MAX = 256 * 1024
 /** How long a description may be once made inert, in characters: well under GitHub's 65,536 for a body. */

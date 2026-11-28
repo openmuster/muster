@@ -6,7 +6,7 @@ import { createHmac } from 'node:crypto'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { tickOnce } from '../src/daemon/daemon.ts'
 import { openRuns, type Spawner } from '../src/daemon/runs.ts'
-import { DESCRIPTION_FILE, fillResults } from '../src/daemon/steps.ts'
+import { descriptionFile, fillResults } from '../src/daemon/steps.ts'
 import { board, file, linear, LINEAR_SCOPES, loadWorkflows, notion, type Board, type FileOptions } from '../src/index.ts'
 import { watch } from '../../../templates/loop/board.ts'
 import { projectWorkflows, readProjects } from '../../../templates/loop/projects.ts'
@@ -102,7 +102,8 @@ describe('templates/loop', () => {
   it("the work step asks for the pull request's description where the run reads it, and its change file holds an image the review can apply", () => {
     const card = (JSON.parse(readFileSync(join(loop, 'workflows.json'), 'utf8')).workflows as { name: string; steps: { key: string; text: string }[] }[]).find((each) => each.name === 'card')!
     const work = card.steps.find((step) => step.key === 'work')!.text
-    expect(work).toContain(`Write the pull request's description to ${DESCRIPTION_FILE}`)
+    // The run reads it at descriptionFile(<task>), the path the prompt names with the agent's own task number.
+    expect(work).toContain(`Write the pull request's description to ${descriptionFile(0).replace('0', '<this task>')}`)
     // The work step's own command, run in a checkout with a committed PNG; the review applies it with plain git apply.
     const made = work.match(/git add -A && (.+?) > \/tmp\/change\.diff/)![1]!
     const git = (cwd: string, ...args: string[]) => execFileSync('git', ['-C', cwd, '-c', 'user.name=t', '-c', 'user.email=t@e', ...args], { encoding: 'utf8' }).trim()

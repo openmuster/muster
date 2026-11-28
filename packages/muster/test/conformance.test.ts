@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { conformance, mint } from '../src/index.ts'
 import { cli, cliStart, memoryBoard, tempDir } from './helpers.ts'
-import { DESCRIPTION_FILE } from '../src/daemon/steps.ts'
+import { descriptionFile } from '../src/daemon/steps.ts'
 
 describe('conformance', () => {
   it('this backend passes every check', async () => {
@@ -122,17 +122,20 @@ describe('mu run in a cloud sandbox', () => {
   })
 
   /** A stand-in for @vercel/sandbox that logs every call, and whose agent command exits with `exit` after `after` ms. */
-  const fakeSdk = (dir: string, opts: { exit?: number; after?: number; checkout?: string; bundled?: string; file?: string; description?: string } = {}) => {
+  const fakeSdk = (dir: string, opts: { exit?: number; after?: number; checkout?: string; bundled?: string; file?: string; tmp?: string } = {}) => {
     const log = join(dir, 'sdk.log')
     mkdirSync(join(dir, 'sdk'), { recursive: true })
-    writeFileSync(join(dir, 'sdk', 'index.mjs'), `import { appendFileSync } from 'node:fs'
+    writeFileSync(join(dir, 'sdk', 'index.mjs'), `import { appendFileSync, existsSync, readFileSync, rmSync } from 'node:fs'
 const log = (entry) => appendFileSync(${JSON.stringify(log)}, JSON.stringify(entry) + '\\n')
+// The sandbox's /tmp, as a folder here that outlives one run when a test hands the same one to several.
+const tmp = (path) => ${JSON.stringify(opts.tmp ?? null)} !== null && path.startsWith('/tmp/') && !path.slice(5).includes('/') ? ${JSON.stringify(opts.tmp ?? '')} + '/' + path.slice(5) : null
 export const Sandbox = { async create(options) {
   log({ create: options })
   return {
     sandboxId: 'sbx_44',
     async runCommand(c) {
       log({ run: c })
+      if (c.cmd === 'rm') for (const path of c.args.slice(1)) if (tmp(path)) rmSync(tmp(path), { force: true })
       if (!c.detached) {
         const script = c.args?.[1] ?? ''
         const out = script.includes('git rev-parse HEAD &&') ? ${JSON.stringify(opts.checkout ?? 'abc123\nmain')} : script.includes('bundle create') ? ${JSON.stringify(opts.bundled ?? 'unchanged')} : ''
@@ -142,7 +145,7 @@ export const Sandbox = { async create(options) {
     },
     readFile: async ({ path }) => {
       log({ read: path })
-      const held = path.endsWith('.bundle') && ${JSON.stringify(opts.file ?? null)} !== null ? Buffer.from(${JSON.stringify(opts.file ?? '')}, 'base64') : path === ${JSON.stringify(DESCRIPTION_FILE)} && ${JSON.stringify(opts.description ?? null)} !== null ? Buffer.from(${JSON.stringify(opts.description ?? '')}) : null
+      const held = path.endsWith('.bundle') ? (${JSON.stringify(opts.file ?? null)} === null ? null : Buffer.from(${JSON.stringify(opts.file ?? '')}, 'base64')) : tmp(path) && existsSync(tmp(path)) ? readFileSync(tmp(path)) : null
       return held && (await import('node:stream')).Readable.from([held])
     },
     update: async (o) => log({ update: o.networkPolicy === 'deny-all' ? 'deny-all' : Object.keys(o.networkPolicy.allow), policy: o.networkPolicy }),
@@ -510,6 +513,9 @@ export const Sandbox = { async create(template, options) {
   })
 
   /** A GitHub App as `mu run` reads it from the environment: an ID, and a key in a file. */
+  /** A sandbox's /tmp, standing in here, with the description an agent wrote for `task`. */
+  const agentTmp = (task: number, description: string, tmp = tempDir()) => (writeFileSync(join(tmp, descriptionFile(task).slice('/tmp/'.length)), description), tmp)
+
   const appEnv = () => {
     const file = join(tempDir(), 'app.pem')
     writeFileSync(file, generateKeyPairSync('rsa', { modulusLength: 2048 }).privateKey.export({ type: 'pkcs8', format: 'pem' }).toString())
@@ -682,18 +688,18 @@ export const Sandbox = { async create(template, options) {
     const line = `Task #${task} on the board, worked by fixer in a Vercel sandbox.`
     try {
       // Round one: the description, made inert, is the body.
-      const first = fakeSdk(tempDir(), { checkout: `${base}\nmain`, bundled: 'bundle', file: round(base, 'one\n'), description: '## What changed\n\nFixes #3 for @octocat. ![shot](https://evil.example/t.png)\n![readme](./README.md) ![gone](gone.png) ![up](../README.md)\n' })
+      const first = fakeSdk(tempDir(), { checkout: `${base}\nmain`, bundled: 'bundle', file: round(base, 'one\n'), tmp: agentTmp(task, '## What changed\n\nFixes #3 for @octocat. ![shot](https://evil.example/t.png)\n![readme](./README.md) ![gone](gone.png) ![up](../README.md)\n') })
       const one = await cli(dir, push, { env: { ...env, ...first.env } })
       expect(JSON.parse(one.stdout), one.stderr).toMatchObject({ exit: 0, pr: 'https://github.com/acme/web/pull/7' })
       // A path in the commit pushed is shown from that commit; one that isn't, or climbs out, stays as text.
       const head = git(remote, 'rev-parse', `refs/heads/mu/task-${task}`)
       expect(got.find((each) => each.method === 'POST' && each.url === '/repos/acme/web/pulls').body.body).toBe(`${line}\n\n## What changed\n\nFixes ＃3 for ＠octocat. shot\n![readme](https://github.com/acme/web/blob/${head}/README.md?raw=true) ！［gone］ (gone.png) ！［up］ (../README.md)`)
-      expect((await first.read()).filter((each) => each.read).map((each) => each.read)).toEqual([`/tmp/mu-task-${task}.bundle`, DESCRIPTION_FILE])
+      expect((await first.read()).filter((each) => each.read).map((each) => each.read)).toEqual([`/tmp/mu-task-${task}.bundle`, descriptionFile(task)])
       expect(got.some((each) => each.url.includes('/comments'))).toBe(false)
 
       // Round two: the pull request is found, not made, and the description goes on it as a comment.
       const pushed = git(remote, 'rev-parse', `refs/heads/mu/task-${task}`)
-      const second = fakeSdk(tempDir(), { checkout: `${pushed}\nHEAD`, bundled: 'bundle', file: round(pushed, 'two\n'), description: 'Round two: also #4.' })
+      const second = fakeSdk(tempDir(), { checkout: `${pushed}\nHEAD`, bundled: 'bundle', file: round(pushed, 'two\n'), tmp: agentTmp(task, 'Round two: also #4.') })
       const two = await cli(dir, push, { env: { ...env, ...second.env } })
       expect(JSON.parse(two.stdout), two.stderr).toMatchObject({ exit: 0, pr: 'https://github.com/acme/web/pull/7' })
       expect(got.filter((each) => each.url === '/repos/acme/web/issues/7/comments').map((each) => each.body)).toEqual([{ body: `${line}\n\nRound two: also ＃4.` }])
@@ -703,7 +709,7 @@ export const Sandbox = { async create(template, options) {
       // Round three: GitHub refuses the comment. The change is pushed, the run succeeds, and the task says why.
       comments = 500
       const before = git(remote, 'rev-parse', `refs/heads/mu/task-${task}`)
-      const third = fakeSdk(tempDir(), { checkout: `${before}\nHEAD`, bundled: 'bundle', file: round(before, 'three\n'), description: 'Round three.' })
+      const third = fakeSdk(tempDir(), { checkout: `${before}\nHEAD`, bundled: 'bundle', file: round(before, 'three\n'), tmp: agentTmp(task, 'Round three.') })
       const three = await cli(dir, push, { env: { ...env, ...third.env } })
       expect(three.code, three.stderr).toBe(0)
       expect(JSON.parse(three.stdout)).toMatchObject({ exit: 0, pr: 'https://github.com/acme/web/pull/7' })
@@ -719,6 +725,71 @@ export const Sandbox = { async create(template, options) {
       const quiet = fakeSdk(tempDir(), { checkout: `${last}\nHEAD`, bundled: 'bundle', file: round(last, 'four\n') })
       expect((await cli(dir, push, { env: { ...env, ...quiet.env } })).code).toBe(0)
       expect(got.slice(posted).some((each) => each.url.includes('/comments'))).toBe(false)
+    } finally {
+      api.close()
+    }
+  })
+
+  it("vercel: a description is read for its own task only, and once: a sandbox's next task, or the task's next round, that writes none posts none", async () => {
+    const git = (cwd: string, ...args: string[]) => execFileSync('git', ['-C', cwd, '-c', 'user.name=t', '-c', 'user.email=t@e', ...args], { encoding: 'utf8' }).trim()
+    const work = tempDir()
+    const remote = join(tempDir(), 'web.git')
+    git(work, 'init', '-q', '-b', 'main')
+    writeFileSync(join(work, 'README.md'), 'hello\n')
+    git(work, 'add', '-A')
+    git(work, 'commit', '-q', '-m', 'base')
+    const base = git(work, 'rev-parse', 'HEAD')
+    execFileSync('git', ['clone', '-q', '--bare', work, remote])
+    /** A change on top of `from`, on a branch of its own in the work repository, as the sandbox hands it back. */
+    const change = (from: string, file: string) => {
+      git(work, 'checkout', '-q', '--detach', from)
+      writeFileSync(join(work, file), `${file}\n`)
+      git(work, 'add', '-A')
+      git(work, 'commit', '-q', '-m', file)
+      const out = join(tempDir(), 'mu.bundle')
+      execFileSync('git', ['-C', work, 'bundle', 'create', out, `${from}..HEAD`], { stdio: 'ignore' })
+      return readFileSync(out).toString('base64')
+    }
+    const got: any[] = []
+    const api = createServer((req, res) => {
+      let body = ''
+      req.on('data', (chunk) => (body += chunk))
+      req.on('end', () => {
+        const parsed = body ? JSON.parse(body) : null
+        const json = (status: number, value: unknown) => res.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(value))
+        if (req.url === '/repos/acme/web/installation') return json(200, { id: 9 })
+        const branches = branchAnswer(remote, req.url)
+        if (branches) return json(...branches)
+        if (req.url === '/app/installations/9/access_tokens') return json(201, { token: parsed.permissions.contents === 'write' ? 'ghs_write' : 'ghs_read', expires_at: '2030-01-01T00:00:00Z' })
+        got.push({ url: req.url, method: req.method, body: parsed })
+        if (req.method === 'POST' && req.url === '/repos/acme/web/pulls') {
+          const number = Number(parsed.head.split('-')[1])
+          const opened = got.filter((each) => each.method === 'POST' && each.url === '/repos/acme/web/pulls' && each.body.head === parsed.head).length > 1
+          return opened ? json(422, {}) : json(201, { html_url: `https://github.com/acme/web/pull/${number}`, number })
+        }
+        const listed = req.url?.match(/^\/repos\/acme\/web\/pulls\?state=open&head=acme%3Amu%2Ftask-(\d+)$/)
+        if (listed) return json(200, [{ html_url: `https://github.com/acme/web/pull/${listed[1]}`, number: Number(listed[1]) }])
+        json(201, {})
+      })
+    })
+    await new Promise<void>((resolve) => api.listen(0, '127.0.0.1', resolve))
+    const dir = tempDir()
+    const make = async (text: string) => JSON.parse((await cli(dir, ['tasks', 'create', 'work/web', text, '--json'])).stdout).task.id as number
+    const first = await make('First')
+    const second = await make('Second')
+    const env = { MUSTER_SANDBOX_URL: 'https://board.example.com/api/board', MUSTER_VERCEL_BASE: 'off', ...appEnv(), MUSTER_GITHUB_API: `http://127.0.0.1:${(api.address() as { port: number }).port}`, MUSTER_GITHUB_REMOTE: remote }
+    const run = (task: number, from: string, file: string, tmp: string) => cli(dir, ['run', String(task), '--runner', 'vercel', '--agent', 'claude', '--as', 'fixer', '--repo', 'https://github.com/acme/web.git', '--no-install', '--push', '--json'], { env: { ...env, ...fakeSdk(tempDir(), { checkout: `${from}\n${from === base ? 'main' : 'HEAD'}`, bundled: 'bundle', file: change(from, file), tmp }).env } })
+    const opened = (task: number) => got.find((each) => each.method === 'POST' && each.url === '/repos/acme/web/pulls' && each.body.head === `mu/task-${task}`).body.body
+    try {
+      // One sandbox's /tmp, for two tasks one after the other: only the first task's agent writes a description.
+      const tmp = agentTmp(first, 'What the first task changed.')
+      expect((await run(first, base, 'one.txt', tmp)).code).toBe(0)
+      expect(opened(first)).toBe(`Task #${first} on the board, worked by fixer in a Vercel sandbox.\n\nWhat the first task changed.`)
+      expect((await run(second, base, 'two.txt', tmp)).code).toBe(0)
+      expect(opened(second)).toBe(`Task #${second} on the board, worked by fixer in a Vercel sandbox.`)
+      // The first task's next round, in the same sandbox, writes nothing: nothing is posted on its pull request.
+      expect((await run(first, git(remote, 'rev-parse', `refs/heads/mu/task-${first}`), 'three.txt', tmp)).code).toBe(0)
+      expect(got.some((each) => each.url.includes('/comments'))).toBe(false)
     } finally {
       api.close()
     }
@@ -911,7 +982,7 @@ export const Sandbox = { async create(template, options) {
     const steps = seen.map((each) => `${each.method} ${each.path.replace(/\?.*$/, '').replace(/\/runs\/[^/]+/, '/runs/:id')}`)
     expect(steps[0]).toBe('POST /runs')
     expect(JSON.parse(seen[0]!.body)).toMatchObject({ attach: true, repo: 'https://github.com/acme/web.git' })
-    expect(steps.slice(steps.indexOf('POST /runs/:id/close'))).toEqual(['POST /runs/:id/close', 'POST /runs/:id/exec', 'GET /runs/:id/file', 'GET /runs/:id/file', 'POST /runs/:id/stop'])
+    expect(steps.slice(steps.indexOf('POST /runs/:id/close'))).toEqual(['POST /runs/:id/close', 'POST /runs/:id/exec', 'GET /runs/:id/file', 'GET /runs/:id/file', 'POST /runs/:id/exec', 'POST /runs/:id/stop'])
     expect(JSON.parse(seen.find((each) => each.path.endsWith('/exec'))!.body).env).toMatchObject({ MU_BASE: base, MU_NAME: 'fixer' })
     // The Worker had the read token, for the clone; the write token never left this machine.
     expect(seen[0]!.body).toContain(Buffer.from('x-access-token:ghs_read').toString('base64'))
@@ -1170,7 +1241,7 @@ export const Sandbox = { async create(template, options) {
     const runOf = (each: { path: string }) => /\/runs\/[^/?]+?(5f6\d)/.exec(each.path)?.[1]
     for (const [i, id] of ids.entries()) {
       const mine = seen.filter((each) => runOf(each) === `5f6${i}`).map((each) => `${each.method} ${each.path.replace(/^\/runs\/[^/?]+/, '').replace(/\?.*$/, '')}`)
-      expect(mine).toEqual(['GET ', 'POST /close', 'POST /exec', 'GET /file', 'GET /file', 'POST /stop'])
+      expect(mine).toEqual(['GET ', 'POST /close', 'POST /exec', 'GET /file', 'GET /file', 'POST /exec', 'POST /stop'])
       expect(JSON.parse(seen.filter((each) => each.path === '/runs')[i]!.body)).toMatchObject({ attach: true, command: ['mu', 'run', String(id), '--as', 'agent-1', '--bypass-permissions', '--timeout', '30m', '--agent', 'claude'] })
     }
     expect(JSON.stringify(seen)).not.toContain('ghs_write')
