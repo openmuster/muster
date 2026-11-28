@@ -51,7 +51,7 @@ loop's runs at once. The guide has the settings and the steps:
 | `planning` | Notion's Planning, Linear's Triage, or `stage=planning`: the `planning` workflow's agent answers on the card with questions and a draft, and each trusted reply is its next round. Nothing is built until it is ready, and then the triage writes the spec from the plan |
 | `triage` | The `triage` workflow's agent reads the report and the repository, and writes a card: a title on the first line, what to change and how to check it. Or it fails, with why, and the card stays as it is |
 | `approval` | The card's spec is a reply on it, and the report's author isn't trusted. A trusted person labels it `approved=yes`: `mu label 12 approved=yes`, or in the inspector |
-| `working` | The `card` workflow runs on that spec reply: spec, work, review. The work pushes `mu/task-<id>` and opens a pull request. Its screenshots are copied onto the card when the run ends |
+| `working` | The `card` workflow runs on that spec reply: spec, work, review. The work pushes `mu/task-<id>` and opens a pull request, with a description its agent wrote: what changed, how it was checked, and the screenshots the way the project's spec asks for them. Its screenshots are copied onto the card when the run ends |
 | `duplicate` | The triage found the same request on another card, and named it. Its spec is on the card: someone trusted labels it `approved=yes` to work it anyway |
 | `declined` | The triage made no card: nothing to change here, or its agent stopped, as its summary on the card says. Edit the report, or move it to ready again, to try again |
 | `edited` | The report's author changed it. It is triaged again, from the new text, or parked again if it was parked |
@@ -104,7 +104,9 @@ always waits for an approval. The run that does the work quotes the approved
 spec alone, never the report, and the spec reaches the card's mirrors with
 no mention, link or unfurl in it. The worker reads the work step's change
 out of its sandbox, then pushes a branch and opens a pull request from its
-own machine; the sandbox never holds the GitHub token. That pull request
+own machine; the sandbox never holds the GitHub token. The agent's
+description of the pull request is posted with no mention, issue reference
+or image from another host. That pull request
 runs your CI on the agent's code: keep secrets away from pull-request jobs. The rest is
 in [A card queue](../../packages/muster/docs/03-guides/19-a-card-queue.md#what-a-card-can-reach),
 which this template builds on.

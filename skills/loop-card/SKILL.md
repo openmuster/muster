@@ -77,7 +77,7 @@ mu reply <task> "the stack row, with the count" --attach /tmp/stacks.png
 ```
 
 - **Attach the change** for the review, which can't see your checkout:
-  `git add -A && git diff --cached > /tmp/change.diff`, then
+  `git add -A && git diff --cached --binary > /tmp/change.diff`, then
   `mu reply <task> "the change" --attach /tmp/change.diff`.
 - **In a later round,** your checkout already has the earlier rounds' work,
   on the card's branch. Do what was asked since, on top of it; don't redo or

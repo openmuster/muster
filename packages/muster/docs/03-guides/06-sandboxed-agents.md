@@ -185,6 +185,32 @@ With `--push`, once the agent is done, `mu run`:
 The pull request's address is on the task as a `pr` label and a reply. If
 nothing changed, there's no pull request.
 
+### Let the agent describe the pull request
+
+The pull request's body is one line from muster: the task, the profile and
+the runner. To say more, have the agent write a description to
+`/tmp/mu-pull-request.md` in its sandbox, outside the checkout, so it is
+never committed. Tell it what to put there in the task or the prompt: what
+changed, how it was checked. With no such file, or an empty one, the body
+is muster's line alone.
+
+`mu run` reads the file once the agent is done, up to 256 KB; a bigger one
+isn't read. It posts the description under muster's line, made inert first:
+
+- an `@` mentions nobody, and no HTML, link or image renders;
+- an image on any other host is replaced by its alt text, so GitHub fetches
+  nothing the agent chose;
+- `#123`, `owner/repo#123`, `GH-123` and the address of an issue or pull
+  request refer to nothing, so a closing keyword (`Fixes #12`) closes
+  nothing;
+- it is cut at 20,000 characters.
+
+In the round that opens the pull request, the description follows muster's
+line in the body. In a later round, it is a comment on the pull request:
+the body, and anything a person wrote in it, stays as it is. A comment
+GitHub refuses doesn't fail the run: the change is pushed, and `mu run`
+prints a warning and replies on the task with `comment_failed`.
+
 `--push` needs `mu run` to stay attached. It doesn't work with `--detach`,
 nor with `--ready` without `--loop`, whose tasks would share one checkout.
 On Cloudflare, a `--push` run is waited on, like a Vercel one, and the

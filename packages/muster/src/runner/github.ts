@@ -50,7 +50,8 @@ export function gitRules(repo: { slug: string }, token: string): Record<string, 
 
 /**
  * Opens a pull request from `head` into `base`, from this machine with the token as it is: the sandbox
- * never reaches GitHub's API. One already open for the branch is answered with its own address.
+ * never reaches GitHub's API. One already open for the branch is answered with its own address, and
+ * `created` false: its body is left as it is.
  */
 export async function openPullRequest(options: {
   repo: { slug: string; owner: string }
@@ -61,18 +62,32 @@ export async function openPullRequest(options: {
   body: string
   api?: string
   fetch?: typeof fetch
-}): Promise<string> {
+}): Promise<{ url: string; number: number | null; created: boolean }> {
   const doFetch = options.fetch ?? fetch
   const api = (options.api ?? 'https://api.github.com').replace(/\/$/, '')
   const headers = { authorization: `Bearer ${options.token}`, accept: 'application/vnd.github+json', 'content-type': 'application/json', 'user-agent': 'muster', 'x-github-api-version': '2022-11-28' }
   const made = await doFetch(`${api}/repos/${options.repo.slug}/pulls`, { method: 'POST', headers, body: JSON.stringify({ title: options.title, body: options.body, head: options.head, base: options.base }), signal: AbortSignal.timeout(30_000) })
-  if (made.ok) return ((await made.json()) as { html_url: string }).html_url
+  const answer = (pull: { html_url: string; number?: unknown }, created: boolean) => ({ url: pull.html_url, number: Number.isSafeInteger(pull.number) ? (pull.number as number) : null, created })
+  if (made.ok) return answer((await made.json()) as { html_url: string }, true)
   if (made.status === 422) {
     const open = await doFetch(`${api}/repos/${options.repo.slug}/pulls?state=open&head=${encodeURIComponent(`${options.repo.owner}:${options.head}`)}`, { headers, signal: AbortSignal.timeout(30_000) })
     const [found] = open.ok ? ((await open.json()) as { html_url: string }[]) : []
-    if (found) return found.html_url
+    if (found) return answer(found, false)
   }
   throw new Failure('pull_request_failed', `GitHub didn't open a pull request for ${options.head}: HTTP ${made.status}.`, { hint: 'The branch is pushed: open one by hand. A 403 or 404 usually means the token may not write pull requests on this repository.' })
+}
+
+/**
+ * Comments on pull request `number`, from this machine: how a later round's description reaches a pull
+ * request whose body is never changed. False when GitHub didn't take it, for any reason: a comment is
+ * never worth failing a run that pushed.
+ */
+export async function commentOnPullRequest(options: { repo: { slug: string }; token: string; number: number; body: string; api?: string; fetch?: typeof fetch }): Promise<boolean> {
+  const doFetch = options.fetch ?? fetch
+  const api = (options.api ?? 'https://api.github.com').replace(/\/$/, '')
+  const headers = { authorization: `Bearer ${options.token}`, accept: 'application/vnd.github+json', 'content-type': 'application/json', 'user-agent': 'muster', 'x-github-api-version': '2022-11-28' }
+  const made = await doFetch(`${api}/repos/${options.repo.slug}/issues/${options.number}/comments`, { method: 'POST', headers, body: JSON.stringify({ body: options.body }), signal: AbortSignal.timeout(30_000) }).catch(() => null)
+  return made?.ok ?? false
 }
 
 const COMMIT = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/

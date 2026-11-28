@@ -741,7 +741,7 @@ async function showProgress(writer: Board, runs: OpenRuns, seq: number, run: Run
  * `<` and `>` make no Slack ping (`<!channel>`, `<@U123>`) or link; and no markdown link or image
  * (`[x](y)`, `![x](y)`) renders.
  */
-function defuse(text: string): string {
+export function defuse(text: string): string {
   return text.replaceAll('@', '\uFF20').replaceAll('<', '\uFF1C').replaceAll('>', '\uFF1E').replaceAll('![', '\uFF01[').replaceAll('](', '] (')
 }
 
@@ -758,7 +758,7 @@ export function titleLine(text: string): string {
 const TITLE = 72
 
 /** At most `most` characters, never splitting one, with `…` where it was cut. */
-function cut(text: string, most: number): string {
+export function cut(text: string, most: number): string {
   const chars = Array.from(text)
   return chars.length > most ? `${chars.slice(0, most - 1).join('')}\u2026` : text
 }

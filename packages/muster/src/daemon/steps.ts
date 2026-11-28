@@ -1,7 +1,7 @@
 import { Failure } from '../failure.ts'
 import type { Board } from '../handle.ts'
 import { WORKFLOWS_PROFILE, type BoardEvent } from '../model.ts'
-import { fenced, noStepResults, PUSH_LABEL, STEP_LABEL, TITLE_LABEL, WORKERS_LABEL } from './runs.ts'
+import { cut, defuse, fenced, noStepResults, PUSH_LABEL, STEP_LABEL, TITLE_LABEL, WORKERS_LABEL } from './runs.ts'
 import { STEP_RESULT } from './workflows.ts'
 
 /**
@@ -27,6 +27,55 @@ export async function pullTitle(team: Board, id: number, owner: string): Promise
   if (typeof made === 'string' && made.trim()) return made.trim().slice(0, 72)
   const thread = await team.readThread({ id }).catch(() => null)
   return (thread?.message.text.split('\n')[0] ?? '').trim().slice(0, 72) || `Task #${id}`
+}
+
+/**
+ * Where the agent may write its pull request's description, in its sandbox: outside the checkout, so it is
+ * never committed, and gone with the sandbox, so no round reads another's.
+ */
+export const DESCRIPTION_FILE = '/tmp/mu-pull-request.md'
+/** How much of that file is read: a bigger one isn't read at all, and the pull request gets muster's line alone. */
+export const DESCRIPTION_READ_MAX = 256 * 1024
+/** How long a description may be once made inert, in characters: well under GitHub's 65,536 for a body. */
+export const DESCRIPTION_MAX = 20_000
+
+/** A markdown image written inline, `![alt](url "title")`: its alt text and its address. */
+const IMAGE = /!\[([^\]\n]*)\]\(\s*<?([^\s)>]*)>?(?:\s+(?:"[^"\n]*"|'[^'\n]*'|\([^)\n]*\)))?\s*\)/g
+/** An issue, pull request or discussion on GitHub by its address, up to the slash before its number. */
+const ISSUE_URL = /(github\.com\/[^\s/]+\/[^\s/]+\/(?:issues|pulls?|discussions))\/(?=\d)/gi
+
+/** Whether an image's address is a file of this repository on GitHub, rather than any other host's. */
+function onRepo(url: string, repo: { slug: string }): boolean {
+  let parsed: URL
+  try {
+    parsed = new URL(url)
+  } catch {
+    return false
+  }
+  if (parsed.protocol !== 'https:' || (parsed.hostname !== 'github.com' && parsed.hostname !== 'raw.githubusercontent.com')) return false
+  return parsed.pathname.split('/').slice(1, 3).join('/').toLowerCase() === repo.slug.toLowerCase()
+}
+
+/** Whether an image's address is a path, read against the repository: no scheme, no host, not from its root. */
+const relative = (url: string) => url !== '' && !/^[a-z][a-z0-9+.-]*:/i.test(url) && !url.startsWith('/') && !url.startsWith('\\')
+
+/**
+ * The description an agent wrote for its pull request, made inert before muster posts it under the App's
+ * name: an image on any other host is dropped for its alt text, so GitHub fetches nothing the agent chose;
+ * `defuse` makes `@` mention nobody, and no HTML, link or image render; `#123`, `owner/repo#123`, `GH-123` and
+ * an issue's or pull request's address refer to nothing, so no issue is linked, notified or closed by a
+ * closing keyword (`Fixes #12` names no issue). At most DESCRIPTION_MAX characters. Null when nothing is left.
+ */
+export function pullDescription(text: string, repo: { slug: string }): string | null {
+  const plain = text.replace(/\r\n?/g, '\n').replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '').trim()
+  if (!plain) return null
+  const kept = plain.replace(IMAGE, (whole, alt: string, url: string) => (onRepo(url, repo) || relative(url) ? whole : alt))
+  const inert = defuse(kept)
+    .replace(/#(?=\d)/g, '\uFF03')
+    .replace(/\b(GH)-(?=\d)/gi, '$1\u2011')
+    .replace(ISSUE_URL, '$1\u2215')
+    .trim()
+  return inert ? cut(inert, DESCRIPTION_MAX) : null
 }
 
 /**

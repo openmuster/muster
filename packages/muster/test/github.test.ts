@@ -5,7 +5,8 @@ import { execFileSync } from 'node:child_process'
 import { chmodSync, existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { Failure } from '../src/failure.ts'
-import { BUNDLE, BUNDLE_MAX, gitRules, githubRepo, openPullRequest, pushBundle } from '../src/runner/github.ts'
+import { BUNDLE, BUNDLE_MAX, commentOnPullRequest, gitRules, githubRepo, openPullRequest, pushBundle } from '../src/runner/github.ts'
+import { DESCRIPTION_MAX, pullDescription } from '../src/daemon/steps.ts'
 import { tempDir } from './helpers.ts'
 
 /** What Vercel Sandbox's proxy does with one request under these rules: the first that matches handles it. */
@@ -79,16 +80,78 @@ describe('GitHub in a sandbox', () => {
     const fetcher = (async (url: string | URL | Request, init?: RequestInit) => {
       asked.push({ url: String(url), method: init?.method ?? 'GET', auth: new Headers(init?.headers).get('authorization'), body: init?.body ? JSON.parse(String(init.body)) : null })
       if (init?.method === 'POST') return answer === 201 ? Response.json({ html_url: 'https://github.com/acme/web/pull/5' }, { status: 201 }) : new Response('{}', { status: answer })
-      return Response.json([{ html_url: 'https://github.com/acme/web/pull/4' }])
+      return Response.json([{ html_url: 'https://github.com/acme/web/pull/4', number: 4 }])
     }) as typeof fetch
     const options = { repo, token: 'ghp_secret', head: 'mu/task-12', base: 'main', title: 'Fix the login redirect', body: 'Task #12', fetch: fetcher }
-    expect(await openPullRequest(options)).toBe('https://github.com/acme/web/pull/5')
+    expect(await openPullRequest(options)).toEqual({ url: 'https://github.com/acme/web/pull/5', number: null, created: true })
     expect(asked[0]).toMatchObject({ url: 'https://api.github.com/repos/acme/web/pulls', method: 'POST', auth: 'Bearer ghp_secret', body: { head: 'mu/task-12', base: 'main', title: 'Fix the login redirect' } })
     answer = 422
-    expect(await openPullRequest(options)).toBe('https://github.com/acme/web/pull/4')
+    // Found, not made: the caller is told, so it never takes the body it sent as written.
+    expect(await openPullRequest(options)).toEqual({ url: 'https://github.com/acme/web/pull/4', number: 4, created: false })
     expect(asked.at(-1)!.url).toBe('https://api.github.com/repos/acme/web/pulls?state=open&head=acme%3Amu%2Ftask-12')
     answer = 403
     expect(await openPullRequest(options).catch((error) => error.reason)).toBe('pull_request_failed')
+  })
+
+  it('comments on a pull request from here, and says when GitHub didn\'t take it rather than failing', async () => {
+    const asked: { url: string; method: string; body: any }[] = []
+    let answer: number | 'down' = 201
+    const fetcher = (async (url: string | URL | Request, init?: RequestInit) => {
+      asked.push({ url: String(url), method: init?.method ?? 'GET', body: JSON.parse(String(init?.body)) })
+      if (answer === 'down') throw new TypeError('fetch failed')
+      return new Response('{}', { status: answer })
+    }) as typeof fetch
+    const options = { repo, token: 'ghp_secret', number: 4, body: 'round two', fetch: fetcher }
+    expect(await commentOnPullRequest(options)).toBe(true)
+    expect(asked[0]).toEqual({ url: 'https://api.github.com/repos/acme/web/issues/4/comments', method: 'POST', body: { body: 'round two' } })
+    answer = 403
+    expect(await commentOnPullRequest(options)).toBe(false)
+    answer = 'down'
+    expect(await commentOnPullRequest(options)).toBe(false)
+  })
+
+  describe('the description an agent writes for its pull request', () => {
+    const made = (text: string) => pullDescription(text, repo)
+
+    it('is nothing when the file holds nothing', () => {
+      expect(made('')).toBeNull()
+      expect(made(' \n\r\n\t')).toBeNull()
+    })
+
+    it('keeps what the agent wrote as text', () => {
+      expect(made('## What changed\n\nThe inbox shows a count.\r\n\n- `pnpm test` passes')).toBe('## What changed\n\nThe inbox shows a count.\n\n- `pnpm test` passes')
+    })
+
+    it('mentions nobody, and renders no HTML or link', () => {
+      const text = made('Thanks @octocat and @acme/core. <img src="https://evil.example/t.png"> <!-- hi --> [docs](https://evil.example)')!
+      expect(text).not.toMatch(/@|<|>|\]\(/)
+      expect(text).toContain('octocat')
+    })
+
+    it('refers to no issue or pull request, so no closing keyword closes one', () => {
+      const text = made('Fixes #12. closes acme/web#3, resolves: other/repo#9\nFixed GH-7 and gh-8.\nResolves https://github.com/acme/web/issues/4 and see https://github.com/other/repo/pull/5#issuecomment-1 or github.com/acme/web/discussions/6')!
+      // GitHub reads a reference as #<digits>, GH-<digits>, or an address ending /issues/<n>, /pull/<n> or /discussions/<n>.
+      expect(text).not.toMatch(/#\d|\bGH-\d|\/(issues|pulls?|discussions)\/\d/i)
+      expect(text).toContain('Fixes ＃12')
+      // A heading is still a heading.
+      expect(made('# 1. Step one\n## Notes')).toBe('# 1. Step one\n## Notes')
+    })
+
+    it('drops an image on any other host for its alt text, so GitHub fetches nothing the agent chose', () => {
+      const text = made('![the inbox](https://evil.example/track.png) ![a](http://acme.github.io/x.png "t") ![b](//evil.example/y.png) ![c](https://github.com/acme/web-evil/raw/main/z.png) ![d](https://github.com.evil.example/acme/web/z.png) ![e](https://github.com/acme/web/../../other/repo/raw/main/z.png)')!
+      expect(text).not.toMatch(/evil\.example|github\.io|web-evil|other\/repo/)
+      expect(text).toBe('the inbox a b c d e')
+      // One on this repository, or a path in it, stays as text: no image renders.
+      expect(made('![shot](https://github.com/ACME/Web/blob/abc/shot.png?raw=true)')).toBe('！[shot] (https://github.com/ACME/Web/blob/abc/shot.png?raw=true)')
+      expect(made('![shot](docs/shot.png)')).toBe('！[shot] (docs/shot.png)')
+    })
+
+    it('is cut at its limit, whatever the agent wrote', () => {
+      const text = made('é'.repeat(DESCRIPTION_MAX + 50))!
+      expect(Array.from(text)).toHaveLength(DESCRIPTION_MAX)
+      expect(text.endsWith('\u2026')).toBe(true)
+      expect(made('a'.repeat(DESCRIPTION_MAX))).toBe('a'.repeat(DESCRIPTION_MAX))
+    })
   })
 
   it('reads the agent\'s changes out as a bundle without running the hooks or config it left, and the bundle pushes from here', async () => {

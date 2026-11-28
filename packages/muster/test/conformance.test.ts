@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { conformance, mint } from '../src/index.ts'
 import { cli, cliStart, memoryBoard, tempDir } from './helpers.ts'
+import { DESCRIPTION_FILE } from '../src/daemon/steps.ts'
 
 describe('conformance', () => {
   it('this backend passes every check', async () => {
@@ -121,7 +122,7 @@ describe('mu run in a cloud sandbox', () => {
   })
 
   /** A stand-in for @vercel/sandbox that logs every call, and whose agent command exits with `exit` after `after` ms. */
-  const fakeSdk = (dir: string, opts: { exit?: number; after?: number; checkout?: string; bundled?: string; file?: string } = {}) => {
+  const fakeSdk = (dir: string, opts: { exit?: number; after?: number; checkout?: string; bundled?: string; file?: string; description?: string } = {}) => {
     const log = join(dir, 'sdk.log')
     mkdirSync(join(dir, 'sdk'), { recursive: true })
     writeFileSync(join(dir, 'sdk', 'index.mjs'), `import { appendFileSync } from 'node:fs'
@@ -139,7 +140,11 @@ export const Sandbox = { async create(options) {
       }
       return { wait: () => new Promise((resolve) => setTimeout(() => (log({ exited: ${opts.exit ?? 0} }), resolve({ exitCode: ${opts.exit ?? 0} })), ${opts.after ?? 50})) }
     },
-    readFile: async ({ path }) => (log({ read: path }), ${JSON.stringify(opts.file ?? null)} === null ? null : (await import('node:stream')).Readable.from([Buffer.from(${JSON.stringify(opts.file ?? '')}, 'base64')])),
+    readFile: async ({ path }) => {
+      log({ read: path })
+      const held = path.endsWith('.bundle') && ${JSON.stringify(opts.file ?? null)} !== null ? Buffer.from(${JSON.stringify(opts.file ?? '')}, 'base64') : path === ${JSON.stringify(DESCRIPTION_FILE)} && ${JSON.stringify(opts.description ?? null)} !== null ? Buffer.from(${JSON.stringify(opts.description ?? '')}) : null
+      return held && (await import('node:stream')).Readable.from([held])
+    },
     update: async (o) => log({ update: o.networkPolicy === 'deny-all' ? 'deny-all' : Object.keys(o.networkPolicy.allow), policy: o.networkPolicy }),
     delete: async () => log({ deleted: true }),
     stop: async () => log({ stopped: true }),
@@ -186,7 +191,7 @@ export const Sandbox = { async create(template, options) {
       if (o.background) return { pid: 1, wait: () => new Promise((resolve, reject) => setTimeout(() => (log({ exited: ${opts.exit ?? 0} }), ${opts.exit ?? 0} ? reject(exited(${opts.exit ?? 0})) : resolve({ exitCode: 0, stdout: '' })), ${opts.after ?? 50})) }
       return { exitCode: 0, stdout: cmd.includes('left $left') ? 'left 0' : cmd.includes('$HOME') ? '/home/user' : cmd.includes('git rev-parse HEAD &&') ? ${JSON.stringify(opts.checkout ?? `${'a'.repeat(40)}\nmain`)} : cmd.includes('bundle create') ? ${JSON.stringify(opts.bundled ?? 'unchanged')} : '' }
     } },
-    files: { read: async (path) => { log({ read: path }); if (${JSON.stringify(opts.file ?? null)} === null) throw new Error('none'); return (async function* () { yield Buffer.from(${JSON.stringify(opts.file ?? '')}, 'base64') })() } },
+    files: { read: async (path) => { log({ read: path }); if (${JSON.stringify(opts.file ?? null)} === null || !path.endsWith('.bundle')) throw new Error('none'); return (async function* () { yield Buffer.from(${JSON.stringify(opts.file ?? '')}, 'base64') })() } },
     updateNetwork: async (network) => log({ network, held: [...secrets.keys()] }),
     kill: async () => log({ killed: true }),
   }
@@ -602,7 +607,8 @@ export const Sandbox = { async create(template, options) {
     // A read token to clone, a write token made only for the push, and the pull request opened with it.
     const tokens = got.filter((each) => each.url.endsWith('/access_tokens'))
     expect(tokens.map((each) => each.body)).toEqual([{ repositories: ['web'], permissions: { contents: 'read' } }, { repositories: ['web'], permissions: { contents: 'write', pull_requests: 'write' } }])
-    expect(got.at(-1)).toEqual({ url: '/repos/acme/web/pulls', method: 'POST', auth: 'Bearer ghs_write', body: expect.objectContaining({ head: 'mu/task-12', base: 'main' }) })
+    // No description file: the body is muster's line alone.
+    expect(got.at(-1)).toEqual({ url: '/repos/acme/web/pulls', method: 'POST', auth: 'Bearer ghs_write', body: expect.objectContaining({ head: 'mu/task-12', base: 'main', body: 'Task #12 on the board, worked by fixer in a Vercel sandbox.' }) })
     const lines = await sdk.read()
     const exited = lines.findIndex((e) => e.exited !== undefined)
     // After the agent the sandbox reaches nothing, and no policy of the sandbox's ever holds the token after it was cloned.
@@ -629,6 +635,91 @@ export const Sandbox = { async create(template, options) {
     expect(JSON.parse(refused.stderr.slice(refused.stderr.indexOf('{'))).error.reason).toBe('runner_setup_failed')
     expect((await elsewhere.read()).some((e) => e.run?.detached)).toBe(false)
     expect(execFileSync('git', ['-C', remote, 'rev-parse', 'refs/heads/mu/task-12'], { encoding: 'utf8' }).trim()).toBe(pushed)
+  })
+
+  it("vercel: --push puts the agent's description, made inert, under muster's line: the body in round one, a comment in later rounds, and a comment GitHub refuses fails nothing", async () => {
+    const git = (cwd: string, ...args: string[]) => execFileSync('git', ['-C', cwd, '-c', 'user.name=t', '-c', 'user.email=t@e', ...args], { encoding: 'utf8' }).trim()
+    const work = tempDir()
+    const remote = join(tempDir(), 'web.git')
+    git(work, 'init', '-q', '-b', 'main')
+    writeFileSync(join(work, 'README.md'), 'hello\n')
+    git(work, 'add', '-A')
+    git(work, 'commit', '-q', '-m', 'base')
+    const base = git(work, 'rev-parse', 'HEAD')
+    execFileSync('git', ['clone', '-q', '--bare', work, remote])
+    /** One round's change on top of `from`, as the sandbox hands it back. */
+    const round = (from: string, text: string) => {
+      writeFileSync(join(work, 'README.md'), text)
+      git(work, 'commit', '-q', '-am', text)
+      execFileSync('git', ['-C', work, 'bundle', 'create', join(work, 'mu.bundle'), `${from}..HEAD`], { stdio: 'ignore' })
+      return readFileSync(join(work, 'mu.bundle')).toString('base64')
+    }
+    const got: any[] = []
+    let comments = 201
+    const api = createServer((req, res) => {
+      let body = ''
+      req.on('data', (chunk) => (body += chunk))
+      req.on('end', () => {
+        const parsed = body ? JSON.parse(body) : null
+        const json = (status: number, value: unknown) => res.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(value))
+        if (req.url === '/repos/acme/web/installation') return json(200, { id: 9 })
+        const branches = branchAnswer(remote, req.url)
+        if (branches) return json(...branches)
+        if (req.url === '/app/installations/9/access_tokens') return json(201, { token: parsed.permissions.contents === 'write' ? 'ghs_write' : 'ghs_read', expires_at: '2030-01-01T00:00:00Z' })
+        got.push({ url: req.url, method: req.method, body: parsed })
+        const opened = got.some((each) => each.method === 'POST' && each.url === '/repos/acme/web/pulls' && each !== got.at(-1))
+        if (req.method === 'POST' && req.url === '/repos/acme/web/pulls') return opened ? json(422, { message: 'A pull request already exists' }) : json(201, { html_url: 'https://github.com/acme/web/pull/7', number: 7 })
+        if (req.method === 'GET' && req.url?.startsWith('/repos/acme/web/pulls?')) return json(200, [{ html_url: 'https://github.com/acme/web/pull/7', number: 7 }])
+        if (req.method === 'POST' && req.url === '/repos/acme/web/issues/7/comments') return json(comments, {})
+        json(404, {})
+      })
+    })
+    await new Promise<void>((resolve) => api.listen(0, '127.0.0.1', resolve))
+    const dir = tempDir()
+    const task = JSON.parse((await cli(dir, ['tasks', 'create', 'work/web', 'Fix the README', '--json'])).stdout).task.id as number
+    const env = { MUSTER_SANDBOX_URL: 'https://board.example.com/api/board', MUSTER_VERCEL_BASE: 'off', ...appEnv(), MUSTER_GITHUB_API: `http://127.0.0.1:${(api.address() as { port: number }).port}`, MUSTER_GITHUB_REMOTE: remote }
+    const push = ['run', String(task), '--runner', 'vercel', '--agent', 'claude', '--as', 'fixer', '--repo', 'https://github.com/acme/web.git', '--no-install', '--push', '--json']
+    const line = `Task #${task} on the board, worked by fixer in a Vercel sandbox.`
+    try {
+      // Round one: the description, made inert, is the body.
+      const first = fakeSdk(tempDir(), { checkout: `${base}\nmain`, bundled: 'bundle', file: round(base, 'one\n'), description: '## What changed\n\nFixes #3 for @octocat. ![shot](https://evil.example/t.png)\n' })
+      const one = await cli(dir, push, { env: { ...env, ...first.env } })
+      expect(JSON.parse(one.stdout), one.stderr).toMatchObject({ exit: 0, pr: 'https://github.com/acme/web/pull/7' })
+      expect(got.find((each) => each.method === 'POST' && each.url === '/repos/acme/web/pulls').body.body).toBe(`${line}\n\n## What changed\n\nFixes ＃3 for ＠octocat. shot`)
+      expect((await first.read()).filter((each) => each.read).map((each) => each.read)).toEqual([`/tmp/mu-task-${task}.bundle`, DESCRIPTION_FILE])
+      expect(got.some((each) => each.url.includes('/comments'))).toBe(false)
+
+      // Round two: the pull request is found, not made, and the description goes on it as a comment.
+      const pushed = git(remote, 'rev-parse', `refs/heads/mu/task-${task}`)
+      const second = fakeSdk(tempDir(), { checkout: `${pushed}\nHEAD`, bundled: 'bundle', file: round(pushed, 'two\n'), description: 'Round two: also #4.' })
+      const two = await cli(dir, push, { env: { ...env, ...second.env } })
+      expect(JSON.parse(two.stdout), two.stderr).toMatchObject({ exit: 0, pr: 'https://github.com/acme/web/pull/7' })
+      expect(got.filter((each) => each.url === '/repos/acme/web/issues/7/comments').map((each) => each.body)).toEqual([{ body: `${line}\n\nRound two: also ＃4.` }])
+      // The body is never changed: nothing patches the pull request.
+      expect(got.some((each) => each.method === 'PATCH')).toBe(false)
+
+      // Round three: GitHub refuses the comment. The change is pushed, the run succeeds, and the task says why.
+      comments = 500
+      const before = git(remote, 'rev-parse', `refs/heads/mu/task-${task}`)
+      const third = fakeSdk(tempDir(), { checkout: `${before}\nHEAD`, bundled: 'bundle', file: round(before, 'three\n'), description: 'Round three.' })
+      const three = await cli(dir, push, { env: { ...env, ...third.env } })
+      expect(three.code, three.stderr).toBe(0)
+      expect(JSON.parse(three.stdout)).toMatchObject({ exit: 0, pr: 'https://github.com/acme/web/pull/7' })
+      expect(three.stderr).toContain('comment_failed')
+      expect(git(remote, 'show', `refs/heads/mu/task-${task}:README.md`)).toBe('three')
+      const thread = JSON.parse((await cli(dir, ['read', String(task), '--json'])).stdout)
+      expect(thread.replies.map((reply: { text: string }) => reply.text).join('\n')).toContain('(comment_failed)')
+      expect(thread.message.labels.push).toBeUndefined()
+
+      // A later round with no description posts nothing.
+      const posted = got.length
+      const last = git(remote, 'rev-parse', `refs/heads/mu/task-${task}`)
+      const quiet = fakeSdk(tempDir(), { checkout: `${last}\nHEAD`, bundled: 'bundle', file: round(last, 'four\n') })
+      expect((await cli(dir, push, { env: { ...env, ...quiet.env } })).code).toBe(0)
+      expect(got.slice(posted).some((each) => each.url.includes('/comments'))).toBe(false)
+    } finally {
+      api.close()
+    }
   })
 
   it("vercel: pushes a workflow's task only as the daemon made it, run by ID or by a worker, whatever its labels say now", async () => {
@@ -790,7 +881,9 @@ export const Sandbox = { async create(template, options) {
           if (req.method === 'GET' && at.endsWith('5f60')) return json(200, { state: 'exited', exitCode: 0 })
           if (at.endsWith('/close')) return json(200, { closed: true })
           if (at.endsWith('/exec')) return json(200, { exitCode: 0, stdout: 'bundle\n' })
-          if (at.includes('/file?')) return res.writeHead(200, { 'content-type': 'application/octet-stream' }).end(bundle)
+          if (at.includes('/file?') && new URLSearchParams(at.split('?')[1]).get('path')!.endsWith('.bundle')) return res.writeHead(200, { 'content-type': 'application/octet-stream' }).end(bundle)
+          // The description can't be read: the push goes on with muster's line alone.
+          if (at.includes('/file?')) return json(500, {})
           if (at.endsWith('/stop')) return json(200, {})
           return json(404, {})
         }
@@ -816,7 +909,7 @@ export const Sandbox = { async create(template, options) {
     const steps = seen.map((each) => `${each.method} ${each.path.replace(/\?.*$/, '').replace(/\/runs\/[^/]+/, '/runs/:id')}`)
     expect(steps[0]).toBe('POST /runs')
     expect(JSON.parse(seen[0]!.body)).toMatchObject({ attach: true, repo: 'https://github.com/acme/web.git' })
-    expect(steps.slice(steps.indexOf('POST /runs/:id/close'))).toEqual(['POST /runs/:id/close', 'POST /runs/:id/exec', 'GET /runs/:id/file', 'POST /runs/:id/stop'])
+    expect(steps.slice(steps.indexOf('POST /runs/:id/close'))).toEqual(['POST /runs/:id/close', 'POST /runs/:id/exec', 'GET /runs/:id/file', 'GET /runs/:id/file', 'POST /runs/:id/stop'])
     expect(JSON.parse(seen.find((each) => each.path.endsWith('/exec'))!.body).env).toMatchObject({ MU_BASE: base, MU_NAME: 'fixer' })
     // The Worker had the read token, for the clone; the write token never left this machine.
     expect(seen[0]!.body).toContain(Buffer.from('x-access-token:ghs_read').toString('base64'))
@@ -1046,7 +1139,7 @@ export const Sandbox = { async create(template, options) {
           if (at === '/runs') return json(200, { id: `0b0d6b1e-9f43-4c2a-8d43-1b2c3d4e5f6${made++}`, checkout: { sha: base, branch: 'main' } })
           if (at.endsWith('/close')) return json(200, { closed: true })
           if (at.endsWith('/exec')) return json(200, { exitCode: 0, stdout: 'bundle\n' })
-          if (at.includes('/file?')) return res.writeHead(200, { 'content-type': 'application/octet-stream' }).end(bundle)
+          if (at.includes('/file?') && new URLSearchParams(at.split('?')[1]).get('path')!.endsWith('.bundle')) return res.writeHead(200, { 'content-type': 'application/octet-stream' }).end(bundle)
           if (at.endsWith('/stop')) return json(200, {})
           if (req.method === 'GET') return json(200, { state: 'exited', exitCode: 0 })
           return json(404, {})
@@ -1075,7 +1168,7 @@ export const Sandbox = { async create(template, options) {
     const runOf = (each: { path: string }) => /\/runs\/[^/?]+?(5f6\d)/.exec(each.path)?.[1]
     for (const [i, id] of ids.entries()) {
       const mine = seen.filter((each) => runOf(each) === `5f6${i}`).map((each) => `${each.method} ${each.path.replace(/^\/runs\/[^/?]+/, '').replace(/\?.*$/, '')}`)
-      expect(mine).toEqual(['GET ', 'POST /close', 'POST /exec', 'GET /file', 'POST /stop'])
+      expect(mine).toEqual(['GET ', 'POST /close', 'POST /exec', 'GET /file', 'GET /file', 'POST /stop'])
       expect(JSON.parse(seen.filter((each) => each.path === '/runs')[i]!.body)).toMatchObject({ attach: true, command: ['mu', 'run', String(id), '--as', 'agent-1', '--bypass-permissions', '--timeout', '30m', '--agent', 'claude'] })
     }
     expect(JSON.stringify(seen)).not.toContain('ghs_write')
@@ -1110,7 +1203,7 @@ export const Sandbox = { async create(template, options) {
           if (at === '/runs') return json(200, { id: `0b0d6b1e-9f43-4c2a-8d43-1b2c3d4e5f6${made++}`, checkout: { sha: base, branch: 'main' } })
           if (at.endsWith('/close')) return json(200, { closed: true })
           if (at.endsWith('/exec')) return json(200, { exitCode: 0, stdout: 'bundle\n' })
-          if (at.includes('/file?')) return res.writeHead(200, { 'content-type': 'application/octet-stream' }).end(bundle)
+          if (at.includes('/file?') && new URLSearchParams(at.split('?')[1]).get('path')!.endsWith('.bundle')) return res.writeHead(200, { 'content-type': 'application/octet-stream' }).end(bundle)
           if (at.endsWith('/stop')) return json(200, {})
           if (req.method === 'GET') return json(200, { state: 'exited', exitCode: 0 })
           return json(404, {})
