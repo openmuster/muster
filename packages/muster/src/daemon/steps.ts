@@ -59,23 +59,69 @@ function onRepo(url: string, repo: { slug: string }): boolean {
 /** Whether an image's address is a path, read against the repository: no scheme, no host, not from its root. */
 const relative = (url: string) => url !== '' && !/^[a-z][a-z0-9+.-]*:/i.test(url) && !url.startsWith('/') && !url.startsWith('\\')
 
+/** How many images one description may show from the pushed commit: each is a longer address than it was written as. */
+const IMAGES_MAX = 20
+
+/**
+ * An image's relative address as a path in the repository: `./` and `.` segments dropped, percent-escapes read.
+ * Null for one that climbs out with `..`, or that a path can't be (a backslash, a control character).
+ */
+function repoPath(url: string): string | null {
+  if (!relative(url)) return null
+  let path: string
+  try {
+    path = decodeURIComponent(url.split(/[?#]/)[0]!)
+  } catch {
+    return null
+  }
+  const parts = path.split('/').filter((part) => part !== '' && part !== '.')
+  if (parts.length === 0 || parts.includes('..') || /[\\\u0000-\u001F]/.test(path)) return null
+  return parts.join('/')
+}
+
+/** The repository paths a description's relative images name, to look up in the pushed commit. */
+export function imagePaths(text: string): string[] {
+  const paths = new Set<string>()
+  for (const match of text.matchAll(IMAGE)) {
+    const path = repoPath(match[2]!)
+    if (path) paths.add(path)
+  }
+  return [...paths].slice(0, 1000)
+}
+
 /**
  * The description an agent wrote for its pull request, made inert before muster posts it under the App's
  * name: an image on any other host is dropped for its alt text, so GitHub fetches nothing the agent chose;
  * `defuse` makes `@` mention nobody, and no HTML, link or image render; `#123`, `owner/repo#123`, `GH-123` and
  * an issue's or pull request's address refer to nothing, so no issue is linked, notified or closed by a
  * closing keyword (`Fixes #12` names no issue). At most DESCRIPTION_MAX characters. Null when nothing is left.
+ *
+ * The one image that does render is a relative path that is a file in `pushed`, the commit just pushed: it
+ * becomes that file's address pinned to the commit (`github.com/<repo>/blob/<sha>/<path>?raw=true`), which
+ * GitHub shows to whoever may read the repository. Any other relative path stays as text, like the rest.
  */
-export function pullDescription(text: string, repo: { slug: string }): string | null {
+export function pullDescription(text: string, repo: { slug: string }, pushed?: { sha: string; files: ReadonlySet<string> }): string | null {
   const plain = text.replace(/\r\n?/g, '\n').replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '').trim()
   if (!plain) return null
-  const kept = plain.replace(IMAGE, (whole, alt: string, url: string) => (onRepo(url, repo) || relative(url) ? whole : alt))
+  // Each image shown is held aside as a NUL-numbered mark, which the text can't hold, and put back once the rest is inert.
+  const shown: string[] = []
+  const sha = pushed && /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(pushed.sha) ? pushed.sha : null
+  const kept = plain.replace(IMAGE, (whole, alt: string, url: string) => {
+    const path = repoPath(url)
+    if (path && sha && pushed!.files.has(path) && shown.length < IMAGES_MAX) {
+      shown.push(`![${defuse(alt).replaceAll('#', '\uFF03')}](https://github.com/${repo.slug}/blob/${sha}/${path.split('/').map(encodeURIComponent).join('/')}?raw=true)`)
+      return `\u0000${shown.length - 1}\u0000`
+    }
+    return onRepo(url, repo) || relative(url) ? whole : alt
+  })
   const inert = defuse(kept)
     .replace(/#(?=\d)/g, '\uFF03')
     .replace(/\b(GH)-(?=\d)/gi, '$1\u2011')
     .replace(ISSUE_URL, '$1\u2215')
     .trim()
-  return inert ? cut(inert, DESCRIPTION_MAX) : null
+  if (!inert) return null
+  // A mark the cut split in two is dropped, not shown in part.
+  return cut(inert, DESCRIPTION_MAX).replace(/\u0000(\d+)\u0000/g, (_, at: string) => shown[Number(at)]!).replace(/\u0000\d*/g, '')
 }
 
 /**

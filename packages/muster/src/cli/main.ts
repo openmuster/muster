@@ -17,7 +17,7 @@ import { leftover, refuseRetired } from '../config/retired.ts'
 import { DAEMON_SPEC, SERVE_SPEC, chooseModule, defaultModule, endLaunch, invokedAs, launchGuard, loadBoard, loadsModule, refusal, self as thisCopy, type ModulePath } from './module.ts'
 import { boardPath, file } from '../backend/file.ts'
 import { loadWorkflows, workflowsPath } from '../daemon/workflows.ts'
-import { DESCRIPTION_FILE, DESCRIPTION_READ_MAX, FillRefused, fillResults, pullDescription, pullTitle, pushesTask } from '../daemon/steps.ts'
+import { DESCRIPTION_FILE, DESCRIPTION_READ_MAX, FillRefused, fillResults, imagePaths, pullDescription, pullTitle, pushesTask } from '../daemon/steps.ts'
 import { DROPPED, HOOKS_LEASE, armHooks, ping, why } from '../daemon/hooks.ts'
 import { GAVE_UP, checkWrite } from '../daemon/check.ts'
 import * as guard from '../daemon/guard.ts'
@@ -2314,12 +2314,13 @@ async function pushChanges(run: Run, started: CloudRun, options: { task: number;
   const bundle = await started.readFile(out, BUNDLE_MAX)
   if (!bundle) throw new Failure('push_failed', `The agent's changes are missing, or over ${BUNDLE_MAX / 1024 / 1024} MB as a bundle: nothing was pushed.`)
   // Read like the bundle, and optional: a file that is missing, too big or unreadable leaves muster's line alone.
-  const written = await started.readFile(DESCRIPTION_FILE, DESCRIPTION_READ_MAX).catch(() => null)
-  const description = written ? pullDescription(written.toString('utf8'), options.repo) : null
+  const written = (await started.readFile(DESCRIPTION_FILE, DESCRIPTION_READ_MAX).catch(() => null))?.toString('utf8') ?? ''
   // Made now, on this machine, for this repository, to write its contents and open the pull request.
   const { token } = await installationToken(options.app, options.repo, { contents: 'write', pull_requests: 'write' }, options.api ? { api: options.api } : {})
   // The branch moves only from where it was when the run started: no branch then, or the commit the sandbox began on.
-  await pushBundle({ repo: options.repo, token, bundle, base: started.checkout.sha, branch, expect: options.branches?.head ?? null, ...(options.remote ? { remote: options.remote } : {}) })
+  const pushed = await pushBundle({ repo: options.repo, token, bundle, base: started.checkout.sha, branch, expect: options.branches?.head ?? null, paths: imagePaths(written), ...(options.remote ? { remote: options.remote } : {}) })
+  // Its images of files in the commit just pushed are shown from that commit.
+  const description = pullDescription(written, options.repo, { sha: pushed.head, files: pushed.files })
   // Against the default branch, also when the checkout started on the task's own branch.
   const line = `Task #${options.task} on the board, worked by ${options.profile} in a ${options.runner} sandbox.`
   const body = description ? `${line}\n\n${description}` : line

@@ -146,6 +146,25 @@ describe('GitHub in a sandbox', () => {
       expect(made('![shot](docs/shot.png)')).toBe('！[shot] (docs/shot.png)')
     })
 
+    it('shows an image by its path only when that path is a file in the commit pushed, from that commit', () => {
+      const sha = 'c'.repeat(40)
+      const pushed = { sha, files: new Set(['docs/shot one.png', 'b.png']) }
+      const pin = (path: string) => `https://github.com/acme/web/blob/${sha}/${path}?raw=true`
+      expect(pullDescription('![the inbox @ 12](./docs/shot%20one.png "t") and ![b](b.png)', repo, pushed)).toBe(`![the inbox ＠ 12](${pin('docs/shot%20one.png')}) and ![b](${pin('b.png')})`)
+      // Not in the commit: left as text, like any other path.
+      expect(pullDescription('![gone](docs/gone.png)', repo, pushed)).toBe('！[gone] (docs/gone.png)')
+      // A path that climbs out, or starts at a root, is never one of the repository's, whatever the commit holds.
+      const escaping = { sha, files: new Set(['b.png', '../b.png', 'x/../b.png']) }
+      for (const url of ['../b.png', 'x/../b.png', 'x/%2e%2e/b.png', '/b.png', '//evil.example/b.png', '\\\\evil\\b.png']) expect(pullDescription(`![b](${url})`, repo, escaping)).not.toContain('raw=true')
+      // An image on another host is still dropped, and an odd commit ID shows nothing.
+      expect(pullDescription('![x](https://evil.example/b.png) ![b](b.png)', repo, pushed)).toBe(`x ![b](${pin('b.png')})`)
+      expect(pullDescription('![b](b.png)', repo, { sha: 'HEAD', files: pushed.files })).toBe('！[b] (b.png)')
+      // At most 20 are shown; the rest stay as text.
+      expect(pullDescription('![b](b.png) '.repeat(25), repo, pushed)!.match(/raw=true/g)).toHaveLength(20)
+      // The marks they are held aside with are nothing the text itself can write.
+      expect(pullDescription('\u00000\u0000 ![b](b.png)', repo, pushed)).toBe(`0 ![b](${pin('b.png')})`)
+    })
+
     it('is cut at its limit, whatever the agent wrote', () => {
       const text = made('é'.repeat(DESCRIPTION_MAX + 50))!
       expect(Array.from(text)).toHaveLength(DESCRIPTION_MAX)

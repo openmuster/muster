@@ -147,12 +147,14 @@ const run = promisify(execFile)
  * The push only moves the branch from where it was when the run started (`expect`, or no branch at all when
  * that is null) to a commit that carries on from `base`: a branch someone moved in the meantime, or a change
  * that doesn't build on where its checkout started, is refused (`push_conflict`) and nothing is overwritten.
+ *
+ * It answers with the commit pushed, and which of `paths` are files in it.
  */
 /** How much of what git and the remote said about a push that failed is passed on: its last lines, up to this many characters. */
 const PUSH_SAID_LINES = 12
 const PUSH_SAID_MAX = 800
 
-export async function pushBundle(options: { repo: { slug: string }; token: string; bundle: Buffer; base: string; branch: string; expect: string | null; remote?: string }): Promise<void> {
+export async function pushBundle(options: { repo: { slug: string }; token: string; bundle: Buffer; base: string; branch: string; expect: string | null; remote?: string; paths?: string[] }): Promise<{ head: string; files: Set<string> }> {
   // Each of these reaches git as an argument: none may look like an option, and the bundle is held to its size here too.
   if (!COMMIT.test(options.base)) throw new Failure('push_failed', "The commit the checkout started from isn't a commit ID.")
   if (options.expect !== null && !COMMIT.test(options.expect)) throw new Failure('push_failed', `Where ${options.branch} was when the run started isn't a commit ID.`)
@@ -183,6 +185,15 @@ export async function pushBundle(options: { repo: { slug: string }; token: strin
     if (!(await git('merge-base', '--is-ancestor', options.base, 'refs/mu/head').then(() => true, () => false))) throw notBuilt()
     // Moved only from where it was when the run started: an empty expectation means it must not exist yet.
     await git('push', '-q', `--force-with-lease=refs/heads/${options.branch}:${options.expect ?? ''}`, '--end-of-options', remote, `refs/mu/head:refs/heads/${options.branch}`)
+    const head = (await git('rev-parse', '--verify', 'refs/mu/head^{commit}')).stdout.trim()
+    // Which of `paths` are files in the pushed commit, read here, from what was pushed: no call to GitHub.
+    const files = new Set<string>()
+    if (options.paths?.length) {
+      const listed = await run('git', ['-C', dir, 'ls-tree', '-r', '-z', '--name-only', 'refs/mu/head', '--', ...options.paths], { env: { ...env, GIT_LITERAL_PATHSPECS: '1' }, maxBuffer: 16 * 1024 * 1024, timeout: 120_000 }).catch(() => null)
+      const wanted = new Set(options.paths)
+      for (const path of listed?.stdout.split('\0') ?? []) if (wanted.has(path)) files.add(path)
+    }
+    return { head, files }
   } catch (error) {
     if (error instanceof Failure) throw error
     // What the remote said and what git made of it, whole: the line that says why a push was refused comes before

@@ -682,10 +682,12 @@ export const Sandbox = { async create(template, options) {
     const line = `Task #${task} on the board, worked by fixer in a Vercel sandbox.`
     try {
       // Round one: the description, made inert, is the body.
-      const first = fakeSdk(tempDir(), { checkout: `${base}\nmain`, bundled: 'bundle', file: round(base, 'one\n'), description: '## What changed\n\nFixes #3 for @octocat. ![shot](https://evil.example/t.png)\n' })
+      const first = fakeSdk(tempDir(), { checkout: `${base}\nmain`, bundled: 'bundle', file: round(base, 'one\n'), description: '## What changed\n\nFixes #3 for @octocat. ![shot](https://evil.example/t.png)\n![readme](./README.md) ![gone](gone.png) ![up](../README.md)\n' })
       const one = await cli(dir, push, { env: { ...env, ...first.env } })
       expect(JSON.parse(one.stdout), one.stderr).toMatchObject({ exit: 0, pr: 'https://github.com/acme/web/pull/7' })
-      expect(got.find((each) => each.method === 'POST' && each.url === '/repos/acme/web/pulls').body.body).toBe(`${line}\n\n## What changed\n\nFixes ＃3 for ＠octocat. shot`)
+      // A path in the commit pushed is shown from that commit; one that isn't, or climbs out, stays as text.
+      const head = git(remote, 'rev-parse', `refs/heads/mu/task-${task}`)
+      expect(got.find((each) => each.method === 'POST' && each.url === '/repos/acme/web/pulls').body.body).toBe(`${line}\n\n## What changed\n\nFixes ＃3 for ＠octocat. shot\n![readme](https://github.com/acme/web/blob/${head}/README.md?raw=true) ！[gone] (gone.png) ！[up] (../README.md)`)
       expect((await first.read()).filter((each) => each.read).map((each) => each.read)).toEqual([`/tmp/mu-task-${task}.bundle`, DESCRIPTION_FILE])
       expect(got.some((each) => each.url.includes('/comments'))).toBe(false)
 

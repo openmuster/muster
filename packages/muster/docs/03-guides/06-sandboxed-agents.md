@@ -205,6 +205,12 @@ isn't read. It posts the description under muster's line, made inert first:
   nothing;
 - it is cut at 20,000 characters.
 
+The one image that renders is a relative path, such as
+`![the inbox](docs/inbox.png)`, to a file in the commit just pushed: `mu run`
+rewrites it to that file's address pinned to the commit, which GitHub shows
+to anyone who can read the repository. A path that isn't in the commit, or
+climbs out of the repository, stays as text, and at most 20 are shown.
+
 In the round that opens the pull request, the description follows muster's
 line in the body. In a later round, it is a comment on the pull request:
 the body, and anything a person wrote in it, stays as it is. A comment
