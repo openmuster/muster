@@ -84,21 +84,21 @@ export function blockers<S extends { type: string }>(loop: Loop<S>) {
   }
 
   /**
-   * The card sync made from an issue, by the board's own record of each card's first message, never a label: a
-   * `ref` anyone can set, or take off, must not make an issue on the board look like one off it. Its cost: one
-   * read of the log for every card on the board, for each blocker, on every wake (a run ending, a status change,
-   * the schedule). Cheap for tens of cards; an index of issue to card, kept as cards are made, is the fix if a
-   * board holds thousands.
+   * The cards sync made from issues, by sync key and issue (`lin issue:<id>`), from the board's own record of each
+   * card's first message, never a label: a `ref` anyone can set, or take off, must not make an issue on the board
+   * look like one off it. One scan of the cards, each read once, for all of a card's blockers. Made again for
+   * each card's gate and kept no longer, so a card made since is never missed.
    */
-  async function cardOf(team: Board, key: string, external: string, owner: string): Promise<number | null> {
+  async function cardsByIssue(team: Board, owner: string): Promise<Map<string, number>> {
+    const found = new Map<string, number>()
     for (const path of (await team.channels()).channels.map((each) => each.path).filter(loop.isCardChannel)) {
       for (const task of (await team.taskList({ channel: path, state: 'all', latest: true, limit: 1000 })).tasks) {
         if (task.channel !== path || task.owner.principal !== owner || task.owner.profile !== 'intake') continue
         const made = await loop.madeOf(team, task.id)
-        if (made?.key === key && made.external === external) return task.id
+        if (made?.key && made.external && !found.has(`${made.key} ${made.external}`)) found.set(`${made.key} ${made.external}`, task.id)
       }
     }
-    return null
+    return found
   }
 
   /**
@@ -165,13 +165,16 @@ export function blockers<S extends { type: string }>(loop: Loop<S>) {
     // Nothing to sign with: Linear can't be asked, and the gate is off.
     if (nodes === undefined) return null
     const unmet: Unmet[] = []
+    let cards: Map<string, number> | undefined
     for (const node of nodes as { type?: unknown; issue?: { id?: unknown; identifier?: unknown; state?: { type?: unknown }; inverseRelations?: { nodes?: { type?: unknown; issue?: { id?: unknown } }[] } } }[]) {
       const issue = node?.issue
       if (node?.type !== 'blocks' || typeof issue?.id !== 'string') continue
       const state = issue.state?.type
       if (state === 'canceled' || state === 'duplicate') continue
       const identifier = String(issue.identifier ?? issue.id).slice(0, 40)
-      const on = await cardOf(team, linear.key, `issue:${issue.id}`, owner)
+      // Read on the first blocker that needs it, and shared by the rest: a canceled one needs none.
+      cards ??= await cardsByIssue(team, owner)
+      const on = cards.get(`${linear.key} issue:${issue.id}`) ?? null
       const pull = on === null ? 'none' : await merged(team, on, owner)
       if (typeof pull === 'object') return { failed: pull.failed, from: 'GitHub' }
       if (pull === 'met') continue

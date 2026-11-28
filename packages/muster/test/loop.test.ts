@@ -1566,6 +1566,22 @@ describe('templates/loop', () => {
         expect(await changes(made, card)).toBe(1)
       })
 
+      it("a card with several blockers on the board reads the board's cards once to find them, not once for each", async () => {
+        const made = await fromLinear()
+        const blockers = [await made.file('Backlog'), await made.file('Backlog'), await made.file('Backlog'), await made.file('Backlog')]
+        const { id, card } = await made.file('Todo')
+        for (const blocker of blockers) made.block(blocker.id, id)
+        await specced(made, card)
+        expect(await made.card(card)).toMatchObject({ hold: { kind: 'waiting-on' } })
+        // One wake by the schedule: the cards waiting listed, the cards by issue read once for all 4 blockers, and
+        // the cards waiting listed again, to see whether the schedule can stop. Once per blocker would be 6.
+        const scans = vi.spyOn(made.backend, 'channels')
+        const scheduled = { type: 'message.posted', by: { principal: OWNER, profile: 'loop' }, data: {} }
+        await watch.recheck.run(context(made, scheduled))
+        expect(scans).toHaveBeenCalledTimes(3)
+        expect(await made.card(card)).toMatchObject({ hold: { kind: 'waiting-on' } })
+      })
+
       it('two wakes at the same time start the change once', async () => {
         const made = await fromLinear()
         const blocker = made.offBoard('In Progress')
