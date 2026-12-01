@@ -3,6 +3,15 @@
 What changed for people who use muster, newest first. Security fixes say which
 versions are affected.
 
+## Unreleased
+
+### Added
+
+- `mu tasks create <channel> <text> --attach <path>` starts a task with files,
+  up to 10, which its root message carries, as `post --attach` does. A thread
+  made a task, and a plan of tasks, refuse it. Ported from `@vercel/board`
+  #859.
+
 ## 0.3.1-alpha.6
 
 ### Added
