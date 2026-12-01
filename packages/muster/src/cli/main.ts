@@ -43,7 +43,7 @@ import { http } from '../backend/http.ts'
 import { isLoopback, listen } from '../serve/server.ts'
 import { boardKey, dropRetiredKeys, retiredKeys, rotateKey } from '../serve/token.ts'
 import { loadOidc } from '../serve/oidc.ts'
-import { actorId, profileName } from '../model.ts'
+import { actorId, fileName, INVISIBLE, profileName } from '../model.ts'
 import { fileURLToPath } from 'node:url'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -608,8 +608,12 @@ const commands: Record<string, Command> = {
       for (const file of message.attachments) {
         const got = await run.team.fileGet({ message: wanted, id: file.id })
         // Only a file's own name is used, so nothing a message says can write outside the folder. And the
-        // name is the sender's choice, so it never replaces a file that is already there.
-        const path = join(to, basename(file.name))
+        // name is the sender's choice, so it never replaces a file that is already there, and it is never saved
+        // as a dotfile or under characters that hide what it is: a message from before the board refused those
+        // can still name one.
+        // A name with nothing left is saved as the file's hash, and only a hash: a board at a URL says what the ID is.
+        const saveAs = fileName(file.name).replace(INVISIBLE, '').replace(/^[.\s]+/, '') || (/^[0-9a-f]{64}$/.test(file.id) ? file.id : 'file')
+        const path = join(to, basename(saveAs))
         try {
           writeFileSync(path, Buffer.from(got.data, 'base64'), { flag: 'wx' })
         } catch (error) {

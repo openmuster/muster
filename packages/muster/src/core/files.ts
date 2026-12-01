@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { Failure, misuse } from '../failure.ts'
-import type { Attachment, Caller } from '../model.ts'
+import { fileName, fileNameProblem, type Attachment, type Caller } from '../model.ts'
 import { messageFor, type Context } from './context.ts'
 
 /** The largest file a board takes in one request. */
@@ -35,15 +35,18 @@ function spend(ctx: Context, caller: Caller, bytes: number) {
 
 /** Stores a file and returns the record a message carries. The same bytes stored twice are one file. */
 export function filePut(ctx: Context, caller: Caller, request: { name: string; type?: string; data: string }): Attachment {
-  if (typeof request.name !== 'string' || request.name.length === 0 || request.name.length > 255) throw misuse('invalid_file', 'A file needs a name of at most 255 characters.')
+  if (typeof request.name !== 'string') throw misuse('invalid_file', 'A file needs a name of at most 255 characters.')
+  const name = fileName(request.name)
+  const problem = fileNameProblem(name)
+  if (problem) throw misuse('invalid_file', problem, 'Rename it: env.example, not .env.example.')
   // A file is only ever carried by a message, so a caller who may post nowhere has no use for storing one.
   if (caller.can && !Object.values(caller.can).some((permissions) => permissions.includes('post') || permissions.includes('manage'))) {
     throw new Failure('forbidden', "This token can't post, so it can't store a file.")
   }
   const bytes = Buffer.from(request.data, 'base64')
-  if (bytes.length > FILE_MAX) throw new Failure('file_too_large', `${request.name} is over 25 MB.`, { hint: 'Compress it, or link to it.' })
+  if (bytes.length > FILE_MAX) throw new Failure('file_too_large', `${name} is over 25 MB.`, { hint: 'Compress it, or link to it.' })
   if (caller.can) spend(ctx, caller, bytes.length)
-  return { id: storeBytes(ctx, bytes), name: request.name, type: request.type ?? 'application/octet-stream', size: bytes.length }
+  return { id: storeBytes(ctx, bytes), name, type: request.type ?? 'application/octet-stream', size: bytes.length }
 }
 
 /** Stores bytes by their hash and returns it. Callers check size and permission first. */

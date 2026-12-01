@@ -1,5 +1,5 @@
 import { Failure, misuse } from '../failure.ts'
-import { actorId, channelPath, labelKey, labelValue, LIMITS, messageText, type Attachment, type Caller, type Message } from '../model.ts'
+import { actorId, channelPath, fileNameProblem, labelKey, labelValue, LIMITS, messageText, type Attachment, type Caller, type Message } from '../model.ts'
 import { checkBlocks } from './blocks.ts'
 import { fileKnown } from './files.ts'
 import { authorize, allowed, byOf, findMessage, fingerprintBy, messageFor, once, type Context, type IdempotencyMatch } from './context.ts'
@@ -63,6 +63,9 @@ function cleanAttachments(attachments: Attachment[] | undefined): Attachment[] {
     const file = { id: String(id), name: String(name), type: String(type), size: Number(size) }
     // The same room `filePut` gives a name: a record is stored with the message, so it is held to a size too.
     if (file.name.length > 255 || file.type.length > 255) throw misuse('invalid_file', "A file's name and type are at most 255 characters each.")
+    // The record names the file, not the store, so a name `filePut` would refuse is refused here too.
+    const problem = fileNameProblem(file.name)
+    if (problem) throw misuse('invalid_file', problem, 'Rename it: env.example, not .env.example.')
     return file
   })
 }
