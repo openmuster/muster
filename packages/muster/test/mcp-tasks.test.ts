@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { cancel, get, listen, start, stopAll } from '../src/cli/mcp-tasks.ts'
 
 /** What a claim prints when it took board task 7. */
-const CLAIMED = { content: [{ type: 'text' as const, text: '#7  yours for 15m' }], isError: false }
+const CLAIMED = { resultType: 'complete' as const, content: [{ type: 'text' as const, text: '#7  yours for 15m' }], isError: false }
 
 const settle = () => new Promise((resolve) => setTimeout(resolve, 20))
 

@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto'
 import { createInterface } from 'node:readline'
 import type { Readable, Writable } from 'node:stream'
 import { VERSION } from '../version.ts'
@@ -289,15 +290,20 @@ export async function answer(message: unknown, env: NodeJS.ProcessEnv, run: Run,
     try {
       // To a client that follows tasks, a call that waits answers at once with a handle, and waits as long as it asked.
       if (era.modern && declares(era, EXT_TASKS) && waits(args as string[]) && refusal(args as string[]) === null) {
+        // A claim the task makes is fenced with a token of its own, and only that token gives it back: if the
+        // agent has since released the board task and claimed it again, the task's late release is refused
+        // as a claim lost, and the newer claim stands.
+        const own = args[0] === 'tasks' && !env.MUSTER_CLAIM_TOKEN ? { ...env, MUSTER_CLAIM_TOKEN: randomBytes(32).toString('base64url') } : env
         const handle = await tasks.start({
           owner: tasks.ownerOf(env),
           caller: tasks.callerOf(env),
           describe: (args as string[]).join(' ').slice(0, 200),
           run: async (stop) => {
-            const done = await call(args as string[], env, run, stop, true)
-            return { content: [{ type: 'text', text: done.text }], isError: done.failed }
+            const done = await call(args as string[], own, run, stop, true)
+            // The tool's own result, as a 2026-07-28 call would have answered it.
+            return { resultType: 'complete', content: [{ type: 'text', text: done.text }], isError: done.failed }
           },
-          ...(args[0] === 'tasks' ? { release: async (task: number) => void (await call(['tasks', 'release', String(task)], env, run, new AbortController().signal)) } : {}),
+          ...(args[0] === 'tasks' ? { release: async (task: number) => void (await call(['tasks', 'release', String(task)], own, run, new AbortController().signal)) } : {}),
         })
         if (handle) return reply(id, { resultType: 'task', ...handle, _meta: { [META.serverInfo]: { name: 'muster', version: VERSION } } })
       }
