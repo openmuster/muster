@@ -10,10 +10,13 @@ keeps its state in the label `board.task`.
 
 ```bash
 mu tasks create work "fix the login redirect" --label step=fix
+mu tasks create work "match the mockup" --attach ./mockup.png
 mu tasks create 12
 mu tasks work/
 ```
 
+`--attach` stores a file and starts the task with it, as `post` does: the
+brief's root message carries it, and `mu download <id>` saves it.
 `tasks create <id>` makes an existing thread a task. `mu tasks` lists open
 tasks, oldest first; `--state all` or a state's name lists others. A list
 holds 200 tasks, up to 1,000 with `--limit`, and says when more matched.

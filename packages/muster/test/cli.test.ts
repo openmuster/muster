@@ -87,6 +87,21 @@ describe('cli', () => {
     expect(JSON.parse(again.stderr).error).toMatchObject({ reason: 'task_finished', message: 'Task 1 is completed.' })
   })
 
+  it('tasks create --attach starts a task with files, which its root carries and download saves', async () => {
+    const dir = tempDir()
+    writeFileSync(join(dir, 'spec.md'), '# the spec')
+    writeFileSync(join(dir, 'trace.json'), '{"trace":[1]}')
+    const made = JSON.parse((await cli(dir, ['tasks', 'create', 'work', 'build it', '--attach', join(dir, 'spec.md'), '--attach', join(dir, 'trace.json'), '--json'])).stdout)
+    expect(made.message.attachments.map((file: { name: string }) => file.name)).toEqual(['spec.md', 'trace.json'])
+    expect((await cli(dir, ['download', String(made.task.id), '--to', join(dir, 'out')])).code).toBe(0)
+    expect(readFileSync(join(dir, 'out', 'spec.md'), 'utf8')).toBe('# the spec')
+    // A thread made a task keeps the files it has, and a plan's tasks are one write each: neither takes one.
+    expect((await cli(dir, ['tasks', 'create', String(made.task.id), '--attach', join(dir, 'spec.md')])).code).toBe(2)
+    writeFileSync(join(dir, 'plan.json'), JSON.stringify([{ key: 'a', text: 'a' }]))
+    expect((await cli(dir, ['tasks', 'create', 'work', '--file', join(dir, 'plan.json'), '--attach', join(dir, 'spec.md')])).code).toBe(2)
+    expect((await cli(dir, ['tasks', 'create', 'work', 'missing', '--attach', join(dir, 'nope.txt')])).code).toBe(2)
+  })
+
   it('tasks create --hold makes a task parked, which --ready skips and a --kind filter leaves out', async () => {
     const dir = tempDir()
     const made = await cli(dir, ['tasks', 'create', 'work', 'later', '--hold', 'backlog', '--reason', 'after the launch'])

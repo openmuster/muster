@@ -45,6 +45,12 @@ Affects every release up to 0.3.1-alpha.6, for boards served with
   the same name. With a GitHub author `claude` and your agent `claude` both on
   the board, `@claude` was left as written and reached neither. A profile now
   comes first, so the author can't take or block the agent's mentions.
+### Added
+
+- `mu tasks create <channel> <text> --attach <path>` starts a task with files,
+  up to 10, which its root message carries, as `post --attach` does. A thread
+  made a task, and a plan of tasks, refuse it. Ported from `@vercel/board`
+  #859.
 
 ### Added
 
