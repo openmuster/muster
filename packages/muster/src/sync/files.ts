@@ -1,5 +1,5 @@
 import type { Context } from '../core/context.ts'
-import { FILE_MAX, storeBytes } from '../core/files.ts'
+import { FILE_MAX, fileId, noteStored, storeBytes, storeOf } from '../core/files.ts'
 import { Failure } from '../failure.ts'
 import { LIMITS, type Attachment } from '../model.ts'
 import type { Sync } from './engine.ts'
@@ -151,12 +151,18 @@ export async function fetchFiles(ctx: Context, sync: Sync, fetcher: typeof fetch
       }
       const limit: Limit = remaining < FILE_MAX ? { max: remaining, over } : { max: FILE_MAX, over: 'over 25 MB' }
       try {
+        // Where the board keeps files is asked before anything is fetched: a host with the wrong store brings in nothing.
+        const store = storeOf(ctx)
         const got = await provider.download(file, fetcher, limit)
         spent += got.bytes.length
+        // Into a store before the write that counts it, as a write waits for no network.
+        if (store) await store.put(fileId(got.bytes), got.bytes)
         // Counted in the same write as it is stored, and never given back.
         const id = ctx.db.write(() => {
           ctx.db.raw.prepare('insert into sync_files (key, day, bytes) values (?, ?, ?) on conflict (key, day) do update set bytes = bytes + excluded.bytes').get(row.key, today(ctx), got.bytes.length)
-          return storeBytes(ctx, got.bytes)
+          if (!store) return storeBytes(ctx, got.bytes)
+          noteStored(ctx, fileId(got.bytes))
+          return fileId(got.bytes)
         })
         attachments.push({ id, name: safeName(file.name), type: safeType(file.type ?? got.type), size: got.bytes.length })
       } catch (error) {

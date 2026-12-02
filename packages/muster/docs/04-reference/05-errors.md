@@ -103,6 +103,9 @@ claimed answers `task_ready`, with the claim to run first.
 | `file_allowance` | A narrowed token has stored its day's allowance of files |
 | `unknown_file` | A file the board doesn't have, or one this token may not attach: attach it with `--attach` |
 | `invalid_file` | A file needs a name, and its name and type are at most 255 characters each |
+| `files_elsewhere` | The board keeps its files in a store this process wasn't given, or in another: use the server that has it |
+| `files_unreachable` | The board's file store couldn't be reached. Try again |
+| `file_corrupt` | The file store gave back bytes that aren't the file |
 | `no_such_file` | No file at that path |
 | `no_files` | That message carries none |
 | `unknown_schema` | A block names a schema nobody registered |

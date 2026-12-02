@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import { Failure } from '../failure.ts'
 import type { Context } from '../core/context.ts'
 import { findMessage } from '../core/context.ts'
-import { fileBytes } from '../core/files.ts'
+import { readBytes } from '../core/files.ts'
 import { head } from '../core/reads.ts'
 import { holdIfEdited } from '../core/tasks.ts'
 import { LIMITS, PROGRESS, labelKey, labelValue, type By } from '../model.ts'
@@ -496,7 +496,7 @@ export async function deliverPending(ctx: Context, sync: Sync, fetcher: typeof f
           sent = await provider.find(marker, message, { place, threadExternal }, fetcher)
           unsure = false
         }
-        sent ??= await provider.deliver(message, { place, threadExternal }, fetcher, (id) => fileBytes(ctx, id), marker)
+        sent ??= await provider.deliver(message, { place, threadExternal }, fetcher, (id) => readBytes(ctx, id), marker)
         answered(ctx, sync, key)
         ctx.db.write(() => {
           // Recorded and released at once: a webhook for it, imported after this, finds the link.

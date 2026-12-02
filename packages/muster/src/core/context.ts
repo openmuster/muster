@@ -1,3 +1,4 @@
+import type { FileStore } from '../store/files.ts'
 import { createHash } from 'node:crypto'
 import { Failure, misuse } from '../failure.ts'
 import { actorId, inScope, LIMITS, type Attachment, type By, type Caller, type Message, type Permission } from '../model.ts'
@@ -18,6 +19,8 @@ export type Context = {
   now: () => Date
   /** Whether the process a claim recorded is still the one running. Injected in tests. */
   alive: (pid: number, start: string) => boolean
+  /** Where the board keeps its files' bytes, when not the folder beside its file. */
+  files?: FileStore
 }
 
 export const byOf = (caller: Caller): By => ({ principal: caller.principal, profile: caller.profile })

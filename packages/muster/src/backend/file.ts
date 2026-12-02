@@ -6,6 +6,7 @@ import { messageFor } from '../core/context.ts'
 import * as blocks from '../core/blocks.ts'
 import * as deliveries from '../core/deliveries.ts'
 import * as files from '../core/files.ts'
+import type { FileStore } from '../store/files.ts'
 import * as leases from '../core/leases.ts'
 import * as messages from '../core/messages.ts'
 import * as reads from '../core/reads.ts'
@@ -44,6 +45,11 @@ export type FileOptions = {
   /** The platforms this board syncs with: secrets named with `env()` are read on first use. */
   sync?: Sync
   fetch?: typeof fetch
+  /**
+   * Where the board keeps its files' bytes. Default: the folder beside its file. The board remembers the first
+   * store it is given, and refuses files to a process with none, or another; see `FileStore`.
+   */
+  files?: FileStore
 }
 
 const BOARD_NAME = /^[a-z0-9][a-z0-9_-]{0,63}$/
@@ -90,7 +96,7 @@ export function file(options: FileOptions = {}): Backend {
     db = opened
     return opened
   }
-  const ctx = (): Context => ({ db: open(), now: options.now ?? (() => new Date()), alive: options.alive ?? sameProcess })
+  const ctx = (): Context => ({ db: open(), now: options.now ?? (() => new Date()), alive: options.alive ?? sameProcess, ...(options.files ? { files: options.files } : {}) })
   /** The board's list of the tokens it made: a table in the board itself. */
   const signingKey = () => options.key ?? boardKey(where())
   const oldKeys = () => (options.key ? [] : retiredKeys(where()))
@@ -212,8 +218,20 @@ export function file(options: FileOptions = {}): Backend {
       const c = ctx()
       return tasks.budgets(c, narrowed(c, caller))
     },
-    filePut: op(files.filePut),
-    fileGet: op(files.fileGet),
+    // The bytes go to a store outside any write, between what may refuse them and the record that keeps them.
+    filePut: async (caller, request) => {
+      const c = ctx()
+      const who = narrowed(c, caller)
+      const store = files.storeOf(c)
+      if (store === null) return files.filePut(c, who, request)
+      const { record, bytes } = files.fileCheck(c, who, request)
+      await store.put(record.id, bytes)
+      return files.fileKept(c, who, record, bytes, store)
+    },
+    fileGet: async (caller, request) => {
+      const c = ctx()
+      return files.fileGet(c, narrowed(c, caller), request)
+    },
     schemaAdd: op(blocks.schemaAdd),
     schemaList: async () => blocks.schemaList(ctx()),
     scheduleCreate: op(schedules.create),

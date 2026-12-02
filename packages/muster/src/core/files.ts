@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { Failure, misuse } from '../failure.ts'
 import type { Attachment, Caller } from '../model.ts'
 import { allowed, messageFor, type Context } from './context.ts'
+import { DISK, type FileStore } from '../store/files.ts'
 
 /** The largest file a board takes in one request. */
 export const FILE_MAX = 25 * 1024 * 1024
@@ -35,6 +36,15 @@ function spend(ctx: Context, caller: Caller, bytes: number) {
 
 /** Stores a file and returns the record a message carries. The same bytes stored twice are one file. */
 export function filePut(ctx: Context, caller: Caller, request: { name: string; type?: string; data: string }): Attachment {
+  const { record, bytes } = fileCheck(ctx, caller, request)
+  return fileKept(ctx, caller, record, bytes, null)
+}
+
+/**
+ * Everything that may refuse a file, before its bytes go anywhere: a store over a network is never sent what
+ * the board would refuse. Spends the caller's allowance.
+ */
+export function fileCheck(ctx: Context, caller: Caller, request: { name: string; type?: string; data: string }): { record: Attachment; bytes: Buffer } {
   if (typeof request.name !== 'string' || request.name.length === 0 || request.name.length > 255) throw misuse('invalid_file', 'A file needs a name of at most 255 characters.')
   // A file is only ever carried by a message, so a caller who may post nowhere has no use for storing one.
   if (caller.can && !Object.values(caller.can).some((permissions) => permissions.includes('post') || permissions.includes('manage'))) {
@@ -43,17 +53,98 @@ export function filePut(ctx: Context, caller: Caller, request: { name: string; t
   const bytes = Buffer.from(request.data, 'base64')
   if (bytes.length > FILE_MAX) throw new Failure('file_too_large', `${request.name} is over 25 MB.`, { hint: 'Compress it, or link to it.' })
   if (caller.can) spend(ctx, caller, bytes.length)
+  return { record: { id: fileId(bytes), name: request.name, type: request.type ?? 'application/octet-stream', size: bytes.length }, bytes }
+}
+
+/**
+ * Records a checked file as the board's: its bytes go to the folder beside the board, or, with `store`, were put
+ * there already and are noted as held. Either way, the caller's token is noted as having stored it.
+ */
+export function fileKept(ctx: Context, caller: Caller, record: Attachment, bytes: Buffer, store: FileStore | null): Attachment {
   const token = caller.token
-  const id =
-    token === undefined
-      ? storeBytes(ctx, bytes)
-      : ctx.db.write(() => {
-          ensurePuts(ctx)
-          const stored = storeBytes(ctx, bytes)
-          ctx.db.raw.prepare('insert or ignore into file_puts (id, jti) values (?, ?)').run(stored, token)
-          return stored
-        })
-  return { id, name: request.name, type: request.type ?? 'application/octet-stream', size: bytes.length }
+  if (store === null && token === undefined) {
+    storeBytes(ctx, bytes)
+    return record
+  }
+  ctx.db.write(() => {
+    if (store === null) storeBytes(ctx, bytes)
+    else noteStored(ctx, record.id)
+    if (token !== undefined) {
+      ensurePuts(ctx)
+      ctx.db.raw.prepare('insert or ignore into file_puts (id, jti) values (?, ?)').run(record.id, token)
+    }
+  })
+  return record
+}
+
+/** A file's ID: the sha256 of its bytes, in hex. */
+export const fileId = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex')
+
+/**
+ * Which files a store holds, so a message's write can ask, with no network, whether a file is there. Bookkeeping,
+ * like `file_puts`: losing it loses nothing, as a file on any message is still known (see `fileKnown`).
+ */
+const ensureStored = (ctx: Context) => ctx.db.raw.exec('create table if not exists stored_files (id text primary key) without rowid')
+
+/** Notes a file a store now holds. Inside a write. */
+export function noteStored(ctx: Context, id: string) {
+  ensureStored(ctx)
+  ctx.db.raw.prepare('insert or ignore into stored_files (id) values (?)').run(id)
+}
+
+/** The board's record of where its files are: one row, or none for the folder beside it. */
+const ensureKept = (ctx: Context) => ctx.db.raw.exec('create table if not exists file_store (only integer primary key check (only = 1), name text not null)')
+
+/** Where the board says its files are, without changing anything: what a write in progress may ask. */
+export function keptStore(ctx: Context): string {
+  ensureKept(ctx)
+  return (ctx.db.raw.prepare('select name from file_store where only = 1').get() as { name: string } | undefined)?.name ?? DISK
+}
+
+/**
+ * The store this process should use for the board's files, or null for the folder beside it. The first store
+ * a board is given is the one it keeps; another, or none, is refused (`files_elsewhere`), so a process never
+ * looks in the wrong place, until one names the kept store as the one it `replaces`. Not inside a write.
+ */
+export function storeOf(ctx: Context): FileStore | null {
+  const given = ctx.files
+  const wanted = given?.name ?? DISK
+  const kept = keptStore(ctx)
+  if (kept === wanted) return wanted === DISK ? null : given!
+  if (given && (kept === DISK || given.replaces === kept)) {
+    ctx.db.write(() => {
+      if (wanted === DISK) ctx.db.raw.prepare('delete from file_store').run()
+      else ctx.db.raw.prepare('insert into file_store (only, name) values (1, ?) on conflict (only) do update set name = excluded.name').run(wanted)
+    })
+    return wanted === DISK ? null : given
+  }
+  throw new Failure('files_elsewhere', `This board keeps its files in ${kept === DISK ? 'the folder beside it' : kept}${given ? `, not in ${wanted}` : ''}.`, {
+    hint: given
+      ? `If you copied them to ${wanted}, give it replaces: '${kept}'.`
+      : 'Use the board through the server that has the store (MUSTER_URL), or open it with the module that names it.',
+  })
+}
+
+/**
+ * A stored file's bytes, for the board's own use and for `fileGet` once it has said who may read them: from
+ * the folder beside the board first, which holds what was stored before a store, then from the store. Null
+ * when the board has none. Throws when the store can't be reached, or what it gave isn't the file.
+ */
+export async function readBytes(ctx: Context, id: string): Promise<Buffer | null> {
+  const here = fileBytes(ctx, id)
+  if (here) return here
+  const store = storeOf(ctx)
+  if (store === null || !/^[0-9a-f]{64}$/.test(id)) return null
+  let got: Uint8Array | null
+  try {
+    got = await store.get(id)
+  } catch (error) {
+    throw new Failure('files_unreachable', `The board couldn't reach ${store.name} for a file: ${error instanceof Error ? error.message : String(error)}`, { hint: 'Try again; whoever runs the board can check the store.' })
+  }
+  if (got === null) return null
+  const bytes = Buffer.from(got)
+  if (fileId(bytes) !== id) throw new Failure('file_corrupt', `${store.name} gave back other bytes for file ${id.slice(0, 12)}.`, { hint: 'Whoever runs the board can check the store.' })
+  return bytes
 }
 
 /**
@@ -67,7 +158,7 @@ const ensurePuts = (ctx: Context) => ctx.db.raw.exec('create table if not exists
 
 /** Stores bytes by their hash and returns it. Callers check size and permission first. */
 export function storeBytes(ctx: Context, bytes: Buffer): string {
-  const id = createHash('sha256').update(bytes).digest('hex')
+  const id = fileId(bytes)
   const dir = filesDir(ctx)
   if (dir === null) held(ctx).set(id, bytes)
   else {
@@ -90,19 +181,33 @@ export function fileBytes(ctx: Context, id: string): Buffer | null {
 }
 
 /** A file, for a caller who can read the message that carries it. A file's ID alone opens nothing. */
-export function fileGet(ctx: Context, caller: Caller, request: { message: number; id: string }): Attachment & { data: string } {
-  const message = messageFor(ctx, caller, request.message)
-  const record = message.attachments.find((file) => file.id === request.id)
-  if (!record || !/^[0-9a-f]{64}$/.test(request.id)) throw new Failure('not_found', `Message ${request.message} carries no such file.`)
-  const bytes = fileBytes(ctx, request.id)
+export async function fileGet(ctx: Context, caller: Caller, request: { message: number; id: string }): Promise<Attachment & { data: string }> {
+  const record = fileFind(ctx, caller, request)
+  const bytes = await readBytes(ctx, request.id)
   if (!bytes) throw new Failure('not_found', `The board no longer has ${record.name}.`)
   return { ...record, data: bytes.toString('base64') }
 }
 
-/** Whether the board has a file. */
+/** The record of a file on a message the caller can read: asked before any bytes are looked for. */
+export function fileFind(ctx: Context, caller: Caller, request: { message: number; id: string }): Attachment {
+  const message = messageFor(ctx, caller, request.message)
+  const record = message.attachments.find((file) => file.id === request.id)
+  if (!record || !/^[0-9a-f]{64}$/.test(request.id)) throw new Failure('not_found', `Message ${request.message} carries no such file.`)
+  return record
+}
+
+/**
+ * Whether the board has a file, asked inside a message's write, with no network: in the folder beside it, or,
+ * with a store, noted as stored there or on any message, which a store never loses a file from.
+ */
 function fileKnown(ctx: Context, id: string): boolean {
+  if (!/^[0-9a-f]{64}$/.test(id)) return false
   const dir = filesDir(ctx)
-  return /^[0-9a-f]{64}$/.test(id) && (dir === null ? held(ctx).has(id) : existsSync(join(dir, id)))
+  if (dir === null ? held(ctx).has(id) : existsSync(join(dir, id))) return true
+  if (keptStore(ctx) === DISK) return false
+  ensureStored(ctx)
+  if (ctx.db.raw.prepare('select 1 from stored_files where id = ?').get(id)) return true
+  return ctx.db.raw.prepare("select 1 from messages m, json_each(m.attachments) a where instr(m.attachments, ?) > 0 and json_extract(a.value, '$.id') = ? limit 1").get(id, id) !== undefined
 }
 
 /**
