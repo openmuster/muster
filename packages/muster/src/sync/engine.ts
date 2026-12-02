@@ -438,7 +438,7 @@ export async function deliverPending(ctx: Context, sync: Sync, fetcher: typeof f
         // A change by a caller held to the board stays on the board, like what that caller posts.
         if (copy && where && data.origin?.key !== key && !data.noSync && provider.mirrors(where)) {
           try {
-            if (event.type === 'message.edited') await provider.update?.(copy.external, String(data.text ?? ''), where, fetcher)
+            if (event.type === 'message.edited') await provider.update?.(copy.external, String(data.text ?? ''), where, fetcher, { external: data.origin !== undefined })
             else await provider.remove?.(copy.external, where, fetcher)
           } catch {
             // Best effort: the board's copy is the record.
@@ -496,7 +496,8 @@ export async function deliverPending(ctx: Context, sync: Sync, fetcher: typeof f
           sent = await provider.find(marker, message, { place, threadExternal }, fetcher)
           unsure = false
         }
-        sent ??= await provider.deliver(message, { place, threadExternal }, fetcher, (id) => fileBytes(ctx, id), marker)
+        // Text that came from another platform: this one may treat some of it as more than text.
+        sent ??= await provider.deliver(message, { place, threadExternal, external: data.origin !== undefined }, fetcher, (id) => fileBytes(ctx, id), marker)
         answered(ctx, sync, key)
         ctx.db.write(() => {
           // Recorded and released at once: a webhook for it, imported after this, finds the link.

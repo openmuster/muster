@@ -10,7 +10,7 @@ import { clock, tempDir, unmarked } from './helpers.ts'
 const sign = (secret: string, body: string) => createHmac('sha256', secret).update(body).digest('hex')
 const SECRET = 'whsec'
 
-function setup(options: { mirror?: boolean; fail?: () => boolean; status?: number; throws?: () => Error | undefined } = {}) {
+function setup(options: { mirror?: boolean; fail?: () => boolean; status?: number; throws?: () => Error | undefined; shared?: boolean } = {}) {
   const time = clock()
   const sent: { url: string; body: any; auth: string | null }[] = []
   let made = 9000
@@ -32,7 +32,7 @@ function setup(options: { mirror?: boolean; fail?: () => boolean; status?: numbe
     return Response.json({ id: made }, { status: 201 })
   }) as typeof fetch
   const sync = {
-    gh: github({ secret: SECRET, token: 'ghs_token', bot: 'muster[bot]', repos: { 'acme/web': { issues: 'web/issues', pulls: 'web/prs', mirror: options.mirror === true }, 'acme/api': 'api' } }),
+    gh: github({ secret: SECRET, token: 'ghs_token', bot: 'muster[bot]', repos: { 'acme/web': { issues: options.shared ? 'general' : 'web/issues', pulls: 'web/prs', mirror: options.mirror === true }, 'acme/api': 'api' } }),
     lin: linear({ secret: SECRET, token: 'lin_api_token', bot: 'bot-user', teams: { ENG: 'eng' } }),
     chat: slack({ secret: SECRET, token: 'xoxb', bot: 'B0BOT', channels: { C123: 'general' }, now: () => time.now().getTime() }),
   }
@@ -58,6 +58,30 @@ function setup(options: { mirror?: boolean; fail?: () => boolean; status?: numbe
 const repo = { full_name: 'acme/web' }
 const issue = (number: number, title = 'Login redirects to evil.example', body = 'Steps: ...') => ({ number, title, body })
 const texts = async (team: ReturnType<typeof setup>['team'], channel: string) => (await team.readChannel({ channel })).threads.map((thread) => thread.message.text)
+
+describe('sync: Slack broadcasts', () => {
+  const slackTexts = (sent: ReturnType<typeof setup>['sent']) => sent.filter((call) => /chat\.(postMessage|update)$/.test(call.url)).map((call) => String(call.body.text))
+
+  it("text from another platform can't ping a whole Slack channel or group; what the board writes can", async () => {
+    const { team, backend, gh, sent } = setup({ shared: true })
+    // Sync starts from the board as it is: what comes later goes out.
+    await backend.syncTick()
+    const loud = 'deploy now <!channel> <!here|here> <!everyone> <!subteam^S123|team> and `<!channel>`'
+    await gh('issues', { action: 'opened', issue: issue(7, 'Outage', loud), repository: repo, sender: { login: 'nico' } })
+    await gh('issue_comment', { action: 'created', issue: issue(7, 'Outage', loud), comment: { id: 501, body: 'first' }, repository: repo, sender: { login: 'maya' } })
+    await backend.syncTick()
+    await gh('issue_comment', { action: 'edited', issue: issue(7, 'Outage', loud), comment: { id: 501, body: 'now <!channel>' }, repository: repo, sender: { login: 'maya' } })
+    await backend.syncTick()
+    await team.post({ channel: 'general', text: 'all hands <!channel>' })
+    await backend.syncTick()
+    const texts = slackTexts(sent)
+    // A word joiner breaks the markup, and the text reads the same; code is not spared, as Slack and a regex disagree on what code is.
+    expect(texts[0]).toBe('Outage\n\ndeploy now <\u2060!channel> <\u2060!here|here> <\u2060!everyone> <\u2060!subteam^S123|team> and `<\u2060!channel>`')
+    expect(texts).toContain('now <\u2060!channel>')
+    expect(texts).toContain('all hands <!channel>')
+    expect(texts.filter((text) => /<!(?=[a-z^])/i.test(text))).toEqual(['all hands <!channel>'])
+  })
+})
 
 describe('sync: GitHub', () => {
   it("a delivery is known by what GitHub signed, not by a header it didn't: an old one sent again under a new ID changes nothing", async () => {

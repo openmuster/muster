@@ -835,6 +835,15 @@ type SlackPage = { messages?: Record<string, any>[]; has_more?: boolean; respons
 /** Slack: messages in mapped channels come in as threads, and board replies go back into the Slack thread. */
 export const slack = (options: SlackOptions): Provider => declared('slack', options, slackWith)
 
+/**
+ * Slack text with its broadcasts and group mentions (`<!channel>`, `<!here>`, `<!everyone>`, `<!subteam^S1>`)
+ * broken by a word joiner, so they read the same and notify nobody. For text written on another platform: anyone
+ * who can comment on a synced GitHub issue could otherwise ping a whole Slack channel. Code spans are not spared,
+ * as Slack and a regex disagree on where code is. Follows `withoutBroadcasts` in @vercel/board's Slack provider
+ * (Apache-2.0, Copyright Vercel, Inc.).
+ */
+const withoutBroadcasts = (text: string): string => text.replace(/<!(?=[a-z^])/gi, '<\u2060!')
+
 function slackWith(options: Resolved<SlackOptions>): Provider {
   const now = options.now ?? (() => Date.now())
   const base = options.api ?? 'https://slack.com/api'
@@ -979,9 +988,9 @@ function slackWith(options: Resolved<SlackOptions>): Provider {
       for (const [id, to] of Object.entries(options.channels)) if ((typeof to === 'string' ? to : to.channel) === channel) return id
       return null
     },
-    async update(external, text, _place, fetcher) {
+    async update(external, text, _place, fetcher, from) {
       const [channel, ts] = external.split(':')
-      await send(fetcher, `${base}/chat.update`, { method: 'POST', headers: { authorization: `Bearer ${options.token}`, 'content-type': 'application/json; charset=utf-8' }, body: JSON.stringify({ channel, ts, text }) })
+      await send(fetcher, `${base}/chat.update`, { method: 'POST', headers: { authorization: `Bearer ${options.token}`, 'content-type': 'application/json; charset=utf-8' }, body: JSON.stringify({ channel, ts, text: from?.external ? withoutBroadcasts(text) : text }) })
     },
     ...(options.agent
       ? {
@@ -1092,7 +1101,8 @@ function slackWith(options: Resolved<SlackOptions>): Provider {
           lines.push(noteOut(file.name, 'Slack did not take it'))
         }
       }
-      const text = withLines(message.text, lines)
+      const written = withLines(message.text, lines)
+      const text = target.external ? withoutBroadcasts(written) : written
       const made = await send(fetcher, `${base}/chat.postMessage`, {
         method: 'POST',
         headers: { ...auth, 'content-type': 'application/json; charset=utf-8' },
