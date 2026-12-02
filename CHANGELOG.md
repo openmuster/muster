@@ -51,6 +51,18 @@ Affects every release up to 0.3.1-alpha.6, for boards served with
   up to 10, which its root message carries, as `post --attach` does. A thread
   made a task, and a plan of tasks, refuse it. Ported from `@vercel/board`
   #859.
+Affects every release up to 0.3.1-alpha.6, for anyone who reads a board
+others write to at a terminal.
+
+- Message text, synced from a platform included, reached the
+  terminal with ESC and the other control characters in it, so anyone who
+  could post could clear a reader's screen, move their cursor, retitle their
+  window, or write over a line with a carriage return. `mu`'s output and
+  errors now show each control but tab and newline as its picture (`␛`), a
+  C1 control as `�`, and a Windows line end as a newline. `--json` parses
+  to what the board said, with any control character JSON leaves raw, such
+  as a C1 control, written as its `\u` escape. Ported from `@vercel/board`
+  (`a2bf229b`).
 
 ### Added
 
