@@ -47,6 +47,18 @@ describe('messages', () => {
     expect(feed.events.map((event) => event.message?.id)).toEqual([message.id])
   })
 
+  it("a profile's handle is its own: someone from a synced platform with the same name doesn't take its mentions", async () => {
+    const { team, as } = memoryBoard()
+    await team.as('claude').post({ channel: 'dev', text: 'here' })
+    // A GitHub author named claude, as sync writes one: a principal with no profile, whose handle is its last part.
+    await as('gh:user:claude').post({ channel: 'dev', text: 'me too' })
+    await as('gh:user:sam').post({ channel: 'dev', text: 'hi' })
+    await as('chat:user:sam').post({ channel: 'dev', text: 'hi' })
+    const message = await team.post({ channel: 'dev', text: 'ping @claude and @sam' })
+    // Two with no profile and the same name: nobody can tell which, so it stays as written.
+    expect(message.text).toBe('ping @[local:user:ada+claude] and @sam')
+  })
+
   it('an edit raises the revision, and --if-revision refuses a stale one', async () => {
     const { team } = memoryBoard()
     const message = await team.post({ channel: 'dev', text: 'v1' })

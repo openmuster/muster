@@ -19,6 +19,8 @@ export type Schedule = {
 }
 
 export const EVERY_MIN_S = 60
+/** How far out a schedule reaches: its period, its first send and its stop. A year, and a day for a leap year. */
+export const AHEAD_MAX_S = 366 * 86_400
 /** How late a slot may be and still be sent: half the period, between two minutes and two hours. */
 export const graceMs = (everyS: number | null) => Math.min(Math.max((everyS ?? 240) * 500, 120_000), 7_200_000)
 /** At most this many schedules catch up in one tick after downtime; the rest wait for the next. */
@@ -59,9 +61,15 @@ export function create(ctx: Context, caller: Caller, request: ScheduleRequest): 
   const text = messageText(request.text)
   if (request.every !== undefined && (!Number.isFinite(request.every) || request.every < EVERY_MIN_S)) throw misuse('invalid_schedule', `--every is at least ${EVERY_MIN_S} seconds.`)
   if (request.times !== undefined && (!Number.isInteger(request.times) || request.times < 1)) throw misuse('invalid_schedule', '--times is a whole number of at least 1.')
+  if (request.every !== undefined && request.every > AHEAD_MAX_S) throw misuse('invalid_schedule', '--every is at most a year.')
   for (const instant of [request.at, request.until]) if (instant !== undefined && Number.isNaN(Date.parse(instant))) throw misuse('invalid_schedule', `"${instant}" isn't a time.`)
   const now = ctx.now()
+  // Held to a year out, so every date a schedule computes is one a Date can hold: one that can't would stop every tick.
+  const horizon = now.getTime() + AHEAD_MAX_S * 1000
   const first = request.at !== undefined ? new Date(request.at) : new Date(now.getTime() + (request.every ?? 0) * 1000)
+  if (first.getTime() > horizon || (request.until !== undefined && Date.parse(request.until) > horizon)) {
+    throw misuse('invalid_schedule', 'A schedule reaches at most a year out: its first send and its stop.')
+  }
   return ctx.db.write(() => {
     let channel: string
     let thread: number | null = null
@@ -74,9 +82,13 @@ export function create(ctx: Context, caller: Caller, request: ScheduleRequest): 
     authorize(caller, channel, 'post')
     // What a schedule sends is a message like any other, so its data is checked like any other's, now: nobody is there to refuse it when it goes out.
     checkBlocks(ctx, text)
-    if (caller.can && caller.token) {
-      const going = (ctx.db.raw.prepare("select count(*) as n from schedules s join events e on e.seq = s.id where s.canceled = 0 and s.next_at is not null and json_extract(e.data, '$.jti') = ?").get(caller.token) as { n: number }).n
-      if (going >= SCHEDULES_MAX) throw new Failure('too_many_schedules', `This token has ${SCHEDULES_MAX} schedules going, which is the most it may.`, { hint: 'Cancel one with mu schedule cancel, or ask whoever runs the board.' })
+    // Counted by the token, or, for someone who signed in through the module's `authenticate`, by who they are: they have no token.
+    const signedIn = caller.can && !caller.token && caller.principal.startsWith('sso:')
+    if (caller.can && (caller.token || signedIn)) {
+      const going = caller.token
+        ? (ctx.db.raw.prepare("select count(*) as n from schedules s join events e on e.seq = s.id where s.canceled = 0 and s.next_at is not null and json_extract(e.data, '$.jti') = ?").get(caller.token) as { n: number }).n
+        : (ctx.db.raw.prepare('select count(*) as n from schedules s join events e on e.seq = s.id where s.canceled = 0 and s.next_at is not null and e.principal = ?').get(caller.principal) as { n: number }).n
+      if (going >= SCHEDULES_MAX) throw new Failure('too_many_schedules', `This ${signedIn ? 'person' : 'token'} has ${SCHEDULES_MAX} schedules going, which is the most it may.`, { hint: 'Cancel one with mu schedule cancel, or ask whoever runs the board.' })
     }
     const event = append(
       ctx.db,
@@ -131,45 +143,60 @@ export function tick(ctx: Context, stopped?: (token: string) => boolean): { sent
   const skipped: number[] = []
   const canceled: number[] = []
   for (const { id } of due) {
-    ctx.db.write(() => {
-      const row = ctx.db.raw.prepare('select * from schedules where id = ?').get(id) as Row
-      if (row.canceled === 1 || row.next_at === null || Date.parse(row.next_at) > now) return
-      // A schedule's ID is the place in the log of the event that made it, which says what token asked.
-      const made = ctx.db.raw.prepare("select json_extract(data, '$.jti') as jti from events where seq = ?").get(id) as { jti: string | null } | undefined
-      if (stopped && made?.jti && stopped(made.jti)) {
-        append(ctx.db, { type: 'schedule.canceled', by: { principal: 'board', profile: null }, channel: row.channel, thread: row.thread, data: { id, why: 'token_revoked' } }, new Date(now).toISOString())
-        canceled.push(id)
-        return
-      }
-      const by: By = { principal: row.principal, profile: row.profile }
-      // The slot to send is the latest one due: the ones before it were missed, and one message stands for them.
-      let slot = Date.parse(row.next_at)
-      if (row.every_s !== null) slot += Math.floor((now - slot) / (row.every_s * 1000)) * row.every_s * 1000
-      const fired = row.fired + 1
-      const following = row.every_s === null ? null : slot + row.every_s * 1000
-      const over = following === null || (row.times !== null && fired >= row.times) || (row.until !== null && following > Date.parse(row.until))
-      const next = over ? null : new Date(following!).toISOString()
-      const at = new Date(now).toISOString()
-      const root = row.thread === null ? null : findMessage(ctx.db, row.thread)
-      if (now - slot > graceMs(row.every_s) || (row.thread !== null && (!root || root.deleted))) {
-        append(ctx.db, { type: 'schedule.skipped', by: { principal: 'board', profile: null }, channel: row.channel, thread: row.thread, data: { id, slot: new Date(slot).toISOString(), next } }, at)
-        skipped.push(id)
-        return
-      }
-      if (ctx.db.raw.prepare('select 1 from slots where schedule = ? and slot = ?').get(id, new Date(slot).toISOString())) return
-      append(
-        ctx.db,
-        {
-          type: 'message.posted',
-          by,
-          channel: row.channel,
-          thread: row.thread ?? 'self',
-          data: { re: row.thread, replyTo: null, text: row.text, labels: {}, attachments: [], noSync: false, mentions: [], schedule: { id, n: fired, slot: new Date(slot).toISOString(), next } },
-        },
-        at,
-      )
-      sent.push(id)
-    })
+    try {
+      sendDue(ctx, id, now, stopped, { sent, skipped, canceled })
+    } catch (error) {
+      // One schedule the board can't send, such as one made before schedules were held to a year, is canceled
+      // in a write of its own: left due, it would be tried, and fail, before every other schedule on every tick.
+      ctx.db.write(() => {
+        const row = ctx.db.raw.prepare('select channel, thread from schedules where id = ?').get(id) as { channel: string; thread: number | null }
+        append(ctx.db, { type: 'schedule.canceled', by: { principal: 'board', profile: null }, channel: row.channel, thread: row.thread, data: { id, why: 'unsendable', error: (error as Error).message } }, new Date(now).toISOString())
+      })
+      canceled.push(id)
+    }
   }
   return { sent, skipped, canceled }
+}
+
+/** Sends, skips or cancels one due schedule, in one write. */
+function sendDue(ctx: Context, id: number, now: number, stopped: ((token: string) => boolean) | undefined, { sent, skipped, canceled }: { sent: number[]; skipped: number[]; canceled: number[] }): void {
+  ctx.db.write(() => {
+    const row = ctx.db.raw.prepare('select * from schedules where id = ?').get(id) as Row
+    if (row.canceled === 1 || row.next_at === null || Date.parse(row.next_at) > now) return
+    // A schedule's ID is the place in the log of the event that made it, which says what token asked.
+    const made = ctx.db.raw.prepare("select json_extract(data, '$.jti') as jti from events where seq = ?").get(id) as { jti: string | null } | undefined
+    if (stopped && made?.jti && stopped(made.jti)) {
+      append(ctx.db, { type: 'schedule.canceled', by: { principal: 'board', profile: null }, channel: row.channel, thread: row.thread, data: { id, why: 'token_revoked' } }, new Date(now).toISOString())
+      canceled.push(id)
+      return
+    }
+    const by: By = { principal: row.principal, profile: row.profile }
+    // The slot to send is the latest one due: the ones before it were missed, and one message stands for them.
+    let slot = Date.parse(row.next_at)
+    if (row.every_s !== null) slot += Math.floor((now - slot) / (row.every_s * 1000)) * row.every_s * 1000
+    const fired = row.fired + 1
+    const following = row.every_s === null ? null : slot + row.every_s * 1000
+    const over = following === null || (row.times !== null && fired >= row.times) || (row.until !== null && following > Date.parse(row.until))
+    const next = over ? null : new Date(following!).toISOString()
+    const at = new Date(now).toISOString()
+    const root = row.thread === null ? null : findMessage(ctx.db, row.thread)
+    if (now - slot > graceMs(row.every_s) || (row.thread !== null && (!root || root.deleted))) {
+      append(ctx.db, { type: 'schedule.skipped', by: { principal: 'board', profile: null }, channel: row.channel, thread: row.thread, data: { id, slot: new Date(slot).toISOString(), next } }, at)
+      skipped.push(id)
+      return
+    }
+    if (ctx.db.raw.prepare('select 1 from slots where schedule = ? and slot = ?').get(id, new Date(slot).toISOString())) return
+    append(
+      ctx.db,
+      {
+        type: 'message.posted',
+        by,
+        channel: row.channel,
+        thread: row.thread ?? 'self',
+        data: { re: row.thread, replyTo: null, text: row.text, labels: {}, attachments: [], noSync: false, mentions: [], schedule: { id, n: fired, slot: new Date(slot).toISOString(), next } },
+      },
+      at,
+    )
+    sent.push(id)
+  })
 }

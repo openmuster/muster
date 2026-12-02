@@ -2,6 +2,7 @@ import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileS
 import { createServer } from 'node:net'
 import type { AddressInfo } from 'node:net'
 import { basename, dirname, join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import { describe, expect, it } from 'vitest'
 import { FAILING_PAUSE, runDaemon } from '../src/daemon/daemon.ts'
 import { plist } from '../src/daemon/launchd.ts'
@@ -39,6 +40,36 @@ describe('schedules', () => {
       await team.scheduleTick()
     }
     expect((await team.readThread({ id: root.id })).replies.map((reply) => reply.text)).toEqual(['still open?', 'still open?', 'still open?'])
+  })
+
+  it('reaches at most a year out: its period, its first send and its stop', async () => {
+    const { team } = memoryBoard()
+    const year = 366 * 86_400
+    const later = (seconds: number) => new Date(Date.parse('2026-01-01T00:00:00.000Z') + seconds * 1000).toISOString()
+    expect(await reason(team.scheduleCreate({ channel: 'work', text: 'x', every: 9e12 }))).toBe('invalid_schedule')
+    expect(await reason(team.scheduleCreate({ channel: 'work', text: 'x', every: year + 1 }))).toBe('invalid_schedule')
+    expect(await reason(team.scheduleCreate({ channel: 'work', text: 'x', at: later(year + 60) }))).toBe('invalid_schedule')
+    expect(await reason(team.scheduleCreate({ channel: 'work', text: 'x', every: 600, until: later(year + 60) }))).toBe('invalid_schedule')
+    await team.scheduleCreate({ channel: 'work', text: 'yearly', every: year, at: later(year), until: later(year) })
+  })
+
+  it("one schedule the board can't send is canceled, and the others still go", async () => {
+    const dir = tempDir()
+    const time = clock()
+    const team = board({ backend: file({ dir, principal: 'local:user:ada', now: time.now }) })
+    const broken = await team.scheduleCreate({ channel: 'work', text: 'never', every: 600 })
+    const daily = await team.scheduleCreate({ channel: 'work', text: 'daily', every: 600 })
+    // As a board made before schedules were held to a year could hold it: a period no date can reach.
+    const raw = new DatabaseSync(join(dir, 'main.db'))
+    raw.prepare('update schedules set every_s = ? where id = ?').run(9e12, broken.id)
+    raw.close()
+    time.advance(10 * MIN)
+    const ticked = await team.scheduleTick()
+    expect([ticked.sent, ticked.canceled]).toEqual([[daily.id], [broken.id]])
+    expect((await team.scheduleList()).schedules.map((schedule) => schedule.id)).toEqual([daily.id])
+    time.advance(10 * MIN)
+    expect((await team.scheduleTick()).sent).toEqual([daily.id])
+    team.close()
   })
 
   it('stops at --until', async () => {

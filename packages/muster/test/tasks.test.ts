@@ -154,6 +154,24 @@ describe('tasks', () => {
     expect((await team.taskNeeds({ id: b.id, needs: [] })).task.state).toBe('ready')
   })
 
+  it('checks a long line of tasks for a loop, whatever its length, and only refuses a real one', async () => {
+    const { team } = memoryBoard()
+    // A pipeline's history: each task waited for the one before, and most are long done.
+    const line: number[] = []
+    for (let i = 0; i < 600; i++) line.push((await team.taskCreate({ channel: 'work', text: `step ${i}`, ...(i ? { needs: [line[i - 1]!] } : {}) })).task.id)
+    const next = (await team.taskCreate({ channel: 'work', text: 'next' })).task
+    expect((await team.taskNeeds({ id: next.id, needs: [line.at(-1)!] })).task.state).toBe('waiting')
+    // The first step waiting for the last would wait, through all 600, for itself.
+    const loop = await team.taskNeeds({ id: line[0]!, needs: [line.at(-1)!] }).then(() => 'took it', (error: { reason?: string; message: string }) => `${error.reason}: ${error.message}`)
+    expect(loop).toBe(`invalid_needs: That would make task ${line[0]} wait for itself.`)
+    // A completed task is still in the line: a round can send it back, and then each would wait for the other.
+    const first = (await team.taskCreate({ channel: 'work', text: 'first' })).task
+    const then = (await team.taskCreate({ channel: 'work', text: 'then', needs: [first.id] })).task
+    for (const id of [first.id, then.id]) await team.taskComplete({ id, token: (await team.taskClaim({ id })).token, result: 'ok' })
+    await team.taskReopen({ id: first.id, round: true })
+    expect(await reason(team.taskNeeds({ id: first.id, needs: [then.id] }))).toBe('invalid_needs')
+  })
+
   it('--ready hands out the oldest ready task of your own, by channel and label, assigned ones first', async () => {
     const { team } = memoryBoard()
     const fix = (await team.taskCreate({ channel: 'work/api', text: 'fix', labels: { step: 'fix' } })).task
