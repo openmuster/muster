@@ -17,6 +17,20 @@ file once, by what it holds, so the same file attached twice is one file.
 - A message may only carry files the board has: `--attach` stores them first.
 - A file is read through the message that carries it. Whoever can't read the
   message can't read its files, whatever ID they hold.
+- A [token](./11-access.md#tokens) held to channels attaches a file by its ID
+  only in two cases: its own token stored the bytes, or the file is attached
+  to a message the token can read that isn't deleted. The board's owner may
+  attach any file the board has.
+
+A file's ID is a hash of its bytes, so anyone who knows the bytes knows the
+ID. That is why an ID alone attaches nothing for a token held to
+channels. Without the rule, such a token could attach a file from a channel
+it can't read, or one whose only message was deleted, and then download it.
+
+The board refuses a file a token may not attach with `unknown_file`, in the
+same words as a file it doesn't have. A refusal says nothing about whether
+the board holds some bytes, so a token can't confirm a guessed password by
+hashing it.
 - `download` uses a file's own name, so nothing a message says can write
   outside the folder you name. It never writes over a file that is there
   (`exists`): the name is the sender's choice.

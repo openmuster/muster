@@ -1,7 +1,7 @@
 import { Failure, misuse } from '../failure.ts'
 import { actorId, channelPath, labelKey, labelValue, LIMITS, messageText, type Attachment, type Caller, type Message } from '../model.ts'
 import { checkBlocks } from './blocks.ts'
-import { fileKnown } from './files.ts'
+import { fileAttachable } from './files.ts'
 import { authorize, allowed, byOf, findMessage, fingerprintBy, messageFor, once, type Context, type IdempotencyMatch } from './context.ts'
 
 export type PostRequest = {
@@ -50,8 +50,12 @@ function cleanLabels(labels: Record<string, string> | undefined): Record<string,
   return out
 }
 
-function knownFiles(ctx: Context, attachments: Attachment[]) {
-  for (const file of attachments) if (!fileKnown(ctx, file.id)) throw new Failure('unknown_file', `The board has no file ${file.name}.`, { hint: 'Attach it with --attach, which stores it first.' })
+/**
+ * Each file must be one the caller may attach (see `fileAttachable`). A file it may not attach is refused in
+ * the same words as one the board doesn't have, so a refusal never says whether the board holds some bytes.
+ */
+function knownFiles(ctx: Context, caller: Caller, attachments: Attachment[]) {
+  for (const file of attachments) if (!fileAttachable(ctx, caller, file.id)) throw new Failure('unknown_file', `The board has no file ${file.name}.`, { hint: 'Attach it with --attach, which stores it first.' })
 }
 
 function cleanAttachments(attachments: Attachment[] | undefined): Attachment[] {
@@ -80,7 +84,7 @@ export function post(ctx: Context, caller: Caller, request: PostRequest): Messag
     fingerprintBy(request, { op: 'post', channel, text: request.text, labels, attachments, noSync: request.noSync === true }, { op: 'post', channel }),
     (emit) => {
       checkBlocks(ctx, text)
-      knownFiles(ctx, attachments)
+      knownFiles(ctx, caller, attachments)
       const settled = settleMentions(ctx, text)
       const event = emit({
         type: 'message.posted',
@@ -119,7 +123,7 @@ export function reply(ctx: Context, caller: Caller, request: ReplyRequest): Mess
         }
       }
       checkBlocks(ctx, text)
-      knownFiles(ctx, attachments)
+      knownFiles(ctx, caller, attachments)
       const settled = settleMentions(ctx, text)
       const event = emit({
         type: 'message.posted',
