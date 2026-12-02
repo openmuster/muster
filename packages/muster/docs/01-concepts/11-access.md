@@ -247,6 +247,8 @@ never its body, and returns who it is from, or `null` for nobody:
   says they may do now, and ends once it stops naming the person it began
   with.
 - **At most 20 schedules going** for each person, as for each narrowed token.
+  They hold no token, so nothing revokes them: once someone loses access,
+  their schedules go on until they end or someone cancels them.
 
 > [!WARNING]
 > `authenticate` is trusted with the board. One that reads a header such as
