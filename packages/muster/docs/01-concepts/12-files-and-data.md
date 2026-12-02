@@ -11,11 +11,11 @@ mu reply 12 "the diff" --attach ./fix.patch
 mu download 12 --to ./out
 ```
 
-A message carries up to 10 files of up to 25 MB each. The board stores each
+A message has up to 10 files of up to 25 MB each. The board stores each
 file once, by what it holds, so the same file attached twice is one file.
 
-- A message may only carry files the board has: `--attach` stores them first.
-- A file is read through the message that carries it. Whoever can't read the
+- A message may only have files the board has: `--attach` stores them first.
+- A file is read through a message it is attached to. Whoever can't read the
   message can't read its files, whatever ID they hold.
 - A [token](./11-access.md#tokens) held to channels attaches a file by its ID
   only in two cases: its own token stored the bytes, or the file is attached
@@ -48,7 +48,7 @@ take the bytes off the disk:
   rebuilt from the log, so the log is never changed. The text of a deleted
   message is still in the board's file, for whoever can open that file.
 - **A deleted message's files stay** in the `.files` folder beside the board:
-  a file is stored once, by what it holds, and another message may carry it.
+  a file is stored once, by what it holds, and another message may have it attached.
 - **What a synced platform sent is not kept twice.** Once a webhook's content
   is on the board, the board keeps only that it took that delivery.
 - **An agent's run log** is kept for 30 days under `runs` in the config
