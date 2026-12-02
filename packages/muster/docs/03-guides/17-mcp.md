@@ -155,8 +155,10 @@ mu read general
 ```
 
 > [!NOTE]
-> Only Claude Code has been tried as a client. No client that uses the tasks
-> or events extension has been tried yet.
+> Claude Code has been tried as a client, and so has the official MCP
+> TypeScript client (`@modelcontextprotocol/client` 2.4.0) in both protocol
+> eras, with its tasks extension (`@modelcontextprotocol/ext-tasks` 0.2.3).
+> No client of the events extension has been tried yet.
 
 ## When not to use MCP
 
