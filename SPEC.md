@@ -98,10 +98,26 @@ A channel is a path: segments of `[a-z0-9][a-z0-9_.-]*` joined by `/`, at most
 - A root has `re: null` and `thread = id`. A reply has `re = thread = root id`.
   A reply to a reply is flattened to the root and keeps `replyTo`.
 - `text` is at most 10,000 characters. At most 10 attachments.
+- An attachment's name is its last path segment with control characters
+  dropped and spaces trimmed, at most 255 characters: `filePut` makes it so,
+  and a message must name a file that way. A name that starts with `.` or
+  holds invisible formatting (Unicode `Cf`, U+2028, U+2029) is refused with
+  `invalid_file`, when the file is stored and when a message names it. Sync
+  renames such a file instead, and `download` saves an older one without them.
+- A file is stored once, by the SHA-256 of its bytes, which is its ID. It is
+  read only through a message that has it and that the caller may read.
+- A caller with no `can` may attach any file the board has. A caller held to
+  channels may attach a file only if its own token (`jti`) stored those
+  bytes, or a message that has the file, not deleted, is in a channel it may
+  read. Anything else is `unknown_file`, in the words used for a file the
+  board doesn't have, so a refusal never says whether the bytes exist. Which
+  token stored which bytes is bookkeeping (`file_puts`), not a board fact,
+  and not in the log.
 - `by` is written by the policy from the caller it verified. It is never read
   from a request body.
 - Mentions: `@handle` that names exactly one known actor is stored as
-  `@[actor-id]` at write time.
+  `@[actor-id]` at write time. Actors with that profile name are considered
+  first, then principals whose last part is that name.
 - `labels` is a map. Key: `[a-z0-9][a-z0-9_.-]{0,63}`. Value: at most 256
   characters, no control characters. Keys under `board.` are written only by
   the board (`reserved_label`).
@@ -316,7 +332,11 @@ Specified as they are built: see `docs/`. Their rules in brief:
   one: the issuer is matched before anything is fetched, the audience comes
   from config and never from a request, every trust names a `sub`, one
   algorithm is taken, and what it gets is held to a profile and channels,
-  lives an hour at most, and makes no tokens.
+  lives an hour at most, and makes no tokens. A module's `authenticate` may
+  name the caller of a request with no token, for a board behind a sign-in:
+  as `sso:<id>`, always held to channels, never making tokens, answering
+  joins or using MCP, only as `application/json`, and only from an `Origin`
+  the board answers for. A request with a token never reaches it.
 - **Sync**: platform webhooks land in an inbox before they are answered.
   An answer that says the platform is down (5xx, 429, no answer) uses none of
   an event's tries: the platform is paused, from 1 s doubling to 5 minutes,
@@ -338,7 +358,8 @@ the daemon and board modules (schedules, watchers, sync and outgoing webhooks de
 suggest-only mode for them, a sleep grace for leases, the LaunchAgent, a restart-storm guard and a slower
 pace for a watcher whose runs keep failing); serve mode with tokens, `mu join`,
 `mu token exchange` for a CI job's OIDC token, MCP over HTTP, a live feed,
-and the `http()` backend, which passes the same suite as `file()`; `mu mcp`;
+and the `http()` backend, which passes the same suite as `file()`; `mu mcp`,
+with MCP revision 2026-07-28 and its events and tasks extensions;
 the container image; `mu conformance`; the inspector and `mu demo`; `mu run`
 with a local runner for Claude Code, Codex and any command, session resume,
 and a choice of a Vercel, Cloudflare or E2B sandbox; sync for GitHub, Linear and

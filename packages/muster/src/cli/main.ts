@@ -11,17 +11,18 @@ import type { Host } from '../watch/host.ts'
 import { processStart } from '../process.ts'
 import { cursor, duration, GLOBAL, id, list, on, pairs, parse, str, type Flags, type Parsed, type Spec } from './args.ts'
 import { dropClaim, heldClaim, keepClaim, type Holder } from './claims.ts'
-import { eventLine, messageLines, reportText, span, taskRow, taskState, threadLines, who } from './format.ts'
+import { eventLine, messageLines, reportText, span, taskRow, taskState, jsonText, terminalText, threadLines, who } from './format.ts'
 import { FAILING_PAUSE, clashWithWorkflows, daemonWorkflows, runDaemon } from '../daemon/daemon.ts'
 import { leftover, refuseRetired } from '../config/retired.ts'
 import { DAEMON_SPEC, SERVE_SPEC, chooseModule, defaultModule, endLaunch, invokedAs, launchGuard, loadBoard, loadsModule, refusal, self as thisCopy, type ModulePath } from './module.ts'
-import { boardPath, file } from '../backend/file.ts'
+import { boardPath } from '../backend/file.ts'
 import { loadWorkflows, workflowsPath } from '../daemon/workflows.ts'
 import { DESCRIPTION_READ_MAX, descriptionFile, FillRefused, fillResults, imagePaths, pullDescription, pullRefs, pullTitle, pushesTask } from '../daemon/steps.ts'
 import { DROPPED, HOOKS_LEASE, armHooks, ping, why } from '../daemon/hooks.ts'
 import { GAVE_UP, checkWrite } from '../daemon/check.ts'
 import * as guard from '../daemon/guard.ts'
-import { answer as answerMcp } from './mcp.ts'
+import { answer as answerMcp, headerProblem as mcpHeaders } from './mcp.ts'
+import { stopAll as stopMcpTasks } from './mcp-tasks.ts'
 import * as launchd from '../daemon/launchd.ts'
 import { configDir } from './claims.ts'
 import { HELP, helpFor } from './help.ts'
@@ -40,10 +41,11 @@ import { AGENTS, generic, isSessionId } from '../runner/agents.ts'
 import { KEEP_LOGS_MS, runLocal } from '../runner/local.ts'
 import { resolve as resolvePath } from 'node:path'
 import { http } from '../backend/http.ts'
-import { isLoopback, listen } from '../serve/server.ts'
+import { openBoard } from './open.ts'
+import { isLoopback, listen, type Authenticate } from '../serve/server.ts'
 import { boardKey, dropRetiredKeys, retiredKeys, rotateKey } from '../serve/token.ts'
 import { loadOidc } from '../serve/oidc.ts'
-import { actorId, profileName } from '../model.ts'
+import { actorId, fileName, INVISIBLE, profileName } from '../model.ts'
 import { fileURLToPath } from 'node:url'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -608,8 +610,12 @@ const commands: Record<string, Command> = {
       for (const file of message.attachments) {
         const got = await run.team.fileGet({ message: wanted, id: file.id })
         // Only a file's own name is used, so nothing a message says can write outside the folder. And the
-        // name is the sender's choice, so it never replaces a file that is already there.
-        const path = join(to, basename(file.name))
+        // name is the sender's choice, so it never replaces a file that is already there, and it is never saved
+        // as a dotfile or under characters that hide what it is: a message from before the board refused those
+        // can still name one.
+        // A name with nothing left is saved as the file's hash, and only a hash: a board at a URL says what the ID is.
+        const saveAs = fileName(file.name).replace(INVISIBLE, '').replace(/^[.\s]+/, '') || (/^[0-9a-f]{64}$/.test(file.id) ? file.id : 'file')
+        const path = join(to, basename(saveAs))
         try {
           writeFileSync(path, Buffer.from(got.data, 'base64'), { flag: 'wx' })
         } catch (error) {
@@ -1102,13 +1108,16 @@ const commands: Record<string, Command> = {
       // passes the token checks any other client's does.
       let self = ''
       const allowJoins = on(parsed.flags, 'allow-joins') || run.io.env.MUSTER_ALLOW_JOINS === '1'
-      const mcp = (message: unknown, as: { token: string; profile: string | null }) =>
+      const mcp = (message: unknown, as: { token: string; profile: string | null }, signal: AbortSignal, notify: (note: object) => void) =>
         // It is this server calling itself, at the address it listens on: nothing crosses a network it doesn't own.
-        answerMcp(message, { MUSTER_URL: self, MUSTER_TOKEN: as.token, MUSTER_INSECURE_HTTP: '1', ...(as.profile ? { MUSTER_PROFILE: as.profile } : {}) }, main)
+        answerMcp(message, { MUSTER_URL: self, MUSTER_TOKEN: as.token, MUSTER_INSECURE_HTTP: '1', ...(as.profile ? { MUSTER_PROFILE: as.profile } : {}) }, main, { signal, notify })
       // The workloads the owner trusts to sign in with their platform's token. A file that is wrong stops the board here.
       const oidc = loadOidc()
+      // Who a request with no token is from, when the module says so: board({ serve: { authenticate } }).
+      const authenticate = run.module && !run.module.error ? ((run.team as unknown as Record<symbol, unknown>)[Symbol.for('muster.authenticate')] as Authenticate | undefined) : undefined
+      if (authenticate) run.io.err('sign-in  requests with no token are named by the module\'s authenticate')
       try {
-        serving = await listen({ backend: run.team.backend, key, retired: retiredKeys(me.where), port, host, hosts: allowed, mcp, allowJoins, oidc, log: (line) => run.io.err(line) })
+        serving = await listen({ backend: run.team.backend, key, retired: retiredKeys(me.where), port, host, hosts: allowed, mcp, mcpHeaders, allowJoins, oidc, log: (line) => run.io.err(line), ...(authenticate ? { authenticate } : {}) })
         self = serving.url
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code === 'EADDRINUSE') throw new Failure('port_in_use', `Port ${port} is taken.`, { hint: 'Pass --port, or stop what holds it.' })
@@ -1187,6 +1196,9 @@ const commands: Record<string, Command> = {
         // Each run in flight is recorded before the board is closed.
         watching?.stop()
         await watching?.done
+        // MCP tasks end with the process: a claim one made that nobody collected is given back while the
+        // server can still take the request.
+        await stopMcpTasks()
         // Whatever went wrong, the port is given back: a server left listening would keep the process alive for ever.
         await serving.close()
       }
@@ -1338,7 +1350,7 @@ const commands: Record<string, Command> = {
   tasks: {
     spec: {
       value: ['state', 'limit', 'for', 'lease', 'ready', 'wait', 'result', 'kind', 'file', 'idempotency-key', 'by', 'hold', 'reason'],
-      many: ['label', 'needs', 'from'],
+      many: ['label', 'needs', 'from', 'attach'],
       bool: ['claim', 'no-sync', 'round', 'pool', 'none', 'no-count', 'latest'],
     },
     run: tasks,
@@ -1354,7 +1366,7 @@ const TASK_VERBS = ['create', 'claim', 'renew', 'release', 'complete', 'fail', '
 const CLAIM_FLAGS = ['ready', 'label', 'from', 'by', 'lease', 'wait']
 const TASK_FLAGS: Record<(typeof TASK_VERBS)[number] | 'list', readonly string[]> = {
   list: ['state', 'limit', 'label', 'latest'],
-  create: ['label', 'needs', 'for', 'claim', 'lease', 'hold', 'reason', 'file', 'idempotency-key', 'no-sync'],
+  create: ['label', 'needs', 'for', 'claim', 'lease', 'hold', 'reason', 'file', 'idempotency-key', 'no-sync', 'attach'],
   claim: CLAIM_FLAGS,
   renew: ['lease'],
   release: [],
@@ -1502,6 +1514,7 @@ async function tasks(run: Run, parsed: Parsed): Promise<number | void> {
           ...(on(parsed.flags, 'claim') ? ['--claim'] : []),
           ...(holdKind !== undefined ? ['--hold', holdKind] : []),
           ...(on(parsed.flags, 'no-sync') ? ['--no-sync'] : []),
+          ...list(parsed.flags, 'attach').flatMap((path) => ['--attach', path]),
         ]
         let plan: PlanTask[]
         try {
@@ -1522,9 +1535,12 @@ async function tasks(run: Run, parsed: Parsed): Promise<number | void> {
       }
       if (target === undefined) throw misuse('invalid_channel', 'Name a channel and the task, or a thread to make a task of.')
       const labels = pairs(list(parsed.flags, 'label'), 'label')
-      const made = /^#?[1-9][0-9]*$/.test(target)
+      const ofThread = /^#?[1-9][0-9]*$/.test(target)
+      // A thread made a task keeps the files its root has: a reply attaches more.
+      if (ofThread && list(parsed.flags, 'attach').length) throw misuse('invalid_args', `--attach starts a task with files, and #${id(target)} has started.`, `Attach them in a reply: mu reply ${id(target)} "<text>" --attach <path>.`)
+      const made = ofThread
         ? await run.team.taskCreate({ thread: id(target), ...common })
-        : await run.team.taskCreate({ channel: target, text: textOf({ ...parsed, flags: { ...parsed.flags, file: false } }, 2, run.io), ...(Object.keys(labels).length ? { labels } : {}), ...(on(parsed.flags, 'no-sync') ? { noSync: true } : {}), ...common })
+        : await run.team.taskCreate({ channel: target, text: textOf({ ...parsed, flags: { ...parsed.flags, file: false } }, 2, run.io), ...(Object.keys(labels).length ? { labels } : {}), ...(on(parsed.flags, 'no-sync') ? { noSync: true } : {}), ...(await attach(run, list(parsed.flags, 'attach'))), ...common })
       if (made.token) keep(run, me, made.task.id, { token: made.token, until: made.task.claim!.until })
       const { token: _token, ...document } = made
       return print(run, { ...document, outcome: 'created' }, () => outcomeLine('created', made.task, now()))
@@ -2470,10 +2486,14 @@ export function meantCommand(name: string, names: readonly string[]): string | u
 }
 
 /** Runs one command and returns its exit code. Everything goes through a handle from `board()`. */
-export async function main(argv: readonly string[], io: Io): Promise<number> {
+export async function main(argv: readonly string[], given: Io): Promise<number> {
   // What follows `--` is a command to run, and its options are its own.
   const own = argv.includes('--') ? argv.slice(0, argv.indexOf('--')) : argv
   const json = own.includes('--json')
+  // What a person reads can't drive their terminal. What a program reads (--json) parses to what the board said:
+  // a control JSON leaves raw (C1, DEL) is written as its escape, which is the same string once parsed.
+  const shown = json ? jsonText : terminalText
+  const io: Io = { ...given, out: (text) => given.out(shown(text)), err: (text) => given.err(shown(text)) }
   const name = argv[0]
   if (name === undefined || name === '--help') {
     io.out(HELP)
@@ -2685,12 +2705,8 @@ async function dispatch(name: string, command: (typeof commands)[string], parsed
     } else if (url && exchanging) {
       // It carries the job's own token, which is for this board and nowhere else: never over plain http, whatever is set.
       team = board({ backend: http({ url, token: '', insecure: false }), as: null })
-    } else if (url) {
-      const token = io.env.MUSTER_TOKEN
-      if (!token) throw new Failure('unauthorized', `The board at ${url} needs a token.`, { hint: 'Set MUSTER_TOKEN to one from mu token create.' })
-      team = board({ backend: http({ url, token, ...(insecure ? { insecure } : {}) }), as: as ?? null })
     } else {
-      team = board({ backend: file({ ...(dir ? { dir } : {}), ...(boardName ? { name: boardName } : {}) }), as: as ?? null })
+      team = openBoard({ url, token: io.env.MUSTER_TOKEN, insecure, dir, name: boardName, as })
     }
     const go = async () => {
       const code = await command.run({ team: team!, json: on(parsed.flags, 'json'), io, now: () => Date.now(), ...(module ? { module } : {}) }, parsed)
