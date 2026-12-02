@@ -215,7 +215,7 @@ describe('mu mcp', () => {
     expect(await get(first.taskId)).toMatchObject({ resultType: 'complete', taskId: first.taskId, status: 'working' })
     const id = await created(dir, 'fix the redirect')
     const done = await until(() => get(first.taskId), (task) => task.status !== 'working')
-    expect(done).toMatchObject({ status: 'completed', result: { isError: false, content: [{ type: 'text', text: expect.stringMatching(new RegExp(`^#${id} {2}yours for`)) }] } })
+    expect(done).toMatchObject({ status: 'completed', result: { resultType: 'complete', isError: false, content: [{ type: 'text', text: expect.stringMatching(new RegExp(`^#${id} {2}yours for`)) }] } })
     // A result read is the client's: cancelling the finished task gives nothing back.
     expect((await mcp.ask('tasks/cancel', { taskId: first.taskId, _meta: FOLLOWS })).result).toMatchObject({ resultType: 'complete' })
     expect(await states(dir)).toEqual({ [id]: 'claimed' })
@@ -269,6 +269,23 @@ describe('mu mcp', () => {
     expect(await states(dir)).toEqual({ [id]: 'ready' })
   }, 30_000)
 
+  it('giving back a task\'s claim never touches a newer claim on the same board task', async () => {
+    const dir = tempDir()
+    const mcp = client(dir, { MUSTER_PROFILE: 'ide-agent' })
+    const handle = (await mcp.ask('tools/call', { name: 'mu', arguments: { args: ['tasks', 'claim', '--ready', 'work', '--wait', '10m'] }, _meta: FOLLOWS })).result
+    const id = await created(dir, 'fix the redirect')
+    await until(() => states(dir), (now) => now[id] === 'claimed')
+    // The agent lets that claim go and takes the task again, in calls of its own: a claim the task didn't make.
+    expect((await mcp.mu('tasks', 'release', String(id))).isError).toBe(false)
+    expect((await mcp.mu('tasks', 'claim', String(id))).isError).toBe(false)
+    // Cancelling the task gives back only what the task claimed, and that is gone already.
+    await mcp.ask('tasks/cancel', { taskId: handle.taskId, _meta: FOLLOWS })
+    expect(await states(dir)).toEqual({ [id]: 'claimed' })
+    // The newer claim is the agent's, and settles.
+    expect((await mcp.mu('tasks', 'complete', String(id), 'fixed')).isError).toBe(false)
+    mcp.close()
+  }, 30_000)
+
   it('follows tasks with subscriptions/listen: acknowledged, then each change, then done when they finish', async () => {
     const dir = tempDir()
     const mcp = client(dir, { MUSTER_PROFILE: 'ide-agent' })
@@ -280,7 +297,7 @@ describe('mu mcp', () => {
     expect((await mcp.note('notifications/subscriptions/acknowledged')).params).toMatchObject({ notifications: { taskIds: [handle.taskId] }, _meta: { 'io.modelcontextprotocol/subscriptionId': id } })
     const task = await created(dir, 'fix the redirect')
     const pushed = (await mcp.note('notifications/tasks')).params
-    expect(pushed).toMatchObject({ taskId: handle.taskId, status: 'completed', result: { content: [{ text: expect.stringMatching(new RegExp(`^#${task} {2}yours for`)) }] }, _meta: { 'io.modelcontextprotocol/subscriptionId': id } })
+    expect(pushed).toMatchObject({ taskId: handle.taskId, status: 'completed', result: { resultType: 'complete', content: [{ text: expect.stringMatching(new RegExp(`^#${task} {2}yours for`)) }] }, _meta: { 'io.modelcontextprotocol/subscriptionId': id } })
     expect((await ended).result).toMatchObject({ resultType: 'complete' })
     // A result pushed is a result delivered: the client keeps the claim, even when it goes away.
     await mcp.end()
