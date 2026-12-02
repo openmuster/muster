@@ -220,12 +220,12 @@ const authenticate: Authenticate = async ({ headers }) => {
 export default board({ serve: { authenticate } })
 ```
 
-It is handed each request with no token, its method, URL and headers but
+It is handed each request with no token, its method, path and headers but
 never its body, and returns who it is from, or `null` for nobody:
 
 | Field | What it is |
 | --- | --- |
-| `id` | Who signed in. They write as `sso:<id>`, lowercased: 1 to 128 letters, digits and `_ . @ + -` |
+| `id` | Who signed in. They write as `sso:<id>`, lowercased: 1 to 128 ASCII letters, digits and `_ . @ -`. An id with a `+`, as in a plus-addressed email, is refused |
 | `can` | What they may do, by channel, as `--can` on a token. Required: `{ '*': [...] }` reaches every channel except private ones |
 | `profile` | The profile they write as, if any. Not `workflows` |
 | `noSync` | What they write stays off synced platforms |
@@ -243,8 +243,10 @@ never its body, and returns who it is from, or `null` for nobody:
   signed-in person's cookies with a request another site makes, so a request
   that comes through `authenticate` must be `application/json`, and an
   `Origin`, if it has one, must be a name the board answers for.
-- **A live feed asks again** on every turn, and ends once `authenticate`
-  stops naming the person it began with.
+- **A live feed asks again** on every turn, reads with what `authenticate`
+  says they may do now, and ends once it stops naming the person it began
+  with.
+- **At most 20 schedules going** for each person, as for each narrowed token.
 
 > [!WARNING]
 > `authenticate` is trusted with the board. One that reads a header such as

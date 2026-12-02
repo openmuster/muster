@@ -24,8 +24,11 @@ function withoutPids(value: unknown, depth = 0): void {
 
 export const MOUNT = '/api/board'
 
-/** A request as `authenticate` is handed it: what it says, none of it checked yet. Never its body. */
-export type SignInRequest = { method: string; url: string; headers: Readonly<Record<string, string | undefined>> }
+/**
+ * A request as `authenticate` is handed it: what it says, none of it checked yet. Never its body. `path` is the
+ * path and query the request asked for; the host it came for is in `headers.host`.
+ */
+export type SignInRequest = { method: string; path: string; headers: Readonly<Record<string, string | undefined>> }
 
 /**
  * Who signed in, as the owner's own code says. `id` becomes the principal `sso:<id>`, lowercased, so a sign-in
@@ -41,13 +44,15 @@ export type SignedIn = { id: string; profile?: string | null; can: Readonly<Reco
  */
 export type Authenticate = (request: SignInRequest) => SignedIn | null | Promise<SignedIn | null>
 
-const SIGN_IN_ID = /^[a-z0-9][a-z0-9_.@+-]{0,127}$/
+// ASCII only, checked before it is lowercased: `\u212A` (the Kelvin sign) lowercases to `k`, and would sign in as someone
+// else. No `+`, which joins a principal to its profile in an actor's ID.
+const SIGN_IN_ID = /^[A-Za-z0-9][A-Za-z0-9_.@-]{0,127}$/
 
 /** The caller a sign-in names, or why it can't be one: the owner's code got it wrong, which is theirs to read. */
 function signInCaller(said: unknown): Caller | string {
   if (!said || typeof said !== 'object') return 'returned something other than a sign-in or null'
   const { id, profile, can, noSync } = said as Record<string, unknown>
-  if (typeof id !== 'string' || !SIGN_IN_ID.test(id.toLowerCase())) return 'returned an id that is not 1 to 128 letters, digits and _ . @ + -'
+  if (typeof id !== 'string' || !SIGN_IN_ID.test(id)) return 'returned an id that is not 1 to 128 ASCII letters, digits and _ . @ -'
   if (!can || typeof can !== 'object' || Array.isArray(can) || Object.keys(can).length === 0) return "returned no can: name the channels, or '*' for all"
   for (const [pattern, permissions] of Object.entries(can)) {
     if (!Array.isArray(permissions) || permissions.length === 0 || !permissions.every((permission) => PERMISSIONS.includes(permission))) return `returned permissions for "${pattern}" that are not some of ${PERMISSIONS.join(', ')}`
@@ -162,7 +167,7 @@ export function createHandler(options: ServeOptions) {
     for (const [name, value] of Object.entries(req.headers)) headers[name] = Array.isArray(value) ? value.join(', ') : value
     let said: unknown
     try {
-      said = await options.authenticate!({ method: req.method ?? 'GET', url: url.href, headers })
+      said = await options.authenticate!({ method: req.method ?? 'GET', path: url.pathname + url.search, headers })
     } catch (error) {
       options.log?.(`sign-in  authenticate threw: ${error instanceof Error ? error.message : String(error)}`)
       said = null
@@ -370,17 +375,20 @@ export function createHandler(options: ServeOptions) {
         if (!open) return res.end()
         res.write(`: connected\n\n`)
         let quiet = 0
+        let reader = caller
         while (open) {
           // The token is asked about on every turn, so a feed ends when its token is revoked or runs out.
           try {
             if (signedIn) {
-              // Asked again each turn, as a token is: a feed ends when its person signs out.
-              if ((await signIn(req, url)).principal !== caller.principal) break
+              // Asked again each turn, as a token is: a feed ends when its person signs out, and reads with what they may do now.
+              const fresh = await signIn(req, url)
+              if (fresh.principal !== caller.principal || fresh.profile !== caller.profile) break
+              reader = fresh
             } else claimsOf(req)
           } catch {
             break
           }
-          const page = await options.backend.events(caller, { after, filter })
+          const page = await options.backend.events(reader, { after, filter })
           after = page.cursor
           // Written without waiting for a slow reader to drain: what it hasn't read yet is held in memory, unbounded.
           for (const event of page.events) res.write(`id: ${event.seq}\nevent: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`)

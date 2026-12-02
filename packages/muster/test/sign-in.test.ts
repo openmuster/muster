@@ -71,6 +71,10 @@ describe('sign-in hook', () => {
     for (const bad of [
       { id: 'local:user:ada', can: { 'team/': ['read'] } },
       { id: 'gh:user:maya', can: { 'team/': ['read'] } },
+      // The Kelvin sign lowercases to an ASCII k: it would sign in as kim.
+      { id: '\u212Aim', can: { 'team/': ['read'] } },
+      // A + joins a principal to its profile in an actor's ID: sso:ada+lead would read as sso:ada writing as lead.
+      { id: 'ada+lead', can: { 'team/': ['read'] } },
       { id: '', can: { 'team/': ['read'] } },
       { id: 'ada', can: {} },
       { id: 'ada' },
@@ -82,7 +86,7 @@ describe('sign-in hook', () => {
       const answer = await call('head', [])
       expect([JSON.stringify(bad), answer.status, answer.reason]).toEqual([JSON.stringify(bad), 401, 'unauthorized'])
     }
-    expect(lines.filter((line) => line.includes('sign-in')).length).toBe(8)
+    expect(lines.filter((line) => line.includes('sign-in')).length).toBe(10)
     await server.close()
   })
 
@@ -118,6 +122,40 @@ describe('sign-in hook', () => {
     signed = false
     // The stream closes on its own: reading it to the end returns.
     await feed.text()
+    await server.close()
+  })
+
+  it('a feed reads with what the hook says now, not what it said when the feed opened', async () => {
+    let can: Record<string, string[]> = { 'team/': ['read', 'post'] }
+    const { server, owner } = await signedIn(({ headers }) => (headers[PROXY] ? ({ id: 'ada', can } as ReturnType<Authenticate>) : null))
+    const feed = await fetch(`${server.url}/feed`, { headers: { [PROXY]: 'ada' } })
+    const reader = feed.body!.getReader()
+    let seen = ''
+    const until = async (text: string) => {
+      for (let i = 0; i < 100 && !seen.includes(text); i++) seen += new TextDecoder().decode((await reader.read()).value)
+    }
+    await until(': connected')
+    await owner.post({ channel: 'team/web', text: 'while allowed' })
+    await until('while allowed')
+    // Narrowed while the feed is open: what it may no longer read stops coming.
+    can = { 'ops/': ['read'] }
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    await owner.post({ channel: 'team/web', text: 'after narrowing' })
+    await owner.post({ channel: 'ops', text: 'in ops' })
+    await until('in ops')
+    expect(seen).not.toContain('after narrowing')
+    await reader.cancel()
+    await server.close()
+  })
+
+  it('someone signed in has at most 20 schedules going, as a narrowed token has', async () => {
+    const { server, call } = await signedIn(proxy)
+    const at = new Date(Date.now() + 86_400_000).toISOString()
+    for (let i = 0; i < 20; i++) expect((await call('scheduleCreate', [{ channel: 'team/web', text: `s${i}`, at }], { [PROXY]: 'ada' })).status).toBe(200)
+    const over = await call('scheduleCreate', [{ channel: 'team/web', text: 'one more', at }], { [PROXY]: 'ada' })
+    expect([over.reason, over.message]).toEqual(['too_many_schedules', 'This person has 20 schedules going, which is the most it may.'])
+    // Another person's are their own.
+    expect((await call('scheduleCreate', [{ channel: 'team/web', text: 'mine', at }], { [PROXY]: 'bob' })).status).toBe(200)
     await server.close()
   })
 
