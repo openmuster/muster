@@ -11,7 +11,7 @@ import type { Host } from '../watch/host.ts'
 import { processStart } from '../process.ts'
 import { cursor, duration, GLOBAL, id, list, on, pairs, parse, str, type Flags, type Parsed, type Spec } from './args.ts'
 import { dropClaim, heldClaim, keepClaim, type Holder } from './claims.ts'
-import { eventLine, messageLines, reportText, span, taskRow, taskState, threadLines, who } from './format.ts'
+import { eventLine, messageLines, reportText, span, taskRow, taskState, jsonText, terminalText, threadLines, who } from './format.ts'
 import { FAILING_PAUSE, clashWithWorkflows, daemonWorkflows, runDaemon } from '../daemon/daemon.ts'
 import { leftover, refuseRetired } from '../config/retired.ts'
 import { DAEMON_SPEC, SERVE_SPEC, chooseModule, defaultModule, endLaunch, invokedAs, launchGuard, loadBoard, loadsModule, refusal, self as thisCopy, type ModulePath } from './module.ts'
@@ -2478,10 +2478,14 @@ export function meantCommand(name: string, names: readonly string[]): string | u
 }
 
 /** Runs one command and returns its exit code. Everything goes through a handle from `board()`. */
-export async function main(argv: readonly string[], io: Io): Promise<number> {
+export async function main(argv: readonly string[], given: Io): Promise<number> {
   // What follows `--` is a command to run, and its options are its own.
   const own = argv.includes('--') ? argv.slice(0, argv.indexOf('--')) : argv
   const json = own.includes('--json')
+  // What a person reads can't drive their terminal. What a program reads (--json) parses to what the board said:
+  // a control JSON leaves raw (C1, DEL) is written as its escape, which is the same string once parsed.
+  const shown = json ? jsonText : terminalText
+  const io: Io = { ...given, out: (text) => given.out(shown(text)), err: (text) => given.err(shown(text)) }
   const name = argv[0]
   if (name === undefined || name === '--help') {
     io.out(HELP)

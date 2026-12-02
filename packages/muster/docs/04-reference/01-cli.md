@@ -173,3 +173,11 @@ mu help lists every command.
 ## Output
 
 One line per fact, in columns, with no colour. `--json` prints one JSON document; `tail --json` prints one per event. An error is `error: <what failed>` on stderr, then at most two ways out, and with `--json` one document with a `reason` to branch on.
+
+What a board says is printed as text, never as terminal controls. A message
+can carry ESC and the other control characters, synced from a platform
+or posted by anyone who can post, and they would clear your screen, move the
+cursor or retitle the window. `mu` shows each one but tab and newline as its
+picture (`␛` for ESC), a C1 control as `�`, and a Windows line end as a
+newline. `--json` parses to what the board said: a control character JSON
+would leave as it is, such as a C1 control, is written as its `\u` escape.
