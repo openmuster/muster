@@ -77,6 +77,60 @@ export async function conformance(team: Board): Promise<Check[]> {
     return seen.join() === 'feed 0,feed 1,feed 2,feed 3,feed 4' || `saw ${seen.join()}`
   })
 
+  await check("pages back through a channel's threads by their older, each thread once", async () => {
+    const pages = `${channel}/paging`
+    for (let i = 0; i < 5; i++) await a.post({ channel: pages, text: `page ${i}` })
+    const seen: string[] = []
+    let before: number | undefined
+    for (let reads = 0; reads < 10; reads++) {
+      const page = await team.readChannel({ channel: pages, limit: 2, ...(before !== undefined ? { before } : {}) })
+      seen.push(...page.threads.map((thread) => thread.message.text))
+      if (page.older === null) break
+      before = page.older
+    }
+    return (seen.length === 5 && new Set(seen).size === 5) || `saw ${seen.join()}`
+  })
+  await check('lists the channel it wrote in, under its parent', async () => (await team.channels({ under: 'conformance' })).channels.some((listed) => listed.path === channel))
+  const word = `zq${Math.floor(Math.random() * 1e9).toString(36)}`
+  let found = 0
+  await check('finds a message by a word in it, in any case, within a channel', async () => {
+    found = (await a.post({ channel, text: `the ${word.toUpperCase()} is here` })).id
+    const hits = (await team.search({ text: word, channel })).messages.map((message) => message.id)
+    const elsewhere = (await team.search({ text: word, channel: `${channel}/paging` })).messages.length
+    return (hits.join() === `${found}` && elsewhere === 0) || `found ${hits.join()} here and ${elsewhere} elsewhere`
+  })
+  await check('a delete leaves a tombstone that search no longer finds', async () => {
+    await a.remove({ id: found })
+    const gone = (await team.readThread({ id: found })).message
+    const hits = (await team.search({ text: word, channel })).messages.length
+    return (gone.deleted && gone.text === '' && hits === 0) || `deleted ${gone.deleted}, text "${gone.text}", found ${hits}`
+  })
+  await check('a file reads back as it was stored, through the message that carries it', async () => {
+    const bytes = Buffer.from(`conformance ${channel}\n`)
+    const stored = await a.filePut({ name: 'conformance.txt', type: 'text/plain', data: bytes.toString('base64') })
+    const carried = await a.post({ channel, text: 'a file', attachments: [stored] })
+    const got = await team.fileGet({ message: carried.id, id: stored.id })
+    const elsewhere = await reasonOf(team.fileGet({ message: root, id: stored.id }))
+    return (Buffer.from(got.data, 'base64').equals(bytes) && got.name === 'conformance.txt' && elsewhere === 'not_found') || `read back ${got.size} bytes; through another message: ${elsewhere}`
+  })
+  await check('a schedule is listed until it is canceled', async () => {
+    const at = new Date(Date.now() + 86_400_000).toISOString()
+    const made = await a.scheduleCreate({ channel, text: 'tomorrow', at })
+    const listed = (await a.scheduleList()).schedules.some((schedule) => schedule.id === made.id)
+    await a.scheduleCancel({ id: made.id })
+    const after = (await a.scheduleList()).schedules.some((schedule) => schedule.id === made.id)
+    return (listed && !after) || `listed ${listed}, after cancel ${after}`
+  })
+  await check('a schema version is registered once and never changes', async () => {
+    // It stays: a version is never removed, so a second run finds it there.
+    const schema = { type: 'object', properties: { ok: { type: 'boolean' } } }
+    await a.schemaAdd({ name: 'conformance@1', schema })
+    const again = await a.schemaAdd({ name: 'conformance@1', schema })
+    const other = await reasonOf(a.schemaAdd({ name: 'conformance@1', schema: { type: 'object' } }))
+    const listed = (await team.schemaList()).schemas.some((registered) => registered.name === 'conformance@1')
+    return (again.created === false && other === 'schema_exists' && listed) || `again created ${again.created}, another: ${other}, listed ${listed}`
+  })
+
   let work = 0
   let token = ''
   await check('a task is ready, and waits for what it needs', async () => {
@@ -121,6 +175,13 @@ export async function conformance(team: Board): Promise<Check[]> {
     await b.reply({ to: first, text: 'said last' })
     const latest = (await team.taskList({ channel, state: 'all', latest: true, limit: 2 })).tasks.map((task) => task.id)
     return latest.join() === `${second},${first}` || `listed ${latest.join()}`
+  })
+  await check('a file is never named as a dotfile, on its own or on a message', async () => {
+    const data = Buffer.from('conformance').toString('base64')
+    const stored = await a.filePut({ name: 'conformance.txt', data })
+    const alone = await reasonOf(a.filePut({ name: '.conformance', data }))
+    const carried = await reasonOf(a.post({ channel, text: 'renamed', attachments: [{ ...stored, name: '.conformance' }] }))
+    return (alone === 'invalid_file' && carried === 'invalid_file') || `stored: ${alone}, on a message: ${carried}`
   })
   await check('what does not exist is not found', async () => (await reasonOf(team.readThread({ id: 2_000_000_000 }))) === 'not_found')
   return out

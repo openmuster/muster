@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { Failure, misuse } from '../failure.ts'
-import type { Attachment, Caller } from '../model.ts'
+import { fileName, fileNameProblem, type Attachment, type Caller } from '../model.ts'
 import { allowed, messageFor, type Context } from './context.ts'
 import { DISK, type FileStore } from '../store/files.ts'
 
@@ -45,15 +45,18 @@ export function filePut(ctx: Context, caller: Caller, request: { name: string; t
  * the board would refuse. Spends the caller's allowance.
  */
 export function fileCheck(ctx: Context, caller: Caller, request: { name: string; type?: string; data: string }): { record: Attachment; bytes: Buffer } {
-  if (typeof request.name !== 'string' || request.name.length === 0 || request.name.length > 255) throw misuse('invalid_file', 'A file needs a name of at most 255 characters.')
+  if (typeof request.name !== 'string') throw misuse('invalid_file', 'A file needs a name of at most 255 characters.')
+  const name = fileName(request.name)
+  const problem = fileNameProblem(name)
+  if (problem) throw misuse('invalid_file', problem, 'Rename it: env.example, not .env.example.')
   // A file is only ever carried by a message, so a caller who may post nowhere has no use for storing one.
   if (caller.can && !Object.values(caller.can).some((permissions) => permissions.includes('post') || permissions.includes('manage'))) {
     throw new Failure('forbidden', "This token can't post, so it can't store a file.")
   }
   const bytes = Buffer.from(request.data, 'base64')
-  if (bytes.length > FILE_MAX) throw new Failure('file_too_large', `${request.name} is over 25 MB.`, { hint: 'Compress it, or link to it.' })
+  if (bytes.length > FILE_MAX) throw new Failure('file_too_large', `${name} is over 25 MB.`, { hint: 'Compress it, or link to it.' })
   if (caller.can) spend(ctx, caller, bytes.length)
-  return { record: { id: fileId(bytes), name: request.name, type: request.type ?? 'application/octet-stream', size: bytes.length }, bytes }
+  return { record: { id: fileId(bytes), name, type: request.type ?? 'application/octet-stream', size: bytes.length }, bytes }
 }
 
 /**

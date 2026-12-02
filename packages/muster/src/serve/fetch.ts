@@ -2,7 +2,7 @@ import { EventEmitter } from 'node:events'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Backend } from '../backend/types.ts'
 import { Failure, misuse } from '../failure.ts'
-import { createHandler, MOUNT } from './server.ts'
+import { createHandler, MOUNT, type Authenticate } from './server.ts'
 
 export type MountOptions = {
   /** The path the board is mounted at, as a request's URL has it: `/api/board` unless you say otherwise. */
@@ -14,6 +14,11 @@ export type MountOptions = {
   hosts?: readonly string[]
   /** Where the board says what only its owner should read, such as why a request failed. Default: standard error. */
   log?: (line: string) => void
+  /**
+   * Who a request with no token is from, for a board behind a sign-in such as an SSO proxy. `mu serve` uses the
+   * module's too. See "Sign in through your own code" in the access page.
+   */
+  authenticate?: Authenticate
 }
 
 type Handler = (req: IncomingMessage, res: ServerResponse) => Promise<unknown>
@@ -151,7 +156,7 @@ export function mount(backend: Backend, options: MountOptions & { now?: () => Da
     }
     const hosts = options.hosts ?? (process.env.MUSTER_ALLOW_HOSTS ?? '').split(',').map((name) => name.trim()).filter(Boolean)
     const now = options.now
-    return toFetch(createHandler({ backend, key, retired: backend.retiredKeys?.() ?? [], hosts, log, ...(now ? { now: () => now().getTime() } : {}) }), base, log)
+    return toFetch(createHandler({ backend, key, retired: backend.retiredKeys?.() ?? [], hosts, log, ...(options.authenticate ? { authenticate: options.authenticate } : {}), ...(now ? { now: () => now().getTime() } : {}) }), base, log)
   }
   // The sync's secrets are read on the first request, and what is missing is said to the owner, once. The board
   // is served meanwhile: only its webhooks wait (503), and its health says it isn't well.

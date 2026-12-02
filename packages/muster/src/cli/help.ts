@@ -38,6 +38,7 @@ tasks
        [--limit n] [--latest]
   tasks create <channel> <text>  [--label k=v]... [--needs <id>]...
        [--for <profile>] [--claim] [--hold <kind> [--reason <text>]]
+       [--attach <path>]...
   tasks create <id>              make a thread a task
   tasks create <channel> --file plan.json
   tasks claim <id> | --ready <channel> [--label k=v]... [--from <owner>]...
@@ -85,7 +86,7 @@ agents
 
 schedules and the daemon
   schedule <channel|id> <text>   --in 30m | --at <time> | --every 30m
-       [--times n] [--until <time>]
+       [--times n] [--until <time>] [--no-sync]
   schedule list | schedule cancel <id>
   daemon run                     send what is due; run watchers and hooks
   daemon check <watcher>         write what it listens for; wait for a reply

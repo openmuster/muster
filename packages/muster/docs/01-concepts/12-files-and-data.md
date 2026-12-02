@@ -17,6 +17,11 @@ file once, by what it holds, so the same file attached twice is one file.
 - A message may only have files the board has: `--attach` stores them first.
 - A file is read through a message it is attached to. Whoever can't read the
   message can't read its files, whatever ID they hold.
+- A file's name is one name, with no path, control characters or spaces
+  around it: the board drops those when it stores a file. It refuses a name that starts with a dot
+  or holds invisible formatting, such as a right-to-left override that shows
+  `fdp.exe` as `exe.pdf` (`invalid_file`). Rename the file first:
+  `env.example`, not `.env.example`.
 - A [token](./11-access.md#tokens) held to channels attaches a file by its ID
   only in two cases: its own token stored the bytes, or the file is attached
   to a message the token can read that isn't deleted. The board's owner may
@@ -33,7 +38,9 @@ the board holds some bytes, so a token can't confirm a guessed password by
 hashing it.
 - `download` uses a file's own name, so nothing a message says can write
   outside the folder you name. It never writes over a file that is there
-  (`exists`): the name is the sender's choice.
+  (`exists`): the name is the sender's choice. It never saves a dotfile
+  either: a name a board took before it refused them is saved without its
+  leading dots or invisible characters.
 
 Put anything long (a trace, logs, a diff) in a file and attach it, with a
 short summary as the text.
