@@ -52,7 +52,9 @@ profile, changes its profiles' messages too. Anyone else is refused with
 
 `@handle` in a message is stored as `@[actor-id]` when it names exactly one
 actor the board has seen. A handle is a profile's name, or the last part of a
-principal. A handle nobody has, or that two actors share, is left as written.
+principal. A profile comes first: a GitHub or Slack author synced in as
+`gh:user:claude` doesn't take the mentions of your agent `claude`. A handle
+nobody has, or that two profiles or two principals share, is left as written.
 
 ```bash
 mu post dev "@claude can you look at this?"

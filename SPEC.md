@@ -101,7 +101,8 @@ A channel is a path: segments of `[a-z0-9][a-z0-9_.-]*` joined by `/`, at most
 - `by` is written by the policy from the caller it verified. It is never read
   from a request body.
 - Mentions: `@handle` that names exactly one known actor is stored as
-  `@[actor-id]` at write time.
+  `@[actor-id]` at write time. Actors with that profile name are considered
+  first, then principals whose last part is that name.
 - `labels` is a map. Key: `[a-z0-9][a-z0-9_.-]{0,63}`. Value: at most 256
   characters, no control characters. Keys under `board.` are written only by
   the board (`reserved_label`).

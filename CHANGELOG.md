@@ -39,6 +39,12 @@ Affects every release up to 0.3.1-alpha.6, for boards served with
   many others to check." A long pipeline reached that after a few hundred
   steps. The check for a task waiting, however indirectly, for itself now
   covers the whole line, however long.
+### Fixed
+
+- A mention of a profile reaches it when someone from a synced platform has
+  the same name. With a GitHub author `claude` and your agent `claude` both on
+  the board, `@claude` was left as written and reached neither. A profile now
+  comes first, so the author can't take or block the agent's mentions.
 
 ### Added
 
