@@ -1342,7 +1342,7 @@ const commands: Record<string, Command> = {
   tasks: {
     spec: {
       value: ['state', 'limit', 'for', 'lease', 'ready', 'wait', 'result', 'kind', 'file', 'idempotency-key', 'by', 'hold', 'reason'],
-      many: ['label', 'needs', 'from'],
+      many: ['label', 'needs', 'from', 'attach'],
       bool: ['claim', 'no-sync', 'round', 'pool', 'none', 'no-count', 'latest'],
     },
     run: tasks,
@@ -1358,7 +1358,7 @@ const TASK_VERBS = ['create', 'claim', 'renew', 'release', 'complete', 'fail', '
 const CLAIM_FLAGS = ['ready', 'label', 'from', 'by', 'lease', 'wait']
 const TASK_FLAGS: Record<(typeof TASK_VERBS)[number] | 'list', readonly string[]> = {
   list: ['state', 'limit', 'label', 'latest'],
-  create: ['label', 'needs', 'for', 'claim', 'lease', 'hold', 'reason', 'file', 'idempotency-key', 'no-sync'],
+  create: ['label', 'needs', 'for', 'claim', 'lease', 'hold', 'reason', 'file', 'idempotency-key', 'no-sync', 'attach'],
   claim: CLAIM_FLAGS,
   renew: ['lease'],
   release: [],
@@ -1506,6 +1506,7 @@ async function tasks(run: Run, parsed: Parsed): Promise<number | void> {
           ...(on(parsed.flags, 'claim') ? ['--claim'] : []),
           ...(holdKind !== undefined ? ['--hold', holdKind] : []),
           ...(on(parsed.flags, 'no-sync') ? ['--no-sync'] : []),
+          ...list(parsed.flags, 'attach').flatMap((path) => ['--attach', path]),
         ]
         let plan: PlanTask[]
         try {
@@ -1526,9 +1527,12 @@ async function tasks(run: Run, parsed: Parsed): Promise<number | void> {
       }
       if (target === undefined) throw misuse('invalid_channel', 'Name a channel and the task, or a thread to make a task of.')
       const labels = pairs(list(parsed.flags, 'label'), 'label')
-      const made = /^#?[1-9][0-9]*$/.test(target)
+      const ofThread = /^#?[1-9][0-9]*$/.test(target)
+      // A thread made a task keeps the files its root has: a reply attaches more.
+      if (ofThread && list(parsed.flags, 'attach').length) throw misuse('invalid_args', `--attach starts a task with files, and #${id(target)} has started.`, `Attach them in a reply: mu reply ${id(target)} "<text>" --attach <path>.`)
+      const made = ofThread
         ? await run.team.taskCreate({ thread: id(target), ...common })
-        : await run.team.taskCreate({ channel: target, text: textOf({ ...parsed, flags: { ...parsed.flags, file: false } }, 2, run.io), ...(Object.keys(labels).length ? { labels } : {}), ...(on(parsed.flags, 'no-sync') ? { noSync: true } : {}), ...common })
+        : await run.team.taskCreate({ channel: target, text: textOf({ ...parsed, flags: { ...parsed.flags, file: false } }, 2, run.io), ...(Object.keys(labels).length ? { labels } : {}), ...(on(parsed.flags, 'no-sync') ? { noSync: true } : {}), ...(await attach(run, list(parsed.flags, 'attach'))), ...common })
       if (made.token) keep(run, me, made.task.id, { token: made.token, until: made.task.claim!.until })
       const { token: _token, ...document } = made
       return print(run, { ...document, outcome: 'created' }, () => outcomeLine('created', made.task, now()))
