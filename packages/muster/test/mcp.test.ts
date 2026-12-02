@@ -9,15 +9,27 @@ import { boardKey, mint } from '../src/serve/token.ts'
 function client(dir: string, env: Record<string, string> = {}) {
   const child = spawn(process.execPath, [BIN, 'mcp'], { env: { PATH: process.env.PATH, HOME: dir, MUSTER_DIR: join(dir, 'board'), MUSTER_CONFIG: join(dir, 'config'), USER: 'ada', LOGNAME: 'ada', ...env }, stdio: ['pipe', 'pipe', 'pipe'] })
   const waiting = new Map<number, (message: any) => void>()
+  const notes: any[] = []
   let buffer = ''
   child.stdout.on('data', (chunk) => {
     buffer += chunk
     for (let at = buffer.indexOf('\n'); at !== -1; at = buffer.indexOf('\n')) {
       const message = JSON.parse(buffer.slice(0, at))
       buffer = buffer.slice(at + 1)
-      waiting.get(message.id)?.(message)
+      if (message.id === undefined) notes.push(message)
+      else waiting.get(message.id)?.(message)
     }
   })
+  /** The next notification of a method, waited for up to `ms`. */
+  const note = async (method: string, ms = 5000) => {
+    const deadline = Date.now() + ms
+    for (;;) {
+      const at = notes.findIndex((each) => each.method === method)
+      if (at !== -1) return notes.splice(at, 1)[0]
+      if (Date.now() > deadline) return null
+      await new Promise((resolve) => setTimeout(resolve, 50))
+    }
+  }
   let next = 0
   const ask = (method: string, params?: object) =>
     new Promise<any>((resolve) => {
@@ -26,7 +38,29 @@ function client(dir: string, env: Record<string, string> = {}) {
       child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`)
     })
   const mu = async (...args: string[]) => (await ask('tools/call', { name: 'mu', arguments: { args } })).result
-  return { ask, mu, raw: (line: string) => child.stdin.write(`${line}\n`), waiting, close: () => child.kill() }
+  const exited = new Promise<void>((resolve) => child.on('exit', () => resolve()))
+  /** Closes its input, as a client that goes away does, and waits for it to finish. */
+  const end = async () => (child.stdin.end(), await exited)
+  return { ask, mu, note, notes, raw: (line: string) => child.stdin.write(`${line}\n`), waiting, end, close: () => child.kill() }
+}
+
+/** The envelope of a 2026-07-28 client that follows tasks. */
+const FOLLOWS = { 'io.modelcontextprotocol/protocolVersion': '2026-07-28', 'io.modelcontextprotocol/clientCapabilities': { extensions: { 'io.modelcontextprotocol/tasks': {} } } }
+
+/** Creates a board task on the work channel and answers its ID. */
+const created = async (dir: string, title: string): Promise<number> => JSON.parse((await cli(dir, ['tasks', 'create', 'work', title, '--json'])).stdout).task.id
+
+/** Each board task's state, by ID. */
+const states = async (dir: string): Promise<Record<number, string>> => Object.fromEntries(JSON.parse((await cli(dir, ['tasks', '--state', 'all', '--json'])).stdout).tasks.map((task: any) => [task.id, task.state]))
+
+/** Reads until what it reads is what the test waits for, for up to ten seconds. */
+async function until<T>(read: () => Promise<T>, ready: (value: T) => boolean): Promise<T> {
+  const deadline = Date.now() + 10_000
+  for (;;) {
+    const value = await read()
+    if (ready(value) || Date.now() > deadline) return value
+    await new Promise((resolve) => setTimeout(resolve, 200))
+  }
 }
 
 describe('mu mcp', () => {
@@ -64,6 +98,194 @@ describe('mu mcp', () => {
     expect([waited.isError, waited.content[0].text]).toEqual([true, expect.stringContaining('Nothing matched')])
     mcp.close()
   })
+
+  it('a claim the client gave up waiting for takes nothing, and the next call is answered while it waits', async () => {
+    const dir = tempDir()
+    const mcp = client(dir, { MUSTER_PROFILE: 'ide-agent' })
+    await mcp.mu('whoami')
+    const id = 99
+    const answered = new Promise<any>((resolve) => mcp.waiting.set(id, resolve))
+    mcp.raw(JSON.stringify({ jsonrpc: '2.0', id, method: 'tools/call', params: { name: 'mu', arguments: { args: ['tasks', 'claim', '--ready', 'work', '--wait', '10m'] } } }))
+    // While the claim waits, another call on the same connection is answered.
+    const ping = await Promise.race([mcp.ask('ping'), new Promise((resolve) => setTimeout(() => resolve('blocked'), 3000))])
+    expect(ping).toMatchObject({ result: {} })
+    mcp.raw(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId: id, reason: 'gave up' } }))
+    await new Promise((resolve) => setTimeout(resolve, 300))
+    await cli(dir, ['tasks', 'create', 'work', 'nobody is listening for this'])
+    await new Promise((resolve) => setTimeout(resolve, 2500))
+    const tasks = JSON.parse((await cli(dir, ['tasks', '--state', 'all', '--json'])).stdout).tasks
+    expect(tasks.map((task: any) => task.state)).toEqual(['ready'])
+    // A cancelled request gets no answer.
+    expect(await Promise.race([answered, new Promise((resolve) => setTimeout(() => resolve('none'), 200))])).toBe('none')
+    mcp.close()
+  }, 20_000)
+
+  it('speaks protocol revision 2026-07-28: no handshake, an envelope on every request, and a version it names', async () => {
+    const mcp = client(tempDir(), { MUSTER_PROFILE: 'ide-agent' })
+    const envelope = (version = '2026-07-28') => ({ 'io.modelcontextprotocol/protocolVersion': version, 'io.modelcontextprotocol/clientCapabilities': {}, 'io.modelcontextprotocol/clientInfo': { name: 'test', version: '0' } })
+    const discovered = (await mcp.ask('server/discover', { _meta: envelope() })).result
+    expect(discovered).toMatchObject({ resultType: 'complete', supportedVersions: expect.arrayContaining(['2026-07-28', '2025-06-18']), capabilities: { tools: {} }, ttlMs: 0, cacheScope: 'private' })
+    expect(discovered._meta['io.modelcontextprotocol/serverInfo']).toMatchObject({ name: 'muster' })
+    // A call needs no initialize first, and says what kind of result it is.
+    const posted = (await mcp.ask('tools/call', { name: 'mu', arguments: { args: ['post', 'general', 'hello'] }, _meta: envelope() })).result
+    expect(posted).toMatchObject({ resultType: 'complete', isError: false, content: [{ type: 'text', text: 'posted  #1  #general' }] })
+    expect((await mcp.ask('tools/list', { _meta: envelope() })).result).toMatchObject({ resultType: 'complete', tools: [{ name: 'mu' }], ttlMs: 0 })
+    // A revision it doesn't speak is refused with the ones it does, and a request with half an envelope is malformed.
+    const old = (await mcp.ask('tools/list', { _meta: envelope('2099-01-01') })).error
+    expect(old).toMatchObject({ code: -32022, data: { requested: '2099-01-01', supported: expect.arrayContaining(['2026-07-28']) } })
+    expect((await mcp.ask('tools/list', { _meta: { 'io.modelcontextprotocol/protocolVersion': '2026-07-28' } })).error.code).toBe(-32602)
+    expect((await mcp.ask('initialize', { protocolVersion: '2026-07-28', capabilities: {}, clientInfo: { name: 'x', version: '0' }, _meta: envelope() })).error.code).toBe(-32601)
+    // A client of an earlier revision that asks for one this server doesn't know gets the newest it does.
+    expect((await mcp.ask('initialize', { protocolVersion: '2099-01-01', capabilities: {}, clientInfo: { name: 'x', version: '0' } })).result.protocolVersion).toBe('2025-11-25')
+    mcp.close()
+  })
+
+  it('offers the board\'s log as MCP events, polled from a cursor with the filters mu tail takes', async () => {
+    const dir = tempDir()
+    const mcp = client(dir, { MUSTER_PROFILE: 'ide-agent' })
+    const _meta = { 'io.modelcontextprotocol/protocolVersion': '2026-07-28', 'io.modelcontextprotocol/clientCapabilities': { extensions: { 'io.modelcontextprotocol/events': {} } } }
+    expect((await mcp.ask('server/discover', { _meta })).result.capabilities.extensions).toHaveProperty(['io.modelcontextprotocol/events'])
+    const listed = (await mcp.ask('events/list', { _meta })).result
+    expect(listed.events.map((event: any) => [event.name, event.delivery])).toEqual([['board.event', ['poll', 'push']], ['message.posted', ['poll', 'push']], ['task.changed', ['poll', 'push']]])
+    // A client of an earlier revision isn't offered them.
+    expect((await mcp.ask('events/list', {})).error.code).toBe(-32601)
+    const poll = async (name: string, cursor: string | null, extra: object = {}) => await mcp.ask('events/poll', { name, cursor, ...extra, _meta })
+    // No cursor means from now: nothing yet, and a cursor to read on from.
+    const start = (await poll('message.posted', null)).result
+    expect(start).toMatchObject({ resultType: 'complete', events: [], truncated: false, hasMore: false })
+    await cli(dir, ['post', 'general', 'first'])
+    await cli(dir, ['post', 'ops', 'second'])
+    await cli(dir, ['tasks', 'create', 'work', 'fix the redirect'])
+    const posted = (await poll('message.posted', start.cursor)).result
+    expect(posted.events.map((event: any) => [event.name, event.data.type, event.data.message.text])).toEqual([['message.posted', 'message.posted', 'first'], ['message.posted', 'message.posted', 'second'], ['message.posted', 'message.posted', 'fix the redirect']])
+    expect(posted.events[0]).toMatchObject({ eventId: expect.any(String), timestamp: expect.any(String) })
+    // The filters are the ones mu tail takes, and a cursor read past is not read again.
+    expect((await poll('message.posted', start.cursor, { arguments: { channel: 'ops' } })).result.events.map((event: any) => event.data.message.text)).toEqual(['second'])
+    expect((await poll('message.posted', posted.cursor)).result.events).toEqual([])
+    expect((await poll('task.changed', start.cursor)).result.events.map((event: any) => event.data.type)).toEqual(['task.created'])
+    expect((await poll('board.event', start.cursor, { arguments: { types: ['task.'] } })).result.events.map((event: any) => event.data.type)).toEqual(['task.created'])
+    // A page holds maxEvents and says more is waiting.
+    const first = (await poll('message.posted', start.cursor, { maxEvents: 1 })).result
+    expect([first.events.length, first.hasMore, first.nextPollMs]).toEqual([1, true, 0])
+    // A cursor this board never gave starts again from now, and says events may have been missed.
+    expect((await poll('message.posted', '999999')).result).toMatchObject({ events: [], truncated: true, cursor: posted.cursor })
+    expect((await poll('no.such', null)).error.code).toBe(-32023)
+    expect((await poll('message.posted', null, { arguments: { colour: 'red' } })).error.code).toBe(-32602)
+    expect((await poll('message.posted', 'yesterday')).error.code).toBe(-32602)
+    mcp.close()
+  }, 20_000)
+
+  it('streams events as they are written, replays from a cursor, beats while quiet, and stops when cancelled', async () => {
+    const dir = tempDir()
+    const mcp = client(dir, { MUSTER_PROFILE: 'ide-agent' })
+    const _meta = { 'io.modelcontextprotocol/protocolVersion': '2026-07-28', 'io.modelcontextprotocol/clientCapabilities': {} }
+    await cli(dir, ['post', 'general', 'before the stream'])
+    const id = 70
+    const ended = new Promise<any>((resolve) => mcp.waiting.set(id, resolve))
+    // From cursor 0: what was already written comes first, then what is written while it is open.
+    mcp.raw(JSON.stringify({ jsonrpc: '2.0', id, method: 'events/stream', params: { name: 'message.posted', cursor: '0', heartbeatMs: 5000, _meta } }))
+    const active = await mcp.note('notifications/events/active')
+    expect(active.params).toMatchObject({ cursor: '0', heartbeatMs: 5000, _meta: { 'io.modelcontextprotocol/subscriptionId': id } })
+    expect((await mcp.note('notifications/events/event')).params).toMatchObject({ name: 'message.posted', cursor: expect.any(String), data: { message: { text: 'before the stream' } }, _meta: { 'io.modelcontextprotocol/subscriptionId': id } })
+    // The connection stays usable while the stream is open.
+    expect((await mcp.ask('ping')).result).toEqual({})
+    await cli(dir, ['reply', '1', 'while it is open'])
+    expect((await mcp.note('notifications/events/event')).params.data.message.text).toBe('while it is open')
+    // Nothing happens for a heartbeat: it says it is still there, with where it has read to.
+    expect((await mcp.note('notifications/events/heartbeat', 8000)).params).toMatchObject({ cursor: expect.any(String), _meta: { 'io.modelcontextprotocol/subscriptionId': id } })
+    mcp.raw(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId: id } }))
+    await new Promise((resolve) => setTimeout(resolve, 300))
+    await cli(dir, ['post', 'general', 'after it was cancelled'])
+    expect(await mcp.note('notifications/events/event', 2500)).toBeNull()
+    expect(await Promise.race([ended, new Promise((resolve) => setTimeout(() => resolve('none'), 100))])).toBe('none')
+    // A stream that can't start is refused before anything is sent.
+    expect((await mcp.ask('events/stream', { name: 'no.such', cursor: null, _meta })).error.code).toBe(-32023)
+    mcp.close()
+  }, 30_000)
+
+  it('a call that waits is a task to a client that follows tasks: collected with tasks/get, given up with tasks/cancel', async () => {
+    const dir = tempDir()
+    const mcp = client(dir, { MUSTER_PROFILE: 'ide-agent' })
+    const claim = async () => (await mcp.ask('tools/call', { name: 'mu', arguments: { args: ['tasks', 'claim', '--ready', 'work', '--wait', '10m'] }, _meta: FOLLOWS })).result
+    const get = async (taskId: string) => (await mcp.ask('tasks/get', { taskId, _meta: FOLLOWS })).result
+    expect((await mcp.ask('server/discover', { _meta: FOLLOWS })).result.capabilities.extensions).toHaveProperty(['io.modelcontextprotocol/tasks'])
+    // The call answers at once with a handle, and the claim waits on behind it.
+    const first = await claim()
+    expect(first).toMatchObject({ resultType: 'task', taskId: expect.any(String), status: 'working', ttlMs: expect.any(Number), pollIntervalMs: expect.any(Number) })
+    expect(await get(first.taskId)).toMatchObject({ resultType: 'complete', taskId: first.taskId, status: 'working' })
+    const id = await created(dir, 'fix the redirect')
+    const done = await until(() => get(first.taskId), (task) => task.status !== 'working')
+    expect(done).toMatchObject({ status: 'completed', result: { isError: false, content: [{ type: 'text', text: expect.stringMatching(new RegExp(`^#${id} {2}yours for`)) }] } })
+    // A result read is the client's: cancelling the finished task gives nothing back.
+    expect((await mcp.ask('tasks/cancel', { taskId: first.taskId, _meta: FOLLOWS })).result).toMatchObject({ resultType: 'complete' })
+    expect(await states(dir)).toEqual({ [id]: 'claimed' })
+    // Cancelled while it waits, it stops, and takes nothing written after.
+    const second = await claim()
+    await mcp.ask('tasks/cancel', { taskId: second.taskId, _meta: FOLLOWS })
+    expect(await get(second.taskId)).toMatchObject({ status: 'cancelled' })
+    const later = await created(dir, 'nobody is waiting for this')
+    await new Promise((resolve) => setTimeout(resolve, 2500))
+    expect((await states(dir))[later]).toBe('ready')
+    // A call that doesn't wait answers as it always did.
+    expect((await mcp.ask('tools/call', { name: 'mu', arguments: { args: ['whoami'] }, _meta: FOLLOWS })).result.resultType).toBe('complete')
+    // An ID that names no task, and a client that doesn't follow tasks, are refused.
+    expect((await mcp.ask('tasks/get', { taskId: 'no-such-task', _meta: FOLLOWS })).error.code).toBe(-32602)
+    const plain = { 'io.modelcontextprotocol/protocolVersion': '2026-07-28', 'io.modelcontextprotocol/clientCapabilities': {} }
+    expect((await mcp.ask('tasks/get', { taskId: first.taskId, _meta: plain })).error).toMatchObject({ code: -32021, data: { requiredCapabilities: { extensions: { 'io.modelcontextprotocol/tasks': {} } } } })
+    mcp.close()
+  }, 30_000)
+
+  it('a call returns within 50s, however long it asks to wait, and a task waits on past that', async () => {
+    const dir = tempDir()
+    const mcp = client(dir, { MUSTER_PROFILE: 'ide-agent' })
+    await mcp.mu('post', 'general', 'x')
+    const startedAt = Date.now()
+    const inline = mcp.mu('wait', 'general', '--timeout', '10m')
+    const handle = (await mcp.ask('tools/call', { name: 'mu', arguments: { args: ['tasks', 'claim', '--ready', 'work', '--wait', '2m'] }, _meta: FOLLOWS })).result
+    const waited = await inline
+    expect([waited.isError, waited.content[0].text, Date.now() - startedAt < 58_000]).toEqual([true, expect.stringContaining('Nothing matched'), true])
+    // Past the 50s a call is held to, the task is still waiting, and still takes what comes.
+    await new Promise((resolve) => setTimeout(resolve, Math.max(0, 52_000 - (Date.now() - startedAt))))
+    const id = await created(dir, 'fix the redirect')
+    const done = await until(async () => (await mcp.ask('tasks/get', { taskId: handle.taskId, _meta: FOLLOWS })).result, (task) => task.status !== 'working')
+    expect(done).toMatchObject({ status: 'completed', result: { content: [{ text: expect.stringMatching(new RegExp(`^#${id} {2}yours for`)) }] } })
+    mcp.close()
+  }, 90_000)
+
+  it('a claim a task made that nobody collected is given back, when cancelled and when the client goes away', async () => {
+    const dir = tempDir()
+    const mcp = client(dir, { MUSTER_PROFILE: 'ide-agent' })
+    const claim = async () => (await mcp.ask('tools/call', { name: 'mu', arguments: { args: ['tasks', 'claim', '--ready', 'work', '--wait', '10m'] }, _meta: FOLLOWS })).result
+    const first = await claim()
+    const id = await created(dir, 'fix the redirect')
+    await until(() => states(dir), (now) => now[id] === 'claimed')
+    // Finished but never read, then cancelled: the claim goes back.
+    await mcp.ask('tasks/cancel', { taskId: first.taskId, _meta: FOLLOWS })
+    expect(await states(dir)).toEqual({ [id]: 'ready' })
+    // Finished but never read, and the client goes away: the claim goes back.
+    await claim()
+    await until(() => states(dir), (now) => now[id] === 'claimed')
+    await mcp.end()
+    expect(await states(dir)).toEqual({ [id]: 'ready' })
+  }, 30_000)
+
+  it('follows tasks with subscriptions/listen: acknowledged, then each change, then done when they finish', async () => {
+    const dir = tempDir()
+    const mcp = client(dir, { MUSTER_PROFILE: 'ide-agent' })
+    const handle = (await mcp.ask('tools/call', { name: 'mu', arguments: { args: ['tasks', 'claim', '--ready', 'work', '--wait', '10m'] }, _meta: FOLLOWS })).result
+    const id = 81
+    const ended = new Promise<any>((resolve) => mcp.waiting.set(id, resolve))
+    mcp.raw(JSON.stringify({ jsonrpc: '2.0', id, method: 'subscriptions/listen', params: { notifications: { taskIds: [handle.taskId, 'not-a-task'] }, _meta: FOLLOWS } }))
+    // Only the IDs that name this caller's tasks are followed.
+    expect((await mcp.note('notifications/subscriptions/acknowledged')).params).toMatchObject({ notifications: { taskIds: [handle.taskId] }, _meta: { 'io.modelcontextprotocol/subscriptionId': id } })
+    const task = await created(dir, 'fix the redirect')
+    const pushed = (await mcp.note('notifications/tasks')).params
+    expect(pushed).toMatchObject({ taskId: handle.taskId, status: 'completed', result: { content: [{ text: expect.stringMatching(new RegExp(`^#${task} {2}yours for`)) }] }, _meta: { 'io.modelcontextprotocol/subscriptionId': id } })
+    expect((await ended).result).toMatchObject({ resultType: 'complete' })
+    // A result pushed is a result delivered: the client keeps the claim, even when it goes away.
+    await mcp.end()
+    expect(await states(dir)).toEqual({ [task]: 'claimed' })
+  }, 30_000)
 
   it('gives no shell and no way to the machine\'s files, and answers a bad request without dying', async () => {
     expect(refusal(['tasks', 'run', '1', '--', 'sh'])).toMatch(/after "--"|starts a command/)
@@ -173,6 +395,112 @@ describe('mcp over http, on mu serve', () => {
     expect(taken.isError).toBe(true)
     const mine = await board.mu(board.owner, ['tasks', 'complete', String(task), 'fixed'], { 'x-muster-profile': 'fixer' })
     expect([mine.isError, mine.content[0].text]).toEqual([false, `completed  #${task}`])
+    await board.stop()
+  }, 20_000)
+
+  it('a 2026-07-28 request repeats its version, method and tool name in headers, and is refused when they disagree', async () => {
+    const board = await serve()
+    const meta = { 'io.modelcontextprotocol/protocolVersion': '2026-07-28', 'io.modelcontextprotocol/clientCapabilities': {} }
+    const call = { name: 'mu', arguments: { args: ['whoami'] }, _meta: meta }
+    const auth = { authorization: `Bearer ${board.owner}` }
+    const good = await board.post({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: call }, { ...auth, 'mcp-protocol-version': '2026-07-28', 'mcp-method': 'tools/call', 'mcp-name': 'mu' })
+    expect([good.status, ((await good.json()) as any).result.resultType]).toEqual([200, 'complete'])
+    const encoded = await board.post({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: call }, { ...auth, 'mcp-protocol-version': '2026-07-28', 'mcp-method': 'tools/call', 'mcp-name': `=?base64?${Buffer.from('mu').toString('base64')}?=` })
+    expect(encoded.status).toBe(200)
+    const wrong: Record<string, string>[] = [{ 'mcp-method': 'tools/call', 'mcp-name': 'mu' }, { 'mcp-protocol-version': '2026-07-28', 'mcp-name': 'mu' }, { 'mcp-protocol-version': '2026-07-28', 'mcp-method': 'tools/call' }, { 'mcp-protocol-version': '2026-07-28', 'mcp-method': 'tools/call', 'mcp-name': 'other' }]
+    for (const headers of wrong) {
+      const refused = await board.post({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: call }, { ...auth, ...headers })
+      expect([refused.status, ((await refused.json()) as any).error.code]).toEqual([400, -32020])
+    }
+    const version = await board.post({ jsonrpc: '2.0', id: 4, method: 'tools/list', params: { _meta: { ...meta, 'io.modelcontextprotocol/protocolVersion': '2099-01-01' } } }, { ...auth, 'mcp-protocol-version': '2099-01-01', 'mcp-method': 'tools/list' })
+    expect([version.status, ((await version.json()) as any).error.code]).toEqual([400, -32022])
+    await board.stop()
+  }, 20_000)
+
+  it('polls events over http under the token\'s own reach, with the event name in a header', async () => {
+    const board = await serve()
+    const _meta = { 'io.modelcontextprotocol/protocolVersion': '2026-07-28', 'io.modelcontextprotocol/clientCapabilities': {} }
+    const fixer = (await cli(board.dir, ['token', 'create', '--as', 'fixer', '--can', 'factory/=read,post'])).stdout.trim()
+    const headers = (name?: string) => ({ authorization: `Bearer ${fixer}`, 'mcp-protocol-version': '2026-07-28', 'mcp-method': 'events/poll', ...(name ? { 'mcp-name': name } : {}) })
+    const poll = async (cursor: string | null, name = 'message.posted') => (await board.post({ jsonrpc: '2.0', id: 1, method: 'events/poll', params: { name, cursor, _meta } }, headers(name))).json() as Promise<any>
+    const start = (await poll(null)).result
+    await cli(board.dir, ['post', 'general', 'not for the fixer'])
+    await cli(board.dir, ['post', 'factory/intake', 'for the fixer'])
+    expect((await poll(start.cursor)).result.events.map((event: any) => event.data.message.text)).toEqual(['for the fixer'])
+    const unnamed = await board.post({ jsonrpc: '2.0', id: 2, method: 'events/poll', params: { name: 'message.posted', cursor: null, _meta } }, headers())
+    expect([unnamed.status, ((await unnamed.json()) as any).error.code]).toEqual([400, -32020])
+    await board.stop()
+  }, 20_000)
+
+  it('streams events over http as server-sent events, and ends the stream when its token is revoked', async () => {
+    const board = await serve()
+    const _meta = { 'io.modelcontextprotocol/protocolVersion': '2026-07-28', 'io.modelcontextprotocol/clientCapabilities': {} }
+    const made = JSON.parse((await cli(board.dir, ['token', 'create', '--as', 'watcher', '--can', 'general=read', '--json'])).stdout)
+    const response = await fetch(`${board.url}/mcp`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', authorization: `Bearer ${made.token}`, 'mcp-protocol-version': '2026-07-28', 'mcp-method': 'events/stream', 'mcp-name': 'message.posted' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 5, method: 'events/stream', params: { name: 'message.posted', cursor: null, _meta } }),
+    })
+    expect([response.status, response.headers.get('content-type')]).toEqual([200, 'text/event-stream'])
+    const reader = response.body!.getReader()
+    let text = ''
+    const frames: any[] = []
+    const next = async (method: string | null) => {
+      for (;;) {
+        const at = frames.findIndex((frame) => (method === null ? frame.id === 5 : frame.method === method))
+        if (at !== -1) return frames.splice(at, 1)[0]
+        const { value, done } = await reader.read()
+        if (done) return null
+        text += new TextDecoder().decode(value)
+        for (let end = text.indexOf('\n\n'); end !== -1; end = text.indexOf('\n\n')) {
+          frames.push(JSON.parse(text.slice(0, end).replace(/^data: /, '')))
+          text = text.slice(end + 2)
+        }
+      }
+    }
+    expect((await next('notifications/events/active')).params._meta['io.modelcontextprotocol/subscriptionId']).toBe(5)
+    await cli(board.dir, ['post', 'general', 'over the stream'])
+    expect((await next('notifications/events/event')).params.data.message.text).toBe('over the stream')
+    await cli(board.dir, ['token', 'revoke', made.id])
+    expect((await next('notifications/events/terminated')).params.error.code).toBe(-32024)
+    expect(await next(null)).toMatchObject({ id: 5, result: { resultType: 'complete' } })
+    await board.stop()
+  }, 20_000)
+
+  it('a task over http is its caller\'s alone, named by its ID in a header, and what it claimed goes back when the server stops', async () => {
+    const board = await serve()
+    const fixer = (await cli(board.dir, ['token', 'create', '--as', 'fixer', '--can', 'work=read'])).stdout.trim()
+    const send = async (token: string, method: string, params: object, name: string) =>
+      (await board.post({ jsonrpc: '2.0', id: 1, method, params: { ...params, _meta: FOLLOWS } }, { authorization: `Bearer ${token}`, 'mcp-protocol-version': '2026-07-28', 'mcp-method': method, 'mcp-name': name })).json() as Promise<any>
+    const handle = (await send(board.owner, 'tools/call', { name: 'mu', arguments: { args: ['tasks', 'claim', '--ready', 'work', '--wait', '10m'] } }, 'mu')).result
+    expect(handle).toMatchObject({ resultType: 'task', status: 'working' })
+    expect((await send(board.owner, 'tasks/get', { taskId: handle.taskId }, handle.taskId)).result.status).toBe('working')
+    // The header names the task the body does.
+    const named = await board.post({ jsonrpc: '2.0', id: 2, method: 'tasks/get', params: { taskId: handle.taskId, _meta: FOLLOWS } }, { authorization: `Bearer ${board.owner}`, 'mcp-protocol-version': '2026-07-28', 'mcp-method': 'tasks/get', 'mcp-name': 'another' })
+    expect([named.status, ((await named.json()) as any).error.code]).toEqual([400, -32020])
+    // Another token can't read it or cancel it: to it, the task doesn't exist.
+    expect((await send(fixer, 'tasks/get', { taskId: handle.taskId }, handle.taskId)).error.code).toBe(-32602)
+    expect((await send(fixer, 'tasks/cancel', { taskId: handle.taskId }, handle.taskId)).error.code).toBe(-32602)
+    const id = await created(board.dir, 'fix the redirect')
+    await until(() => states(board.dir), (now) => now[id] === 'claimed')
+    // Nobody read the result before the server stopped: the claim goes back.
+    await board.stop()
+    expect(await states(board.dir)).toEqual({ [id]: 'ready' })
+  }, 30_000)
+
+  it('a claim whose client hung up before anything was ready takes nothing', async () => {
+    const board = await serve()
+    const gone = new AbortController()
+    const body = { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'mu', arguments: { args: ['tasks', 'claim', '--ready', 'work', '--wait', '40s'] } } }
+    const waiting = fetch(`${board.url}/mcp`, { method: 'POST', signal: gone.signal, headers: { 'content-type': 'application/json', authorization: `Bearer ${board.owner}` }, body: JSON.stringify(body) })
+    void waiting.catch(() => {})
+    await new Promise((resolve) => setTimeout(resolve, 700))
+    gone.abort()
+    await new Promise((resolve) => setTimeout(resolve, 500))
+    await cli(board.dir, ['tasks', 'create', 'work', 'nobody is listening for this'])
+    await new Promise((resolve) => setTimeout(resolve, 2500))
+    const tasks = JSON.parse((await cli(board.dir, ['tasks', '--state', 'all', '--json'])).stdout).tasks
+    expect(tasks.map((task: any) => task.state)).toEqual(['ready'])
     await board.stop()
   }, 20_000)
 

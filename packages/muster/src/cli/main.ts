@@ -15,13 +15,14 @@ import { eventLine, messageLines, reportText, span, taskRow, taskState, threadLi
 import { FAILING_PAUSE, clashWithWorkflows, daemonWorkflows, runDaemon } from '../daemon/daemon.ts'
 import { leftover, refuseRetired } from '../config/retired.ts'
 import { DAEMON_SPEC, SERVE_SPEC, chooseModule, defaultModule, endLaunch, invokedAs, launchGuard, loadBoard, loadsModule, refusal, self as thisCopy, type ModulePath } from './module.ts'
-import { boardPath, file } from '../backend/file.ts'
+import { boardPath } from '../backend/file.ts'
 import { loadWorkflows, workflowsPath } from '../daemon/workflows.ts'
 import { DESCRIPTION_READ_MAX, descriptionFile, FillRefused, fillResults, imagePaths, pullDescription, pullRefs, pullTitle, pushesTask } from '../daemon/steps.ts'
 import { DROPPED, HOOKS_LEASE, armHooks, ping, why } from '../daemon/hooks.ts'
 import { GAVE_UP, checkWrite } from '../daemon/check.ts'
 import * as guard from '../daemon/guard.ts'
-import { answer as answerMcp } from './mcp.ts'
+import { answer as answerMcp, headerProblem as mcpHeaders } from './mcp.ts'
+import { stopAll as stopMcpTasks } from './mcp-tasks.ts'
 import * as launchd from '../daemon/launchd.ts'
 import { configDir } from './claims.ts'
 import { HELP, helpFor } from './help.ts'
@@ -40,6 +41,7 @@ import { AGENTS, generic, isSessionId } from '../runner/agents.ts'
 import { KEEP_LOGS_MS, runLocal } from '../runner/local.ts'
 import { resolve as resolvePath } from 'node:path'
 import { http } from '../backend/http.ts'
+import { openBoard } from './open.ts'
 import { isLoopback, listen } from '../serve/server.ts'
 import { boardKey, dropRetiredKeys, retiredKeys, rotateKey } from '../serve/token.ts'
 import { loadOidc } from '../serve/oidc.ts'
@@ -1101,13 +1103,13 @@ const commands: Record<string, Command> = {
       // passes the token checks any other client's does.
       let self = ''
       const allowJoins = on(parsed.flags, 'allow-joins') || run.io.env.MUSTER_ALLOW_JOINS === '1'
-      const mcp = (message: unknown, as: { token: string; profile: string | null }) =>
+      const mcp = (message: unknown, as: { token: string; profile: string | null }, signal: AbortSignal, notify: (note: object) => void) =>
         // It is this server calling itself, at the address it listens on: nothing crosses a network it doesn't own.
-        answerMcp(message, { MUSTER_URL: self, MUSTER_TOKEN: as.token, MUSTER_INSECURE_HTTP: '1', ...(as.profile ? { MUSTER_PROFILE: as.profile } : {}) }, main)
+        answerMcp(message, { MUSTER_URL: self, MUSTER_TOKEN: as.token, MUSTER_INSECURE_HTTP: '1', ...(as.profile ? { MUSTER_PROFILE: as.profile } : {}) }, main, { signal, notify })
       // The workloads the owner trusts to sign in with their platform's token. A file that is wrong stops the board here.
       const oidc = loadOidc()
       try {
-        serving = await listen({ backend: run.team.backend, key, retired: retiredKeys(me.where), port, host, hosts: allowed, mcp, allowJoins, oidc, log: (line) => run.io.err(line) })
+        serving = await listen({ backend: run.team.backend, key, retired: retiredKeys(me.where), port, host, hosts: allowed, mcp, mcpHeaders, allowJoins, oidc, log: (line) => run.io.err(line) })
         self = serving.url
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code === 'EADDRINUSE') throw new Failure('port_in_use', `Port ${port} is taken.`, { hint: 'Pass --port, or stop what holds it.' })
@@ -1186,6 +1188,9 @@ const commands: Record<string, Command> = {
         // Each run in flight is recorded before the board is closed.
         watching?.stop()
         await watching?.done
+        // MCP tasks end with the process: a claim one made that nobody collected is given back while the
+        // server can still take the request.
+        await stopMcpTasks()
         // Whatever went wrong, the port is given back: a server left listening would keep the process alive for ever.
         await serving.close()
       }
@@ -2684,12 +2689,8 @@ async function dispatch(name: string, command: (typeof commands)[string], parsed
     } else if (url && exchanging) {
       // It carries the job's own token, which is for this board and nowhere else: never over plain http, whatever is set.
       team = board({ backend: http({ url, token: '', insecure: false }), as: null })
-    } else if (url) {
-      const token = io.env.MUSTER_TOKEN
-      if (!token) throw new Failure('unauthorized', `The board at ${url} needs a token.`, { hint: 'Set MUSTER_TOKEN to one from mu token create.' })
-      team = board({ backend: http({ url, token, ...(insecure ? { insecure } : {}) }), as: as ?? null })
     } else {
-      team = board({ backend: file({ ...(dir ? { dir } : {}), ...(boardName ? { name: boardName } : {}) }), as: as ?? null })
+      team = openBoard({ url, token: io.env.MUSTER_TOKEN, insecure, dir, name: boardName, as })
     }
     const go = async () => {
       const code = await command.run({ team: team!, json: on(parsed.flags, 'json'), io, now: () => Date.now(), ...(module ? { module } : {}) }, parsed)

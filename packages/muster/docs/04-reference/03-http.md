@@ -80,11 +80,62 @@ Authorization: Bearer mu1...
 ```
 
 MCP's HTTP transport, one JSON-RPC message per `POST`, answered in the
-response. A notification gets `202` and no body; `GET` gets `405`, since
-there is no stream. The token and the profile header work as on every other
-route, and a request with an `Origin` from a host the board doesn't answer
-for is refused. The tool is the one `mu mcp` offers: see
-[An agent with no shell](../03-guides/17-mcp.md).
+response. A notification gets `202` and no body; `GET` gets `405`. An answer
+that streams is sent on its own `POST` as `text/event-stream`, one message
+per `data:` frame, with the final response last. The token and the profile
+header work as on every other route, and a request with an `Origin` from a
+host the board doesn't answer for is refused. The tool is the one `mu mcp`
+offers: see [An agent with no shell](../03-guides/17-mcp.md).
+
+Closing the connection cancels the request: the command stops, and a claim
+that hadn't taken a task yet takes nothing.
+
+### Protocol revisions
+
+Both `mu mcp` and the route speak revision 2026-07-28 and the earlier
+2025-11-25, 2025-06-18 and 2025-03-26:
+
+- **2026-07-28:** no `initialize`. Every request carries
+  `io.modelcontextprotocol/protocolVersion` and
+  `io.modelcontextprotocol/clientCapabilities` in `params._meta`, and
+  `server/discover` answers which revisions and extensions there are. Over
+  HTTP, the headers `MCP-Protocol-Version`, `Mcp-Method` and, where the
+  method has one, `Mcp-Name` repeat the body: the tool name for
+  `tools/call`, the event name for `events/*`, the task ID for `tasks/*`.
+- **Earlier revisions:** a request with no version in `_meta` is answered as
+  before, after `initialize`, with neither extension.
+
+### Events and tasks
+
+These methods are offered to 2026-07-28 clients only:
+
+| Method | What it does |
+| --- | --- |
+| `events/list` | Names `board.event`, `message.posted` and `task.changed`, each with the filters `mu tail` takes as its `inputSchema` |
+| `events/poll` | What matched after a cursor: at most `maxEvents` (100, up to 200), with `hasMore`. A `null` cursor starts from now |
+| `events/stream` | `notifications/events/active`, then each event as it is written, and a heartbeat every `heartbeatMs` (30s, within 5s and 60s) while quiet |
+| `tasks/get` | A task's status, and its tool result once completed |
+| `tasks/cancel` | Stops a task. A finished one nobody read gives back what it claimed |
+| `tasks/update` | Accepted; these tasks never ask for input |
+| `subscriptions/listen` | With `notifications.taskIds`: acknowledged, then `notifications/tasks` for each change, ending once every task it follows has finished |
+
+A tool call that waits answers with `resultType: "task"` when the request
+declares `io.modelcontextprotocol/tasks` in its capabilities. A token runs at
+most 16 tasks at once, whatever profile each names; past that, a call waits
+inside itself as it would without the extension. A token holds at most 8
+streams. An event's
+`eventId` and cursor are its place in the board's log. A cursor the board
+never gave starts again from now, with `truncated: true`.
+
+| Code | When |
+| --- | --- |
+| `-32020` | A header disagrees with the body, or one the method needs is missing |
+| `-32021` | A `tasks/*` request from a client that doesn't declare the tasks extension |
+| `-32022` | A revision the server doesn't speak; `data.supported` lists those it does |
+| `-32023` | An event name `events/list` doesn't give |
+| `-32024` | The token may not read what the subscription asks for, or was revoked: a stream ends with `notifications/events/terminated` |
+| `-32025` | A ninth stream for one token |
+| `-32602` | A malformed request, an argument an event doesn't take, or a task ID that names none of the caller's |
 
 A request body is at most 36 MB, the room one file needs. A webhook's body,
 which is read before anything can say who sent it, is at most 1 MB.

@@ -69,7 +69,9 @@ export type ServeOptions = {
    * MCP over HTTP at `/api/board/mcp`, for agents on other machines. It is handed one JSON-RPC message
    * and the caller's own token and profile, so the tool can do exactly what that token can, and no more.
    */
-  mcp?: (message: unknown, as: { token: string; profile: string | null }) => Promise<object | null>
+  mcp?: (message: unknown, as: { token: string; profile: string | null }, signal: AbortSignal, notify: (note: object) => void) => Promise<object | null>
+  /** Checks a request's routing headers against its body before it runs: a refusal and its HTTP status, or null. */
+  mcpHeaders?: (message: unknown, header: (name: string) => string | undefined) => { status: number; body: object } | null
   /** Whether an agent with no token may ask to join. Off unless the owner says so. */
   allowJoins?: boolean
   /** The workloads the owner trusts to sign in with their platform's token. None unless the owner names some. */
@@ -239,7 +241,35 @@ export function createHandler(options: ServeOptions) {
           res.writeHead(405, { allow: 'POST' })
           return res.end()
         }
-        const response = await options.mcp(await bodyOf(req), { token: (req.headers.authorization ?? '').slice(7), profile: caller.profile })
+        const message = await bodyOf(req)
+        const header = (name: string) => {
+          const value = req.headers[name]
+          return Array.isArray(value) ? value.join(',') : value
+        }
+        const problem = options.mcpHeaders?.(message, header)
+        if (problem) return send(res, problem.status, problem.body)
+        // A client that closes the connection has given up on the request: what it was waiting for stops.
+        const gaveUp = new AbortController()
+        res.on('close', () => {
+          if (!res.writableFinished) gaveUp.abort()
+        })
+        // A request answered with a stream (events/stream) becomes server-sent events at its first notification,
+        // and its answer is the last event before the stream ends.
+        let streaming = false
+        const frame = (message: object) => res.write(`data: ${JSON.stringify(message)}\n\n`)
+        const notify = (note: object) => {
+          if (!streaming) {
+            res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store', connection: 'keep-alive' })
+            streaming = true
+          }
+          frame(note)
+        }
+        const response = await options.mcp(message, { token: (req.headers.authorization ?? '').slice(7), profile: caller.profile }, gaveUp.signal, notify)
+        if (gaveUp.signal.aborted) return
+        if (streaming) {
+          if (response) frame(response)
+          return res.end()
+        }
         if (response === null) {
           res.writeHead(202)
           return res.end()
