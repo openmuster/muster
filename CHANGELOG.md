@@ -52,6 +52,33 @@ Affects every release up to 0.3.1-alpha.6, for boards served with
   made a task, and a plan of tasks, refuse it. Ported from `@vercel/board`
   #859.
 
+### Added
+
+- `mu mcp` and the `/api/board/mcp` route speak MCP revision 2026-07-28
+  beside the 2025 revisions, which are answered as before. A 2026-07-28
+  client needs no `initialize`, and over HTTP repeats its version, method
+  and tool name in headers.
+- The MCP events extension: a client reads the board's log, the one
+  `mu tail` reads, with the same filters, by polling from a cursor or by
+  keeping a stream open. A revoked token ends its streams.
+- The MCP tasks extension: to a client that declares it, a `wait`, or a
+  claim or inbox read with `--wait`, answers at once with a task and waits
+  as long as it asked, past 50s. The client reads the result, has it
+  pushed, or cancels it. A task belongs to the token and profile that
+  started it. A claim a task made that the client never collected is given
+  back when the task is cancelled, expires after 24 hours, or the server
+  stops, and never a newer claim on the same task.
+
+### Fixed
+
+- An MCP client that cancels a call, or hangs up on an HTTP request, stops
+  the command. A claim that was still waiting took the next ready task for
+  nobody, and kept it until its lease ran out.
+- Over stdin and stdout, `mu mcp` answered one call at a time, so a `wait`
+  held up every call after it. Calls that wait now run beside the others.
+- A tool call returns within 50s even when it asks for a longer
+  `wait --timeout`.
+
 ## 0.3.1-alpha.6
 
 ### Added
