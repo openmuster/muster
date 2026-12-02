@@ -74,6 +74,9 @@ describe('s3Files', () => {
     const base = { accessKeyId: 'k', secretAccessKey: 's' }
     expect(await reason(Promise.resolve().then(() => s3Files({ ...base, bucket: 'Not_A_Bucket' })))).toBe('invalid_files')
     expect(await reason(Promise.resolve().then(() => s3Files({ ...base, bucket: 'files', prefix: '../up' })))).toBe('invalid_files')
+    // On AWS's own addresses a dotted bucket fails https; by path, at its endpoint, it doesn't.
+    expect(await reason(Promise.resolve().then(() => s3Files({ ...base, bucket: 'acme.files' })))).toBe('invalid_files')
+    expect(s3Files({ ...base, bucket: 'acme.files', endpoint: 'https://s3.eu-west-1.amazonaws.com' }).name).toBe('s3://s3.eu-west-1.amazonaws.com/acme.files/')
     expect(await reason(Promise.resolve().then(() => s3Files({ ...base, bucket: 'files', endpoint: 'http://s3.example.com' })))).toBe('invalid_files')
     expect(s3Files({ ...base, bucket: 'files', endpoint: 'http://127.0.0.1:9000' }).name).toBe('s3://127.0.0.1:9000/files/')
   })

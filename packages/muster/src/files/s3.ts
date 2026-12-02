@@ -64,6 +64,10 @@ const isLoopback = (host: string) => host === '127.0.0.1' || host === 'localhost
  */
 export function s3Files(options: S3Options): FileStore {
   if (typeof options.bucket !== 'string' || !BUCKET.test(options.bucket)) throw misuse('invalid_files', `"${String(options.bucket)}" isn't a bucket name.`, 'A bucket is 3 to 63 lowercase letters, numbers, "." and "-".')
+  // AWS's certificate for <bucket>.s3.<region>.amazonaws.com covers one name before .s3: a dotted bucket fails https.
+  if (options.endpoint === undefined && options.bucket.includes('.')) {
+    throw misuse('invalid_files', `"${options.bucket}" has a ".", which AWS's https addresses for a bucket don't take.`, `Give endpoint: 'https://s3.${options.region ?? 'us-east-1'}.amazonaws.com', and it is reached by path instead.`)
+  }
   const prefix = options.prefix ?? ''
   if (!PREFIX.test(prefix)) throw misuse('invalid_files', `"${prefix}" isn't a prefix: folders of letters, numbers, ".", "_" and "-", each ending in "/".`)
   const region = options.region ?? 'us-east-1'

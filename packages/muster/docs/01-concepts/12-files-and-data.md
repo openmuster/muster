@@ -96,8 +96,9 @@ export default board({
 })
 ```
 
-For AWS, leave out `endpoint` and give the bucket's `region`. For anything
-else, `endpoint` is where its S3 API is.
+For AWS, leave out `endpoint` and give the bucket's `region`; a bucket with
+a `.` in its name needs `endpoint: 'https://s3.<region>.amazonaws.com'`. For
+anything else, `endpoint` is where its S3 API is.
 
 - **Each file is one object,** `<prefix><id>`. The request is signed with
   the file's hash, so the bucket refuses bytes changed on the way.
@@ -109,9 +110,9 @@ else, `endpoint` is where its S3 API is.
   file that is gone.
 - **It speaks https,** except to this machine, for a store you test with.
 
-The signing is checked against AWS's own Signature Version 4 test suite,
-and a board has stored and read files through Versity Gateway, an S3 API
-server that checks signatures. It hasn't been run against AWS or R2
+The signing is checked against a case from AWS's Signature Version 4 test
+suite, and a board has stored and read files through Versity Gateway, an
+S3 API server that checks signatures. It hasn't been run against AWS or R2
 themselves. To run the test against yours, set `S3_TEST_ENDPOINT`,
 `S3_TEST_BUCKET`, `S3_TEST_REGION`, `S3_TEST_KEY` and `S3_TEST_SECRET`, and
 run `pnpm vitest run test/s3.test.ts` in `packages/muster`.

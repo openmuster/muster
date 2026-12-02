@@ -38,7 +38,7 @@ machine, and the owner's own token, are not affected.
 - `s3Files()` keeps a board's files in a bucket that speaks S3's API: AWS
   S3, Cloudflare R2, MinIO and others. It signs requests itself, with no SDK,
   and reads keys named with `env()` on first use. Only a 404 is a missing
-  file. Checked against AWS's Signature Version 4 test suite and a local S3
+  file. Checked against a case from AWS's Signature Version 4 test suite and a local S3
   API server; not yet run against AWS or R2 themselves.
 
 ### Changed
