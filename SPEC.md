@@ -335,7 +335,8 @@ the daemon and board modules (schedules, watchers, sync and outgoing webhooks de
 suggest-only mode for them, a sleep grace for leases, the LaunchAgent, a restart-storm guard and a slower
 pace for a watcher whose runs keep failing); serve mode with tokens, `mu join`,
 `mu token exchange` for a CI job's OIDC token, MCP over HTTP, a live feed,
-and the `http()` backend, which passes the same suite as `file()`; `mu mcp`;
+and the `http()` backend, which passes the same suite as `file()`; `mu mcp`,
+with MCP revision 2026-07-28 and its events and tasks extensions;
 the container image; `mu conformance`; the inspector and `mu demo`; `mu run`
 with a local runner for Claude Code, Codex and any command, session resume,
 and a choice of a Vercel, Cloudflare or E2B sandbox; sync for GitHub, Linear and

@@ -4,7 +4,7 @@ import { request } from 'node:http'
 import { describe, expect, it } from 'vitest'
 import { board, boardKey, file, http, listen, mint, verify } from '../src/index.ts'
 import { processStart } from '../src/process.ts'
-import { TOKENS_MAX } from '../src/serve/tokens.ts'
+import { mintToken, TOKENS_MAX, type MintRequest } from '../src/serve/tokens.ts'
 import { ROUTES } from '../src/serve/routes.ts'
 import { cli, cliStart, clock, reason, tempDir } from './helpers.ts'
 
@@ -585,6 +585,50 @@ describe('serve', () => {
     expect(await reason(agent.post({ channel: 'work', text: 'after' }))).toBe('unauthorized')
     expect((await mine.backend.tokens.list()).tokens[0]!.revoked).toBe(true)
     expect(await reason(mine.backend.tokens.revoke({ id: 'nope' }))).toBe('not_found')
+    await server.close()
+  })
+
+  it("a token held to a profile lists and revokes only that profile's tokens, and answers only its requests to join", async () => {
+    const { server, owner, key, time } = await served()
+    // Made as `mu token create` makes them on the board's machine, and kept on the board's own list.
+    const holding = async (request: MintRequest) => {
+      const made = mintToken(key, owner.backend.registry!(), { principal: 'local:user:ada', claims: null }, request, time.now().getTime())
+      return { id: made.record.id, board: board({ backend: http({ url: server.url, token: made.token }) }) }
+    }
+    // What `mu token create --as agent-a --all` makes: every channel, but one profile.
+    const a = await holding({ profile: 'agent-a', ttl: 3600 })
+    const twin = await holding({ profile: 'agent-a', can: { work: ['read'] }, ttl: 3600 })
+    const b = await holding({ profile: 'agent-b', ttl: 3600 })
+    const mine = await holding({ ttl: 3600 })
+    const ids = async (holder: typeof a) => (await holder.board.backend.tokens.list()).tokens.map((token) => token.id).sort()
+    expect(await ids(a)).toEqual([a.id, twin.id].sort())
+    // Another profile's token, and the owner's, are not there for it: revoking one is refused as an unknown ID would be.
+    expect(await reason(a.board.backend.tokens.revoke({ id: b.id }))).toBe('not_found')
+    expect(await reason(a.board.backend.tokens.revoke({ id: mine.id }))).toBe('not_found')
+    await owner.post({ channel: 'work', text: 'still here' })
+    const reads = (holder: typeof a) => reason(holder.board.readChannel({ channel: 'work' }))
+    expect(await reads(b)).toBe('did not fail')
+    expect(await reads(mine)).toBe('did not fail')
+    // Its own profile's tokens it stops.
+    expect(await a.board.backend.tokens.revoke({ id: twin.id })).toEqual({ revoked: twin.id })
+    expect(await reads(twin)).toBe('unauthorized')
+    // A token held to no profile, with every channel, still lists and stops any.
+    expect(await ids(mine)).toEqual([a.id, twin.id, b.id, mine.id].sort())
+    expect(await mine.board.backend.tokens.revoke({ id: b.id })).toEqual({ revoked: b.id })
+    expect(await reads(b)).toBe('unauthorized')
+
+    // Requests to join: it sees, approves and denies only those under its own profile.
+    const forA = await owner.backend.joins.ask({ profile: 'agent-a' })
+    const forC = await owner.backend.joins.ask({ profile: 'agent-c' })
+    const another = await owner.backend.joins.ask({ profile: 'agent-c' })
+    expect((await a.board.backend.joins.list()).joins.map((join) => join.code)).toEqual([forA.code])
+    expect(await reason(a.board.backend.joins.deny({ code: forC.code }))).toBe('unknown_join')
+    expect(await reason(a.board.backend.joins.approve({ code: another.code, can: { work: ['read'] }, ttl: 600 }))).toBe('unknown_join')
+    expect((await mine.board.backend.joins.list()).joins.map((join) => join.code).sort()).toEqual([forA.code, forC.code, another.code].sort())
+    expect((await a.board.backend.joins.approve({ code: forA.code, can: { work: ['read'] }, ttl: 600 })).join).toMatchObject({ profile: 'agent-a', state: 'approved' })
+    expect((await mine.board.backend.joins.deny({ code: forC.code })).join.state).toBe('denied')
+    // Answered or not, another profile's request is no more there for it than before.
+    expect(await reason(a.board.backend.joins.deny({ code: forC.code }))).toBe('unknown_join')
     await server.close()
   })
 
