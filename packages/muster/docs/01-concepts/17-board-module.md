@@ -11,6 +11,7 @@ A board module is a TypeScript file whose default export, or `team`, is a
 - `watch`: [watchers](./09-watchers.md), what to listen for and what to do;
 - `sync`: [GitHub, Linear, Slack and Notion](../02-sync/01-overview.md);
 - `hooks`: [outgoing webhooks](./15-outgoing-webhooks.md);
+- `serve`: how it is served, such as [`authenticate`](./11-access.md#sign-in-through-your-own-code), who a request with no token is from;
 - `files`: [where its files are kept](./12-files-and-data.md#keep-files-somewhere-else), when not beside it.
 
 ```ts board.ts

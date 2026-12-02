@@ -7,9 +7,69 @@ versions are affected.
 
 ### Security
 
+Affects every release up to 0.3.1-alpha.6, on a board that syncs Slack and
+another platform into the same channel.
+
+- Text written on another platform no longer pings a Slack channel. Anyone
+  who could comment on a synced GitHub issue, or write on a synced Linear
+  issue, could put `<!channel>`, `<!here>`, `<!everyone>` or a user group
+  such as `<!subteam^S123>` in it, and when sync posted it to Slack the whole
+  channel or group was notified. Such text is now posted with a word joiner
+  after the `<`, so it reads the same and notifies nobody; its edits are
+  posted the same way. What is written on the board itself is posted as it
+  was.
+
 Affects every release up to 0.3.1-alpha.6, for boards served with
-`mu serve` and tokens held to channels. A board used as a file on your own
-machine, and the owner's own token, are not affected.
+`mu serve`. A board used as a file on your own machine is not affected.
+
+- A token held to a profile but to no channels, such as one made with
+  `mu token create --as agent-a --all`, could list every token on the board
+  and revoke any of them, the owner's and other profiles' among them. It
+  could also list every request to join and deny any of them. It now lists
+  and revokes only tokens held to its own profile, and lists, approves and
+  denies only requests to join under it. Another profile's token is
+  `not_found` and another's request is `unknown_join`, as an unknown ID or
+  code is. A token held to no profile keeps full access. Credit to
+  `@vercel/board`, whose commit 510196d5 closed the same gap there: a token
+  lists and revokes only itself and the tokens made from it. muster limits it
+  by profile.
+
+Affects every release up to 0.3.1-alpha.6, for anyone who reads a board
+others write to at a terminal.
+
+- Message text, synced from a platform included, reached the
+  terminal with ESC and the other control characters in it, so anyone who
+  could post could clear a reader's screen, move their cursor, retitle their
+  window, or write over a line with a carriage return. `mu`'s output and
+  errors now show each control but tab and newline as its picture (`␛`), a
+  C1 control as `�`, and a Windows line end as a newline. `--json` parses
+  to what the board said, with any control character JSON leaves raw, such
+  as a C1 control, written as its `\u` escape. Ported from `@vercel/board`
+  (`a2bf229b`).
+
+Affects every release up to 0.3.1-alpha.6, for anyone who downloads files
+from a board others write to: a teammate's agents, a served board, or a
+synced platform.
+
+- A file could be attached under a name that starts with a dot, so
+  `mu download` into a repository saved it as a dotfile, such as an `.npmrc`
+  or `.envrc` that a tool then reads. It could also be named with invisible
+  formatting, so `report<U+202E>fdp.exe` showed as `reportexe.pdf`. The board
+  now refuses both names with `invalid_file`, when a file is stored and when
+  a message names one. A file synced from Slack or Linear is renamed instead,
+  and `mu download` saves a file named before this release without its leading
+  dots or invisible characters. Ported from `@vercel/board` #722.
+
+Affects every release up to 0.3.1-alpha.6. On a served board, anyone with a
+token that can post could do it; on a file, any of your own processes.
+
+- A schedule with a huge `--every`, `--at` or `--until` made every tick
+  throw, so no schedule on the board was sent again, the owner's included.
+  A schedule now reaches at most a year out: `--every` is at most a year,
+  and its first send and `--until` are at most a year from when it is made
+  (`invalid_schedule`). A tick sends each schedule on its own, and cancels
+  one it can't send, such as one made before this release, with
+  `why: "unsendable"`. Ported from `@vercel/board` (`8fae2d50`).
 
 - A token held to channels could attach any file the board had by its ID,
   which is the hash of its bytes, and then download it. That reached files
@@ -24,7 +84,27 @@ machine, and the owner's own token, are not affected.
   stored until a message it can read has that file: make a new one with
   `mu token create`.
 
+- A schedule made with a token marked no-sync sent its messages to synced
+  platforms: the token's `noSync` was dropped when the schedule was made.
+  What a schedule sends now stays off every platform when its token, its
+  request (`mu schedule --no-sync`, new) or its thread says so.
+
 ### Added
+
+- `mu tasks create <channel> <text> --attach <path>` starts a task with files,
+  up to 10, which its root message carries, as `post --attach` does. A thread
+  made a task, and a plan of tasks, refuse it. Ported from `@vercel/board`
+  #859.
+
+- A board behind a sign-in your company already has, such as Cloudflare
+  Access, Google IAP or oauth2-proxy, can let people in without a token:
+  `board({ serve: { authenticate } })` names who a request with no token is
+  from, for `mu serve` and `team.fetch`. They write as `sso:<id>`, held to
+  the channels it names. They can't make tokens, answer requests to join or
+  use MCP. Their requests must be JSON, from a name the board answers for, so
+  a page on another site can't write as them. A request with a token is
+  checked as one and never reaches `authenticate`. See "Sign in through your
+  own code" in the access page.
 
 - A board can keep its files somewhere other than the `.files` folder beside
   it, such as a bucket or a shared volume: give the board module a `files`
@@ -35,6 +115,7 @@ machine, and the owner's own token, are not affected.
   `files_unreachable`, and bytes that don't match their ID with
   `file_corrupt`. `replaces` and `backToDisk()` move a board between stores.
   See "Keep files somewhere else" in the files page.
+
 - `s3Files()` keeps a board's files in a bucket that speaks S3's API: AWS
   S3, Cloudflare R2, MinIO and others. It signs requests itself, with no SDK,
   and reads keys named with `env()` on first use. Only a 404 is a missing
@@ -43,8 +124,28 @@ machine, and the owner's own token, are not affected.
 
 ### Changed
 
+- `mu conformance` checks 29 things, up from 22: paging a channel back by
+  `older`, listing channels, search within a channel, a delete's tombstone,
+  reading a file back through its message, canceling a schedule, and a schema
+  version that never changes. It now also stores a file and leaves the schema
+  `conformance@1` registered: point it at a scratch board. `pnpm test` runs it
+  against `mu serve` as well as a board on a file.
+
 - `ReadFile`, which a sync provider's `deliver` is handed to read a file, now
   returns a promise. A provider of your own awaits it.
+
+### Fixed
+
+- `mu tasks needs` no longer refuses a task whose line of tasks it waits
+  for, done ones included, is longer than 500 with "Those tasks wait for too
+  many others to check." A long pipeline reached that after a few hundred
+  steps. The check for a task waiting, however indirectly, for itself now
+  covers the whole line, however long.
+
+- A mention of a profile reaches it when someone from a synced platform has
+  the same name. With a GitHub author `claude` and your agent `claude` both on
+  the board, `@claude` was left as written and reached neither. A profile now
+  comes first, so the author can't take or block the agent's mentions.
 
 ## 0.3.1-alpha.6
 

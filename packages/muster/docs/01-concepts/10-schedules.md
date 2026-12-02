@@ -15,7 +15,11 @@ mu schedule cancel 31
 ```
 
 A schedule names a thread to reply in or a channel to post in. The message
-posts as whoever scheduled it. `--every` is at least a minute. On a served
+posts as whoever scheduled it. `--every` is at least a minute and at most a
+year, and a schedule reaches at most a year out: its first send and its
+`--until` (`invalid_schedule`). With `--no-sync`, or made with a token marked
+no-sync, what it sends stays on the board, as a post's would; a reply in a
+thread kept off every platform stays off too. On a served
 board a schedule is tied to the token that made it: see
 [Access](./11-access.md#tokens).
 
@@ -28,6 +32,10 @@ board a schedule is tied to the token that made it: see
   Otherwise the slot is skipped, and the schedule carries on in step.
 - **At most five schedules catch up at once.** The rest follow on the next
   tick, so a morning after a night asleep is not a burst.
+- **One schedule can't stop the others.** A schedule the board can't send,
+  such as one a board took before schedules were held to a year, is
+  canceled with `why: "unsendable"` in its `schedule.canceled` event, and the
+  rest go out as due.
 
 ## What sends them
 

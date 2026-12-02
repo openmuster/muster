@@ -3,9 +3,10 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import type { Backend } from '../backend/types.ts'
 import { VERSION } from '../version.ts'
 import { cursorAhead, Failure, misuse } from '../failure.ts'
-import { profileName, WORKFLOWS_PROFILE, type Caller } from '../model.ts'
-import { memoryRegistry, mintToken, type MintRequest, type Registry } from './tokens.ts'
+import { profileName, WORKFLOWS_PROFILE, type Caller, type Permission } from '../model.ts'
+import { memoryRegistry, mintToken, PERMISSIONS, type MintRequest, type Registry } from './tokens.ts'
 import { verify, type Claims } from './token.ts'
+import { normalCode } from './joins.ts'
 import { ROUTES, SANDBOX_ROUTES } from './routes.ts'
 
 export { ROUTES }
@@ -23,6 +24,52 @@ function withoutPids(value: unknown, depth = 0): void {
 }
 
 export const MOUNT = '/api/board'
+
+/**
+ * A request as `authenticate` is handed it: what it says, none of it checked yet. Never its body. `path` is the
+ * path and query the request asked for; the host it came for is in `headers.host`.
+ */
+export type SignInRequest = { method: string; path: string; headers: Readonly<Record<string, string | undefined>> }
+
+/**
+ * Who signed in, as the owner's own code says. `id` becomes the principal `sso:<id>`, lowercased, so a sign-in
+ * never speaks as the board, a token's subject or a synced author. `can` is required, as on a narrowed token:
+ * `{ '*': [...] }` reaches every channel.
+ */
+export type SignedIn = { id: string; profile?: string | null; can: Readonly<Record<string, readonly Permission[]>>; noSync?: boolean }
+
+/**
+ * Says who a request with no token is from, for a board behind a sign-in such as an SSO proxy, or null for
+ * nobody. Called for every such request. It is trusted with the board: if it reads a header a proxy sets, the
+ * board must be reachable only through that proxy. Verify a signed assertion where the proxy gives one.
+ */
+export type Authenticate = (request: SignInRequest) => SignedIn | null | Promise<SignedIn | null>
+
+// ASCII only, checked before it is lowercased: `\u212A` (the Kelvin sign) lowercases to `k`, and would sign in as someone
+// else. No `+`, which joins a principal to its profile in an actor's ID.
+const SIGN_IN_ID = /^[A-Za-z0-9][A-Za-z0-9_.@-]{0,127}$/
+
+/** The caller a sign-in names, or why it can't be one: the owner's code got it wrong, which is theirs to read. */
+function signInCaller(said: unknown): Caller | string {
+  if (!said || typeof said !== 'object') return 'returned something other than a sign-in or null'
+  const { id, profile, can, noSync } = said as Record<string, unknown>
+  if (typeof id !== 'string' || !SIGN_IN_ID.test(id)) return 'returned an id that is not 1 to 128 ASCII letters, digits and _ . @ -'
+  if (!can || typeof can !== 'object' || Array.isArray(can) || Object.keys(can).length === 0) return "returned no can: name the channels, or '*' for all"
+  for (const [pattern, permissions] of Object.entries(can)) {
+    if (!Array.isArray(permissions) || permissions.length === 0 || !permissions.every((permission) => PERMISSIONS.includes(permission))) return `returned permissions for "${pattern}" that are not some of ${PERMISSIONS.join(', ')}`
+  }
+  let named: string | null = null
+  if (profile !== undefined && profile !== null) {
+    try {
+      named = profileName(String(profile))
+    } catch {
+      return `returned "${String(profile)}", which is not a profile name`
+    }
+    if (named === WORKFLOWS_PROFILE) return `returned the daemon's own profile, ${WORKFLOWS_PROFILE}`
+  }
+  const principal = `sso:${id.toLowerCase()}`
+  return { principal, profile: named, can: can as Record<string, Permission[]>, meter: '', ...(noSync === true ? { noSync: true as const } : {}), ...(named ? { profileHeld: true as const } : {}) }
+}
 /** Room for one file, as base64, and its envelope. */
 const BODY_MAX = 36 * 1024 * 1024
 /** A webhook is read before anything can say who sent it, so it gets far less room than a request with a token. */
@@ -69,7 +116,9 @@ export type ServeOptions = {
    * MCP over HTTP at `/api/board/mcp`, for agents on other machines. It is handed one JSON-RPC message
    * and the caller's own token and profile, so the tool can do exactly what that token can, and no more.
    */
-  mcp?: (message: unknown, as: { token: string; profile: string | null }) => Promise<object | null>
+  mcp?: (message: unknown, as: { token: string; profile: string | null }, signal: AbortSignal, notify: (note: object) => void) => Promise<object | null>
+  /** Checks a request's routing headers against its body before it runs: a refusal and its HTTP status, or null. */
+  mcpHeaders?: (message: unknown, header: (name: string) => string | undefined) => { status: number; body: object } | null
   /** Whether an agent with no token may ask to join. Off unless the owner says so. */
   allowJoins?: boolean
   /** The workloads the owner trusts to sign in with their platform's token. None unless the owner names some. */
@@ -78,6 +127,8 @@ export type ServeOptions = {
   fetch?: typeof fetch
   /** Where the board says what only its owner should read, such as why an issuer's keys couldn't be fetched. */
   log?: (line: string) => void
+  /** Who a request with no token is from, for a board behind a sign-in. None unless the owner's module gives one. */
+  authenticate?: Authenticate
 }
 
 /**
@@ -109,6 +160,28 @@ export function createHandler(options: ServeOptions) {
     // The daemon's own profile: what it writes as marks a workflow's run, so only the board itself writes as it.
     if (profile === WORKFLOWS_PROFILE && claims.can) throw new Failure('forbidden', `Only the board itself writes as ${WORKFLOWS_PROFILE}.`, { hint: 'Use another profile.' })
     return { principal: claims.sub, profile, ...(claims.can ? { can: claims.can, meter: claims.sub.startsWith('oidc:') ? '' : (claims.jti ?? claims.profile ?? '') } : {}), ...(claims.noSync ? { noSync: true as const } : {}), ...(claims.profile ? { profileHeld: true as const } : {}), ...(claims.jti ? { token: claims.jti } : {}) }
+  }
+  /**
+   * The caller the owner's `authenticate` names for a request with no token. Nobody, or a hook that fails, is
+   * answered as a request with no token is; why is the owner's to read, as it can name their identity provider.
+   */
+  const signIn = async (req: IncomingMessage, url: URL): Promise<Caller> => {
+    const headers: Record<string, string | undefined> = {}
+    for (const [name, value] of Object.entries(req.headers)) headers[name] = Array.isArray(value) ? value.join(', ') : value
+    let said: unknown
+    try {
+      said = await options.authenticate!({ method: req.method ?? 'GET', path: url.pathname + url.search, headers })
+    } catch (error) {
+      options.log?.(`sign-in  authenticate threw: ${error instanceof Error ? error.message : String(error)}`)
+      said = null
+    }
+    if (said === null || said === undefined) return callerOf(req)
+    const caller = signInCaller(said)
+    if (typeof caller === 'string') {
+      options.log?.(`sign-in  authenticate ${caller}`)
+      return callerOf(req)
+    }
+    return caller
   }
 
   return async function handle(req: IncomingMessage, res: ServerResponse) {
@@ -202,22 +275,45 @@ export function createHandler(options: ServeOptions) {
           throw error
         }
       }
-      const caller = callerOf(req)
+      // A request with a token is checked as one, always: only one with none is the owner's sign-in to name.
+      const signedIn = bearer === undefined && options.authenticate !== undefined
+      const caller = signedIn ? await signIn(req, url) : callerOf(req)
+      if (signedIn) {
+        // A browser sends a signed-in person's cookies with a request another site makes. A form can't send JSON,
+        // and a script elsewhere can't send it here without a preflight the board never answers; an Origin, when a
+        // browser sends one, must be a name the board is reached by.
+        const origin = req.headers.origin
+        let from: string | null = null
+        try {
+          from = origin === undefined ? null : new URL(origin).host.toLowerCase()
+        } catch {
+          from = ''
+        }
+        if (origin !== undefined && from !== host && from !== name && !extra.has(from ?? '')) throw new Failure('forbidden', `This board doesn't take requests from "${origin}".`)
+        if (req.method !== 'GET' && !/^application\/json\b/i.test(req.headers['content-type'] ?? '')) throw new Failure('forbidden', 'A request from a sign-in is sent as application/json.')
+        // Tokens and MCP are a token's business: one made by a sign-in would outlive it.
+        if (['tokenCreate', 'tokenList', 'tokenRevoke', 'joinList', 'joinApprove', 'joinDeny', 'mcp'].includes(route)) {
+          throw new Failure('forbidden', 'This takes a token, and this request came through the sign-in.', { hint: 'Ask whoever runs the board.' })
+        }
+      }
       if (route === 'whoami' && req.method === 'GET') {
-        const held = claimsOf(req)
-        return send(res, 200, { ok: { principal: caller.principal, profile: caller.profile, can: caller.can ?? null, exp: held.exp, ...(held.sandbox ? { sandbox: true } : {}) } })
+        const held = signedIn ? null : claimsOf(req)
+        return send(res, 200, { ok: { principal: caller.principal, profile: caller.profile, can: caller.can ?? null, exp: held?.exp ?? null, ...(held?.sandbox ? { sandbox: true } : {}) } })
       }
       // Tokens are the board's own business, not a backend's: the key is here. None of these is a route a
       // sandbox's policy lets through, and a token held to channels, or made from another, can't use them.
+      // One held to a profile speaks only as that profile, as it makes tokens only for it: it sees and stops
+      // only that profile's tokens. Another's, the owner's among them, isn't there for it, as an unknown ID.
       if (route === 'tokenCreate' || route === 'tokenList' || route === 'tokenRevoke') {
         if (req.method !== 'POST') throw misuse('method_not_allowed', 'Board routes take POST.')
         const held = claimsOf(req)
         if (held.can || held.minted) throw new Failure('forbidden', "A token that is held to channels, or was made from another, can't manage tokens.", { hint: 'Ask whoever runs the board.' })
         const [request] = ((await bodyOf(req)) as { args?: unknown[] }).args ?? []
-        if (route === 'tokenList') return send(res, 200, { ok: { tokens: tokens.list(now()) } })
+        const visible = () => tokens.list(now()).filter((token) => held.profile === null || token.profile === held.profile)
+        if (route === 'tokenList') return send(res, 200, { ok: { tokens: visible() } })
         if (route === 'tokenRevoke') {
           const id = (request as { id?: unknown } | undefined)?.id
-          if (typeof id !== 'string' || !tokens.revoke(id)) throw new Failure('not_found', 'No such token.')
+          if (typeof id !== 'string' || (held.profile !== null && !visible().some((token) => token.id === id)) || !tokens.revoke(id)) throw new Failure('not_found', 'No such token.')
           return send(res, 200, { ok: { revoked: id } })
         }
         return send(res, 200, { ok: mintToken(options.key, tokens, { principal: held.sub, claims: held }, (request ?? {}) as MintRequest, now()) })
@@ -239,14 +335,44 @@ export function createHandler(options: ServeOptions) {
           res.writeHead(405, { allow: 'POST' })
           return res.end()
         }
-        const response = await options.mcp(await bodyOf(req), { token: (req.headers.authorization ?? '').slice(7), profile: caller.profile })
+        const message = await bodyOf(req)
+        const header = (name: string) => {
+          const value = req.headers[name]
+          return Array.isArray(value) ? value.join(',') : value
+        }
+        const problem = options.mcpHeaders?.(message, header)
+        if (problem) return send(res, problem.status, problem.body)
+        // A client that closes the connection has given up on the request: what it was waiting for stops.
+        const gaveUp = new AbortController()
+        res.on('close', () => {
+          if (!res.writableFinished) gaveUp.abort()
+        })
+        // A request answered with a stream (events/stream) becomes server-sent events at its first notification,
+        // and its answer is the last event before the stream ends.
+        let streaming = false
+        const frame = (message: object) => res.write(`data: ${JSON.stringify(message)}\n\n`)
+        const notify = (note: object) => {
+          if (!streaming) {
+            res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store', connection: 'keep-alive' })
+            streaming = true
+          }
+          frame(note)
+        }
+        const response = await options.mcp(message, { token: (req.headers.authorization ?? '').slice(7), profile: caller.profile }, gaveUp.signal, notify)
+        if (gaveUp.signal.aborted) return
+        if (streaming) {
+          if (response) frame(response)
+          return res.end()
+        }
         if (response === null) {
           res.writeHead(202)
           return res.end()
         }
         return send(res, 200, response)
       }
-      // Answering a request to join makes a token, so it takes what making one takes.
+      // Answering a request to join makes a token, so it takes what making one takes. A token held to a
+      // profile makes tokens only for that profile, so it sees and answers only requests under it: another's
+      // is refused as a code with no request, before anything says whether it was answered.
       if (route === 'joinList' || route === 'joinApprove' || route === 'joinDeny') {
         if (req.method !== 'POST') throw misuse('method_not_allowed', 'Board routes take POST.')
         const held = claimsOf(req)
@@ -255,8 +381,13 @@ export function createHandler(options: ServeOptions) {
         if (!store) throw new Failure('joins_closed', "This board doesn't keep requests to join.")
         const [request] = ((await bodyOf(req)) as { args?: unknown[] }).args ?? []
         const given = (request ?? {}) as { code?: unknown; can?: Record<string, string[]>; ttl?: unknown; noSync?: unknown }
-        if (route === 'joinList') return send(res, 200, { ok: { joins: store.list() } })
+        const visible = () => store.list().filter((join) => held.profile === null || join.profile === held.profile)
+        if (route === 'joinList') return send(res, 200, { ok: { joins: visible() } })
         if (typeof given.code !== 'string') throw misuse('invalid_code', 'Say which request: its code.')
+        if (held.profile !== null) {
+          const code = normalCode(given.code)
+          if (!visible().some((join) => join.code === code)) throw new Failure('unknown_join', `No request is waiting under ${given.code}.`, { hint: 'A request lasts 15 minutes: ask again.' })
+        }
         if (route === 'joinDeny') return send(res, 200, { ok: { join: store.answer(given.code, null) } })
         const join = store.pending(given.code)
         const made = mintToken(options.key, tokens, { principal: held.sub, claims: held }, { profile: join.profile, can: given.can ?? {}, ttl: Number(given.ttl), ...(given.noSync === true ? { noSync: true } : {}) }, now())
@@ -285,14 +416,20 @@ export function createHandler(options: ServeOptions) {
         if (!open) return res.end()
         res.write(`: connected\n\n`)
         let quiet = 0
+        let reader = caller
         while (open) {
           // The token is asked about on every turn, so a feed ends when its token is revoked or runs out.
           try {
-            claimsOf(req)
+            if (signedIn) {
+              // Asked again each turn, as a token is: a feed ends when its person signs out, and reads with what they may do now.
+              const fresh = await signIn(req, url)
+              if (fresh.principal !== caller.principal || fresh.profile !== caller.profile) break
+              reader = fresh
+            } else claimsOf(req)
           } catch {
             break
           }
-          const page = await options.backend.events(caller, { after, filter })
+          const page = await options.backend.events(reader, { after, filter })
           after = page.cursor
           // Written without waiting for a slow reader to drain: what it hasn't read yet is held in memory, unbounded.
           for (const event of page.events) res.write(`id: ${event.seq}\nevent: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`)

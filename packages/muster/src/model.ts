@@ -88,6 +88,35 @@ const LABEL_KEY = /^[a-z0-9][a-z0-9_.-]{0,63}$/
 const PROFILE = /^[a-z0-9][a-z0-9_.-]{0,63}$/
 // eslint-disable-next-line no-control-regex
 const CONTROL = /[\u0000-\u001f\u007f]/
+/**
+ * Characters that change how a name reads without showing: invisible formatting (bidi overrides, zero-width),
+ * and line and paragraph separators. This and the rules in `fileNameProblem` follow `fileNameProblem` in
+ * @vercel/board's `contract/files.ts` (Apache-2.0, Copyright Vercel, Inc.).
+ */
+export const INVISIBLE = /[\p{Cf}\u2028\u2029]/gu
+
+/** A file's name as the board keeps it: its last path segment, with no control characters, trimmed. */
+export function fileName(name: string): string {
+  // eslint-disable-next-line no-control-regex
+  return name.split(/[\\/]/).pop()!.replace(/[\u0000-\u001f\u007f]/g, '').trim()
+}
+
+/**
+ * Why a message can't carry a file under `name`, or undefined. The sender chooses a name and whoever downloads
+ * it saves it by that name, so it can't be a dotfile (`.npmrc`, `.envrc`: config something reads) or show other
+ * than it reads (`report\u202Efdp.exe` shows as `reportexe.pdf`).
+ */
+export function fileNameProblem(name: string): string | undefined {
+  if (name.length === 0 || name.length > 255) return 'A file needs a name of at most 255 characters.'
+  if (name.startsWith('.')) return `A file's name can't start with a dot: ${shown(name)}.`
+  // A name as `fileName` keeps it, so what is checked is what is stored, and saved: `" .npmrc"` is refused, not trimmed later.
+  if (fileName(name) !== name) return `A file's name is one name, with no path, control characters or spaces around it: ${shown(name)}.`
+  if (new RegExp(INVISIBLE.source, 'u').test(name)) return `A file's name can't hold invisible formatting characters: ${shown(name)}.`
+  return undefined
+}
+
+/** A name quoted for a message, with anything outside printable ASCII escaped, so a refusal can't show it disguised. */
+const shown = (name: string) => JSON.stringify(name).replace(/[^\x20-\x7e]/g, (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, '0')}`)
 
 /** A channel path as the board keeps it: `db/storage`. A leading `#` is how people write one. */
 export function channelPath(input: string): string {
