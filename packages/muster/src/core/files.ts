@@ -216,7 +216,8 @@ function fileKnown(ctx: Context, id: string): boolean {
   if (!/^[0-9a-f]{64}$/.test(id)) return false
   const dir = filesDir(ctx)
   if (dir === null ? held(ctx).has(id) : existsSync(join(dir, id))) return true
-  if (keptStore(ctx) === DISK) return false
+  // A store the board keeps, or one this process was given: a board rebuilt from its log has no record of either.
+  if (keptStore(ctx) === DISK && (ctx.files === undefined || ctx.files.name === DISK)) return false
   ensureStored(ctx)
   if (ctx.db.raw.prepare('select 1 from stored_files where id = ?').get(id)) return true
   return ctx.db.raw.prepare("select 1 from messages m, json_each(m.attachments) a where instr(m.attachments, ?) > 0 and json_extract(a.value, '$.id') = ? limit 1").get(id, id) !== undefined

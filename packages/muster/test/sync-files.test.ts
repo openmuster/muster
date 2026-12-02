@@ -336,6 +336,21 @@ describe('sync: files to Slack', () => {
     expect(calls.some((call) => call.url.startsWith('https://files.slack.com/upload/') && Buffer.isBuffer(call.body) && (call.body as Buffer).equals(TRACE))).toBe(true)
   })
 
+  it('a file from Slack waits while the store is down, using none of its tries, and comes in once the store is back', async () => {
+    const store = memoryFiles({ name: 's3://acme-board/files' })
+    let down = true
+    const flaky: FileStore = { name: store.name, get: store.get, put: async (id, bytes) => (down ? Promise.reject(new Error('connect ECONNREFUSED')) : store.put(id, bytes)) }
+    const { team, backend, chat } = setup({}, undefined, undefined, flaky)
+    await chat({ subtype: 'file_share', user: 'U1', text: 'the trace', ts: '1.1', files: [slackFile()] }, 'Ev1')
+    // More ticks than a platform gets tries: a store's outage is not the platform's.
+    for (let i = 0; i < 5; i++) await backend.syncTick()
+    expect((await team.readChannel({ channel: 'general' })).threads).toHaveLength(0)
+    down = false
+    await backend.syncTick()
+    const [thread] = (await team.readChannel({ channel: 'general' })).threads
+    expect(thread!.message).toMatchObject({ text: 'the trace', attachments: [{ name: 'trace.json' }] })
+  })
+
   it('when Slack takes the bytes but will not share them, the posted text is changed to say so, and nothing is posted twice', async () => {
     const { team, backend, calls, chat } = setup({ 'https://slack.com/api/files.completeUploadExternal': () => Response.json({ ok: false, error: 'not_in_channel' }) })
     await chat({ user: 'U1', text: 'go', ts: '1.1' }, 'Ev1')

@@ -112,9 +112,9 @@ describe('a store for files', () => {
     const stored = await team.filePut({ name: 'notes.txt', data: data('hello') })
     await team.post({ channel: 'dev', text: 'first', attachments: [stored] })
     await team.close()
-    // The notes are bookkeeping, not the log: a board rebuilt from its log has none.
+    // The notes are bookkeeping, not the log: a board rebuilt from its log has none, nor which store it keeps.
     const raw = new DatabaseSync(join(dir, 'main.db'))
-    raw.exec('delete from stored_files')
+    raw.exec('delete from stored_files; delete from file_store')
     raw.close()
     const again = board({ dir, files: store })
     expect((await again.post({ channel: 'dev', text: 'again', attachments: [stored] })).attachments).toEqual([stored])

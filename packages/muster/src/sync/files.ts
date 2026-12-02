@@ -97,7 +97,13 @@ export async function fetchFiles(ctx: Context, sync: Sync, fetcher: typeof fetch
   let spent = 0
   const spare = () => spent < budget.bytes && performance.now() - started < budget.ms
   const save = (row: { key: string; id: string }, next: Inbound) => ctx.db.write(() => ctx.db.raw.prepare('update inbox set payload = ? where key = ? and id = ? and done = 0').get(JSON.stringify(next), row.key, row.id))
+  // Where the board keeps files is asked once, before anything is fetched: a host with the wrong store, or none,
+  // fetches nothing and uses none of a file's tries, as the failure is its own and not the platform's.
+  const store = rows.length ? storeOf(ctx) : null
+  // A store that fails to take a file: what is left waits, using no try, for a later tick.
+  let storeDown = false
   for (const row of rows) {
+    if (storeDown) return
     if (!spare()) return
     const provider = sync[row.key]
     const event = JSON.parse(row.payload) as Inbound
@@ -151,12 +157,18 @@ export async function fetchFiles(ctx: Context, sync: Sync, fetcher: typeof fetch
       }
       const limit: Limit = remaining < FILE_MAX ? { max: remaining, over } : { max: FILE_MAX, over: 'over 25 MB' }
       try {
-        // Where the board keeps files is asked before anything is fetched: a host with the wrong store brings in nothing.
-        const store = storeOf(ctx)
         const got = await provider.download(file, fetcher, limit)
         spent += got.bytes.length
         // Into a store before the write that counts it, as a write waits for no network.
-        if (store) await store.put(fileId(got.bytes), got.bytes)
+        if (store) {
+          try {
+            await store.put(fileId(got.bytes), got.bytes)
+          } catch {
+            storeDown = true
+            left = files.slice(index)
+            break
+          }
+        }
         // Counted in the same write as it is stored, and never given back.
         const id = ctx.db.write(() => {
           ctx.db.raw.prepare('insert into sync_files (key, day, bytes) values (?, ?, ?) on conflict (key, day) do update set bytes = bytes + excluded.bytes').get(row.key, today(ctx), got.bytes.length)
