@@ -315,7 +315,11 @@ export function createHandler(options: ServeOptions) {
       const result = await (options.backend[route as (typeof ROUTES)[number]] as (caller: Caller, ...rest: unknown[]) => Promise<unknown>)(caller, ...args)
       send(res, 200, { ok: result === undefined ? null : result })
     } catch (error) {
-      if (error instanceof Failure) return send(res, statusOf(error), { error: error.toJSON(), exit: error.exit })
+      if (error instanceof Failure) {
+        // Why, where the caller is told only what: for the owner, in the board's output, never in the answer.
+        if (error.cause instanceof Error) options.log?.(`error  ${req.method} ${(req.url ?? '').split('?')[0]}: ${error.reason}: ${error.cause.message}`)
+        return send(res, statusOf(error), { error: error.toJSON(), exit: error.exit })
+      }
       // Not the board's own answer: a bug, or the machine's (a full disk, a file it can't open). What it says can
       // name paths and users on this machine, so it goes to the owner, in the board's output, and not to the caller.
       options.log?.(`error  ${req.method} ${(req.url ?? '').split('?')[0]}: ${error instanceof Error ? error.message : String(error)}`)

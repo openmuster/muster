@@ -118,11 +118,15 @@ export function storeOf(ctx: Context): FileStore | null {
     })
     return wanted === DISK ? null : given
   }
-  throw new Failure('files_elsewhere', `This board keeps its files in ${kept === DISK ? 'the folder beside it' : kept}${given ? `, not in ${wanted}` : ''}.`, {
-    hint: given
-      ? `If you copied them to ${wanted}, give it replaces: '${kept}'.`
-      : 'Use the board through the server that has the store (MUSTER_URL), or open it with the module that names it.',
-  })
+  // Which stores, by name, is for whoever runs the board: a caller over HTTP is told only that they differ.
+  throw Object.assign(
+    new Failure('files_elsewhere', given ? 'This board keeps its files in another store than the one this process was given.' : "This board keeps its files in a store this process wasn't given.", {
+      hint: given
+        ? "If you copied them across, give the new store `replaces` with the old one's name; whoever runs the board can see both in its output."
+        : 'Use the board through the server that has the store (MUSTER_URL), or open it with the module that names it.',
+    }),
+    { cause: new Error(`the board keeps its files in ${kept}; this process was given ${wanted}`) },
+  )
 }
 
 /**
@@ -139,11 +143,19 @@ export async function readBytes(ctx: Context, id: string): Promise<Buffer | null
   try {
     got = await store.get(id)
   } catch (error) {
-    throw new Failure('files_unreachable', `The board couldn't reach ${store.name} for a file: ${error instanceof Error ? error.message : String(error)}`, { hint: 'Try again; whoever runs the board can check the store.' })
+    // What the store said can name its endpoint or bucket: it goes to whoever runs the board, as the failure's
+    // cause, which is never sent to a caller. The caller is told only that the store wasn't reached.
+    throw Object.assign(new Failure('files_unreachable', "The board couldn't reach where it keeps its files.", { hint: 'Try again. Whoever runs the board can see why in its output.' }), {
+      cause: new Error(`${store.name}: ${error instanceof Error ? error.message : String(error)}`),
+    })
   }
   if (got === null) return null
   const bytes = Buffer.from(got)
-  if (fileId(bytes) !== id) throw new Failure('file_corrupt', `${store.name} gave back other bytes for file ${id.slice(0, 12)}.`, { hint: 'Whoever runs the board can check the store.' })
+  if (fileId(bytes) !== id) {
+    throw Object.assign(new Failure('file_corrupt', "The board's file store gave back other bytes for that file.", { hint: 'Whoever runs the board can see which in its output.' }), {
+      cause: new Error(`${store.name} gave back bytes that are not file ${id}`),
+    })
+  }
   return bytes
 }
 

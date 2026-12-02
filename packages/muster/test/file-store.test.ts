@@ -123,6 +123,26 @@ describe('a store for files', () => {
     await again.close()
   })
 
+  it("tells a caller over HTTP only that the store wasn't reached; what the store said is for the owner's output", async () => {
+    const { store, mode } = watched('s3://acme-internal-bucket/files')
+    const backend = file({ memory: true, principal: 'local:user:ada', files: store })
+    const owner = board({ backend })
+    const stored = await owner.filePut({ name: 'notes.txt', data: data('hello') })
+    const message = await owner.post({ channel: 'dev', text: 'see', attachments: [stored] })
+    const key = randomBytes(32)
+    const lines: string[] = []
+    const server = await listen({ backend, key, log: (line) => lines.push(line) })
+    const token = mint(key, { sub: 'local:user:ada', profile: null, exp: Math.floor(Date.now() / 1000) + 600 })
+    mode.down = true
+    const answer = await fetch(`${server.url}/fileGet`, { method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: JSON.stringify({ args: [{ message: message.id, id: stored.id }] }) })
+    const said = JSON.stringify(await answer.json())
+    expect(said).toContain('files_unreachable')
+    expect(said).not.toContain('acme-internal-bucket')
+    expect(said).not.toContain('ECONNREFUSED')
+    expect(lines.join('\n')).toContain('s3://acme-internal-bucket/files: connect ECONNREFUSED')
+    await server.close()
+  })
+
   it('passes the conformance checks, in a file and served over HTTP', async () => {
     const backend = file({ memory: true, principal: 'local:user:ada', files: memoryFiles({ name: 's3://conformance' }) })
     for (const check of await conformance(board({ backend }))) expect(check, check.name).toMatchObject({ ok: true })
