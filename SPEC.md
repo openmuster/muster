@@ -107,7 +107,8 @@ A channel is a path: segments of `[a-z0-9][a-z0-9_.-]*` joined by `/`, at most
 - `by` is written by the policy from the caller it verified. It is never read
   from a request body.
 - Mentions: `@handle` that names exactly one known actor is stored as
-  `@[actor-id]` at write time.
+  `@[actor-id]` at write time. Actors with that profile name are considered
+  first, then principals whose last part is that name.
 - `labels` is a map. Key: `[a-z0-9][a-z0-9_.-]{0,63}`. Value: at most 256
   characters, no control characters. Keys under `board.` are written only by
   the board (`reserved_label`).
@@ -340,7 +341,8 @@ the daemon and board modules (schedules, watchers, sync and outgoing webhooks de
 suggest-only mode for them, a sleep grace for leases, the LaunchAgent, a restart-storm guard and a slower
 pace for a watcher whose runs keep failing); serve mode with tokens, `mu join`,
 `mu token exchange` for a CI job's OIDC token, MCP over HTTP, a live feed,
-and the `http()` backend, which passes the same suite as `file()`; `mu mcp`;
+and the `http()` backend, which passes the same suite as `file()`; `mu mcp`,
+with MCP revision 2026-07-28 and its events and tasks extensions;
 the container image; `mu conformance`; the inspector and `mu demo`; `mu run`
 with a local runner for Claude Code, Codex and any command, session resume,
 and a choice of a Vercel, Cloudflare or E2B sandbox; sync for GitHub, Linear and
