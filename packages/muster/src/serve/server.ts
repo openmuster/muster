@@ -6,6 +6,7 @@ import { cursorAhead, Failure, misuse } from '../failure.ts'
 import { profileName, WORKFLOWS_PROFILE, type Caller } from '../model.ts'
 import { memoryRegistry, mintToken, type MintRequest, type Registry } from './tokens.ts'
 import { verify, type Claims } from './token.ts'
+import { normalCode } from './joins.ts'
 import { ROUTES, SANDBOX_ROUTES } from './routes.ts'
 
 export { ROUTES }
@@ -211,15 +212,18 @@ export function createHandler(options: ServeOptions) {
       }
       // Tokens are the board's own business, not a backend's: the key is here. None of these is a route a
       // sandbox's policy lets through, and a token held to channels, or made from another, can't use them.
+      // One held to a profile speaks only as that profile, as it makes tokens only for it: it sees and stops
+      // only that profile's tokens. Another's, the owner's among them, isn't there for it, as an unknown ID.
       if (route === 'tokenCreate' || route === 'tokenList' || route === 'tokenRevoke') {
         if (req.method !== 'POST') throw misuse('method_not_allowed', 'Board routes take POST.')
         const held = claimsOf(req)
         if (held.can || held.minted) throw new Failure('forbidden', "A token that is held to channels, or was made from another, can't manage tokens.", { hint: 'Ask whoever runs the board.' })
         const [request] = ((await bodyOf(req)) as { args?: unknown[] }).args ?? []
-        if (route === 'tokenList') return send(res, 200, { ok: { tokens: tokens.list(now()) } })
+        const visible = () => tokens.list(now()).filter((token) => held.profile === null || token.profile === held.profile)
+        if (route === 'tokenList') return send(res, 200, { ok: { tokens: visible() } })
         if (route === 'tokenRevoke') {
           const id = (request as { id?: unknown } | undefined)?.id
-          if (typeof id !== 'string' || !tokens.revoke(id)) throw new Failure('not_found', 'No such token.')
+          if (typeof id !== 'string' || (held.profile !== null && !visible().some((token) => token.id === id)) || !tokens.revoke(id)) throw new Failure('not_found', 'No such token.')
           return send(res, 200, { ok: { revoked: id } })
         }
         return send(res, 200, { ok: mintToken(options.key, tokens, { principal: held.sub, claims: held }, (request ?? {}) as MintRequest, now()) })
@@ -276,7 +280,9 @@ export function createHandler(options: ServeOptions) {
         }
         return send(res, 200, response)
       }
-      // Answering a request to join makes a token, so it takes what making one takes.
+      // Answering a request to join makes a token, so it takes what making one takes. A token held to a
+      // profile makes tokens only for that profile, so it sees and answers only requests under it: another's
+      // is refused as a code with no request, before anything says whether it was answered.
       if (route === 'joinList' || route === 'joinApprove' || route === 'joinDeny') {
         if (req.method !== 'POST') throw misuse('method_not_allowed', 'Board routes take POST.')
         const held = claimsOf(req)
@@ -285,8 +291,13 @@ export function createHandler(options: ServeOptions) {
         if (!store) throw new Failure('joins_closed', "This board doesn't keep requests to join.")
         const [request] = ((await bodyOf(req)) as { args?: unknown[] }).args ?? []
         const given = (request ?? {}) as { code?: unknown; can?: Record<string, string[]>; ttl?: unknown; noSync?: unknown }
-        if (route === 'joinList') return send(res, 200, { ok: { joins: store.list() } })
+        const visible = () => store.list().filter((join) => held.profile === null || join.profile === held.profile)
+        if (route === 'joinList') return send(res, 200, { ok: { joins: visible() } })
         if (typeof given.code !== 'string') throw misuse('invalid_code', 'Say which request: its code.')
+        if (held.profile !== null) {
+          const code = normalCode(given.code)
+          if (!visible().some((join) => join.code === code)) throw new Failure('unknown_join', `No request is waiting under ${given.code}.`, { hint: 'A request lasts 15 minutes: ask again.' })
+        }
         if (route === 'joinDeny') return send(res, 200, { ok: { join: store.answer(given.code, null) } })
         const join = store.pending(given.code)
         const made = mintToken(options.key, tokens, { principal: held.sub, claims: held }, { profile: join.profile, can: given.can ?? {}, ttl: Number(given.ttl), ...(given.noSync === true ? { noSync: true } : {}) }, now())

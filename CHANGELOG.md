@@ -18,6 +18,20 @@ another platform into the same channel.
   after the `<`, so it reads the same and notifies nobody; its edits are
   posted the same way. What is written on the board itself is posted as it
   was.
+Affects every release up to 0.3.1-alpha.6, for boards served with
+`mu serve`. A board used as a file on your own machine is not affected.
+
+- A token held to a profile but to no channels, such as one made with
+  `mu token create --as agent-a --all`, could list every token on the board
+  and revoke any of them, the owner's and other profiles' among them. It
+  could also list every request to join and deny any of them. It now lists
+  and revokes only tokens held to its own profile, and lists, approves and
+  denies only requests to join under it. Another profile's token is
+  `not_found` and another's request is `unknown_join`, as an unknown ID or
+  code is. A token held to no profile keeps full access. Credit to
+  `@vercel/board`, whose commit 510196d5 closed the same gap there: a token
+  lists and revokes only itself and the tokens made from it. muster limits it
+  by profile.
 
 ### Added
 

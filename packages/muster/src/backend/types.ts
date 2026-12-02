@@ -31,7 +31,7 @@ export type Backend = {
   signingKey?: () => Buffer
   /** Keys the board signed with before, whose tokens are still good: see `mu token rotate-key`. */
   retiredKeys?: () => Buffer[]
-  /** The board's tokens: making one, listing them, stopping one. For the owner, or a token as wide as the owner's. */
+  /** The board's tokens: making one, listing them, stopping one. For the owner, or a token as wide as the owner's: one held to a profile reaches only that profile's. */
   tokens: {
     create(request: MintRequest): Promise<{ token: string; record: TokenRecord }>
     list(): Promise<{ tokens: TokenRecord[] }>
