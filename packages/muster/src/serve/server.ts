@@ -3,8 +3,8 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import type { Backend } from '../backend/types.ts'
 import { VERSION } from '../version.ts'
 import { cursorAhead, Failure, misuse } from '../failure.ts'
-import { profileName, WORKFLOWS_PROFILE, type Caller } from '../model.ts'
-import { memoryRegistry, mintToken, type MintRequest, type Registry } from './tokens.ts'
+import { profileName, WORKFLOWS_PROFILE, type Caller, type Permission } from '../model.ts'
+import { memoryRegistry, mintToken, PERMISSIONS, type MintRequest, type Registry } from './tokens.ts'
 import { verify, type Claims } from './token.ts'
 import { ROUTES, SANDBOX_ROUTES } from './routes.ts'
 
@@ -23,6 +23,47 @@ function withoutPids(value: unknown, depth = 0): void {
 }
 
 export const MOUNT = '/api/board'
+
+/** A request as `authenticate` is handed it: what it says, none of it checked yet. Never its body. */
+export type SignInRequest = { method: string; url: string; headers: Readonly<Record<string, string | undefined>> }
+
+/**
+ * Who signed in, as the owner's own code says. `id` becomes the principal `sso:<id>`, lowercased, so a sign-in
+ * never speaks as the board, a token's subject or a synced author. `can` is required, as on a narrowed token:
+ * `{ '*': [...] }` reaches every channel.
+ */
+export type SignedIn = { id: string; profile?: string | null; can: Readonly<Record<string, readonly Permission[]>>; noSync?: boolean }
+
+/**
+ * Says who a request with no token is from, for a board behind a sign-in such as an SSO proxy, or null for
+ * nobody. Called for every such request. It is trusted with the board: if it reads a header a proxy sets, the
+ * board must be reachable only through that proxy. Verify a signed assertion where the proxy gives one.
+ */
+export type Authenticate = (request: SignInRequest) => SignedIn | null | Promise<SignedIn | null>
+
+const SIGN_IN_ID = /^[a-z0-9][a-z0-9_.@+-]{0,127}$/
+
+/** The caller a sign-in names, or why it can't be one: the owner's code got it wrong, which is theirs to read. */
+function signInCaller(said: unknown): Caller | string {
+  if (!said || typeof said !== 'object') return 'returned something other than a sign-in or null'
+  const { id, profile, can, noSync } = said as Record<string, unknown>
+  if (typeof id !== 'string' || !SIGN_IN_ID.test(id.toLowerCase())) return 'returned an id that is not 1 to 128 letters, digits and _ . @ + -'
+  if (!can || typeof can !== 'object' || Array.isArray(can) || Object.keys(can).length === 0) return "returned no can: name the channels, or '*' for all"
+  for (const [pattern, permissions] of Object.entries(can)) {
+    if (!Array.isArray(permissions) || permissions.length === 0 || !permissions.every((permission) => PERMISSIONS.includes(permission))) return `returned permissions for "${pattern}" that are not some of ${PERMISSIONS.join(', ')}`
+  }
+  let named: string | null = null
+  if (profile !== undefined && profile !== null) {
+    try {
+      named = profileName(String(profile))
+    } catch {
+      return `returned "${String(profile)}", which is not a profile name`
+    }
+    if (named === WORKFLOWS_PROFILE) return `returned the daemon's own profile, ${WORKFLOWS_PROFILE}`
+  }
+  const principal = `sso:${id.toLowerCase()}`
+  return { principal, profile: named, can: can as Record<string, Permission[]>, meter: '', ...(noSync === true ? { noSync: true as const } : {}), ...(named ? { profileHeld: true as const } : {}) }
+}
 /** Room for one file, as base64, and its envelope. */
 const BODY_MAX = 36 * 1024 * 1024
 /** A webhook is read before anything can say who sent it, so it gets far less room than a request with a token. */
@@ -78,6 +119,8 @@ export type ServeOptions = {
   fetch?: typeof fetch
   /** Where the board says what only its owner should read, such as why an issuer's keys couldn't be fetched. */
   log?: (line: string) => void
+  /** Who a request with no token is from, for a board behind a sign-in. None unless the owner's module gives one. */
+  authenticate?: Authenticate
 }
 
 /**
@@ -109,6 +152,28 @@ export function createHandler(options: ServeOptions) {
     // The daemon's own profile: what it writes as marks a workflow's run, so only the board itself writes as it.
     if (profile === WORKFLOWS_PROFILE && claims.can) throw new Failure('forbidden', `Only the board itself writes as ${WORKFLOWS_PROFILE}.`, { hint: 'Use another profile.' })
     return { principal: claims.sub, profile, ...(claims.can ? { can: claims.can, meter: claims.sub.startsWith('oidc:') ? '' : (claims.jti ?? claims.profile ?? '') } : {}), ...(claims.noSync ? { noSync: true as const } : {}), ...(claims.profile ? { profileHeld: true as const } : {}), ...(claims.jti ? { token: claims.jti } : {}) }
+  }
+  /**
+   * The caller the owner's `authenticate` names for a request with no token. Nobody, or a hook that fails, is
+   * answered as a request with no token is; why is the owner's to read, as it can name their identity provider.
+   */
+  const signIn = async (req: IncomingMessage, url: URL): Promise<Caller> => {
+    const headers: Record<string, string | undefined> = {}
+    for (const [name, value] of Object.entries(req.headers)) headers[name] = Array.isArray(value) ? value.join(', ') : value
+    let said: unknown
+    try {
+      said = await options.authenticate!({ method: req.method ?? 'GET', url: url.href, headers })
+    } catch (error) {
+      options.log?.(`sign-in  authenticate threw: ${error instanceof Error ? error.message : String(error)}`)
+      said = null
+    }
+    if (said === null || said === undefined) return callerOf(req)
+    const caller = signInCaller(said)
+    if (typeof caller === 'string') {
+      options.log?.(`sign-in  authenticate ${caller}`)
+      return callerOf(req)
+    }
+    return caller
   }
 
   return async function handle(req: IncomingMessage, res: ServerResponse) {
@@ -202,10 +267,30 @@ export function createHandler(options: ServeOptions) {
           throw error
         }
       }
-      const caller = callerOf(req)
+      // A request with a token is checked as one, always: only one with none is the owner's sign-in to name.
+      const signedIn = bearer === undefined && options.authenticate !== undefined
+      const caller = signedIn ? await signIn(req, url) : callerOf(req)
+      if (signedIn) {
+        // A browser sends a signed-in person's cookies with a request another site makes. A form can't send JSON,
+        // and a script elsewhere can't send it here without a preflight the board never answers; an Origin, when a
+        // browser sends one, must be a name the board is reached by.
+        const origin = req.headers.origin
+        let from: string | null = null
+        try {
+          from = origin === undefined ? null : new URL(origin).host.toLowerCase()
+        } catch {
+          from = ''
+        }
+        if (origin !== undefined && from !== host && from !== name && !extra.has(from ?? '')) throw new Failure('forbidden', `This board doesn't take requests from "${origin}".`)
+        if (req.method !== 'GET' && !/^application\/json\b/i.test(req.headers['content-type'] ?? '')) throw new Failure('forbidden', 'A request from a sign-in is sent as application/json.')
+        // Tokens and MCP are a token's business: one made by a sign-in would outlive it.
+        if (['tokenCreate', 'tokenList', 'tokenRevoke', 'joinList', 'joinApprove', 'joinDeny', 'mcp'].includes(route)) {
+          throw new Failure('forbidden', 'This takes a token, and this request came through the sign-in.', { hint: 'Ask whoever runs the board.' })
+        }
+      }
       if (route === 'whoami' && req.method === 'GET') {
-        const held = claimsOf(req)
-        return send(res, 200, { ok: { principal: caller.principal, profile: caller.profile, can: caller.can ?? null, exp: held.exp, ...(held.sandbox ? { sandbox: true } : {}) } })
+        const held = signedIn ? null : claimsOf(req)
+        return send(res, 200, { ok: { principal: caller.principal, profile: caller.profile, can: caller.can ?? null, exp: held?.exp ?? null, ...(held?.sandbox ? { sandbox: true } : {}) } })
       }
       // Tokens are the board's own business, not a backend's: the key is here. None of these is a route a
       // sandbox's policy lets through, and a token held to channels, or made from another, can't use them.
@@ -288,7 +373,10 @@ export function createHandler(options: ServeOptions) {
         while (open) {
           // The token is asked about on every turn, so a feed ends when its token is revoked or runs out.
           try {
-            claimsOf(req)
+            if (signedIn) {
+              // Asked again each turn, as a token is: a feed ends when its person signs out.
+              if ((await signIn(req, url)).principal !== caller.principal) break
+            } else claimsOf(req)
           } catch {
             break
           }

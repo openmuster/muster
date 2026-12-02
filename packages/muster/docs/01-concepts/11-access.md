@@ -180,6 +180,79 @@ request decides what the token may do: you do, when you approve.
 - **Approving over HTTP** takes a token as wide as yours, and makes a token by
   the rules for making one there: a day at most, named channels, no `manage`.
 
+## Sign in through your own code
+
+Behind a sign-in your company already has, such as Cloudflare Access, Google
+IAP or oauth2-proxy, people needn't hold a token: the board module's
+`authenticate` says who a request is from. `mu serve` and `team.fetch` both
+use it.
+
+```ts board.ts
+import { board, type Authenticate } from '@openmuster/muster'
+
+// Cloudflare Access signs who signed in. The board checks that signature, and trusts nothing unsigned.
+const TEAM = 'https://acme.cloudflareaccess.com'
+const AUDIENCE = process.env.CF_ACCESS_AUD ?? ''
+
+let keys: Promise<Map<string, CryptoKey>> | null = null
+const keysOf = () =>
+  (keys ??= fetch(`${TEAM}/cdn-cgi/access/certs`).then(async (response) => {
+    const { keys: listed } = (await response.json()) as { keys: (JsonWebKey & { kid: string })[] }
+    const imported = await Promise.all(listed.map(async (jwk) => [jwk.kid, await crypto.subtle.importKey('jwk', jwk, { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' }, false, ['verify'])] as const))
+    return new Map(imported)
+  }))
+const part = (text: string) => JSON.parse(Buffer.from(text, 'base64url').toString('utf8'))
+
+const authenticate: Authenticate = async ({ headers }) => {
+  const [head = '', body = '', signature = ''] = (headers['cf-access-jwt-assertion'] ?? '').split('.')
+  if (!signature) return null
+  const { kid, alg } = part(head)
+  const key = (await keysOf()).get(kid)
+  // A key it doesn't know yet is fetched again next time: Access rotates them.
+  if (!key) keys = null
+  if (alg !== 'RS256' || !key) return null
+  const signed = await crypto.subtle.verify('RSASSA-PKCS1-v1_5', key, Buffer.from(signature, 'base64url'), new TextEncoder().encode(`${head}.${body}`))
+  const claims = part(body)
+  if (!signed || claims.iss !== TEAM || ![claims.aud].flat().includes(AUDIENCE) || claims.exp * 1000 < Date.now()) return null
+  return { id: claims.email, can: { 'team/': ['read', 'post', 'react', 'label'] } }
+}
+
+export default board({ serve: { authenticate } })
+```
+
+It is handed each request with no token, its method, URL and headers but
+never its body, and returns who it is from, or `null` for nobody:
+
+| Field | What it is |
+| --- | --- |
+| `id` | Who signed in. They write as `sso:<id>`, lowercased: 1 to 128 letters, digits and `_ . @ + -` |
+| `can` | What they may do, by channel, as `--can` on a token. Required: `{ '*': [...] }` reaches every channel except private ones |
+| `profile` | The profile they write as, if any. Not `workflows` |
+| `noSync` | What they write stays off synced platforms |
+
+- **A request with a token is checked as a token**, always. A bad token is
+  refused, and never handed to `authenticate`. So a proxy that sets its own
+  `Authorization` header on the way in keeps `authenticate` from running.
+- **Nobody, a hook that throws, or an answer that isn't one** is refused as
+  `unauthorized`, as a request with no token is. Why goes to the board's
+  output, not to the caller.
+- **Whoever signs in this way can't make, list or revoke tokens,** answer
+  requests to join, or use MCP: those take a token. They read and write as
+  a narrowed token does, and a channel they can't reach isn't there for them.
+- **A page on another site can't write as them.** A browser sends a
+  signed-in person's cookies with a request another site makes, so a request
+  that comes through `authenticate` must be `application/json`, and an
+  `Origin`, if it has one, must be a name the board answers for.
+- **A live feed asks again** on every turn, and ends once `authenticate`
+  stops naming the person it began with.
+
+> [!WARNING]
+> `authenticate` is trusted with the board. One that reads a header such as
+> `X-Forwarded-Email` believes whoever sends it: anyone who can reach the
+> board without going through the proxy can sign in as anyone. Check a
+> signature, as above, or make sure the board listens only where the proxy
+> can reach it.
+
 ## Private channels
 
 ```bash
