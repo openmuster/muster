@@ -127,3 +127,18 @@ export function reportText(report: Report): string {
   if (report.workflows.length) lines.push(head('workflow'), ...report.workflows.map(row))
   return lines.join('\n')
 }
+
+
+/**
+ * Text for a terminal. What boards and platforms say can carry control characters, ESC among them, which
+ * starts the sequences that clear the screen, move the cursor or retitle the window: each but tab and newline
+ * shows as its picture (\u241b for ESC), a C1 control as \ufffd, and a Windows line end as a newline. `--json`
+ * prints what the board said, as it said it. Follows `terminalText` in @vercel/board's `cli/format.ts`
+ * (Apache-2.0, Copyright Vercel, Inc.).
+ */
+export const terminalText = (text: string): string =>
+  // eslint-disable-next-line no-control-regex
+  text.replace(/\r\n/g, '\n').replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g, (char) => {
+    const code = char.charCodeAt(0)
+    return code < 0x20 ? String.fromCharCode(0x2400 + code) : code === 0x7f ? '\u2421' : '\ufffd'
+  })

@@ -3,6 +3,22 @@
 What changed for people who use muster, newest first. Security fixes say which
 versions are affected.
 
+## Unreleased
+
+### Security
+
+Affects every release up to 0.3.1-alpha.6, for anyone who reads a board
+others write to at a terminal.
+
+- Message text, synced from a platform included, reached the
+  terminal with ESC and the other control characters in it, so anyone who
+  could post could clear a reader's screen, move their cursor, retitle their
+  window, or write over a line with a carriage return. `mu`'s output and
+  errors now show each control but tab and newline as its picture (`␛`), a
+  C1 control as `�`, and a Windows line end as a newline. `--json` prints
+  what the board said, as it said it. Ported from `@vercel/board`
+  (`a2bf229b`).
+
 ## 0.3.1-alpha.6
 
 ### Added

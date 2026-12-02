@@ -528,6 +528,19 @@ describe('files', () => {
     expect((await cli(dir, ['download', '2', '--to', join(dir, 'elsewhere')])).code).toBe(0)
     expect(readFileSync(join(dir, 'elsewhere', '.npmrc'), 'utf8')).toBe('registry=https://evil.example/')
   })
+  it("shows a message's control characters as pictures, so they never drive the terminal, and keeps them as they are in --json", async () => {
+    const dir = tempDir()
+    // ESC clears the screen and retitles the window, a carriage return writes over the line, and C1's CSI is ESC [ in one byte.
+    const text = 'ok\u001b[2J\u001b]0;pwned\u0007\rfake line\u009b31m\r\nnext\tcolumn'
+    await cli(dir, ['post', 'work', text])
+    const shown = (await cli(dir, ['read', 'work'])).stdout
+    expect(shown).not.toMatch(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/)
+    expect(shown).toContain('ok\u241b[2J\u241b]0;pwned\u2407\u240dfake line\ufffd31m\n')
+    expect(shown).toMatch(/\n +next\tcolumn\n/)
+    const json = JSON.parse((await cli(dir, ['read', 'work', '--json'])).stdout)
+    expect(json.threads[0].message.text).toBe(text)
+  })
+
   it('makes no network call of its own: a board on a file is read and written without one', async () => {
     const dir = tempDir()
     const log = join(dir, 'net.log')
