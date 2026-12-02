@@ -351,6 +351,33 @@ describe('sync: files to Slack', () => {
     expect(thread!.message).toMatchObject({ text: 'the trace', attachments: [{ name: 'trace.json' }] })
   })
 
+  it('a store down for a day lets the message in without its file, and saying so, as a platform down that long does', async () => {
+    const flaky: FileStore = { name: 's3://acme-board/files', get: async () => null, put: async () => Promise.reject(new Error('connect ECONNREFUSED')) }
+    const { team, backend, chat, time } = setup({}, undefined, undefined, flaky)
+    await chat({ subtype: 'file_share', user: 'U1', text: 'the trace', ts: '1.1', files: [slackFile()] }, 'Ev1')
+    await backend.syncTick()
+    expect((await team.readChannel({ channel: 'general' })).threads).toHaveLength(0)
+    time.advance(25 * 3_600_000)
+    await backend.syncTick()
+    const [thread] = (await team.readChannel({ channel: 'general' })).threads
+    expect(thread!.message.attachments).toEqual([])
+    expect(thread!.message.text).toBe("the trace\n\n[file not imported: trace.json: the board's file store did not take it]")
+  })
+
+  it('a host with the wrong store, or none, keeps files waiting and still brings in messages with none', async () => {
+    const { backend, chat, restart } = setup({}, undefined, undefined, memoryFiles({ name: 's3://acme-board/files' }))
+    // A file through the store: the board keeps it from then on. Then the host restarts without it.
+    await chat({ subtype: 'file_share', user: 'U1', text: 'first', ts: '1.0', files: [slackFile()] }, 'Ev0')
+    await backend.syncTick()
+    const again = restart()
+    await chat({ subtype: 'file_share', user: 'U1', text: 'the trace', ts: '1.1', files: [slackFile({ id: 'F2' })] }, 'Ev1')
+    await chat({ user: 'U2', text: 'no file here', ts: '1.2' }, 'Ev2')
+    await again.backend.syncTick()
+    const texts = (await again.team.readChannel({ channel: 'general' })).threads.map((thread) => thread.message.text)
+    expect(texts).toContain('no file here')
+    expect(texts).not.toContain('the trace')
+  })
+
   it('when Slack takes the bytes but will not share them, the posted text is changed to say so, and nothing is posted twice', async () => {
     const { team, backend, calls, chat } = setup({ 'https://slack.com/api/files.completeUploadExternal': () => Response.json({ ok: false, error: 'not_in_channel' }) })
     await chat({ user: 'U1', text: 'go', ts: '1.1' }, 'Ev1')
