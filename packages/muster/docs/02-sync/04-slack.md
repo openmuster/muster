@@ -176,6 +176,11 @@ than five minutes is refused however well it is signed.
 - A thread posted in a mapped board channel is posted to the Slack channel,
   and later replies go into its thread.
 - An edit or a delete of a delivered message updates or removes it.
+- Text that came from another platform, such as a GitHub comment in a
+  channel that Slack also mirrors, can't notify a whole channel or group.
+  `<!channel>`, `<!here>`, `<!everyone>` and `<!subteam^...>` in it are posted
+  with an invisible word joiner after the `<`, so they read the same and ping
+  nobody. What is written on the board is posted as it is.
 
 Messages from the app's own bot, named by `bot`, are not imported back.
 
