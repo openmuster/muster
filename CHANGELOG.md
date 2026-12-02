@@ -17,6 +17,10 @@ token that can post could do it; on a file, any of your own processes.
   (`invalid_schedule`). A tick sends each schedule on its own, and cancels
   one it can't send, such as one made before this release, with
   `why: "unsendable"`. Ported from `@vercel/board` (`8fae2d50`).
+- A schedule made with a token marked no-sync sent its messages to synced
+  platforms: the token's `noSync` was dropped when the schedule was made.
+  What a schedule sends now stays off every platform when its token, its
+  request (`mu schedule --no-sync`, new) or its thread says so.
 
 ## 0.3.1-alpha.6
 

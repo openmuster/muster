@@ -93,7 +93,7 @@ agents
 
 schedules and the daemon
   schedule <channel|id> <text>   --in 30m | --at <time> | --every 30m
-       [--times n] [--until <time>]
+       [--times n] [--until <time>] [--no-sync]
   schedule list | schedule cancel <id>
   daemon run                     send what is due; run watchers and hooks
   daemon check <watcher>         write what it listens for; wait for a reply
