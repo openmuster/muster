@@ -1,7 +1,7 @@
 import { Failure, misuse } from '../failure.ts'
-import { actorId, channelPath, labelKey, labelValue, LIMITS, messageText, type Attachment, type Caller, type Message } from '../model.ts'
+import { actorId, channelPath, fileNameProblem, labelKey, labelValue, LIMITS, messageText, type Attachment, type Caller, type Message } from '../model.ts'
 import { checkBlocks } from './blocks.ts'
-import { fileKnown } from './files.ts'
+import { fileAttachable } from './files.ts'
 import { authorize, allowed, byOf, findMessage, fingerprintBy, messageFor, once, type Context, type IdempotencyMatch } from './context.ts'
 
 export type PostRequest = {
@@ -29,11 +29,18 @@ export type ReplyRequest = {
 const MENTION = /(^|[\s(])@([a-z0-9][a-z0-9_.-]*)/g
 const SETTLED = /@\[([^\]\s]+)\]/g
 
-/** Stores each `@handle` that names exactly one known actor as `@[actor-id]`, and says who was mentioned. */
+/**
+ * Stores each `@handle` that names exactly one known actor as `@[actor-id]`, and says who was mentioned. A
+ * profile by that name comes before a principal whose last part is that name.
+ */
 export function settleMentions(ctx: Context, text: string): { text: string; mentions: string[] } {
   const mentions = new Set<string>()
   const settled = text.replace(MENTION, (whole, lead: string, handle: string) => {
-    const rows = ctx.db.raw.prepare('select principal, profile from actors where handle = ?').all(handle) as { principal: string; profile: string }[]
+    const all = ctx.db.raw.prepare('select principal, profile from actors where handle = ?').all(handle) as { principal: string; profile: string }[]
+    // A profile is a name someone on the board chose. A handle with none is the last part of a principal, such
+    // as a synced platform's author (`gh:user:claude`), so it can't take a profile's mentions by sharing its name.
+    const named = all.filter((row) => row.profile !== '')
+    const rows = named.length ? named : all
     if (rows.length !== 1) return whole
     const id = actorId({ principal: rows[0]!.principal, profile: rows[0]!.profile || null })
     mentions.add(id)
@@ -50,8 +57,12 @@ function cleanLabels(labels: Record<string, string> | undefined): Record<string,
   return out
 }
 
-function knownFiles(ctx: Context, attachments: Attachment[]) {
-  for (const file of attachments) if (!fileKnown(ctx, file.id)) throw new Failure('unknown_file', `The board has no file ${file.name}.`, { hint: 'Attach it with --attach, which stores it first.' })
+/**
+ * Each file must be one the caller may attach (see `fileAttachable`). A file it may not attach is refused in
+ * the same words as one the board doesn't have, so a refusal never says whether the board holds some bytes.
+ */
+function knownFiles(ctx: Context, caller: Caller, attachments: Attachment[]) {
+  for (const file of attachments) if (!fileAttachable(ctx, caller, file.id)) throw new Failure('unknown_file', `The board has no file ${file.name}.`, { hint: 'Attach it with --attach, which stores it first.' })
 }
 
 function cleanAttachments(attachments: Attachment[] | undefined): Attachment[] {
@@ -63,6 +74,9 @@ function cleanAttachments(attachments: Attachment[] | undefined): Attachment[] {
     const file = { id: String(id), name: String(name), type: String(type), size: Number(size) }
     // The same room `filePut` gives a name: a record is stored with the message, so it is held to a size too.
     if (file.name.length > 255 || file.type.length > 255) throw misuse('invalid_file', "A file's name and type are at most 255 characters each.")
+    // The record names the file, not the store, so a name `filePut` would refuse is refused here too.
+    const problem = fileNameProblem(file.name)
+    if (problem) throw misuse('invalid_file', problem, 'Rename it: env.example, not .env.example.')
     return file
   })
 }
@@ -80,7 +94,7 @@ export function post(ctx: Context, caller: Caller, request: PostRequest): Messag
     fingerprintBy(request, { op: 'post', channel, text: request.text, labels, attachments, noSync: request.noSync === true }, { op: 'post', channel }),
     (emit) => {
       checkBlocks(ctx, text)
-      knownFiles(ctx, attachments)
+      knownFiles(ctx, caller, attachments)
       const settled = settleMentions(ctx, text)
       const event = emit({
         type: 'message.posted',
@@ -119,7 +133,7 @@ export function reply(ctx: Context, caller: Caller, request: ReplyRequest): Mess
         }
       }
       checkBlocks(ctx, text)
-      knownFiles(ctx, attachments)
+      knownFiles(ctx, caller, attachments)
       const settled = settleMentions(ctx, text)
       const event = emit({
         type: 'message.posted',

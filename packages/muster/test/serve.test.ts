@@ -1,10 +1,10 @@
 import { createServer, request as httpRequest } from 'node:http'
-import { randomBytes } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import { request } from 'node:http'
 import { describe, expect, it } from 'vitest'
-import { board, boardKey, file, http, listen, mint, verify } from '../src/index.ts'
+import { board, boardKey, file, http, listen, mint, verify, type Permission } from '../src/index.ts'
 import { processStart } from '../src/process.ts'
-import { TOKENS_MAX } from '../src/serve/tokens.ts'
+import { mintToken, TOKENS_MAX, type MintRequest } from '../src/serve/tokens.ts'
 import { ROUTES } from '../src/serve/routes.ts'
 import { cli, cliStart, clock, reason, tempDir } from './helpers.ts'
 
@@ -18,6 +18,12 @@ async function served() {
   const as = (claims: Partial<Parameters<typeof mint>[1]> = {}) => board({ backend: http({ url: server.url, token: token(claims) }) })
   const raw = (path: string, init: RequestInit = {}) => fetch(`${server.url}${path}`, init)
   return { server, key, time, token, as, raw, owner: board({ backend }) }
+}
+
+/** A token the board made and listed, as `mu token create` makes one: held to `can`, with an ID of its own. */
+async function minted(as: Awaited<ReturnType<typeof served>>['as'], url: string, profile: string, can: Record<string, readonly Permission[]>) {
+  const made = await as().backend.tokens.create({ profile, can: can as Record<string, Permission[]>, ttl: 600 })
+  return board({ backend: http({ url, token: made.token }) })
 }
 
 describe('serve', () => {
@@ -194,7 +200,7 @@ describe('serve', () => {
   it('files go through the board too: stored once, carried by a message, and read back only by who can read that message', async () => {
     const { as, owner, server } = await served()
     const data = Buffer.from('{"spans": 3}').toString('base64')
-    const agent = as({ profile: 'fixer', can: { 'factory/': ['read', 'post'] } })
+    const agent = await minted(as, server.url, 'fixer', { 'factory/': ['read', 'post'] })
     const file = await agent.filePut({ name: 'trace.json', type: 'application/json', data })
     expect(file).toMatchObject({ name: 'trace.json', size: 12 })
     expect((await agent.filePut({ name: 'again.json', data })).id).toBe(file.id)
@@ -205,6 +211,90 @@ describe('serve', () => {
     expect(await reason(agent.fileGet({ message: message.id, id: secret.attachments[0]!.id }))).toBe('not_found')
     expect(await reason(agent.post({ channel: 'factory/intake', text: 'made up', attachments: [{ id: 'f'.repeat(64), name: 'x', type: 't', size: 1 }] }))).toBe('unknown_file')
     await server.close()
+  })
+
+  describe('a token held to channels attaches only a file it stored, or one on a message it can read', () => {
+    const sha = (text: string) => createHash('sha256').update(text).digest('hex')
+    const record = (id: string) => ({ id, name: 'prod.env', type: 'text/plain', size: 20 })
+    /** Everything a refusal says, so two refusals can be compared whole. */
+    const refusal = async (run: Promise<unknown>) => {
+      try {
+        await run
+      } catch (error) {
+        const { reason, message, hint } = error as { reason: string; message: string; hint?: string }
+        return { reason, message, hint }
+      }
+      return 'did not fail'
+    }
+
+    it('a guessed hash is refused exactly like a hash the board has no file for, so a refusal says nothing about what the board holds', async () => {
+      const { as, owner, server } = await served()
+      const secret = 'DB_PASSWORD=hunter2\n'
+      await owner.filePut({ name: 'prod.env', data: Buffer.from(secret).toString('base64') })
+      const agent = await minted(as, server.url, 'fixer', { 'factory/': ['read', 'post'] })
+      const held = await refusal(agent.post({ channel: 'factory/intake', text: 'x', attachments: [record(sha(secret))] }))
+      const absent = await refusal(agent.post({ channel: 'factory/intake', text: 'x', attachments: [record(sha('DB_PASSWORD=wrong\n'))] }))
+      expect(held).toMatchObject({ reason: 'unknown_file' })
+      expect(held).toEqual(absent)
+      // A task's first message, and a reply, are held to the same rule.
+      const root = await agent.post({ channel: 'factory/intake', text: 'root' })
+      expect(await refusal(agent.reply({ to: root.id, text: 'x', attachments: [record(sha(secret))] }))).toEqual(absent)
+      expect(await refusal(agent.taskCreate({ channel: 'factory/intake', text: 'x', attachments: [record(sha(secret))] }))).toEqual(absent)
+      await server.close()
+    })
+
+    it("a file on a message in a channel the token can't read is refused", async () => {
+      const { as, owner, server } = await served()
+      const keys = await owner.filePut({ name: 'keys.txt', data: Buffer.from('hunter2').toString('base64') })
+      await owner.post({ channel: 'security', text: 'private', attachments: [keys] })
+      const agent = await minted(as, server.url, 'fixer', { 'factory/': ['read', 'post'] })
+      expect(await reason(agent.post({ channel: 'factory/intake', text: 'x', attachments: [keys] }))).toBe('unknown_file')
+      await server.close()
+    })
+
+    it("once the only message with a file is deleted, another token can't attach it", async () => {
+      const { as, owner, server } = await served()
+      const leak = await owner.filePut({ name: 'leak.txt', data: Buffer.from('oops secret').toString('base64') })
+      const oops = await owner.post({ channel: 'factory/intake', text: 'oops', attachments: [leak] })
+      const agent = await minted(as, server.url, 'fixer', { 'factory/': ['read', 'post'] })
+      await owner.remove({ id: oops.id })
+      expect(await reason(agent.post({ channel: 'factory/intake', text: 'x', attachments: [leak] }))).toBe('unknown_file')
+      await server.close()
+    })
+
+    it('the token that stored a file attaches it, and another token with the same profile and channels does not', async () => {
+      const { as, server } = await served()
+      const can = { 'factory/': ['read', 'post'] as const }
+      const agent = await minted(as, server.url, 'fixer', can)
+      const twin = await minted(as, server.url, 'fixer', can)
+      const trace = await agent.filePut({ name: 'trace.json', data: Buffer.from('{"spans": 3}').toString('base64') })
+      // Before any message has it, the file is the uploader's alone: the same profile and channels on another token isn't enough.
+      expect(await reason(twin.post({ channel: 'factory/intake', text: 'x', attachments: [trace] }))).toBe('unknown_file')
+      const message = await agent.post({ channel: 'factory/intake', text: 'the trace', attachments: [trace] })
+      expect(Buffer.from((await agent.fileGet({ message: message.id, id: trace.id })).data, 'base64').toString()).toBe('{"spans": 3}')
+      await server.close()
+    })
+
+    it('a token that can read a message with a file attaches that file to its own message, in another channel', async () => {
+      const { as, owner, server } = await served()
+      const shot = await owner.filePut({ name: 'shot.png', type: 'image/png', data: Buffer.from('png bytes').toString('base64') })
+      await owner.post({ channel: 'runs/app', text: 'the screenshot', attachments: [shot] })
+      const card = await owner.post({ channel: 'cards/app', text: 'stack counts' })
+      // As the loop template does: it reads the run's thread and puts the screenshots on the card.
+      const agent = await minted(as, server.url, 'shots', { 'runs/': ['read'], 'cards/': ['read', 'post'] })
+      const again = await agent.reply({ to: card.id, text: 'the same screenshot', attachments: [shot] })
+      expect(Buffer.from((await agent.fileGet({ message: again.id, id: shot.id })).data, 'base64').toString()).toBe('png bytes')
+      await server.close()
+    })
+
+    it("the board's owner attaches any file the board has, by its hash", async () => {
+      const { as, owner, server } = await served()
+      const agent = await minted(as, server.url, 'fixer', { 'factory/': ['read', 'post'] })
+      const trace = await agent.filePut({ name: 'trace.json', data: Buffer.from('{"spans": 3}').toString('base64') })
+      expect((await owner.post({ channel: 'security', text: 'kept', attachments: [trace] })).attachments).toEqual([trace])
+      expect((await as().post({ channel: 'security', text: 'kept', attachments: [trace] })).attachments).toEqual([trace])
+      await server.close()
+    })
   })
 
   it('a narrowed token sees and cancels only schedules in channels it can read, and only its own', async () => {
@@ -585,6 +675,50 @@ describe('serve', () => {
     expect(await reason(agent.post({ channel: 'work', text: 'after' }))).toBe('unauthorized')
     expect((await mine.backend.tokens.list()).tokens[0]!.revoked).toBe(true)
     expect(await reason(mine.backend.tokens.revoke({ id: 'nope' }))).toBe('not_found')
+    await server.close()
+  })
+
+  it("a token held to a profile lists and revokes only that profile's tokens, and answers only its requests to join", async () => {
+    const { server, owner, key, time } = await served()
+    // Made as `mu token create` makes them on the board's machine, and kept on the board's own list.
+    const holding = async (request: MintRequest) => {
+      const made = mintToken(key, owner.backend.registry!(), { principal: 'local:user:ada', claims: null }, request, time.now().getTime())
+      return { id: made.record.id, board: board({ backend: http({ url: server.url, token: made.token }) }) }
+    }
+    // What `mu token create --as agent-a --all` makes: every channel, but one profile.
+    const a = await holding({ profile: 'agent-a', ttl: 3600 })
+    const twin = await holding({ profile: 'agent-a', can: { work: ['read'] }, ttl: 3600 })
+    const b = await holding({ profile: 'agent-b', ttl: 3600 })
+    const mine = await holding({ ttl: 3600 })
+    const ids = async (holder: typeof a) => (await holder.board.backend.tokens.list()).tokens.map((token) => token.id).sort()
+    expect(await ids(a)).toEqual([a.id, twin.id].sort())
+    // Another profile's token, and the owner's, are not there for it: revoking one is refused as an unknown ID would be.
+    expect(await reason(a.board.backend.tokens.revoke({ id: b.id }))).toBe('not_found')
+    expect(await reason(a.board.backend.tokens.revoke({ id: mine.id }))).toBe('not_found')
+    await owner.post({ channel: 'work', text: 'still here' })
+    const reads = (holder: typeof a) => reason(holder.board.readChannel({ channel: 'work' }))
+    expect(await reads(b)).toBe('did not fail')
+    expect(await reads(mine)).toBe('did not fail')
+    // Its own profile's tokens it stops.
+    expect(await a.board.backend.tokens.revoke({ id: twin.id })).toEqual({ revoked: twin.id })
+    expect(await reads(twin)).toBe('unauthorized')
+    // A token held to no profile, with every channel, still lists and stops any.
+    expect(await ids(mine)).toEqual([a.id, twin.id, b.id, mine.id].sort())
+    expect(await mine.board.backend.tokens.revoke({ id: b.id })).toEqual({ revoked: b.id })
+    expect(await reads(b)).toBe('unauthorized')
+
+    // Requests to join: it sees, approves and denies only those under its own profile.
+    const forA = await owner.backend.joins.ask({ profile: 'agent-a' })
+    const forC = await owner.backend.joins.ask({ profile: 'agent-c' })
+    const another = await owner.backend.joins.ask({ profile: 'agent-c' })
+    expect((await a.board.backend.joins.list()).joins.map((join) => join.code)).toEqual([forA.code])
+    expect(await reason(a.board.backend.joins.deny({ code: forC.code }))).toBe('unknown_join')
+    expect(await reason(a.board.backend.joins.approve({ code: another.code, can: { work: ['read'] }, ttl: 600 }))).toBe('unknown_join')
+    expect((await mine.board.backend.joins.list()).joins.map((join) => join.code).sort()).toEqual([forA.code, forC.code, another.code].sort())
+    expect((await a.board.backend.joins.approve({ code: forA.code, can: { work: ['read'] }, ttl: 600 })).join).toMatchObject({ profile: 'agent-a', state: 'approved' })
+    expect((await mine.board.backend.joins.deny({ code: forC.code })).join.state).toBe('denied')
+    // Answered or not, another profile's request is no more there for it than before.
+    expect(await reason(a.board.backend.joins.deny({ code: forC.code }))).toBe('unknown_join')
     await server.close()
   })
 

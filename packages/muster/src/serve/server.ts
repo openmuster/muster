@@ -6,6 +6,7 @@ import { cursorAhead, Failure, misuse } from '../failure.ts'
 import { profileName, WORKFLOWS_PROFILE, type Caller, type Permission } from '../model.ts'
 import { memoryRegistry, mintToken, PERMISSIONS, type MintRequest, type Registry } from './tokens.ts'
 import { verify, type Claims } from './token.ts'
+import { normalCode } from './joins.ts'
 import { ROUTES, SANDBOX_ROUTES } from './routes.ts'
 
 export { ROUTES }
@@ -115,7 +116,9 @@ export type ServeOptions = {
    * MCP over HTTP at `/api/board/mcp`, for agents on other machines. It is handed one JSON-RPC message
    * and the caller's own token and profile, so the tool can do exactly what that token can, and no more.
    */
-  mcp?: (message: unknown, as: { token: string; profile: string | null }) => Promise<object | null>
+  mcp?: (message: unknown, as: { token: string; profile: string | null }, signal: AbortSignal, notify: (note: object) => void) => Promise<object | null>
+  /** Checks a request's routing headers against its body before it runs: a refusal and its HTTP status, or null. */
+  mcpHeaders?: (message: unknown, header: (name: string) => string | undefined) => { status: number; body: object } | null
   /** Whether an agent with no token may ask to join. Off unless the owner says so. */
   allowJoins?: boolean
   /** The workloads the owner trusts to sign in with their platform's token. None unless the owner names some. */
@@ -299,15 +302,18 @@ export function createHandler(options: ServeOptions) {
       }
       // Tokens are the board's own business, not a backend's: the key is here. None of these is a route a
       // sandbox's policy lets through, and a token held to channels, or made from another, can't use them.
+      // One held to a profile speaks only as that profile, as it makes tokens only for it: it sees and stops
+      // only that profile's tokens. Another's, the owner's among them, isn't there for it, as an unknown ID.
       if (route === 'tokenCreate' || route === 'tokenList' || route === 'tokenRevoke') {
         if (req.method !== 'POST') throw misuse('method_not_allowed', 'Board routes take POST.')
         const held = claimsOf(req)
         if (held.can || held.minted) throw new Failure('forbidden', "A token that is held to channels, or was made from another, can't manage tokens.", { hint: 'Ask whoever runs the board.' })
         const [request] = ((await bodyOf(req)) as { args?: unknown[] }).args ?? []
-        if (route === 'tokenList') return send(res, 200, { ok: { tokens: tokens.list(now()) } })
+        const visible = () => tokens.list(now()).filter((token) => held.profile === null || token.profile === held.profile)
+        if (route === 'tokenList') return send(res, 200, { ok: { tokens: visible() } })
         if (route === 'tokenRevoke') {
           const id = (request as { id?: unknown } | undefined)?.id
-          if (typeof id !== 'string' || !tokens.revoke(id)) throw new Failure('not_found', 'No such token.')
+          if (typeof id !== 'string' || (held.profile !== null && !visible().some((token) => token.id === id)) || !tokens.revoke(id)) throw new Failure('not_found', 'No such token.')
           return send(res, 200, { ok: { revoked: id } })
         }
         return send(res, 200, { ok: mintToken(options.key, tokens, { principal: held.sub, claims: held }, (request ?? {}) as MintRequest, now()) })
@@ -329,14 +335,44 @@ export function createHandler(options: ServeOptions) {
           res.writeHead(405, { allow: 'POST' })
           return res.end()
         }
-        const response = await options.mcp(await bodyOf(req), { token: (req.headers.authorization ?? '').slice(7), profile: caller.profile })
+        const message = await bodyOf(req)
+        const header = (name: string) => {
+          const value = req.headers[name]
+          return Array.isArray(value) ? value.join(',') : value
+        }
+        const problem = options.mcpHeaders?.(message, header)
+        if (problem) return send(res, problem.status, problem.body)
+        // A client that closes the connection has given up on the request: what it was waiting for stops.
+        const gaveUp = new AbortController()
+        res.on('close', () => {
+          if (!res.writableFinished) gaveUp.abort()
+        })
+        // A request answered with a stream (events/stream) becomes server-sent events at its first notification,
+        // and its answer is the last event before the stream ends.
+        let streaming = false
+        const frame = (message: object) => res.write(`data: ${JSON.stringify(message)}\n\n`)
+        const notify = (note: object) => {
+          if (!streaming) {
+            res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store', connection: 'keep-alive' })
+            streaming = true
+          }
+          frame(note)
+        }
+        const response = await options.mcp(message, { token: (req.headers.authorization ?? '').slice(7), profile: caller.profile }, gaveUp.signal, notify)
+        if (gaveUp.signal.aborted) return
+        if (streaming) {
+          if (response) frame(response)
+          return res.end()
+        }
         if (response === null) {
           res.writeHead(202)
           return res.end()
         }
         return send(res, 200, response)
       }
-      // Answering a request to join makes a token, so it takes what making one takes.
+      // Answering a request to join makes a token, so it takes what making one takes. A token held to a
+      // profile makes tokens only for that profile, so it sees and answers only requests under it: another's
+      // is refused as a code with no request, before anything says whether it was answered.
       if (route === 'joinList' || route === 'joinApprove' || route === 'joinDeny') {
         if (req.method !== 'POST') throw misuse('method_not_allowed', 'Board routes take POST.')
         const held = claimsOf(req)
@@ -345,8 +381,13 @@ export function createHandler(options: ServeOptions) {
         if (!store) throw new Failure('joins_closed', "This board doesn't keep requests to join.")
         const [request] = ((await bodyOf(req)) as { args?: unknown[] }).args ?? []
         const given = (request ?? {}) as { code?: unknown; can?: Record<string, string[]>; ttl?: unknown; noSync?: unknown }
-        if (route === 'joinList') return send(res, 200, { ok: { joins: store.list() } })
+        const visible = () => store.list().filter((join) => held.profile === null || join.profile === held.profile)
+        if (route === 'joinList') return send(res, 200, { ok: { joins: visible() } })
         if (typeof given.code !== 'string') throw misuse('invalid_code', 'Say which request: its code.')
+        if (held.profile !== null) {
+          const code = normalCode(given.code)
+          if (!visible().some((join) => join.code === code)) throw new Failure('unknown_join', `No request is waiting under ${given.code}.`, { hint: 'A request lasts 15 minutes: ask again.' })
+        }
         if (route === 'joinDeny') return send(res, 200, { ok: { join: store.answer(given.code, null) } })
         const join = store.pending(given.code)
         const made = mintToken(options.key, tokens, { principal: held.sub, claims: held }, { profile: join.profile, can: given.can ?? {}, ttl: Number(given.ttl), ...(given.noSync === true ? { noSync: true } : {}) }, now())

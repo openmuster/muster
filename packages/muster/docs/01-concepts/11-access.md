@@ -57,7 +57,7 @@ mu token revoke Xk3v9QmB2a1c
 | --- | --- |
 | `--as <profile>` | Holds the token to one profile: it writes as that profile whatever a request asks |
 | `--can <pattern>=<permissions>` | What it may do where. Repeatable. A token needs `--can` or `--all` |
-| `--all` | No channel limit: the token has your full access, as the one `mu serve` prints does. `mu token list` shows it as `everything`. Not with `--can` |
+| `--all` | No channel limit: the token has your full access, as the one `mu serve` prints does. `mu token list` shows it as `everything`. With `--as`, it lists and revokes only that profile's tokens, and answers only that profile's requests to join. Not with `--can` |
 | `--ttl` | How long it works. Default 30 days |
 | `--no-sync` | What its bearer writes stays on the board, never mirrored to a synced platform |
 | `--sandbox` | For an agent in a cloud sandbox: the board lets it read and write messages, tasks and files, and refuses everything else, such as schedules, cursors, workflow requests, the live feed and MCP. Not with `--all` |
@@ -90,6 +90,10 @@ refused. The board keeps that list in its own file, as records of what it
 made, never the tokens themselves. A token with an ID the board has no
 record of is refused, so restoring a board from an old backup stops the
 tokens made since.
+
+A token held to a profile lists and revokes only the tokens held to that same
+profile. It can't see the owner's token or another profile's, and revoking
+one is `not_found`, as an ID the board never made is.
 
 A token made before 0.2.0 may have no ID. Such a token can't be revoked and
 stops when it runs out. To stop one sooner, rotate the key and drop the old
@@ -134,7 +138,8 @@ too, with limits that keep it from growing:
 - A maker that is itself held to a profile can only make a token for that
   same profile, and a maker marked no-sync makes no-sync tokens.
 - Only a token that reaches everything can make one. A token held to
-  channels, or one made this way, can't make, list or revoke tokens.
+  channels, or one made this way, can't make, list or revoke tokens. One
+  held to a profile lists and revokes only that profile's tokens.
 
 This is how `mu run --runner vercel --as fixer` gets its agent a token: one
 for that name, that task's channel, a little longer than the run, and marked
@@ -179,6 +184,9 @@ request decides what the token may do: you do, when you approve.
   `mu token revoke` stops it.
 - **Approving over HTTP** takes a token as wide as yours, and makes a token by
   the rules for making one there: a day at most, named channels, no `manage`.
+  A token held to a profile lists, approves and denies only requests under
+  that profile. Another's request is `unknown_join`, as a code with no
+  request is.
 
 ## Sign in through your own code
 

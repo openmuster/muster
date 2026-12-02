@@ -2,8 +2,8 @@ import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { Failure, misuse } from '../failure.ts'
-import type { Attachment, Caller } from '../model.ts'
-import { messageFor, type Context } from './context.ts'
+import { fileName, fileNameProblem, type Attachment, type Caller } from '../model.ts'
+import { allowed, messageFor, type Context } from './context.ts'
 
 /** The largest file a board takes in one request. */
 export const FILE_MAX = 25 * 1024 * 1024
@@ -35,16 +35,38 @@ function spend(ctx: Context, caller: Caller, bytes: number) {
 
 /** Stores a file and returns the record a message carries. The same bytes stored twice are one file. */
 export function filePut(ctx: Context, caller: Caller, request: { name: string; type?: string; data: string }): Attachment {
-  if (typeof request.name !== 'string' || request.name.length === 0 || request.name.length > 255) throw misuse('invalid_file', 'A file needs a name of at most 255 characters.')
+  if (typeof request.name !== 'string') throw misuse('invalid_file', 'A file needs a name of at most 255 characters.')
+  const name = fileName(request.name)
+  const problem = fileNameProblem(name)
+  if (problem) throw misuse('invalid_file', problem, 'Rename it: env.example, not .env.example.')
   // A file is only ever carried by a message, so a caller who may post nowhere has no use for storing one.
   if (caller.can && !Object.values(caller.can).some((permissions) => permissions.includes('post') || permissions.includes('manage'))) {
     throw new Failure('forbidden', "This token can't post, so it can't store a file.")
   }
   const bytes = Buffer.from(request.data, 'base64')
-  if (bytes.length > FILE_MAX) throw new Failure('file_too_large', `${request.name} is over 25 MB.`, { hint: 'Compress it, or link to it.' })
+  if (bytes.length > FILE_MAX) throw new Failure('file_too_large', `${name} is over 25 MB.`, { hint: 'Compress it, or link to it.' })
   if (caller.can) spend(ctx, caller, bytes.length)
-  return { id: storeBytes(ctx, bytes), name: request.name, type: request.type ?? 'application/octet-stream', size: bytes.length }
+  const token = caller.token
+  const id =
+    token === undefined
+      ? storeBytes(ctx, bytes)
+      : ctx.db.write(() => {
+          ensurePuts(ctx)
+          const stored = storeBytes(ctx, bytes)
+          ctx.db.raw.prepare('insert or ignore into file_puts (id, jti) values (?, ?)').run(stored, token)
+          return stored
+        })
+  return { id, name, type: request.type ?? 'application/octet-stream', size: bytes.length }
 }
+
+/**
+ * Which token stored which bytes, so the token that uploaded a file may attach it before any message has it.
+ * Bookkeeping, like `sync_files`: not a board fact, so not an event. The log says what happened on the board,
+ * and an upload happens to no channel and is seen by no one until a message has it; the `message.posted`
+ * event is the fact. Losing this table only stops a token from attaching what it stored and has not yet
+ * attached, so a fold of the log needs none of it. Made here, for a board made before it existed.
+ */
+const ensurePuts = (ctx: Context) => ctx.db.raw.exec('create table if not exists file_puts (id text not null, jti text not null, primary key (id, jti)) without rowid')
 
 /** Stores bytes by their hash and returns it. Callers check size and permission first. */
 export function storeBytes(ctx: Context, bytes: Buffer): string {
@@ -80,8 +102,33 @@ export function fileGet(ctx: Context, caller: Caller, request: { message: number
   return { ...record, data: bytes.toString('base64') }
 }
 
-/** Whether the board has a file: a message may only carry files that were stored. */
-export function fileKnown(ctx: Context, id: string): boolean {
+/** Whether the board has a file. */
+function fileKnown(ctx: Context, id: string): boolean {
   const dir = filesDir(ctx)
   return /^[0-9a-f]{64}$/.test(id) && (dir === null ? held(ctx).has(id) : existsSync(join(dir, id)))
+}
+
+/**
+ * Whether `caller` may put a file on a message by its ID. The board's owner may attach any file the board has.
+ * A caller held to channels may attach only bytes its own token stored, or a file on a message it may read
+ * that isn't deleted: the same messages `fileGet` would give it the file through. Otherwise an ID, which is
+ * only the hash of the bytes, would open any file to a token that knew or guessed it.
+ */
+export function fileAttachable(ctx: Context, caller: Caller, id: string): boolean {
+  if (!caller.can) return fileKnown(ctx, id)
+  // Whether the bytes exist is asked last, so bytes the board holds and bytes it doesn't are refused after the same work.
+  return (storedBy(ctx, caller.token, id) || onReadable(ctx, caller, id)) && fileKnown(ctx, id)
+}
+
+const storedBy = (ctx: Context, token: string | undefined, id: string) => {
+  if (token === undefined) return false
+  ensurePuts(ctx)
+  return ctx.db.raw.prepare('select 1 from file_puts where id = ? and jti = ?').get(id, token) !== undefined
+}
+
+const onReadable = (ctx: Context, caller: Caller, id: string) => {
+  const channels = ctx.db.raw
+    .prepare("select distinct m.channel from messages m, json_each(m.attachments) a where m.deleted = 0 and instr(m.attachments, ?) > 0 and json_extract(a.value, '$.id') = ?")
+    .all(id, id) as { channel: string }[]
+  return channels.some((row) => allowed(caller, row.channel, 'read'))
 }
