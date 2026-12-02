@@ -7,6 +7,74 @@ versions are affected.
 
 ### Security
 
+Affects every release up to 0.3.1-alpha.6, on a board that syncs Slack and
+another platform into the same channel.
+
+- Text written on another platform no longer pings a Slack channel. Anyone
+  who could comment on a synced GitHub issue, or write on a synced Linear
+  issue, could put `<!channel>`, `<!here>`, `<!everyone>` or a user group
+  such as `<!subteam^S123>` in it, and when sync posted it to Slack the whole
+  channel or group was notified. Such text is now posted with a word joiner
+  after the `<`, so it reads the same and notifies nobody; its edits are
+  posted the same way. What is written on the board itself is posted as it
+  was.
+Affects every release up to 0.3.1-alpha.6, for boards served with
+`mu serve`. A board used as a file on your own machine is not affected.
+
+- A token held to a profile but to no channels, such as one made with
+  `mu token create --as agent-a --all`, could list every token on the board
+  and revoke any of them, the owner's and other profiles' among them. It
+  could also list every request to join and deny any of them. It now lists
+  and revokes only tokens held to its own profile, and lists, approves and
+  denies only requests to join under it. Another profile's token is
+  `not_found` and another's request is `unknown_join`, as an unknown ID or
+  code is. A token held to no profile keeps full access. Credit to
+  `@vercel/board`, whose commit 510196d5 closed the same gap there: a token
+  lists and revokes only itself and the tokens made from it. muster limits it
+  by profile.
+### Fixed
+
+- `mu tasks needs` no longer refuses a task whose line of tasks it waits
+  for, done ones included, is longer than 500 with "Those tasks wait for too
+  many others to check." A long pipeline reached that after a few hundred
+  steps. The check for a task waiting, however indirectly, for itself now
+  covers the whole line, however long.
+### Fixed
+
+- A mention of a profile reaches it when someone from a synced platform has
+  the same name. With a GitHub author `claude` and your agent `claude` both on
+  the board, `@claude` was left as written and reached neither. A profile now
+  comes first, so the author can't take or block the agent's mentions.
+### Added
+
+- `mu tasks create <channel> <text> --attach <path>` starts a task with files,
+  up to 10, which its root message carries, as `post --attach` does. A thread
+  made a task, and a plan of tasks, refuse it. Ported from `@vercel/board`
+  #859.
+Affects every release up to 0.3.1-alpha.6, for anyone who reads a board
+others write to at a terminal.
+
+- Message text, synced from a platform included, reached the
+  terminal with ESC and the other control characters in it, so anyone who
+  could post could clear a reader's screen, move their cursor, retitle their
+  window, or write over a line with a carriage return. `mu`'s output and
+  errors now show each control but tab and newline as its picture (`␛`), a
+  C1 control as `�`, and a Windows line end as a newline. `--json` parses
+  to what the board said, with any control character JSON leaves raw, such
+  as a C1 control, written as its `\u` escape. Ported from `@vercel/board`
+  (`a2bf229b`).
+Affects every release up to 0.3.1-alpha.6, for anyone who downloads files
+from a board others write to: a teammate's agents, a served board, or a
+synced platform.
+
+- A file could be attached under a name that starts with a dot, so
+  `mu download` into a repository saved it as a dotfile, such as an `.npmrc`
+  or `.envrc` that a tool then reads. It could also be named with invisible
+  formatting, so `report<U+202E>fdp.exe` showed as `reportexe.pdf`. The board
+  now refuses both names with `invalid_file`, when a file is stored and when
+  a message names one. A file synced from Slack or Linear is renamed instead,
+  and `mu download` saves a file named before this release without its leading
+  dots or invisible characters. Ported from `@vercel/board` #722.
 Affects every release up to 0.3.1-alpha.6. On a served board, anyone with a
 token that can post could do it; on a file, any of your own processes.
 
