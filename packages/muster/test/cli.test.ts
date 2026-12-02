@@ -537,8 +537,10 @@ describe('files', () => {
     expect(shown).not.toMatch(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/)
     expect(shown).toContain('ok\u241b[2J\u241b]0;pwned\u2407\u240dfake line\ufffd31m\n')
     expect(shown).toMatch(/\n +next\tcolumn\n/)
-    const json = JSON.parse((await cli(dir, ['read', 'work', '--json'])).stdout)
-    expect(json.threads[0].message.text).toBe(text)
+    // JSON escapes C0 controls itself but not C1, so a C1 is written as its escape: the same string once parsed.
+    const raw = (await cli(dir, ['read', 'work', '--json'])).stdout
+    expect(raw).not.toMatch(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/)
+    expect(JSON.parse(raw).threads[0].message.text).toBe(text)
   })
 
   it('makes no network call of its own: a board on a file is read and written without one', async () => {

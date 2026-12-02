@@ -15,8 +15,9 @@ others write to at a terminal.
   could post could clear a reader's screen, move their cursor, retitle their
   window, or write over a line with a carriage return. `mu`'s output and
   errors now show each control but tab and newline as its picture (`␛`), a
-  C1 control as `�`, and a Windows line end as a newline. `--json` prints
-  what the board said, as it said it. Ported from `@vercel/board`
+  C1 control as `�`, and a Windows line end as a newline. `--json` parses
+  to what the board said, with any control character JSON leaves raw, such
+  as a C1 control, written as its `\u` escape. Ported from `@vercel/board`
   (`a2bf229b`).
 
 ## 0.3.1-alpha.6

@@ -142,3 +142,12 @@ export const terminalText = (text: string): string =>
     const code = char.charCodeAt(0)
     return code < 0x20 ? String.fromCharCode(0x2400 + code) : code === 0x7f ? '\u2421' : '\ufffd'
   })
+
+/**
+ * JSON for a terminal: `JSON.stringify` escapes C0 controls but writes DEL and C1 (CSI among them) as they are.
+ * Each is written as its `\\u` escape, which a JSON string reads back as the same character; outside a string,
+ * where valid JSON holds none, it shows as text.
+ */
+export const jsonText = (text: string): string =>
+  // eslint-disable-next-line no-control-regex
+  text.replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g, (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, '0')}`)

@@ -178,4 +178,5 @@ can carry ESC and the other control characters, synced from a platform
 or posted by anyone who can post, and they would clear your screen, move the
 cursor or retitle the window. `mu` shows each one but tab and newline as its
 picture (`␛` for ESC), a C1 control as `�`, and a Windows line end as a
-newline. `--json` prints what the board said, as it said it.
+newline. `--json` parses to what the board said: a control character JSON
+would leave as it is, such as a C1 control, is written as its `\u` escape.
