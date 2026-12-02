@@ -13,7 +13,6 @@ export const STALE_BACKSTOP_S = 3600
 /** How many claims may end without a result before the board holds the task. */
 export const MAX_ATTEMPTS = 2
 export const NEEDS_MAX = 20
-export const NEEDS_WALK_MAX = 500
 export const FROM_MAX = 32
 export const PLAN_MAX = 100
 /** How long a result or a reason may be: what `complete`, `fail`, `block` and `cancel` take. */
@@ -220,17 +219,12 @@ function needsOf(ctx: Context, caller: Caller, self: number | null, ids: readonl
     if (row.state === 'canceled') throw new Failure('invalid_needs', `Task ${id} was canceled, so nothing can wait for it.`)
   }
   if (self !== null) {
-    // Nothing it would wait for may wait, however indirectly, for it.
-    const seen = new Set<number>()
-    const queue = [...needs]
-    while (queue.length) {
-      const id = queue.pop()!
-      if (id === self) throw new Failure('invalid_needs', `That would make task ${self} wait for itself.`)
-      if (seen.has(id)) continue
-      seen.add(id)
-      if (seen.size > NEEDS_WALK_MAX) throw new Failure('invalid_needs', 'Those tasks wait for too many others to check.')
-      for (const next of ctx.db.raw.prepare('select needs from needs where task = ?').all(id) as { needs: number }[]) queue.push(next.needs)
-    }
+    // Nothing it would wait for may wait, however indirectly, for it. Completed tasks count: a round sends
+    // one back. The whole graph is walked in SQLite, with no cap: `union` visits each task once, so it ends.
+    const loops = ctx.db.raw
+      .prepare('with recursive reach(id) as (select value from json_each(?) union select n.needs from needs n join reach r on n.task = r.id) select 1 as hit from reach where id = ? limit 1')
+      .get(JSON.stringify(needs), self)
+    if (loops) throw new Failure('invalid_needs', `That would make task ${self} wait for itself.`)
   }
   return needs
 }

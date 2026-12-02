@@ -32,6 +32,13 @@ Affects every release up to 0.3.1-alpha.6, for boards served with
   `@vercel/board`, whose commit 510196d5 closed the same gap there: a token
   lists and revokes only itself and the tokens made from it. muster limits it
   by profile.
+### Fixed
+
+- `mu tasks needs` no longer refuses a task whose line of tasks it waits
+  for, done ones included, is longer than 500 with "Those tasks wait for too
+  many others to check." A long pipeline reached that after a few hundred
+  steps. The check for a task waiting, however indirectly, for itself now
+  covers the whole line, however long.
 
 ### Added
 
