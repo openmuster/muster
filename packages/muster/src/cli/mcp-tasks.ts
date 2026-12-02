@@ -26,7 +26,7 @@ const POLL_INTERVAL_MS = 2000
 const RUNNING_PER_CALLER = 16
 
 type Status = 'working' | 'input_required' | 'completed' | 'cancelled' | 'failed'
-type ToolResult = { content: { type: 'text'; text: string }[]; isError: boolean }
+type ToolResult = { resultType: 'complete'; content: { type: 'text'; text: string }[]; isError: boolean }
 
 type Entry = {
   taskId: string
