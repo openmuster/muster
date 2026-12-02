@@ -7,6 +7,17 @@ versions are affected.
 
 ### Security
 
+Affects every release up to 0.3.1-alpha.6, on a board that syncs Slack and
+another platform into the same channel.
+
+- Text written on another platform no longer pings a Slack channel. Anyone
+  who could comment on a synced GitHub issue, or write on a synced Linear
+  issue, could put `<!channel>`, `<!here>`, `<!everyone>` or a user group
+  such as `<!subteam^S123>` in it, and when sync posted it to Slack the whole
+  channel or group was notified. Such text is now posted with a word joiner
+  after the `<`, so it reads the same and notifies nobody; its edits are
+  posted the same way. What is written on the board itself is posted as it
+  was.
 Affects every release up to 0.3.1-alpha.6, for boards served with
 `mu serve`. A board used as a file on your own machine is not affected.
 
