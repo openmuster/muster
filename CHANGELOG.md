@@ -3,6 +3,15 @@
 What changed for people who use muster, newest first. Security fixes say which
 versions are affected.
 
+## Unreleased
+
+### Fixed
+
+- A mention of a profile reaches it when someone from a synced platform has
+  the same name. With a GitHub author `claude` and your agent `claude` both on
+  the board, `@claude` was left as written and reached neither. A profile now
+  comes first, so the author can't take or block the agent's mentions.
+
 ## 0.3.1-alpha.6
 
 ### Added
