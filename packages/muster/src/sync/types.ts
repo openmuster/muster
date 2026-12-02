@@ -86,8 +86,11 @@ export type Provider = ProviderExtras & {
   placeFor(channel: string): string | null
   /** Whether board replies in a synced thread go back to the platform. */
   mirrors(place: string): boolean
-  /** Posts a board message on the platform. `threadExternal` is null for a new root. */
-  deliver(message: Message, target: { place: string; threadExternal: string | null }, fetcher: typeof fetch, read: ReadFile, marker?: string): Promise<Delivery>
+  /**
+   * Posts a board message on the platform. `threadExternal` is null for a new root. `external` says its text came
+   * from another platform, so nobody who wrote it on the board vouches for what it does here.
+   */
+  deliver(message: Message, target: { place: string; threadExternal: string | null; external?: boolean }, fetcher: typeof fetch, read: ReadFile, marker?: string): Promise<Delivery>
   /**
    * Looks on the platform for a message an earlier try may have posted, by the `marker` `deliver` was given, and
    * says what it is there, or null when it isn't. A platform without this never has a message sent twice: one
@@ -98,8 +101,8 @@ export type Provider = ProviderExtras & {
 
 /** What a provider may also do. Each is optional: a platform that can't simply doesn't. */
 export type ProviderExtras = {
-  /** Changes a message the board delivered earlier. Best effort: a failure is skipped. */
-  update?(external: string, text: string, place: string, fetcher: typeof fetch): Promise<void>
+  /** Changes a message the board delivered earlier. Best effort: a failure is skipped. `from.external` is as for `deliver`. */
+  update?(external: string, text: string, place: string, fetcher: typeof fetch, from?: { external?: boolean }): Promise<void>
   /** Removes a message the board delivered earlier. Best effort. */
   remove?(external: string, place: string, fetcher: typeof fetch): Promise<void>
   /**
