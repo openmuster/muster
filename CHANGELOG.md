@@ -3,6 +3,16 @@
 What changed for people who use muster, newest first. Security fixes say which
 versions are affected.
 
+## Unreleased
+
+### Fixed
+
+- `mu tasks needs` no longer refuses a task whose line of tasks it waits
+  for, done ones included, is longer than 500 with "Those tasks wait for too
+  many others to check." A long pipeline reached that after a few hundred
+  steps. The check for a task waiting, however indirectly, for itself now
+  covers the whole line, however long.
+
 ## 0.3.1-alpha.6
 
 ### Added
