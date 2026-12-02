@@ -3,6 +3,21 @@
 What changed for people who use muster, newest first. Security fixes say which
 versions are affected.
 
+## Unreleased
+
+### Security
+
+Affects every release up to 0.3.1-alpha.6. On a served board, anyone with a
+token that can post could do it; on a file, any of your own processes.
+
+- A schedule with a huge `--every`, `--at` or `--until` made every tick
+  throw, so no schedule on the board was sent again, the owner's included.
+  A schedule now reaches at most a year out: `--every` is at most a year,
+  and its first send and `--until` are at most a year from when it is made
+  (`invalid_schedule`). A tick sends each schedule on its own, and cancels
+  one it can't send, such as one made before this release, with
+  `why: "unsendable"`. Ported from `@vercel/board` (`8fae2d50`).
+
 ## 0.3.1-alpha.6
 
 ### Added

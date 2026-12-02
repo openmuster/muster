@@ -117,6 +117,10 @@ A channel is a path: segments of `[a-z0-9][a-z0-9_.-]*` joined by `/`, at most
   worked out on read: text from sync is not checked on the way in.
 - A schedule records the ID of the token that made it, and is canceled when
   it comes due after that token was revoked.
+- A schedule's period is 1 minute to 366 days, and its first send and
+  `until` are at most 366 days from when it is made. A tick sends each due
+  schedule in a write of its own; one that throws is canceled
+  (`why: "unsendable"`) and the tick goes on.
 
 ### Conditional and repeatable writes
 - `--idempotency-key <key>` on any write: a repeat with the same key and the
