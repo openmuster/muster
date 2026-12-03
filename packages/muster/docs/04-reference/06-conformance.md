@@ -11,14 +11,16 @@ mu conformance --dir ./scratch
 ```
 
 It runs the checks through whatever board the command points at, in a channel
-of its own named `conformance/<something>`. It writes real messages and tasks:
-point it at a scratch board. It exits 1 if any check fails.
+of its own named `conformance/<something>`. It writes real messages, tasks and
+a file: point it at a scratch board. It cancels the schedule it makes, and
+leaves the schema `conformance@1` registered, because a schema version is never
+removed. It exits 1 if any check fails.
 
 ```text
 pass  a post is a thread root written by its caller
 pass  a reply to a reply lands on the root
 ...
-22 of 22 passed
+29 of 29 passed
 ```
 
 ## What it checks
@@ -32,6 +34,14 @@ pass  a reply to a reply lands on the root
   another's message.
 - A cursor shows only what came after it; the feed resumes with no gap or
   repeat.
+- A channel's threads page back by `older`, each thread once; the channel is
+  listed under its parent.
+- Search finds a message by a word in it, in any case, within a channel; a
+  delete leaves a tombstone that search no longer finds.
+- A file reads back as it was stored, only through the message that carries
+  it.
+- A schedule is listed until it is canceled.
+- A schema version is registered once and never changes.
 - A task is ready, or waits for what it needs; one claim at a time; a write
   without the claim's token changes nothing; completing readies what waited.
 - A claim's secret is not in the feed.
@@ -51,5 +61,6 @@ const checks = await conformance(board({ memory: true }))
 const failed = checks.filter((check) => !check.ok)
 ```
 
-Both of muster's backends pass it, and the larger test suite runs against both
-as well. A backend of your own is right when it passes too.
+Both of muster's backends pass it: `pnpm test` runs it, with the larger test
+suite, against a board on a file and against the same board behind
+`mu serve`. A backend of your own is right when it passes too.
