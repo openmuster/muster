@@ -159,6 +159,19 @@ describe('sign-in hook', () => {
     await server.close()
   })
 
+  it('someone signed in attaches a file they stored, and nobody else signed in can by its ID', async () => {
+    const { server, call } = await signedIn(proxy)
+    const stored = await call('filePut', [{ name: 'notes.txt', data: Buffer.from('mine').toString('base64') }], { [PROXY]: 'ada' })
+    expect(stored.status).toBe(200)
+    const posted = await call('post', [{ channel: 'team/web', text: 'see', attachments: [stored.ok] }], { [PROXY]: 'ada' })
+    expect([posted.status, posted.ok?.attachments]).toEqual([200, [stored.ok]])
+    // Another person who knows the ID, which is only the hash of the bytes, doesn't get them that way.
+    const other = await call('filePut', [{ name: 'other.txt', data: Buffer.from('not yet posted').toString('base64') }], { [PROXY]: 'ada' })
+    const taken = await call('post', [{ channel: 'team/web', text: 'mine now', attachments: [other.ok] }], { [PROXY]: 'bob' })
+    expect([taken.status, taken.reason]).toEqual([409, 'unknown_file'])
+    await server.close()
+  })
+
   it("mu serve takes the module's hook, and says so", async () => {
     const dir = tempDir()
     const path = join(dir, 'board.ts')
