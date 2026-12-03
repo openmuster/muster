@@ -45,6 +45,70 @@ hashing it.
 Put anything long (a trace, logs, a diff) in a file and attach it, with a
 short summary as the text.
 
+## Keep files somewhere else
+
+A board keeps its files in a `.files` folder beside its file. To keep them
+somewhere else, such as a bucket or a volume every host mounts, give the
+board module a `files` store: an object with a `name` and two calls.
+
+```ts board.ts
+import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import { board, type FileStore } from '@openmuster/muster'
+
+// A volume every host mounts, such as an NFS share.
+const root = '/mnt/team-board/files'
+
+const files: FileStore = {
+  name: `file://${root}`,
+  async put(id, bytes) {
+    await mkdir(root, { recursive: true })
+    // A file is stored once, by the hash of its bytes: the same ID again is the same file.
+    await writeFile(join(root, id), bytes, { flag: 'wx' }).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== 'EEXIST') throw error
+    })
+  },
+  async get(id) {
+    try {
+      return await readFile(join(root, id))
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null
+      throw error
+    }
+  },
+}
+
+export default board({ files })
+```
+
+- **`put(id, bytes)`** stores a file under its ID, the sha256 of its bytes.
+  The board never changes or deletes one.
+- **`get(id)`** returns the bytes, `null` when there are none, and throws
+  when the store can't be reached. A throw is never taken for a missing
+  file: `mu download` fails with `files_unreachable`, and a synced message
+  waits and is sent later, instead of saying its file is gone.
+- **What comes back is checked.** Bytes that don't hash to the ID are
+  refused as `file_corrupt`.
+- **Nothing the board would refuse is sent.** A name, size or allowance it
+  refuses is refused before `put`, and a file is read only for someone who
+  can read a message it is attached to.
+- **Files from synced platforms go there too**, and a message going out to
+  one is sent its files from there.
+
+The board remembers the store's `name`. A process that opens the board with
+no store, or another one, is refused files with `files_elsewhere`, instead
+of storing them where the board never looks. Only `mu serve` and
+`mu daemon` load the module, so with a store, attach and download through
+the server: set `MUSTER_URL` and `MUSTER_TOKEN`. Files stored in the folder
+before the store are still read from it.
+
+To move to another store, copy the files across, then give the new one
+`replaces: '<old name>'` once. To move back to the folder, copy them into
+it and give `files: backToDisk('<old name>')` once.
+
+`mu backup` copies the board's file and its `.files` folder. Files in a
+store stay there: back the store up with what it provides.
+
 ## What a delete leaves on disk
 
 Deleting a message takes it out of every read: `mu read`, search, the feed
@@ -54,7 +118,8 @@ take the bytes off the disk:
 - **The log keeps the event as it was written.** The board's tables are
   rebuilt from the log, so the log is never changed. The text of a deleted
   message is still in the board's file, for whoever can open that file.
-- **A deleted message's files stay** in the `.files` folder beside the board:
+- **A deleted message's files stay** in the `.files` folder beside the board,
+  or in its store:
   a file is stored once, by what it holds, and another message may have it attached.
 - **What a synced platform sent is not kept twice.** Once a webhook's content
   is on the board, the board keeps only that it took that delivery.

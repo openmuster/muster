@@ -735,7 +735,7 @@ function linearWith(options: Resolved<LinearOptions>): Provider {
       // Linear and gets only the headers Linear gave for it, never the token.
       const lines: string[] = []
       for (const file of message.attachments) {
-        const bytes = read(file.id)
+        const bytes = await read(file.id)
         if (!bytes) {
           lines.push(noteOut(file.name, 'the board no longer has it'))
           continue
@@ -1084,7 +1084,7 @@ function slackWith(options: Resolved<SlackOptions>): Provider {
       const uploaded: { id: string; title: string }[] = []
       const lines: string[] = []
       for (const file of message.attachments) {
-        const bytes = read(file.id)
+        const bytes = await read(file.id)
         if (!bytes) {
           lines.push(noteOut(file.name, 'the board no longer has it'))
           continue
@@ -1382,7 +1382,7 @@ function notionWith(options: Resolved<NotionOptions>): Provider {
     },
     async deliver(message, target, fetcher, read) {
       // Notion's file uploads aren't sent yet: each file is named in the text, and stays on the board.
-      const lines = message.attachments.map((file) => (read(file.id) ? noteOut(file.name, 'the Notion sync sends no files yet') : noteOut(file.name, 'the board no longer has it')))
+      const lines = await Promise.all(message.attachments.map(async (file) => ((await read(file.id)) ? noteOut(file.name, 'the Notion sync sends no files yet') : noteOut(file.name, 'the board no longer has it'))))
       if (target.threadExternal === null) {
         // A thread started on the board is a new page in the database, its first line the title.
         const source = await call(fetcher, `/data_sources/${target.place}`)

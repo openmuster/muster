@@ -152,6 +152,23 @@ machine, and the owner's own token, are not affected.
   What a schedule sends now stays off every platform when its token, its
   request (`mu schedule --no-sync`, new) or its thread says so.
 
+### Added
+
+- A board can keep its files somewhere other than the `.files` folder beside
+  it, such as a bucket or a shared volume: give the board module a `files`
+  store, with `put` and `get`. Files from synced platforms go there too. The
+  board remembers the store, and a process that opens it with none or
+  another is refused files (`files_elsewhere`) instead of storing them where
+  the board never looks. A store that can't be reached fails a download with
+  `files_unreachable`, and bytes that don't match their ID with
+  `file_corrupt`. `replaces` and `backToDisk()` move a board between stores.
+  See "Keep files somewhere else" in the files page.
+
+### Changed
+
+- `ReadFile`, which a sync provider's `deliver` is handed to read a file, now
+  returns a promise. A provider of your own awaits it.
+
 ## 0.3.1-alpha.6
 
 ### Added
