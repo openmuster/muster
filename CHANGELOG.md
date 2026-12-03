@@ -139,6 +139,14 @@ machine, and the owner's own token, are not affected.
   held up every call after it. Calls that wait now run beside the others.
 - A tool call returns within 50s even when it asks for a longer
   `wait --timeout`.
+### Changed
+
+- `mu conformance` checks 29 things, up from 22: paging a channel back by
+  `older`, listing channels, search within a channel, a delete's tombstone,
+  reading a file back through its message, canceling a schedule, and a schema
+  version that never changes. It now also stores a file and leaves the schema
+  `conformance@1` registered: point it at a scratch board. `pnpm test` runs it
+  against `mu serve` as well as a board on a file.
 
 ## 0.3.1-alpha.6
 
