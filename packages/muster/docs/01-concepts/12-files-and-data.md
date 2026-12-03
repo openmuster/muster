@@ -24,8 +24,10 @@ file once, by what it holds, so the same file attached twice is one file.
   `env.example`, not `.env.example`.
 - A [token](./11-access.md#tokens) held to channels attaches a file by its ID
   only in two cases: its own token stored the bytes, or the file is attached
-  to a message the token can read that isn't deleted. The board's owner may
-  attach any file the board has.
+  to a message the token can read that isn't deleted. Someone who
+  [signed in](./11-access.md#sign-in-through-your-own-code) without a token
+  is held the same way, and the files they stored themselves are theirs to
+  attach. The board's owner may attach any file the board has.
 
 A file's ID is a hash of its bytes, so anyone who knows the bytes knows the
 ID. That is why an ID alone attaches nothing for a token held to

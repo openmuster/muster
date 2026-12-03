@@ -61,10 +61,10 @@ export function fileCheck(ctx: Context, caller: Caller, request: { name: string;
 
 /**
  * Records a checked file as the board's: its bytes go to the folder beside the board, or, with `store`, were put
- * there already and are noted as held. Either way, the caller's token is noted as having stored it.
+ * there already and are noted as held. Either way, who stored it is noted (see `putter`).
  */
 export function fileKept(ctx: Context, caller: Caller, record: Attachment, bytes: Buffer, store: FileStore | null): Attachment {
-  const token = caller.token
+  const token = putter(caller)
   if (store === null && token === undefined) {
     storeBytes(ctx, bytes)
     return record
@@ -228,15 +228,21 @@ function fileKnown(ctx: Context, id: string): boolean {
 
 /**
  * Whether `caller` may put a file on a message by its ID. The board's owner may attach any file the board has.
- * A caller held to channels may attach only bytes its own token stored, or a file on a message it may read
+ * A caller held to channels may attach only bytes it stored itself, or a file on a message it may read
  * that isn't deleted: the same messages `fileGet` would give it the file through. Otherwise an ID, which is
  * only the hash of the bytes, would open any file to a token that knew or guessed it.
  */
 export function fileAttachable(ctx: Context, caller: Caller, id: string): boolean {
   if (!caller.can) return fileKnown(ctx, id)
   // Whether the bytes exist is asked last, so bytes the board holds and bytes it doesn't are refused after the same work.
-  return (storedBy(ctx, caller.token, id) || onReadable(ctx, caller, id)) && fileKnown(ctx, id)
+  return (storedBy(ctx, putter(caller), id) || onReadable(ctx, caller, id)) && fileKnown(ctx, id)
 }
+
+/**
+ * Whose upload a file is, in `file_puts`: the caller's token, or, for someone who signed in through the module's
+ * `authenticate` and holds none, who they are (`sso:<id>`). A token's ID is base64url, with no ":", so the two never meet.
+ */
+const putter = (caller: Caller) => caller.token ?? (caller.principal.startsWith('sso:') ? caller.principal : undefined)
 
 const storedBy = (ctx: Context, token: string | undefined, id: string) => {
   if (token === undefined) return false
