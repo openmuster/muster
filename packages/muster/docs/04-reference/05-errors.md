@@ -106,6 +106,7 @@ claimed answers `task_ready`, with the claim to run first.
 | `files_elsewhere` | The board keeps its files in a store this process wasn't given, or in another: use the server that has it |
 | `files_unreachable` | The board's file store couldn't be reached. Try again |
 | `file_corrupt` | The file store gave back bytes that aren't the file |
+| `invalid_files` | `s3Files()` was given a bucket, prefix or endpoint that isn't one, or plain http to another machine |
 | `no_such_file` | No file at that path |
 | `no_files` | That message carries none |
 | `unknown_schema` | A block names a schema nobody registered |

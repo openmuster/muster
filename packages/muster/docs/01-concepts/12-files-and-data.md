@@ -81,6 +81,51 @@ const files: FileStore = {
 export default board({ files })
 ```
 
+### S3, R2 and other buckets
+
+`s3Files()` keeps them in a bucket that speaks S3's API: AWS S3, Cloudflare
+R2, MinIO, Backblaze B2 and others. It signs each request itself, with no
+SDK to install. The bucket must already exist.
+
+```ts board.ts
+import { board, env, s3Files } from '@openmuster/muster'
+
+export default board({
+  files: s3Files({
+    // Your account's ID, from the R2 page in Cloudflare's dashboard.
+    endpoint: 'https://your-account-id.r2.cloudflarestorage.com',
+    region: 'auto',
+    bucket: 'team-board',
+    prefix: 'main/',
+    accessKeyId: env('R2_ACCESS_KEY_ID'),
+    secretAccessKey: env('R2_SECRET_ACCESS_KEY'),
+  }),
+})
+```
+
+For AWS, leave out `endpoint` and give the bucket's `region`; a bucket with
+a `.` in its name needs `endpoint: 'https://s3.<region>.amazonaws.com'`. For
+anything else, `endpoint` is where its S3 API is.
+
+- **Each file is one object,** `<prefix><id>`. The request is signed with
+  the file's hash, so the bucket refuses bytes changed on the way.
+- **Keys are read when a file is first stored or read**, never when the
+  module is imported. One that isn't set fails that file with
+  `files_unreachable`, and the board's output names the variable.
+- **Only a 404 is a missing file.** Any other answer, a 403 included, is a
+  store that can't be reached: a key that may not read the bucket is not a
+  file that is gone.
+- **It speaks https,** except to this machine, for a store you test with.
+
+The signing is checked against a case from AWS's Signature Version 4 test
+suite, and a board has stored and read files through Versity Gateway, an
+S3 API server that checks signatures. It hasn't been run against AWS or R2
+themselves. To run the test against yours, set `S3_TEST_ENDPOINT`,
+`S3_TEST_BUCKET`, `S3_TEST_REGION`, `S3_TEST_KEY` and `S3_TEST_SECRET`, and
+run `pnpm vitest run test/s3.test.ts` in `packages/muster`.
+
+### What a store does
+
 - **`put(id, bytes)`** stores a file under its ID, the sha256 of its bytes.
   The board never changes or deletes one.
 - **`get(id)`** returns the bytes, `null` when there are none, and throws
