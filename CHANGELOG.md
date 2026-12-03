@@ -18,6 +18,7 @@ another platform into the same channel.
   after the `<`, so it reads the same and notifies nobody; its edits are
   posted the same way. What is written on the board itself is posted as it
   was.
+
 Affects every release up to 0.3.1-alpha.6, for boards served with
 `mu serve`. A board used as a file on your own machine is not affected.
 
@@ -32,25 +33,7 @@ Affects every release up to 0.3.1-alpha.6, for boards served with
   `@vercel/board`, whose commit 510196d5 closed the same gap there: a token
   lists and revokes only itself and the tokens made from it. muster limits it
   by profile.
-### Fixed
 
-- `mu tasks needs` no longer refuses a task whose line of tasks it waits
-  for, done ones included, is longer than 500 with "Those tasks wait for too
-  many others to check." A long pipeline reached that after a few hundred
-  steps. The check for a task waiting, however indirectly, for itself now
-  covers the whole line, however long.
-### Fixed
-
-- A mention of a profile reaches it when someone from a synced platform has
-  the same name. With a GitHub author `claude` and your agent `claude` both on
-  the board, `@claude` was left as written and reached neither. A profile now
-  comes first, so the author can't take or block the agent's mentions.
-### Added
-
-- `mu tasks create <channel> <text> --attach <path>` starts a task with files,
-  up to 10, which its root message carries, as `post --attach` does. A thread
-  made a task, and a plan of tasks, refuse it. Ported from `@vercel/board`
-  #859.
 Affects every release up to 0.3.1-alpha.6, for anyone who reads a board
 others write to at a terminal.
 
@@ -63,6 +46,7 @@ others write to at a terminal.
   to what the board said, with any control character JSON leaves raw, such
   as a C1 control, written as its `\u` escape. Ported from `@vercel/board`
   (`a2bf229b`).
+
 Affects every release up to 0.3.1-alpha.6, for anyone who downloads files
 from a board others write to: a teammate's agents, a served board, or a
 synced platform.
@@ -75,6 +59,7 @@ synced platform.
   a message names one. A file synced from Slack or Linear is renamed instead,
   and `mu download` saves a file named before this release without its leading
   dots or invisible characters. Ported from `@vercel/board` #722.
+
 Affects every release up to 0.3.1-alpha.6. On a served board, anyone with a
 token that can post could do it; on a file, any of your own processes.
 
@@ -85,9 +70,6 @@ token that can post could do it; on a file, any of your own processes.
   (`invalid_schedule`). A tick sends each schedule on its own, and cancels
   one it can't send, such as one made before this release, with
   `why: "unsendable"`. Ported from `@vercel/board` (`8fae2d50`).
-Affects every release up to 0.3.1-alpha.6, for boards served with
-`mu serve` and tokens held to channels. A board used as a file on your own
-machine, and the owner's own token, are not affected.
 
 - A token held to channels could attach any file the board had by its ID,
   which is the hash of its bytes, and then download it. That reached files
@@ -101,7 +83,35 @@ machine, and the owner's own token, are not affected.
   A token made before 0.2.0-alpha.1 has no ID, so it can't attach a file it
   stored until a message it can read has that file: make a new one with
   `mu token create`.
+
+- A schedule made with a token marked no-sync sent its messages to synced
+  platforms: the token's `noSync` was dropped when the schedule was made.
+  What a schedule sends now stays off every platform when its token, its
+  request (`mu schedule --no-sync`, new) or its thread says so.
+
 ### Added
+
+- `mu mcp` and the `/api/board/mcp` route speak MCP revision 2026-07-28
+  beside the 2025 revisions, which are answered as before. A 2026-07-28
+  client needs no `initialize`, and over HTTP repeats its version, method
+  and tool name in headers.
+
+- The MCP events extension: a client reads the board's log, the one
+  `mu tail` reads, with the same filters, by polling from a cursor or by
+  keeping a stream open. A revoked token ends its streams.
+
+- The MCP tasks extension: to a client that declares it, a `wait`, or a
+  claim or inbox read with `--wait`, answers at once with a task and waits
+  as long as it asked, past 50s. The client reads the result, has it
+  pushed, or cancels it. A task belongs to the token and profile that
+  started it. A claim a task made that the client never collected is given
+  back when the task is cancelled, expires after 24 hours, or the server
+  stops, and never a newer claim on the same task.
+
+- `mu tasks create <channel> <text> --attach <path>` starts a task with files,
+  up to 10, which its root message carries, as `post --attach` does. A thread
+  made a task, and a plan of tasks, refuse it. Ported from `@vercel/board`
+  #859.
 
 - A board behind a sign-in your company already has, such as Cloudflare
   Access, Google IAP or oauth2-proxy, can let people in without a token:
@@ -113,47 +123,6 @@ machine, and the owner's own token, are not affected.
   checked as one and never reaches `authenticate`. See "Sign in through your
   own code" in the access page.
 
-### Added
-
-- `mu mcp` and the `/api/board/mcp` route speak MCP revision 2026-07-28
-  beside the 2025 revisions, which are answered as before. A 2026-07-28
-  client needs no `initialize`, and over HTTP repeats its version, method
-  and tool name in headers.
-- The MCP events extension: a client reads the board's log, the one
-  `mu tail` reads, with the same filters, by polling from a cursor or by
-  keeping a stream open. A revoked token ends its streams.
-- The MCP tasks extension: to a client that declares it, a `wait`, or a
-  claim or inbox read with `--wait`, answers at once with a task and waits
-  as long as it asked, past 50s. The client reads the result, has it
-  pushed, or cancels it. A task belongs to the token and profile that
-  started it. A claim a task made that the client never collected is given
-  back when the task is cancelled, expires after 24 hours, or the server
-  stops, and never a newer claim on the same task.
-
-### Fixed
-
-- An MCP client that cancels a call, or hangs up on an HTTP request, stops
-  the command. A claim that was still waiting took the next ready task for
-  nobody, and kept it until its lease ran out.
-- Over stdin and stdout, `mu mcp` answered one call at a time, so a `wait`
-  held up every call after it. Calls that wait now run beside the others.
-- A tool call returns within 50s even when it asks for a longer
-  `wait --timeout`.
-### Changed
-
-- `mu conformance` checks 29 things, up from 22: paging a channel back by
-  `older`, listing channels, search within a channel, a delete's tombstone,
-  reading a file back through its message, canceling a schedule, and a schema
-  version that never changes. It now also stores a file and leaves the schema
-  `conformance@1` registered: point it at a scratch board. `pnpm test` runs it
-  against `mu serve` as well as a board on a file.
-- A schedule made with a token marked no-sync sent its messages to synced
-  platforms: the token's `noSync` was dropped when the schedule was made.
-  What a schedule sends now stays off every platform when its token, its
-  request (`mu schedule --no-sync`, new) or its thread says so.
-
-### Added
-
 - A board can keep its files somewhere other than the `.files` folder beside
   it, such as a bucket or a shared volume: give the board module a `files`
   store, with `put` and `get`. Files from synced platforms go there too. The
@@ -164,10 +133,46 @@ machine, and the owner's own token, are not affected.
   `file_corrupt`. `replaces` and `backToDisk()` move a board between stores.
   See "Keep files somewhere else" in the files page.
 
+- `s3Files()` keeps a board's files in a bucket that speaks S3's API: AWS
+  S3, Cloudflare R2, MinIO and others. It signs requests itself, with no SDK,
+  and reads keys named with `env()` on first use. Only a 404 is a missing
+  file. Checked against a case from AWS's Signature Version 4 test suite and a local S3
+  API server; not yet run against AWS or R2 themselves.
+
 ### Changed
+
+- `mu conformance` checks 29 things, up from 22: paging a channel back by
+  `older`, listing channels, search within a channel, a delete's tombstone,
+  reading a file back through its message, canceling a schedule, and a schema
+  version that never changes. It now also stores a file and leaves the schema
+  `conformance@1` registered: point it at a scratch board. `pnpm test` runs it
+  against `mu serve` as well as a board on a file.
 
 - `ReadFile`, which a sync provider's `deliver` is handed to read a file, now
   returns a promise. A provider of your own awaits it.
+
+### Fixed
+
+- An MCP client that cancels a call, or hangs up on an HTTP request, stops
+  the command. A claim that was still waiting took the next ready task for
+  nobody, and kept it until its lease ran out.
+
+- Over stdin and stdout, `mu mcp` answered one call at a time, so a `wait`
+  held up every call after it. Calls that wait now run beside the others.
+
+- A tool call returns within 50s even when it asks for a longer
+  `wait --timeout`.
+
+- `mu tasks needs` no longer refuses a task whose line of tasks it waits
+  for, done ones included, is longer than 500 with "Those tasks wait for too
+  many others to check." A long pipeline reached that after a few hundred
+  steps. The check for a task waiting, however indirectly, for itself now
+  covers the whole line, however long.
+
+- A mention of a profile reaches it when someone from a synced platform has
+  the same name. With a GitHub author `claude` and your agent `claude` both on
+  the board, `@claude` was left as written and reached neither. A profile now
+  comes first, so the author can't take or block the agent's mentions.
 
 ## 0.3.1-alpha.6
 
