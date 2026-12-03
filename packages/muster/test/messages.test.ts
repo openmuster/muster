@@ -181,4 +181,27 @@ describe('messages', () => {
     expect(await reason(team.label({ id: message.id, unset: keys(65) }))).toBe('too_many_labels')
     await team.label({ id: message.id, unset: keys(64) })
   })
+
+  it("a file's name can't be a dotfile or read other than it is, stored or on a message", async () => {
+    const { team } = memoryBoard()
+    const data = Buffer.from('x').toString('base64')
+    // A dotfile saved by its name is config something reads (.npmrc, .envrc); a bidi override shows "fdp.exe" as "exe.pdf".
+    for (const name of ['.npmrc', 'report\u202Efdp.exe', 'zero\u200Bwidth.txt', 'line\u2028break.txt']) {
+      expect(await reason(team.filePut({ name, data }))).toBe('invalid_file')
+    }
+    // The refusal names it escaped, so it can't show the disguise it refuses.
+    const said = await team.filePut({ name: 'report\u202Efdp.exe', data }).then(() => '', (error: Error) => error.message)
+    expect([said.includes('\u202E'), said.includes('\\u202e')]).toEqual([false, true])
+    // A path and control characters are dropped, as the board keeps a name: what's left is checked the same way.
+    expect((await team.filePut({ name: 'logs/build\u0007.txt', data })).name).toBe('build.txt')
+    expect(await reason(team.filePut({ name: 'dir/.env', data }))).toBe('invalid_file')
+    expect(await reason(team.filePut({ name: '\u0000\u0001', data }))).toBe('invalid_file')
+    // A message names its files itself, so the same rules hold there, whatever the record says.
+    const stored = await team.filePut({ name: 'notes.txt', data })
+    for (const name of ['.npmrc', 'a/b.txt', 'bell\u0007.txt', 'report\u202Efdp.exe', ' .npmrc', '\u00A0.npmrc', 'notes.txt ']) {
+      expect(await reason(team.post({ channel: 'dev', text: 'renamed', attachments: [{ ...stored, name }] }))).toBe('invalid_file')
+      expect(await reason(team.taskCreate({ channel: 'dev', text: 'renamed', attachments: [{ ...stored, name }] }))).toBe('invalid_file')
+    }
+    expect((await team.post({ channel: 'dev', text: 'kept', attachments: [{ ...stored, name: 'env.example' }] })).attachments[0]!.name).toBe('env.example')
+  })
 })
