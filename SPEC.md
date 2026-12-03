@@ -108,7 +108,8 @@ A channel is a path: segments of `[a-z0-9][a-z0-9_.-]*` joined by `/`, at most
   read only through a message that has it and that the caller may read.
 - A caller with no `can` may attach any file the board has. A caller held to
   channels may attach a file only if its own token (`jti`) stored those
-  bytes, or a message that has the file, not deleted, is in a channel it may
+  bytes (for someone signed in through `authenticate`, who holds no token:
+  they themselves, as `sso:<id>`), or a message that has the file, not deleted, is in a channel it may
   read. Anything else is `unknown_file`, in the words used for a file the
   board doesn't have, so a refusal never says whether the bytes exist. Which
   token stored which bytes is bookkeeping (`file_puts`), not a board fact,
