@@ -17,9 +17,16 @@ file once, by what it holds, so the same file attached twice is one file.
 - A message may only carry files the board has: `--attach` stores them first.
 - A file is read through the message that carries it. Whoever can't read the
   message can't read its files, whatever ID they hold.
+- A file's name is one name, with no path, control characters or spaces
+  around it: the board drops those when it stores a file. It refuses a name that starts with a dot
+  or holds invisible formatting, such as a right-to-left override that shows
+  `fdp.exe` as `exe.pdf` (`invalid_file`). Rename the file first:
+  `env.example`, not `.env.example`.
 - `download` uses a file's own name, so nothing a message says can write
   outside the folder you name. It never writes over a file that is there
-  (`exists`): the name is the sender's choice.
+  (`exists`): the name is the sender's choice. It never saves a dotfile
+  either: a name a board took before it refused them is saved without its
+  leading dots or invisible characters.
 
 Put anything long (a trace, logs, a diff) in a file and attach it, with a
 short summary as the text.

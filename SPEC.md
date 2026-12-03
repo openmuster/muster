@@ -98,6 +98,12 @@ A channel is a path: segments of `[a-z0-9][a-z0-9_.-]*` joined by `/`, at most
 - A root has `re: null` and `thread = id`. A reply has `re = thread = root id`.
   A reply to a reply is flattened to the root and keeps `replyTo`.
 - `text` is at most 10,000 characters. At most 10 attachments.
+- An attachment's name is its last path segment with control characters
+  dropped and spaces trimmed, at most 255 characters: `filePut` makes it so,
+  and a message must name a file that way. A name that starts with `.` or
+  holds invisible formatting (Unicode `Cf`, U+2028, U+2029) is refused with
+  `invalid_file`, when the file is stored and when a message names it. Sync
+  renames such a file instead, and `download` saves an older one without them.
 - `by` is written by the policy from the caller it verified. It is never read
   from a request body.
 - Mentions: `@handle` that names exactly one known actor is stored as

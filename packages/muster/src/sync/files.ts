@@ -1,7 +1,7 @@
 import type { Context } from '../core/context.ts'
 import { FILE_MAX, storeBytes } from '../core/files.ts'
 import { Failure } from '../failure.ts'
-import { LIMITS, type Attachment } from '../model.ts'
+import { INVISIBLE, LIMITS, type Attachment } from '../model.ts'
 import type { Sync } from './engine.ts'
 import { SEND_MS, type Inbound, type Limit, type Remote } from './types.ts'
 
@@ -27,8 +27,18 @@ const storedToday = (ctx: Context, key: string) => Number((ctx.db.raw.prepare('s
 /** A file that will not be fetched however often it is tried: the reason is said in the message instead. */
 export const refused = (why: string) => new Failure('file_refused', why)
 
-/** A file's name as the board keeps it: one line, no path, no brackets that would end a note, at most 255 characters. */
-export const safeName = (name: string) => name.replace(/[\u0000-\u001f\u007f/\\[\]]/g, '_').slice(0, 255) || 'file'
+/**
+ * A file's name as the board keeps it: one line, no path, no brackets that would end a note, at most 255
+ * characters. No one is there to rename a platform's file, so a dotfile loses its dots and invisible formatting
+ * is dropped, as `fileNameProblem` asks of a name a person gives.
+ */
+export const safeName = (name: string) =>
+  name
+    .replace(INVISIBLE, '')
+    .replace(/[\u0000-\u001f\u007f/\\[\]]/g, '_')
+    .replace(/^[.\s]+/, '')
+    .trim()
+    .slice(0, 255) || 'file'
 
 /** A content type, only when it is one: `type/subtype`, nothing else. */
 const safeType = (type: string | undefined) => {

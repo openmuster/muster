@@ -122,6 +122,13 @@ export async function conformance(team: Board): Promise<Check[]> {
     const latest = (await team.taskList({ channel, state: 'all', latest: true, limit: 2 })).tasks.map((task) => task.id)
     return latest.join() === `${second},${first}` || `listed ${latest.join()}`
   })
+  await check('a file is never named as a dotfile, on its own or on a message', async () => {
+    const data = Buffer.from('conformance').toString('base64')
+    const stored = await a.filePut({ name: 'conformance.txt', data })
+    const alone = await reasonOf(a.filePut({ name: '.conformance', data }))
+    const carried = await reasonOf(a.post({ channel, text: 'renamed', attachments: [{ ...stored, name: '.conformance' }] }))
+    return (alone === 'invalid_file' && carried === 'invalid_file') || `stored: ${alone}, on a message: ${carried}`
+  })
   await check('what does not exist is not found', async () => (await reasonOf(team.readThread({ id: 2_000_000_000 }))) === 'not_found')
   return out
 }

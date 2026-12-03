@@ -18,7 +18,7 @@ point it at a scratch board. It exits 1 if any check fails.
 pass  a post is a thread root written by its caller
 pass  a reply to a reply lands on the root
 ...
-21 of 21 passed
+22 of 22 passed
 ```
 
 ## What it checks
@@ -39,6 +39,7 @@ pass  a reply to a reply lands on the root
 - A task made held is blocked from the start, and no claim takes it.
 - A feed keeps or leaves out blocks by their kind.
 - The last active tasks are listed on request, the latest last.
+- A file is never named as a dotfile, on its own or on a message.
 - What does not exist is not found.
 
 ## From code

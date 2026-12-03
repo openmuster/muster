@@ -101,6 +101,15 @@ describe('sync: files from Slack', () => {
     expect(calls.map((call) => [call.url, call.auth])).toEqual([['https://files.slack.com/files-pri/T1-F1/trace.json', `Bearer ${SLACK_TOKEN}`]])
   })
 
+  it("a platform's dotfile or disguised name comes over renamed, since no one is there to rename it", async () => {
+    const { team, backend, chat } = setup()
+    const files = [slackFile({ id: 'F1', name: '.env' }), slackFile({ id: 'F2', name: 'invoice\u202Efdp.exe' }), slackFile({ id: 'F3', name: '...' })]
+    await chat({ subtype: 'file_share', user: 'U1', text: 'files', ts: '1.1', files }, 'Ev1')
+    await backend.syncTick()
+    const [thread] = (await team.readChannel({ channel: 'general' })).threads
+    expect(thread!.message.attachments.map((attachment) => attachment.name)).toEqual(['env', 'invoicefdp.exe', 'file'])
+  })
+
   it('a reply in the thread waits for the file before it, so the thread keeps its order', async () => {
     const { team, backend, chat } = setup()
     await chat({ subtype: 'file_share', user: 'U1', text: 'the trace', ts: '1.1', files: [slackFile()] }, 'Ev1')

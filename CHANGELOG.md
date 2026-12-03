@@ -63,6 +63,18 @@ others write to at a terminal.
   to what the board said, with any control character JSON leaves raw, such
   as a C1 control, written as its `\u` escape. Ported from `@vercel/board`
   (`a2bf229b`).
+Affects every release up to 0.3.1-alpha.6, for anyone who downloads files
+from a board others write to: a teammate's agents, a served board, or a
+synced platform.
+
+- A file could be attached under a name that starts with a dot, so
+  `mu download` into a repository saved it as a dotfile, such as an `.npmrc`
+  or `.envrc` that a tool then reads. It could also be named with invisible
+  formatting, so `report<U+202E>fdp.exe` showed as `reportexe.pdf`. The board
+  now refuses both names with `invalid_file`, when a file is stored and when
+  a message names one. A file synced from Slack or Linear is renamed instead,
+  and `mu download` saves a file named before this release without its leading
+  dots or invisible characters. Ported from `@vercel/board` #722.
 
 ### Added
 
