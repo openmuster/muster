@@ -127,6 +127,8 @@ export function board(options: BoardOptions = {}): Board {
       fetch: served,
       close: () => backend.close(),
       [Symbol.for('muster.copy')]: COPY,
+      // The module's sign-in, for `mu serve` to serve the board with: under a shared symbol, as the module may hold another copy of muster.
+      [Symbol.for('muster.authenticate')]: serve?.authenticate,
       [ROOT]: () => root,
     } as Record<string | symbol, unknown>
     for (const name of METHODS) {

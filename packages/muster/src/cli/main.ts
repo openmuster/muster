@@ -42,7 +42,7 @@ import { KEEP_LOGS_MS, runLocal } from '../runner/local.ts'
 import { resolve as resolvePath } from 'node:path'
 import { http } from '../backend/http.ts'
 import { openBoard } from './open.ts'
-import { isLoopback, listen } from '../serve/server.ts'
+import { isLoopback, listen, type Authenticate } from '../serve/server.ts'
 import { boardKey, dropRetiredKeys, retiredKeys, rotateKey } from '../serve/token.ts'
 import { loadOidc } from '../serve/oidc.ts'
 import { actorId, fileName, INVISIBLE, profileName } from '../model.ts'
@@ -1112,8 +1112,11 @@ const commands: Record<string, Command> = {
         answerMcp(message, { MUSTER_URL: self, MUSTER_TOKEN: as.token, MUSTER_INSECURE_HTTP: '1', ...(as.profile ? { MUSTER_PROFILE: as.profile } : {}) }, main, { signal, notify })
       // The workloads the owner trusts to sign in with their platform's token. A file that is wrong stops the board here.
       const oidc = loadOidc()
+      // Who a request with no token is from, when the module says so: board({ serve: { authenticate } }).
+      const authenticate = run.module && !run.module.error ? ((run.team as unknown as Record<symbol, unknown>)[Symbol.for('muster.authenticate')] as Authenticate | undefined) : undefined
+      if (authenticate) run.io.err('sign-in  requests with no token are named by the module\'s authenticate')
       try {
-        serving = await listen({ backend: run.team.backend, key, retired: retiredKeys(me.where), port, host, hosts: allowed, mcp, mcpHeaders, allowJoins, oidc, log: (line) => run.io.err(line) })
+        serving = await listen({ backend: run.team.backend, key, retired: retiredKeys(me.where), port, host, hosts: allowed, mcp, mcpHeaders, allowJoins, oidc, log: (line) => run.io.err(line), ...(authenticate ? { authenticate } : {}) })
         self = serving.url
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code === 'EADDRINUSE') throw new Failure('port_in_use', `Port ${port} is taken.`, { hint: 'Pass --port, or stop what holds it.' })
