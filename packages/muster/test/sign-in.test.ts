@@ -148,14 +148,13 @@ describe('sign-in hook', () => {
     await server.close()
   })
 
-  it('someone signed in has at most 20 schedules going, as a narrowed token has', async () => {
+  it("someone signed in can't make a schedule: nothing could stop it once they lose access, as revoking a token stops its own", async () => {
     const { server, call } = await signedIn(proxy)
     const at = new Date(Date.now() + 86_400_000).toISOString()
-    for (let i = 0; i < 20; i++) expect((await call('scheduleCreate', [{ channel: 'team/web', text: `s${i}`, at }], { [PROXY]: 'ada' })).status).toBe(200)
-    const over = await call('scheduleCreate', [{ channel: 'team/web', text: 'one more', at }], { [PROXY]: 'ada' })
-    expect([over.reason, over.message]).toEqual(['too_many_schedules', 'This person has 20 schedules going, which is the most it may.'])
-    // Another person's are their own.
-    expect((await call('scheduleCreate', [{ channel: 'team/web', text: 'mine', at }], { [PROXY]: 'bob' })).status).toBe(200)
+    const refused = await call('scheduleCreate', [{ channel: 'team/web', text: 'every day', at }], { [PROXY]: 'ada' })
+    expect([refused.status, refused.reason]).toEqual([403, 'forbidden'])
+    // What they can see of schedules is as before.
+    expect((await call('scheduleList', [], { [PROXY]: 'ada' })).status).toBe(200)
     await server.close()
   })
 

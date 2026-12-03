@@ -245,8 +245,10 @@ never its body, and returns who it is from, or `null` for nobody:
   `unauthorized`, as a request with no token is. Why goes to the board's
   output, not to the caller.
 - **Whoever signs in this way can't make, list or revoke tokens,** answer
-  requests to join, or use MCP: those take a token. They read and write as
-  a narrowed token does, and a channel they can't reach isn't there for them.
+  requests to join, use MCP, or make a schedule: those take a token. A
+  schedule would go on sending as them after they lose access, and only
+  revoking the token that made one stops it. They read and write as a
+  narrowed token does, and a channel they can't reach isn't there for them.
 - **A page on another site can't write as them.** A browser sends a
   signed-in person's cookies with a request another site makes, so a request
   that comes through `authenticate` must be `application/json`, and an
@@ -254,9 +256,6 @@ never its body, and returns who it is from, or `null` for nobody:
 - **A live feed asks again** on every turn, reads with what `authenticate`
   says they may do now, and ends once it stops naming the person it began
   with.
-- **At most 20 schedules going** for each person, as for each narrowed token.
-  They hold no token, so nothing revokes them: once someone loses access,
-  their schedules go on until they end or someone cancels them.
 
 > [!WARNING]
 > `authenticate` is trusted with the board. One that reads a header such as

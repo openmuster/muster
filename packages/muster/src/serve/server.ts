@@ -292,7 +292,8 @@ export function createHandler(options: ServeOptions) {
         if (origin !== undefined && from !== host && from !== name && !extra.has(from ?? '')) throw new Failure('forbidden', `This board doesn't take requests from "${origin}".`)
         if (req.method !== 'GET' && !/^application\/json\b/i.test(req.headers['content-type'] ?? '')) throw new Failure('forbidden', 'A request from a sign-in is sent as application/json.')
         // Tokens and MCP are a token's business: one made by a sign-in would outlive it.
-        if (['tokenCreate', 'tokenList', 'tokenRevoke', 'joinList', 'joinApprove', 'joinDeny', 'mcp'].includes(route)) {
+        // A schedule too: it goes on sending as them after they lose access, and only a token's revocation stops one.
+        if (['tokenCreate', 'tokenList', 'tokenRevoke', 'joinList', 'joinApprove', 'joinDeny', 'mcp', 'scheduleCreate'].includes(route)) {
           throw new Failure('forbidden', 'This takes a token, and this request came through the sign-in.', { hint: 'Ask whoever runs the board.' })
         }
       }

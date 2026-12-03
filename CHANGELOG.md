@@ -117,8 +117,8 @@ token that can post could do it; on a file, any of your own processes.
   Access, Google IAP or oauth2-proxy, can let people in without a token:
   `board({ serve: { authenticate } })` names who a request with no token is
   from, for `mu serve` and `team.fetch`. They write as `sso:<id>`, held to
-  the channels it names. They can't make tokens, answer requests to join or
-  use MCP. Their requests must be JSON, from a name the board answers for, so
+  the channels it names. They can't make tokens or schedules, answer
+  requests to join or use MCP. Their requests must be JSON, from a name the board answers for, so
   a page on another site can't write as them. A request with a token is
   checked as one and never reaches `authenticate`. See "Sign in through your
   own code" in the access page.

@@ -334,8 +334,8 @@ Specified as they are built: see `docs/`. Their rules in brief:
   algorithm is taken, and what it gets is held to a profile and channels,
   lives an hour at most, and makes no tokens. A module's `authenticate` may
   name the caller of a request with no token, for a board behind a sign-in:
-  as `sso:<id>`, always held to channels, never making tokens, answering
-  joins or using MCP, only as `application/json`, and only from an `Origin`
+  as `sso:<id>`, always held to channels, never making tokens or schedules,
+  answering joins or using MCP, only as `application/json`, and only from an `Origin`
   the board answers for. A request with a token never reaches it.
 - **Sync**: platform webhooks land in an inbox before they are answered.
   An answer that says the platform is down (5xx, 429, no answer) uses none of

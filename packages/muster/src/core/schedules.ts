@@ -84,13 +84,9 @@ export function create(ctx: Context, caller: Caller, request: ScheduleRequest): 
     authorize(caller, channel, 'post')
     // What a schedule sends is a message like any other, so its data is checked like any other's, now: nobody is there to refuse it when it goes out.
     checkBlocks(ctx, text)
-    // Counted by the token, or, for someone who signed in through the module's `authenticate`, by who they are: they have no token.
-    const signedIn = caller.can && !caller.token && caller.principal.startsWith('sso:')
-    if (caller.can && (caller.token || signedIn)) {
-      const going = caller.token
-        ? (ctx.db.raw.prepare("select count(*) as n from schedules s join events e on e.seq = s.id where s.canceled = 0 and s.next_at is not null and json_extract(e.data, '$.jti') = ?").get(caller.token) as { n: number }).n
-        : (ctx.db.raw.prepare('select count(*) as n from schedules s join events e on e.seq = s.id where s.canceled = 0 and s.next_at is not null and e.principal = ?').get(caller.principal) as { n: number }).n
-      if (going >= SCHEDULES_MAX) throw new Failure('too_many_schedules', `This ${signedIn ? 'person' : 'token'} has ${SCHEDULES_MAX} schedules going, which is the most it may.`, { hint: 'Cancel one with mu schedule cancel, or ask whoever runs the board.' })
+    if (caller.can && caller.token) {
+      const going = (ctx.db.raw.prepare("select count(*) as n from schedules s join events e on e.seq = s.id where s.canceled = 0 and s.next_at is not null and json_extract(e.data, '$.jti') = ?").get(caller.token) as { n: number }).n
+      if (going >= SCHEDULES_MAX) throw new Failure('too_many_schedules', `This token has ${SCHEDULES_MAX} schedules going, which is the most it may.`, { hint: 'Cancel one with mu schedule cancel, or ask whoever runs the board.' })
     }
     const event = append(
       ctx.db,
