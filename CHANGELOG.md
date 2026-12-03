@@ -147,6 +147,10 @@ machine, and the owner's own token, are not affected.
   version that never changes. It now also stores a file and leaves the schema
   `conformance@1` registered: point it at a scratch board. `pnpm test` runs it
   against `mu serve` as well as a board on a file.
+- A schedule made with a token marked no-sync sent its messages to synced
+  platforms: the token's `noSync` was dropped when the schedule was made.
+  What a schedule sends now stays off every platform when its token, its
+  request (`mu schedule --no-sync`, new) or its thread says so.
 
 ## 0.3.1-alpha.6
 

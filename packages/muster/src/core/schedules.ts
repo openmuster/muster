@@ -55,6 +55,8 @@ export type ScheduleRequest = {
   every?: number
   times?: number
   until?: string
+  /** What it sends stays on the board, never mirrored to a synced platform, as a post's `noSync`. */
+  noSync?: boolean
 }
 
 export function create(ctx: Context, caller: Caller, request: ScheduleRequest): Schedule {
@@ -92,7 +94,7 @@ export function create(ctx: Context, caller: Caller, request: ScheduleRequest): 
     }
     const event = append(
       ctx.db,
-      { type: 'schedule.created', by: byOf(caller), channel, thread, data: { thread, text, first: first.toISOString(), every: request.every ?? null, times: request.every === undefined ? 1 : (request.times ?? null), until: request.until ?? null, ...(caller.token ? { jti: caller.token } : {}) } },
+      { type: 'schedule.created', by: byOf(caller), channel, thread, data: { thread, text, first: first.toISOString(), every: request.every ?? null, times: request.every === undefined ? 1 : (request.times ?? null), until: request.until ?? null, ...(caller.token ? { jti: caller.token } : {}), ...(request.noSync === true || caller.noSync === true ? { noSync: true } : {}) } },
       now.toISOString(),
     )
     return find(ctx, event.seq)!
@@ -164,7 +166,7 @@ function sendDue(ctx: Context, id: number, now: number, stopped: ((token: string
     const row = ctx.db.raw.prepare('select * from schedules where id = ?').get(id) as Row
     if (row.canceled === 1 || row.next_at === null || Date.parse(row.next_at) > now) return
     // A schedule's ID is the place in the log of the event that made it, which says what token asked.
-    const made = ctx.db.raw.prepare("select json_extract(data, '$.jti') as jti from events where seq = ?").get(id) as { jti: string | null } | undefined
+    const made = ctx.db.raw.prepare("select json_extract(data, '$.jti') as jti, json_extract(data, '$.noSync') as no_sync from events where seq = ?").get(id) as { jti: string | null; no_sync: number | null } | undefined
     if (stopped && made?.jti && stopped(made.jti)) {
       append(ctx.db, { type: 'schedule.canceled', by: { principal: 'board', profile: null }, channel: row.channel, thread: row.thread, data: { id, why: 'token_revoked' } }, new Date(now).toISOString())
       canceled.push(id)
@@ -193,7 +195,8 @@ function sendDue(ctx: Context, id: number, now: number, stopped: ((token: string
         by,
         channel: row.channel,
         thread: row.thread ?? 'self',
-        data: { re: row.thread, replyTo: null, text: row.text, labels: {}, attachments: [], noSync: false, mentions: [], schedule: { id, n: fired, slot: new Date(slot).toISOString(), next } },
+        // Kept off every platform as the token or request that made it said, or as its thread is, as a reply would be.
+        data: { re: row.thread, replyTo: null, text: row.text, labels: {}, attachments: [], noSync: made?.no_sync === 1 || root?.noSync === true, mentions: [], schedule: { id, n: fired, slot: new Date(slot).toISOString(), next } },
       },
       at,
     )
