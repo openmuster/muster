@@ -72,6 +72,24 @@ describe('schedules', () => {
     team.close()
   })
 
+  it('what a schedule sends stays off every platform when its token, its request or its thread says so', async () => {
+    const time = clock()
+    const backend = file({ memory: true, principal: 'local:user:ada', now: time.now })
+    const ada = { principal: 'local:user:ada', profile: null }
+    // A token made with --no-sync: what its bearer writes is never mirrored outward, scheduled or not.
+    const held = { principal: 'local:user:ada', profile: 'bot', can: { 'work/': ['read', 'post'] }, noSync: true } as Parameters<typeof backend.scheduleCreate>[0]
+    await backend.scheduleCreate(held, { channel: 'work', text: 'from the token' })
+    await backend.scheduleCreate(ada, { channel: 'work', text: 'asked for', noSync: true })
+    const kept = await backend.post(ada, { channel: 'work', text: 'kept here', noSync: true })
+    await backend.scheduleCreate(ada, { thread: kept.id, text: 'in a kept thread' })
+    await backend.scheduleCreate(ada, { channel: 'work', text: 'synced' })
+    time.advance(MIN)
+    await backend.scheduleTick(ada)
+    const sent = (await backend.readChannel(ada, { channel: 'work' })).threads.map((thread) => [thread.message.text, thread.message.noSync])
+    expect(sent).toEqual(expect.arrayContaining([['from the token', true], ['asked for', true], ['synced', false]]))
+    expect((await backend.readThread(ada, { id: kept.id })).replies.map((reply) => [reply.text, reply.noSync])).toEqual([['in a kept thread', true]])
+  })
+
   it('stops at --until', async () => {
     const { team, time } = memoryBoard()
     await team.scheduleCreate({ channel: 'work', text: 'tick', every: 600, until: '2026-01-01T00:25:00.000Z' })

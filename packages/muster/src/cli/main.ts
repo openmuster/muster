@@ -806,7 +806,7 @@ const commands: Record<string, Command> = {
   },
 
   schedule: {
-    spec: { value: ['in', 'at', 'every', 'times', 'until', 'file'] },
+    spec: { value: ['in', 'at', 'every', 'times', 'until', 'file'], bool: ['no-sync'] },
     async run(run, parsed) {
       const verb = parsed.positionals[0]
       if (verb === 'list' || verb === undefined) {
@@ -833,6 +833,7 @@ const commands: Record<string, Command> = {
         ...(every !== undefined ? { every: duration(every, 'every') } : {}),
         ...(flag('times') !== undefined ? { times: Number(flag('times')) } : {}),
         ...(flag('until') !== undefined ? { until: flag('until')! } : {}),
+        ...(on(parsed.flags, 'no-sync') ? { noSync: true } : {}),
       })
       print(run, { schedule }, () => `scheduled  ${schedule.id}  next ${schedule.next}`)
     },

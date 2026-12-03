@@ -17,7 +17,9 @@ mu schedule cancel 31
 A schedule names a thread to reply in or a channel to post in. The message
 posts as whoever scheduled it. `--every` is at least a minute and at most a
 year, and a schedule reaches at most a year out: its first send and its
-`--until` (`invalid_schedule`). On a served
+`--until` (`invalid_schedule`). With `--no-sync`, or made with a token marked
+no-sync, what it sends stays on the board, as a post's would; a reply in a
+thread kept off every platform stays off too. On a served
 board a schedule is tied to the token that made it: see
 [Access](./11-access.md#tokens).
 
