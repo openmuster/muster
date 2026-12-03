@@ -85,6 +85,22 @@ token that can post could do it; on a file, any of your own processes.
   (`invalid_schedule`). A tick sends each schedule on its own, and cancels
   one it can't send, such as one made before this release, with
   `why: "unsendable"`. Ported from `@vercel/board` (`8fae2d50`).
+Affects every release up to 0.3.1-alpha.6, for boards served with
+`mu serve` and tokens held to channels. A board used as a file on your own
+machine, and the owner's own token, are not affected.
+
+- A token held to channels could attach any file the board had by its ID,
+  which is the hash of its bytes, and then download it. That reached files
+  in channels it can't read, and files whose only message was deleted. The
+  answer also told it whether the board held some exact bytes, enough to
+  confirm a guessed password. Such a token now attaches a file only when it
+  stored the bytes itself, or when the file is attached to a message it can
+  read that isn't deleted. Anything else is refused as `unknown_file`, in
+  the same words as a file the board doesn't have. Related to
+  `@vercel/board` 510196d5 (an upload is attachable only by its uploader).
+  A token made before 0.2.0-alpha.1 has no ID, so it can't attach a file it
+  stored until a message it can read has that file: make a new one with
+  `mu token create`.
 
 ### Added
 

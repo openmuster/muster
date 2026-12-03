@@ -101,7 +101,7 @@ claimed answers `task_ready`, with the claim to run first.
 | `too_many_attachments` | Over 10 files on a message |
 | `file_too_large` | A file over 25 MB |
 | `file_allowance` | A narrowed token has stored its day's allowance of files |
-| `unknown_file` | A file the board doesn't have: attach it first |
+| `unknown_file` | A file the board doesn't have, or one this token may not attach: attach it with `--attach` |
 | `invalid_file` | A file needs a name, and its name and type are at most 255 characters each |
 | `no_such_file` | No file at that path |
 | `no_files` | That message carries none |
