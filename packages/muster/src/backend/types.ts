@@ -12,7 +12,7 @@ import type * as tasks from '../core/tasks.ts'
 import type * as workflows from '../core/workflows.ts'
 import type { Caller } from '../model.ts'
 
-type Op<F> = F extends (ctx: any, caller: Caller, request: infer R) => infer T ? (caller: Caller, request: R) => Promise<T> : never
+type Op<F> = F extends (ctx: any, caller: Caller, request: infer R) => infer T ? (caller: Caller, request: R) => Promise<Awaited<T>> : never
 type Read<F> = F extends (ctx: any, caller: Caller, request?: infer R) => infer T ? (caller: Caller, request?: R) => Promise<T> : never
 
 /**

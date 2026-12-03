@@ -70,7 +70,7 @@ export type Remote = { url: string; name: string; id?: string; type?: string; si
 export type Delivery = { external: string; thread?: string; labels?: Record<string, string>; files?: string[] }
 
 /** A board file's bytes, for a provider sending it out: null when the board no longer has it. */
-export type ReadFile = (id: string) => Buffer | null
+export type ReadFile = (id: string) => Promise<Buffer | null>
 
 /** A platform: how to check that a webhook is its own, read it, and send a message back. */
 export type Provider = ProviderExtras & {

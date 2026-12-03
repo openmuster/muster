@@ -2,7 +2,7 @@ import { createHmac } from 'node:crypto'
 import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { board, file, github, linear, slack } from '../src/index.ts'
+import { board, file, github, linear, memoryFiles, slack, type FileStore } from '../src/index.ts'
 import { clock, tempDir, unmarked } from './helpers.ts'
 
 const sign = (secret: string, body: string) => createHmac('sha256', secret).update(body).digest('hex')
@@ -15,7 +15,7 @@ const MB = 1024 * 1024
 type Call = { url: string; method: string; auth: string | null; headers: Headers; body: unknown }
 
 /** A board on disk, synced with Slack, Linear and GitHub, whose platforms are a fetcher that answers like them. */
-function setup(answers: Record<string, (call: Call) => Response | undefined> = {}, filter?: (text: string) => string | null, filesPerDay?: number) {
+function setup(answers: Record<string, (call: Call) => Response | undefined> = {}, filter?: (text: string) => string | null, filesPerDay?: number, files?: FileStore) {
   const time = clock()
   const dir = tempDir()
   const calls: Call[] = []
@@ -54,7 +54,7 @@ function setup(answers: Record<string, (call: Call) => Response | undefined> = {
     lin: { ...linear({ secret: SECRET, token: LINEAR_TOKEN, teams: { ENG: 'eng' } }), ...(filesPerDay ? { filesPerDay } : {}) },
     gh: github({ secret: SECRET, token: 'ghs_github-credential', bot: 'muster[bot]', repos: { 'acme/web': { issues: 'web/issues', mirror: true } } }),
   }
-  const backend = file({ dir, principal: 'local:user:ada', now: time.now, sync, fetch: fetcher })
+  const backend = file({ dir, principal: 'local:user:ada', now: time.now, sync, fetch: fetcher, ...(files ? { files } : {}) })
   const team = board({ backend })
   const chat = (event: Record<string, unknown>, id: string) => {
     const body = JSON.stringify({ type: 'event_callback', event_id: id, event: { type: 'message', channel: 'C123', ...event } })
@@ -320,6 +320,71 @@ describe('sync: files to Slack', () => {
     await backend.syncTick()
     const replies = (await team.readThread({ id: thread!.message.id })).replies
     expect(replies.map((reply) => [reply.text, reply.attachments.length])).toEqual([['here', 1], ['is this the one?', 1]])
+  })
+
+  it('with a store, a file from Slack goes into it and not beside the board, and one going out is read from it', async () => {
+    const store = memoryFiles({ name: 's3://acme-board/files' })
+    let down = false
+    const flaky: FileStore = { name: store.name, put: store.put, get: async (id) => (down ? Promise.reject(new Error('connect ECONNREFUSED')) : store.get(id)) }
+    const { team, backend, calls, chat, kept } = setup({}, undefined, undefined, flaky)
+    await chat({ subtype: 'file_share', user: 'U1', text: 'the trace', ts: '1.1', files: [slackFile()] }, 'Ev1')
+    await backend.syncTick()
+    const [thread] = (await team.readChannel({ channel: 'general' })).threads
+    const brought = thread!.message.attachments[0]!
+    expect(kept()).toEqual([])
+    expect(Buffer.from((await store.get(brought.id))!)).toEqual(TRACE)
+    // Going out while the store is down: tried again later, never sent as a file the board no longer has.
+    down = true
+    await team.reply({ to: thread!.message.id, text: 'here it is back', attachments: [brought] })
+    await backend.syncTick()
+    expect(calls.filter((call) => call.url.endsWith('chat.postMessage'))).toHaveLength(0)
+    down = false
+    await backend.syncTick()
+    const posted = calls.filter((call) => call.url.endsWith('chat.postMessage'))
+    expect(posted.map((call) => (call.body as { text: string }).text)).toEqual(['here it is back'])
+    expect(calls.some((call) => call.url.startsWith('https://files.slack.com/upload/') && Buffer.isBuffer(call.body) && (call.body as Buffer).equals(TRACE))).toBe(true)
+  })
+
+  it('a file from Slack waits while the store is down, using none of its tries, and comes in once the store is back', async () => {
+    const store = memoryFiles({ name: 's3://acme-board/files' })
+    let down = true
+    const flaky: FileStore = { name: store.name, get: store.get, put: async (id, bytes) => (down ? Promise.reject(new Error('connect ECONNREFUSED')) : store.put(id, bytes)) }
+    const { team, backend, chat } = setup({}, undefined, undefined, flaky)
+    await chat({ subtype: 'file_share', user: 'U1', text: 'the trace', ts: '1.1', files: [slackFile()] }, 'Ev1')
+    // More ticks than a platform gets tries: a store's outage is not the platform's.
+    for (let i = 0; i < 5; i++) await backend.syncTick()
+    expect((await team.readChannel({ channel: 'general' })).threads).toHaveLength(0)
+    down = false
+    await backend.syncTick()
+    const [thread] = (await team.readChannel({ channel: 'general' })).threads
+    expect(thread!.message).toMatchObject({ text: 'the trace', attachments: [{ name: 'trace.json' }] })
+  })
+
+  it('a store down for a day lets the message in without its file, and saying so, as a platform down that long does', async () => {
+    const flaky: FileStore = { name: 's3://acme-board/files', get: async () => null, put: async () => Promise.reject(new Error('connect ECONNREFUSED')) }
+    const { team, backend, chat, time } = setup({}, undefined, undefined, flaky)
+    await chat({ subtype: 'file_share', user: 'U1', text: 'the trace', ts: '1.1', files: [slackFile()] }, 'Ev1')
+    await backend.syncTick()
+    expect((await team.readChannel({ channel: 'general' })).threads).toHaveLength(0)
+    time.advance(25 * 3_600_000)
+    await backend.syncTick()
+    const [thread] = (await team.readChannel({ channel: 'general' })).threads
+    expect(thread!.message.attachments).toEqual([])
+    expect(thread!.message.text).toBe("the trace\n\n[file not imported: trace.json: the board's file store did not take it]")
+  })
+
+  it('a host with the wrong store, or none, keeps files waiting and still brings in messages with none', async () => {
+    const { backend, chat, restart } = setup({}, undefined, undefined, memoryFiles({ name: 's3://acme-board/files' }))
+    // A file through the store: the board keeps it from then on. Then the host restarts without it.
+    await chat({ subtype: 'file_share', user: 'U1', text: 'first', ts: '1.0', files: [slackFile()] }, 'Ev0')
+    await backend.syncTick()
+    const again = restart()
+    await chat({ subtype: 'file_share', user: 'U1', text: 'the trace', ts: '1.1', files: [slackFile({ id: 'F2' })] }, 'Ev1')
+    await chat({ user: 'U2', text: 'no file here', ts: '1.2' }, 'Ev2')
+    await again.backend.syncTick()
+    const texts = (await again.team.readChannel({ channel: 'general' })).threads.map((thread) => thread.message.text)
+    expect(texts).toContain('no file here')
+    expect(texts).not.toContain('the trace')
   })
 
   it('when Slack takes the bytes but will not share them, the posted text is changed to say so, and nothing is posted twice', async () => {

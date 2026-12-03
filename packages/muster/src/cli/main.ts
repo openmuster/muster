@@ -2442,6 +2442,8 @@ function fail(io: Io, json: boolean, error: unknown): number {
     if (json) io.err(JSON.stringify({ error: error.toJSON() }, null, 2))
     else {
       const lines = [`error: ${error.message}`]
+      // Why, kept out of what a server answers: here, on a board in a file, the one reading is its owner.
+      if (error.cause instanceof Error) lines.push(`why:   ${error.cause.message}`)
       const ways = [...(error.hint ? [error.hint] : []), ...error.next].slice(0, 2)
       if (ways.length) lines.push('', ...ways.map((way) => `  ${way}`))
       io.err(lines.join('\n'))

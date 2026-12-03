@@ -1,12 +1,15 @@
 import type { Context } from '../core/context.ts'
-import { FILE_MAX, storeBytes } from '../core/files.ts'
+import { FILE_MAX, fileId, noteStored, storeBytes, storeOf } from '../core/files.ts'
 import { Failure } from '../failure.ts'
 import { INVISIBLE, LIMITS, type Attachment } from '../model.ts'
 import type { Sync } from './engine.ts'
-import { SEND_MS, type Inbound, type Limit, type Remote } from './types.ts'
+import { OUTAGE_MS, SEND_MS, type Inbound, type Limit, type Remote } from './types.ts'
+import type { FileStore } from '../store/files.ts'
 
 /** How many ticks a file that failed for a reason that may pass is tried before its message goes without it. */
 export const FETCH_TRIES = 5
+/** Said of a file the board's store would not take for a day. */
+const NOT_STORED = "the board's file store did not take it"
 
 /** What files one sync may bring onto the board in a day (UTC), unless its `filesPerDay` says otherwise. */
 export const SYNC_FILES_PER_DAY = 500 * 1024 * 1024
@@ -101,13 +104,26 @@ export async function fetchFile(fetcher: typeof fetch, url: string, options: { h
  * never fetched for. A file that came is kept when another on the same message is tried again.
  */
 export async function fetchFiles(ctx: Context, sync: Sync, fetcher: typeof fetch, budget = { bytes: TICK_BYTES, ms: TICK_MS }): Promise<void> {
-  const rows = ctx.db.raw.prepare("select key, id, payload from inbox where done = 0 and payload like '%\"files\":%' order by received, id").all() as { key: string; id: string; payload: string }[]
+  const rows = ctx.db.raw.prepare("select key, id, payload, received from inbox where done = 0 and payload like '%\"files\":%' order by received, id").all() as { key: string; id: string; payload: string; received: string }[]
   if (rows.length) ctx.db.write(() => ensureCount(ctx))
   const started = performance.now()
   let spent = 0
   const spare = () => spent < budget.bytes && performance.now() - started < budget.ms
   const save = (row: { key: string; id: string }, next: Inbound) => ctx.db.write(() => ctx.db.raw.prepare('update inbox set payload = ? where key = ? and id = ? and done = 0').get(JSON.stringify(next), row.key, row.id))
+  // Where the board keeps files is asked once, before anything is fetched. A host with the wrong store, or none,
+  // or a store that fails to take a file, is the board's failure and not the platform's: the files wait, using
+  // none of their tries, as a platform's outage does, for a day. The rest of the tick goes on regardless.
+  let store: FileStore | null = null
+  let noStore = false
+  try {
+    store = rows.length ? storeOf(ctx) : null
+  } catch {
+    noStore = true
+  }
+  let storeDown = noStore
   for (const row of rows) {
+    const late = ctx.now().getTime() - Date.parse(row.received) > OUTAGE_MS
+    if (storeDown && !late) continue
     if (!spare()) return
     const provider = sync[row.key]
     const event = JSON.parse(row.payload) as Inbound
@@ -151,6 +167,10 @@ export async function fetchFiles(ctx: Context, sync: Sync, fetcher: typeof fetch
         notes.push(noteIn(file.name, 'this platform does not hand out files'))
         continue
       }
+      if (noStore) {
+        notes.push(noteIn(file.name, NOT_STORED))
+        continue
+      }
       // Anyone who can post in a synced place can send files: a day's allowance keeps them from filling the disk.
       const allowance = provider.filesPerDay ?? SYNC_FILES_PER_DAY
       const remaining = allowance - storedToday(ctx, row.key)
@@ -163,10 +183,26 @@ export async function fetchFiles(ctx: Context, sync: Sync, fetcher: typeof fetch
       try {
         const got = await provider.download(file, fetcher, limit)
         spent += got.bytes.length
+        // Into a store before the write that counts it, as a write waits for no network.
+        if (store) {
+          try {
+            await store.put(fileId(got.bytes), got.bytes)
+          } catch {
+            if (late) {
+              notes.push(noteIn(file.name, NOT_STORED))
+              continue
+            }
+            storeDown = true
+            left = files.slice(index)
+            break
+          }
+        }
         // Counted in the same write as it is stored, and never given back.
         const id = ctx.db.write(() => {
           ctx.db.raw.prepare('insert into sync_files (key, day, bytes) values (?, ?, ?) on conflict (key, day) do update set bytes = bytes + excluded.bytes').get(row.key, today(ctx), got.bytes.length)
-          return storeBytes(ctx, got.bytes)
+          if (!store) return storeBytes(ctx, got.bytes)
+          noteStored(ctx, fileId(got.bytes))
+          return fileId(got.bytes)
         })
         attachments.push({ id, name: safeName(file.name), type: safeType(file.type ?? got.type), size: got.bytes.length })
       } catch (error) {
