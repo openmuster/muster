@@ -101,6 +101,17 @@ machine, and the owner's own token, are not affected.
   A token made before 0.2.0-alpha.1 has no ID, so it can't attach a file it
   stored until a message it can read has that file: make a new one with
   `mu token create`.
+### Added
+
+- A board behind a sign-in your company already has, such as Cloudflare
+  Access, Google IAP or oauth2-proxy, can let people in without a token:
+  `board({ serve: { authenticate } })` names who a request with no token is
+  from, for `mu serve` and `team.fetch`. They write as `sso:<id>`, held to
+  the channels it names. They can't make tokens, answer requests to join or
+  use MCP. Their requests must be JSON, from a name the board answers for, so
+  a page on another site can't write as them. A request with a token is
+  checked as one and never reaches `authenticate`. See "Sign in through your
+  own code" in the access page.
 
 ### Added
 
