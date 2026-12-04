@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawnSync } from 'node:child_process'
 import { existsSync, linkSync, mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
@@ -220,6 +220,14 @@ describe('sandboxPlan', () => {
     writeFileSync(join(hard, 'secret'), 'hunter2')
     linkSync(join(hard, 'secret'), join(hard, 'CLAUDE.md'))
     expect(sandboxPlan({ ...base, cwd: hard }).claudeMd).toBeUndefined()
+  })
+
+  it.skipIf(process.platform === 'win32')('a FIFO named CLAUDE.md gives no text, and does not wait for a writer', () => {
+    const cwd = tempDir()
+    expect(spawnSync('mkfifo', [join(cwd, 'CLAUDE.md')]).status).toBe(0)
+    const started = Date.now()
+    expect(sandboxPlan({ ...base, cwd }).claudeMd).toBeUndefined()
+    expect(Date.now() - started).toBeLessThan(5000)
   })
 })
 

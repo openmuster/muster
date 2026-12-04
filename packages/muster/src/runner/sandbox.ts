@@ -179,8 +179,8 @@ const INSTRUCTIONS_MAX = 100 * 1024
 function claudeMdOf(cwd: string): { claudeMd?: string } {
   let fd: number | undefined
   try {
-    // Opened without following a link, and judged on the open handle: a hard link to a secret is a plain file with a second name.
-    fd = openSync(join(cwd, 'CLAUDE.md'), constants.O_RDONLY | constants.O_NOFOLLOW)
+    // Opened without following a link or waiting for a writer (a FIFO would block here for ever), and judged on the open handle: a hard link to a secret is a plain file with a second name.
+    fd = openSync(join(cwd, 'CLAUDE.md'), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
     const info = fstatSync(fd)
     if (!info.isFile() || info.nlink !== 1 || info.size > INSTRUCTIONS_MAX) return {}
     return { claudeMd: readFileSync(fd, 'utf8') }
