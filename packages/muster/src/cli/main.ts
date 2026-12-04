@@ -711,6 +711,26 @@ const commands: Record<string, Command> = {
     },
   },
 
+  board: {
+    spec: { value: ['older-than'], bool: ['no-archive'] },
+    async run(run, parsed) {
+      const verb = parsed.positionals[0]
+      if (verb !== 'compact') throw misuse('unknown_command', verb === undefined ? 'Say what to do with the board: mu board compact.' : `Unknown board command "${verb}".`, 'One of: compact.')
+      const given = str(parsed.flags, 'older-than')
+      const days = given === undefined ? undefined : /^[0-9]+d?$/.test(given) ? Number(given.replace(/d$/, '')) : NaN
+      if (days !== undefined && !(Number.isInteger(days) && days >= 1)) throw misuse('invalid_days', '--older-than takes a whole number of days, at least 1: --older-than 30.')
+      const done = await run.team.backend.compact({ ...(days !== undefined ? { days } : {}), archive: !on(parsed.flags, 'no-archive') })
+      print(run, done, () =>
+        [
+          done.removed === 0 ? 'removed     nothing' : `removed     ${done.removed} events, ${done.from} to ${done.to}`,
+          ...(done.checkpoint !== null ? [`checkpoint  ${done.checkpoint}`] : []),
+          ...(done.archive ? [`archive     ${done.archive}`] : []),
+          `held by     ${done.held.by}`,
+        ].join('\n'),
+      )
+    },
+  },
+
   skills: {
     spec: { value: ['to'] },
     async run(run, parsed) {

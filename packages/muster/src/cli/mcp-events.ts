@@ -119,7 +119,8 @@ export type Page = { events: ReturnType<typeof occurrence>[]; cursor: string; tr
 /**
  * One read of the log for a subscription: what matched after its cursor, and where to read on from. A cursor
  * past the end of the log is one this board never gave (the board was restored from a backup, or is another),
- * so the read starts again from now and says events may have been missed.
+ * so the read starts again from now and says events may have been missed. One below a compacted board's floor
+ * reads on from the floor, and says so too.
  */
 export async function readPage(team: Board, request: { name?: unknown; arguments?: unknown; cursor?: unknown; maxAgeMs?: unknown; maxEvents?: unknown }, now: number): Promise<Page> {
   const filter = filterFor(request.name, request.arguments)
@@ -132,11 +133,19 @@ export async function readPage(team: Board, request: { name?: unknown; arguments
   const head = await team.head()
   if (asked === null) return { events: [], cursor: String(head), truncated: false, hasMore: false }
   if (asked > head) return { events: [], cursor: String(head), truncated: true, hasMore: false }
-  const page = await team.events({ after: asked, filter, limit })
+  // A cursor below a compacted board's floor: the events after it up to the floor are gone, so the read goes on
+  // from the floor and says events may have been missed.
+  let missed = false
+  const page = await team.events({ after: asked, filter, limit }).catch(async (error: unknown) => {
+    const floor = error instanceof Failure && error.reason === 'cursor_compacted' ? (error.data as { floor?: unknown } | undefined)?.floor : undefined
+    if (typeof floor !== 'number') throw error
+    missed = true
+    return team.events({ after: floor, filter, limit })
+  })
   // A replay floor: nothing older than maxAgeMs, though the cursor still moves past it.
   const floor = request.maxAgeMs === undefined ? null : now - (request.maxAgeMs as number)
   const kept = floor === null ? page.events : page.events.filter((event) => Date.parse(event.at) >= floor)
-  return { events: kept.map((event) => occurrence(name, event)), cursor: String(page.cursor), truncated: false, hasMore: page.events.length === limit }
+  return { events: kept.map((event) => occurrence(name, event)), cursor: String(page.cursor), truncated: missed, hasMore: page.events.length === limit }
 }
 
 const SUBSCRIPTION = 'io.modelcontextprotocol/subscriptionId'
