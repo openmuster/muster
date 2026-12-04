@@ -61,11 +61,15 @@ folder beside the file, named like it.
 
 - **One log.** Every fact is a row in `events(seq, at, type, by, channel,
   thread, data)`. `seq` is the cursor everything uses. Rows are never updated
-  or deleted (a trigger refuses).
+  (a trigger refuses), and deleted only by `mu board compact`, at or below
+  the floor it records (the trigger refuses any other delete).
 - **Tables are derived in the same transaction** as the event that changes
-  them: `channels`, `messages`, `tasks`, `needs`, `idempotency`, `schedules`,
-  `slots`, `cursors`. A full fold of the log reproduces them exactly; a test
-  checks this on random histories.
+  them: `channels`, `messages`, `actors`, `tasks`, `needs`, `idempotency`,
+  `schedules`, `slots`, `links`, `schemas`, `budgets`, `task_holds`,
+  `actor_channels`, `label_times`. A fold of the log, starting from the
+  latest checkpoint when there is one, reproduces them exactly; a test checks
+  this on random histories. `cursors` and the other bookkeeping tables are
+  not derived.
 - **Every command is one write transaction**: `BEGIN IMMEDIATE`, read, decide
   with a pure rule, append events and update tables, `COMMIT`. A conditional
   write (a claim, `--if`, `--after`) is decided inside it, so of N racing
@@ -85,9 +89,70 @@ folder beside the file, named like it.
   every step, so it has the same tables as an upgraded one. A file at a
   version newer than the last step is refused with `store_too_new`. Changing
   the tables means adding a step at the end; a released step is never edited.
+- **Compaction is explicit.** `mu board compact [--older-than <days>]`
+  (default 30, at least 1) runs only when asked: nothing removes events on a
+  timer. Its rules are in "Compaction" below.
 - **SQLite version floor.** muster refuses to start on an embedded SQLite older
   than 3.51.3 (the WAL-reset fix).
 - Only muster's code writes the file.
+
+### Compaction
+
+`mu board compact` does all of this in one write transaction, so a failure
+anywhere, the archive's included, leaves the board as it was:
+
+1. **Find the floor.** The highest seq it may remove is the lowest of these
+   holds, and it says which one held it:
+   - the newest event, which is always kept, so `MAX(seq)` stays the head;
+   - every event from the first one younger than `--older-than` on;
+   - every stored cursor (`cursors`), except sync's rows that hold times
+     (`sync:*:applied:*`, `catchup:*`, `catchup-wait:*`): an event a cursor
+     hasn't passed stays;
+   - a watcher's undelivered event (`deliveries`, not done), and a sync's
+     message not yet sent (`outbox_attempts`, `sending`, above its cursor);
+   - the board's first `workflow.requested` event. The daemon reads a run
+     back from its request and from the events that made its tasks, and a
+     task may be reopened at any time, so nothing from the first request on
+     is removed.
+2. **Keep a checkpoint** at the head: every derived table, a JSON object per
+   row, in `checkpoint_rows`, and its `seq`, the new floor and the store
+   version in `checkpoints`. There is one checkpoint; a new one replaces it.
+   The search index is not kept: a fold makes it again from the messages.
+3. **Archive** the events it removes, unless `--no-archive`: one JSON object
+   a line, `data` as it was stored, to `<name>.events-<from>-<to>.jsonl`
+   beside the board, mode 0600, written and synced before the commit, and
+   deleted if the transaction fails. A crash between the two leaves an
+   archive of events still in the log; the next run covering the same range
+   writes the same file.
+4. **Delete** the events up to the floor.
+
+A fold restores the checkpoint, copies every event still in the log, and
+applies only those after the checkpoint's `seq`.
+
+What read old events before compaction existed now reads tables kept from
+the log, so the board shows the same afterwards: the report (`task_holds`,
+`tasks.updated_at`), the actors a caller held to channels sees
+(`actor_channels`), a schedule's token and `noSync` (`schedules.jti`,
+`schedules.no_sync`), and when the board last set a label, which sync
+compares with a platform's time (`label_times`). A step that adds such a
+table fills it from the log, and must ship before any board is compacted:
+from then on the log no longer has every event. A column a checkpoint lacks
+takes its default when it is restored.
+
+What still reads events:
+
+- **A cursor below the floor** (`wait --after`, `tail --after`, the live
+  feed's `Last-Event-ID`, `events` on the handle) is refused with
+  `cursor_compacted` and `data.floor`: reading on would skip the removed
+  events without a word. `0` is never refused: it reads what the log holds.
+  An MCP events subscription reads on from the floor and says
+  `truncated: true`.
+- **How something was made.** The daemon reads a message's or a request's
+  own event, never its labels, which others may change. One that was
+  removed is treated as never there: `{thread.ref}` is empty for a thread
+  whose first message was removed, and a `progress` label set later on a
+  message whose posting was removed shows nothing on a sync's platform. A
+  workflow's own events are never removed (the hold above).
 
 ## 4. Model
 
@@ -170,7 +235,9 @@ A channel is a path: segments of `[a-z0-9][a-z0-9_.-]*` joined by `/`, at most
 A `labels.changed` event carries the labels as they were `before`, and a task
 event the state it came `from`, so a filter can match an event by what its
 thread was before it as well as after. A claim's token hash never leaves the
-store: readers get events without it.
+store: readers get events without it. The one exception is the archive
+`mu board compact` writes beside the board, the owner's own copy of the
+events it removed, which keeps each event as stored.
 
 ## 5. Tasks
 
@@ -369,8 +436,8 @@ Specified as they are built: see `docs/`. Their rules in brief:
 
 Built and covered by tests, some of it only against stand-ins (listed further
 down): sections 3 to 7, typed blocks and schemas, files, private
-channels, budgets a board keeps, `mu report` on how tasks went and an estimate before a
-worker starts, backups; `mu doctor`, which checks a machine's setup and changes nothing;
+channels, budgets a board keeps, compaction (`mu board compact`), `mu report` on how tasks went and an
+estimate before a worker starts, backups; `mu doctor`, which checks a machine's setup and changes nothing;
 `mu inbox` and the `for` filter;
 the daemon and board modules (schedules, watchers, sync and outgoing webhooks declared in code, registered workflows and a
 suggest-only mode for them, a sleep grace for leases, the LaunchAgent, a restart-storm guard and a slower

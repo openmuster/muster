@@ -1,4 +1,5 @@
 import type * as blocks from '../core/blocks.ts'
+import type * as compaction from '../core/compact.ts'
 import type { MintRequest, Registry, TokenRecord } from '../serve/tokens.ts'
 import type { JoinRecord, Joins } from '../serve/joins.ts'
 import type * as deliveries from '../core/deliveries.ts'
@@ -135,6 +136,12 @@ export type Backend = {
 
   /** Writes a consistent copy of the board to `path`, while others keep writing. File boards only. */
   backup(path: string): Promise<{ path: string; files?: string }>
+
+  /**
+   * Removes events older than `days` that nothing still needs, after a checkpoint of the tables, and writes
+   * them to a file beside the board unless `archive` is false. File boards only.
+   */
+  compact(request: { days?: number; archive?: boolean }): Promise<compaction.Compacted>
 
   close(): void
 }

@@ -75,6 +75,7 @@ export function apply(db: Db, event: BoardEvent) {
        on conflict (principal, profile) do update set last_seq = excluded.last_seq`,
     )
     .get(event.by.principal, event.by.profile ?? '', handleOf(event.by), event.seq, event.seq)
+  if (event.channel !== null) raw.prepare('insert or ignore into actor_channels (principal, profile, channel) values (?, ?, ?)').get(event.by.principal, event.by.profile ?? '', event.channel)
 
   if (data.idem) {
     raw.prepare('insert or ignore into idempotency (key, fingerprint, answer, seq) values (?, ?, ?, ?)').get(data.idem.key, data.idem.fingerprint, json(data.idem.answer ?? null), event.seq)
@@ -138,6 +139,10 @@ export function apply(db: Db, event: BoardEvent) {
       for (const key of (data.unset ?? []) as string[]) delete labels[key]
       Object.assign(labels, data.set ?? {})
       raw.prepare('update messages set labels = ? where id = ?').get(json(labels), data.id)
+      for (const [key, value] of Object.entries((data.set ?? {}) as Record<string, unknown>)) {
+        if (value === null) continue
+        raw.prepare('insert into label_times (message, key, at) values (?, ?, ?) on conflict (message, key) do update set at = max(at, excluded.at)').get(data.id, key, event.at)
+      }
       break
     }
 
@@ -173,8 +178,8 @@ export function apply(db: Db, event: BoardEvent) {
 
     case 'schedule.created':
       raw
-        .prepare('insert into schedules (id, principal, profile, channel, thread, text, every_s, times, until, next_at) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
-        .get(event.seq, event.by.principal, event.by.profile, event.channel, data.thread ?? null, data.text, data.every ?? null, data.times ?? null, data.until ?? null, data.first)
+        .prepare('insert into schedules (id, principal, profile, channel, thread, text, every_s, times, until, next_at, jti, no_sync) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+        .get(event.seq, event.by.principal, event.by.profile, event.channel, data.thread ?? null, data.text, data.every ?? null, data.times ?? null, data.until ?? null, data.first, data.jti ?? null, data.noSync ? 1 : 0)
       break
 
     case 'schedule.canceled':
@@ -206,15 +211,15 @@ function applyTask(db: Db, event: BoardEvent) {
   const data = event.data as Record<string, any>
   const id = data.id as number
   const touch = (sets: string, ...values: unknown[]) =>
-    raw.prepare(`update tasks set ${sets}, updated_seq = ? where id = ?`).get(...(values as never[]), event.seq, id)
+    raw.prepare(`update tasks set ${sets}, updated_seq = ?, updated_at = ? where id = ?`).get(...(values as never[]), event.seq, event.at, id)
   const clearClaim = 'claim_principal = null, claim_profile = null, claim_until = null, claim_token = null, claim_renewed = null, claim_pid = null, claim_pid_start = null'
   const state = (next: string) => taskLabel(db, id, next)
 
   switch (event.type) {
     case 'task.created':
       raw
-        .prepare('insert into tasks (id, owner, owner_profile, for_profile, state, created_seq, updated_seq) values (?, ?, ?, ?, ?, ?, ?)')
-        .get(id, event.by.principal, event.by.profile, data.for ?? null, data.state, event.seq, event.seq)
+        .prepare('insert into tasks (id, owner, owner_profile, for_profile, state, created_seq, updated_seq, updated_at) values (?, ?, ?, ?, ?, ?, ?, ?)')
+        .get(id, event.by.principal, event.by.profile, data.for ?? null, data.state, event.seq, event.seq, event.at)
       for (const need of (data.needs ?? []) as number[]) raw.prepare('insert or ignore into needs (task, needs) values (?, ?)').get(id, need)
       state(data.state)
       break
@@ -256,6 +261,7 @@ function applyTask(db: Db, event: BoardEvent) {
       break
     case 'task.blocked':
       touch(`state = 'blocked', hold_kind = ?, hold_reason = ?, ${clearClaim}`, data.kind, data.reason ?? null)
+      raw.prepare('insert into task_holds (task, kind, times) values (?, ?, 1) on conflict (task, kind) do update set times = times + 1').get(id, data.kind ?? '')
       state('blocked')
       break
     case 'task.completed':

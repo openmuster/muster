@@ -108,6 +108,9 @@ export function http(options: HttpOptions): Backend {
     backup: async () => {
       throw new Failure('forbidden', 'A backup is made on the machine the board is on.')
     },
+    compact: async () => {
+      throw new Failure('forbidden', 'A board is compacted on the machine the board is on.')
+    },
     close() {},
   } as Record<string, unknown>
   for (const route of ROUTES) backend[route] = (caller: Caller, ...args: unknown[]) => call(route, caller, { method: 'POST', args })

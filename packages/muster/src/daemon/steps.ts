@@ -1,7 +1,7 @@
 import { Failure } from '../failure.ts'
 import type { Board } from '../handle.ts'
 import { WORKFLOWS_PROFILE, type BoardEvent } from '../model.ts'
-import { cut, defuse, fenced, issueRefs, noStepResults, PUSH_LABEL, REFS_LABEL, STEP_LABEL, TITLE_LABEL, WORKERS_LABEL } from './runs.ts'
+import { cut, defuse, eventAt, fenced, issueRefs, noStepResults, PUSH_LABEL, REFS_LABEL, STEP_LABEL, TITLE_LABEL, WORKERS_LABEL } from './runs.ts'
 import { STEP_RESULT } from './workflows.ts'
 
 /**
@@ -11,8 +11,8 @@ import { STEP_RESULT } from './workflows.ts'
  * never read for what the daemon meant. Null for a task the daemon didn't make.
  */
 export async function madeLabels(team: Board, id: number, owner: string): Promise<Record<string, string> | null> {
-  const made = (await team.events({ after: id - 1, filter: { types: ['message.posted'] }, limit: 1 })).events[0]
-  if (made === undefined || made.seq !== id || made.by.principal !== owner || made.by.profile !== WORKFLOWS_PROFILE) return null
+  const made = await eventAt(team, id, 'message.posted')
+  if (made === null || made.by.principal !== owner || made.by.profile !== WORKFLOWS_PROFILE) return null
   const labels = (made.data as { labels?: unknown }).labels
   return labels !== null && typeof labels === 'object' ? (labels as Record<string, string>) : {}
 }
@@ -210,8 +210,8 @@ export async function workflowResult(team: Board, id: number, owner: string): Pr
   const read = await team.readThread({ id }).catch(() => null)
   if (read?.task?.state !== 'completed') return null
   if (!(await workersResult(team, id, owner, made?.[WORKERS_LABEL]))) return null
-  const asked = (await team.events({ after: request - 1, filter: { types: ['workflow.requested'] }, limit: 1 })).events[0]
-  if (asked === undefined || asked.seq !== request || asked.thread === null || (asked.data as { name?: unknown }).name !== workflow) return null
+  const asked = await eventAt(team, request, 'workflow.requested')
+  if (asked === null || asked.thread === null || (asked.data as { name?: unknown }).name !== workflow) return null
   // A run is made in `<channel>/<workflow>-<request>`, under the channel it was asked in: anything else isn't this request's run.
   if (read.message.channel !== `${asked.channel}/${workflow}-${request}`) return null
   const on = (asked.data as { on?: unknown }).on

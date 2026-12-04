@@ -25,6 +25,7 @@
     "09-daemon",
     "14-no-cloud",
     "18-a-board-on-a-server",
+    "23-compact-a-board",
     "06-sandboxed-agents",
     "---Build your own---",
     "07-build-a-ui"
