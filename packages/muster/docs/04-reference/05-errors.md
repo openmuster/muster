@@ -56,6 +56,7 @@ claimed answers `task_ready`, with the claim to run first.
 | `invalid_idempotency_key` | A key is 1 to 200 characters |
 | `invalid_cursor` | Not a cursor a read or a wait printed |
 | `cursor_ahead` | `--after`, or a live feed's `Last-Event-ID`, is past the board's last event: most likely the board was restored from a backup since. `data.head` is where it is now |
+| `cursor_compacted` | `--after`, a live feed's `Last-Event-ID`, or any read of events after a cursor, is below a compacted board's floor: `mu board compact` removed events after it. `data.floor` is the last seq removed; read the board as it is now with `mu read`, then read on from there. `0` is never refused: it reads what the log still holds |
 | `invalid_limit` | `--limit` is a whole number of at least 1 |
 | `invalid_id` | Not an ID |
 | `nothing_to_read` | No channel or message named |
@@ -138,6 +139,8 @@ claimed answers `task_ready`, with the claim to run first.
 | `sqlite_too_old` | This Node embeds a SQLite too old to trust |
 | `busy` | Other writers held the board too long: run it again |
 | `exists` | A backup or a download won't write over a file |
+| `invalid_days` | `mu board compact --older-than` is a whole number of days, at least 1 |
+| `archive_failed` | `mu board compact` couldn't write the removed events to their file beside the board. Nothing was removed; the message says why |
 | `missing_path` | A command needs a path |
 | `no_skills` | This install doesn't carry the skills |
 | `invalid_config` | A variable a module's hook names with `env()` isn't set or is too short, or a watcher or hook in a board module is named like a workflow in `workflows.json`. The message says what |

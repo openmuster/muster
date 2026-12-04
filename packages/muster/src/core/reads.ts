@@ -1,5 +1,6 @@
-import { Failure, misuse } from '../failure.ts'
+import { cursorCompacted, Failure, misuse } from '../failure.ts'
 import { actorId, channelScope, forName, inScope, KIND, labelFilter, LIMITS, matchesLabels, profileName, type BoardEvent, type Caller, type LabelFilter, type Message } from '../model.ts'
+import { floorOf } from '../store/checkpoint.ts'
 import { toEvent } from '../store/log.ts'
 import { allowed, findMessage, limitOf, messageFor, toMessage, type Context } from './context.ts'
 import { findTask, type Task } from './tasks.ts'
@@ -240,13 +241,18 @@ export type FeedEvent = BoardEvent & {
 /**
  * What `tail` and `wait` read: the events after a cursor that match, oldest first, and where to read on
  * from. `through` reads no further than that seq, so one call looks at a bounded stretch of the log
- * however few events match.
+ * however few events match. A cursor below a compacted board's floor is refused (`cursor_compacted`).
  */
 export function events(ctx: Context, caller: Caller, request: { after?: number; filter?: Filter; limit?: number; through?: number }): { events: FeedEvent[]; cursor: number } {
   const filter = compile(request.filter ?? {}, caller)
   if (filter.re !== null) messageFor(ctx, caller, filter.re)
   const limit = limitOf(request.limit, 200, 1000)
   const after = request.after ?? head(ctx)
+  // Events after a cursor below the floor are gone, and a reader there would never know: 0 reads what is left.
+  if (after > 0) {
+    const floor = floorOf(ctx.db)
+    if (after < floor) throw cursorCompacted(after, floor)
+  }
   const roots = new Map<number, Message | null>()
   const gone = new Map<number, boolean>()
   // A reply is for an actor when a message of theirs, still there and earlier, is in its thread.
@@ -333,7 +339,7 @@ export function actors(ctx: Context, caller?: Caller): { actors: { id: string; h
   // A token held to some channels sees only who wrote in them: a name is a fact about a channel too.
   const visible = (row: { principal: string; profile: string }) => {
     if (!caller?.can) return true
-    const wrote = ctx.db.raw.prepare("select distinct channel from events where principal = ? and coalesce(profile, '') = ? and channel is not null").all(row.principal, row.profile) as { channel: string }[]
+    const wrote = ctx.db.raw.prepare('select channel from actor_channels where principal = ? and profile = ?').all(row.principal, row.profile) as { channel: string }[]
     return wrote.some((event) => allowed(caller, event.channel, 'read'))
   }
   return {

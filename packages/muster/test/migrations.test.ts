@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 import { board } from '../src/index.ts'
 import { ensureSchema, migrate, MIGRATIONS, STORE_VERSION, type Migration } from '../src/store/schema.ts'
+import { fold, tables } from '../src/store/fold.ts'
 import { openDb } from '../src/store/sqlite.ts'
 import { cli, reason, tempDir } from './helpers.ts'
 
@@ -96,9 +97,9 @@ async function fresh() {
 }
 
 /** Opens a board at an old shape through the handle, as anyone upgrading would. */
-async function upgraded(make: (path: string) => void) {
+async function upgraded(make: (path: string) => void | Promise<void>) {
   const dir = tempDir()
-  make(join(dir, 'main.db'))
+  await make(join(dir, 'main.db'))
   const team = board({ dir, principal: 'local:user:ada' })
   await team.head()
   team.close()
@@ -131,6 +132,50 @@ describe('migrations', () => {
     const thread = (await team.readChannel({ channel: 'work/general' })).threads[0]!
     expect(thread.message.text).toBe('kickoff: fix the login redirect')
     team.close()
+  })
+
+  /** A board written by this muster with labels, holds and a token's schedule, taken back to version 10's tables. */
+  const atTen = async (path: string) => {
+    const dir = join(path, '..', 'made')
+    const team = board({ dir, principal: 'local:user:ada' })
+    const root = await team.post({ channel: 'dev', text: 'kickoff' })
+    await team.label({ id: root.id, set: { step: 'one', owner: 'ada' } })
+    await team.label({ id: root.id, set: { step: 'two' }, unset: ['owner'] })
+    const task = await team.taskCreate({ channel: 'dev', text: 'do it' } as never)
+    await team.taskBlock({ id: task.task.id, kind: 'needs_input' } as never)
+    await team.taskUnblock({ id: task.task.id })
+    await team.taskBlock({ id: task.task.id, kind: 'needs_input' } as never)
+    await team.backend.scheduleCreate({ principal: 'local:user:ada', profile: null, can: { dev: ['post'] }, token: 'jti-1' } as never, { channel: 'dev', text: 'standup', every: 3600, noSync: true })
+    team.close()
+    cpSync(join(dir, 'main.db'), path)
+    const raw = new DatabaseSync(path)
+    raw.exec("drop trigger events_no_delete; create trigger events_no_delete before delete on events begin select raise(abort, 'events are append-only'); end")
+    raw.exec('drop table task_holds; drop table actor_channels; drop table label_times; drop table checkpoint_rows; drop table checkpoints')
+    raw.exec('alter table tasks drop column updated_at; alter table schedules drop column jti; alter table schedules drop column no_sync')
+    raw.exec('pragma user_version = 10')
+    raw.close()
+  }
+
+  it.each([
+    ['10', released(V10, 10)],
+    ['4', released(V4, 4)],
+    ['10, with labels, holds and schedules', atTen],
+  ])('a board at store version %s gets the tables compaction needs filled from its log, as a fold of it fills them', async (_, make) => {
+    const path = await upgraded(make)
+    const live = openDb(path)
+    const rebuilt = fold(live, join(tempDir(), 'fold.db'))
+    const added = ['task_holds', 'actor_channels', 'label_times', 'tasks', 'schedules'] as const
+    const pick = (all: Record<string, unknown[]>) => Object.fromEntries(added.map((table) => [table, all[table]]))
+    expect(pick(tables(live))).toEqual(pick(tables(rebuilt)))
+    expect((live.raw.prepare('select count(*) as n from actor_channels').get() as { n: number }).n).toBeGreaterThan(0)
+    if (make === atTen) {
+      expect(live.raw.prepare('select key from label_times order by key').all()).toEqual([{ key: 'owner' }, { key: 'step' }])
+      expect(live.raw.prepare('select kind, times from task_holds').all()).toEqual([{ kind: 'needs_input', times: 2 }])
+      expect(live.raw.prepare('select jti, no_sync from schedules').all()).toEqual([{ jti: 'jti-1', no_sync: 1 }])
+      expect(live.raw.prepare('select count(*) as n from tasks where updated_at is null').get()).toEqual({ n: 0 })
+    }
+    live.close()
+    rebuilt.close()
   })
 
   it('running them again on a board that has them all changes nothing, and runs no step', async () => {

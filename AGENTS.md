@@ -160,7 +160,8 @@ restating it, and name that in the table. A new rule gets a row.
 
 | Rule | Meaning | Enforced by |
 | --- | --- | --- |
-| A single log | Each fact on a board is one event. Tables are updated in the same transaction and can be rebuilt from the log alone | `test/store.test.ts` (a fold of the log rebuilds every table) |
+| A single log | Each fact on a board is one event. Tables are updated in the same transaction and can be rebuilt from the log alone, starting from its checkpoint once it is compacted | `test/store.test.ts` (a fold of the log rebuilds every table); `test/compact.test.ts` (a fold from the checkpoint gives the same tables) |
+| Compaction removes only what nothing needs | `mu board compact` never passes a stored cursor, an undelivered event or a workflow request, and what the board shows is the same after it. A reader that looked something up in old events reads a table instead | `test/compact.test.ts`; a new reader of old events is judgment |
 | The board says who wrote it | Authorship, mentions and `board.*` labels come from the verified caller, never from a request body | `test/serve.test.ts` (a token can't forge who wrote); the conformance suite, `src/conformance.ts`, run by `test/conformance.test.ts` (reserved labels) |
 | No commands in the database | What runs is code the operator wrote: watchers, sync and outgoing webhooks are declared in a board module, a file outside any board, with secrets named by `env()`. A row says what happened, never what to run or where to send it | Judgment |
 | Deadlines are stored, not timed | Nothing depends on a timer having gone off | Partly: `test/leases.test.ts` (a lapsed lease), `test/daemon.test.ts` (slots missed while down); otherwise judgment |

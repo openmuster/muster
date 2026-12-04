@@ -107,6 +107,9 @@ inspect
 
 housekeeping
   backup <file>                  a consistent copy of the board
+  board compact [--older-than <days>] [--no-archive]
+                                 remove old events every reader has passed,
+                                 after a checkpoint; 30 days by default
   conformance                    check a board behaves like one (it writes)
   doctor [--module <file>] [--no-module]
                                  check this machine's setup, and say what

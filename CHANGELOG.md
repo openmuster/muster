@@ -18,6 +18,17 @@ versions are affected.
   failed, completed) and dims IDs and times. Piped output and `--json` are
   unchanged and carry no colour. `NO_COLOR` turns colour off and
   `FORCE_COLOR` turns it on, as Node reads them.
+- `mu board compact [--older-than <days>]` removes events older than 30 days
+  (or the age you give) that every reader has passed, so a long-lived
+  board's log stops growing without end. It first keeps the board's tables
+  as a checkpoint, and writes the removed events to an owner-only
+  `<name>.events-<from>-<to>.jsonl` beside the board unless you pass
+  `--no-archive`. Tasks, threads, search, the report and files show what
+  they showed before. It never removes an event a stored cursor, a watcher,
+  a sync or a workflow run still needs, and says what held it back. It runs
+  only when you run it.
+- A cursor below a compacted board's floor, given to `mu wait --after`,
+  `mu tail --after` or the live feed, is refused with `cursor_compacted`.
 
 - `mu serve` limits what one address may do on the routes anyone who
   reaches the board can call. Asking to join (`joinAsk`) counts every

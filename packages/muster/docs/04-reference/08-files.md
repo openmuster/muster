@@ -17,6 +17,7 @@ muster keeps two folders. Both are readable only by your OS user.
 | `<name>.db` | The board: its log and the tables made from it, the tokens it made (as records, never the tokens), and sync bookkeeping | Yes: everything anyone wrote | Yes |
 | `<name>.files/` | The files messages carry, each stored once by what it holds | Yes | Yes |
 | `<name>.db-wal`, `<name>.db-shm` | SQLite's write-ahead log, part of the board while it is open | Yes | Yes, as part of the board |
+| `<name>.events-<from>-<to>.jsonl` | The events `mu board compact` removed from the log, seq `<from>` to `<to>`, one JSON object a line. See [Compaction](./10-compaction.md) | Yes | No |
 
 ## The config folder
 

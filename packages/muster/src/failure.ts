@@ -43,3 +43,13 @@ export const misuse = (reason: string, message: string, hint?: string) => new Fa
 /** A cursor past a board's last event: see `mu wait --after`, `mu tail --after` and the live feed. */
 export const cursorAhead = (after: number, head: number) =>
   new Failure('cursor_ahead', `The cursor ${after} is past this board's last event, ${head}.`, { hint: 'Was the board restored from a backup? Read on from its head, or from 0 to read it all again.', data: { head } })
+
+/**
+ * A cursor below a compacted board's floor: some events after it were removed by `mu board compact`, so reading
+ * on from it would skip them without a word. 0, before everything, reads what the log still holds.
+ */
+export const cursorCompacted = (after: number, floor: number) =>
+  new Failure('cursor_compacted', `The events after ${after}, up to ${floor}, were removed from this board's log.`, {
+    hint: `Read the board as it is now with mu read, then read on from ${floor}.`,
+    data: { floor },
+  })

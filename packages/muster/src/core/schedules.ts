@@ -28,7 +28,7 @@ export const CATCH_UP_MAX = 5
 /** How many schedules one token held to channels may have going at once. The board's owner has no such limit. */
 export const SCHEDULES_MAX = 20
 
-type Row = { id: number; principal: string; profile: string | null; channel: string; thread: number | null; text: string; every_s: number | null; times: number | null; until: string | null; fired: number; next_at: string | null; canceled: number }
+type Row = { id: number; principal: string; profile: string | null; channel: string; thread: number | null; text: string; every_s: number | null; times: number | null; until: string | null; fired: number; next_at: string | null; canceled: number; jti: string | null; no_sync: number }
 
 const toSchedule = (row: Row): Schedule => ({
   id: row.id,
@@ -85,7 +85,7 @@ export function create(ctx: Context, caller: Caller, request: ScheduleRequest): 
     // What a schedule sends is a message like any other, so its data is checked like any other's, now: nobody is there to refuse it when it goes out.
     checkBlocks(ctx, text)
     if (caller.can && caller.token) {
-      const going = (ctx.db.raw.prepare("select count(*) as n from schedules s join events e on e.seq = s.id where s.canceled = 0 and s.next_at is not null and json_extract(e.data, '$.jti') = ?").get(caller.token) as { n: number }).n
+      const going = (ctx.db.raw.prepare('select count(*) as n from schedules where canceled = 0 and next_at is not null and jti = ?').get(caller.token) as { n: number }).n
       if (going >= SCHEDULES_MAX) throw new Failure('too_many_schedules', `This token has ${SCHEDULES_MAX} schedules going, which is the most it may.`, { hint: 'Cancel one with mu schedule cancel, or ask whoever runs the board.' })
     }
     const event = append(
@@ -161,9 +161,9 @@ function sendDue(ctx: Context, id: number, now: number, stopped: ((token: string
   ctx.db.write(() => {
     const row = ctx.db.raw.prepare('select * from schedules where id = ?').get(id) as Row
     if (row.canceled === 1 || row.next_at === null || Date.parse(row.next_at) > now) return
-    // A schedule's ID is the place in the log of the event that made it, which says what token asked.
-    const made = ctx.db.raw.prepare("select json_extract(data, '$.jti') as jti, json_extract(data, '$.noSync') as no_sync from events where seq = ?").get(id) as { jti: string | null; no_sync: number | null } | undefined
-    if (stopped && made?.jti && stopped(made.jti)) {
+    // What token made it, and whether it stays off every platform, as the event that made it said.
+    const made = { jti: row.jti, no_sync: row.no_sync }
+    if (stopped && made.jti && stopped(made.jti)) {
       append(ctx.db, { type: 'schedule.canceled', by: { principal: 'board', profile: null }, channel: row.channel, thread: row.thread, data: { id, why: 'token_revoked' } }, new Date(now).toISOString())
       canceled.push(id)
       return
@@ -192,7 +192,7 @@ function sendDue(ctx: Context, id: number, now: number, stopped: ((token: string
         channel: row.channel,
         thread: row.thread ?? 'self',
         // Kept off every platform as the token or request that made it said, or as its thread is, as a reply would be.
-        data: { re: row.thread, replyTo: null, text: row.text, labels: {}, attachments: [], noSync: made?.no_sync === 1 || root?.noSync === true, mentions: [], schedule: { id, n: fired, slot: new Date(slot).toISOString(), next } },
+        data: { re: row.thread, replyTo: null, text: row.text, labels: {}, attachments: [], noSync: made.no_sync === 1 || root?.noSync === true, mentions: [], schedule: { id, n: fired, slot: new Date(slot).toISOString(), next } },
       },
       at,
     )

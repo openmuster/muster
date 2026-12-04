@@ -316,6 +316,65 @@ create table if not exists sync_working (
 ) without rowid;
 `),
   },
+  {
+    // Compaction (`mu board compact`): a checkpoint of the tables, the floor below which the log may be removed,
+    // and what readers used to look up in old events kept as tables, so nothing they show needs those events.
+    version: 11,
+    up: (raw) => {
+      const has = (table: string) => raw.prepare("select 1 from sqlite_master where type = 'table' and name = ?").get(table) !== undefined
+      const columns = (table: string) => (raw.prepare(`pragma table_info(${table})`).all() as { name: string }[]).map((column) => column.name)
+      raw.exec(`
+-- The latest checkpoint: the tables a fold rebuilds, as they were once every event up to seq was applied. At
+-- most one row. floor is the last seq removed from the log: events at or below it are gone, and only they
+-- may be deleted. A fold starts from here and applies only events after seq.
+create table if not exists checkpoints (
+  seq integer primary key,
+  floor integer not null,
+  at text not null,
+  version integer not null
+);
+
+-- The checkpoint's rows: one JSON object per row of each table, under the table's name.
+create table if not exists checkpoint_rows (
+  name text not null,
+  n integer not null,
+  row text not null,
+  primary key (name, n)
+) without rowid;
+
+drop trigger if exists events_no_delete;
+create trigger events_no_delete before delete on events when old.seq > (select coalesce(max(floor), 0) from checkpoints) begin select raise(abort, 'events are append-only'); end;
+`)
+      // How often each task was held, by kind: the report counts every hold, and the task row keeps only the latest.
+      if (!has('task_holds')) {
+        raw.exec('create table task_holds (task integer not null, kind text not null, times integer not null, primary key (task, kind)) without rowid')
+        raw.exec("insert into task_holds (task, kind, times) select json_extract(data, '$.id'), coalesce(json_extract(data, '$.kind'), ''), count(*) from events where type = 'task.blocked' group by 1, 2")
+      }
+      // Each channel an actor wrote an event in: a caller held to channels sees only who wrote in its channels.
+      if (!has('actor_channels')) {
+        raw.exec("create table actor_channels (principal text not null, profile text not null default '', channel text not null, primary key (principal, profile, channel)) without rowid")
+        raw.exec("insert or ignore into actor_channels (principal, profile, channel) select distinct principal, coalesce(profile, ''), channel from events where channel is not null")
+      }
+      // When the board last set each label on a message: sync compares it with a platform's time.
+      if (!has('label_times')) {
+        raw.exec('create table label_times (message integer not null, key text not null, at text not null, primary key (message, key)) without rowid')
+        raw.exec(
+          "insert into label_times (message, key, at) select json_extract(e.data, '$.id'), j.key, max(e.at) from events e, json_each(e.data, '$.set') j where e.type = 'labels.changed' and j.type != 'null' and exists (select 1 from messages m where m.id = json_extract(e.data, '$.id')) group by 1, 2",
+        )
+      }
+      // When a task last changed, for the report.
+      if (!columns('tasks').includes('updated_at')) {
+        raw.exec('alter table tasks add column updated_at text')
+        raw.exec('update tasks set updated_at = (select at from events where seq = tasks.updated_seq)')
+      }
+      // The token that made a schedule, and whether it stays off every platform: read when it is sent.
+      if (!columns('schedules').includes('jti')) {
+        raw.exec('alter table schedules add column jti text')
+        raw.exec('alter table schedules add column no_sync integer not null default 0')
+        raw.exec("update schedules set jti = (select json_extract(data, '$.jti') from events where seq = schedules.id), no_sync = coalesce((select json_extract(data, '$.noSync') from events where seq = schedules.id), 0)")
+      }
+    },
+  },
 ]
 
 /** The version of the tables this muster uses: the last step's. A file with a newer one is refused. */
@@ -353,5 +412,5 @@ export function ensureSchema(db: Db) {
   migrate(db, MIGRATIONS)
 }
 
-/** The tables a fold of the log rebuilds, for the fold test and for repair. */
-export const DERIVED_TABLES = ['channels', 'messages', 'actors', 'idempotency', 'tasks', 'needs', 'schedules', 'slots', 'links', 'schemas', 'budgets'] as const
+/** The tables a fold of the log rebuilds, and a checkpoint keeps, for the fold test and for repair. */
+export const DERIVED_TABLES = ['channels', 'messages', 'actors', 'idempotency', 'tasks', 'needs', 'schedules', 'slots', 'links', 'schemas', 'budgets', 'task_holds', 'actor_channels', 'label_times'] as const

@@ -34,6 +34,11 @@ mu read dev --before 30
 forward on each read. `--before` pages back: a read that didn't show
 everything prints the command for the next page.
 
+The log keeps every event until its owner runs `mu board compact`, which
+removes old events every stored cursor has passed. A cursor you kept
+yourself and that falls behind them is refused with `cursor_compacted`; see
+[Compaction](../04-reference/10-compaction.md).
+
 ## Filters
 
 ```bash

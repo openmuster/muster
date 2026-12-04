@@ -4,6 +4,7 @@ import { join, resolve } from 'node:path'
 import type { Context } from '../core/context.ts'
 import { messageFor } from '../core/context.ts'
 import * as blocks from '../core/blocks.ts'
+import * as compaction from '../core/compact.ts'
 import * as deliveries from '../core/deliveries.ts'
 import * as files from '../core/files.ts'
 import type { FileStore } from '../store/files.ts'
@@ -276,6 +277,12 @@ export function file(options: FileOptions = {}): Backend {
         return { path: target, files: filesTo }
       }
       return { path: target }
+    },
+    compact: async (request) => {
+      const c = ctx()
+      // Beside the board, named for the events it holds, so a run again after a crash writes the same file.
+      const archive = request.archive === false || c.db.path === ':memory:' ? null : ({ from, to }: { from: number; to: number }) => `${c.db.path.replace(/\.db$/, '')}.events-${from}-${to}.jsonl`
+      return compaction.compact(c, { ...(request.days !== undefined ? { days: request.days } : {}), archive })
     },
     syncs: Object.freeze(Object.keys(options.sync ?? {})),
     syncCheck: () => void syncOf(),
