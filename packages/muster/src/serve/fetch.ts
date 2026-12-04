@@ -144,7 +144,7 @@ export function toFetch(handler: Handler, base: string, log: (line: string) => v
  * `team.fetch`: what `mu serve` serves for this board, as a web `Request → Response` handler. Inert until its
  * first request: the board's file and its key are opened then, as `mu serve` opens them.
  */
-export function mount(backend: Backend, options: MountOptions & { now?: () => Date; inbound?: readonly InboundWebhook[] } = {}): (request: Request) => Promise<Response> {
+export function mount(backend: Backend, options: MountOptions & { now?: () => Date; inbound?: readonly InboundWebhook[]; outgoing?: readonly string[] } = {}): (request: Request) => Promise<Response> {
   const base = checkBase(options.base)
   const log = options.log ?? ((line: string) => console.error(line))
   let served: ((request: Request) => Promise<Response>) | null = null
@@ -157,7 +157,7 @@ export function mount(backend: Backend, options: MountOptions & { now?: () => Da
     }
     const hosts = options.hosts ?? (process.env.MUSTER_ALLOW_HOSTS ?? '').split(',').map((name) => name.trim()).filter(Boolean)
     const now = options.now
-    return toFetch(createHandler({ backend, key, retired: backend.retiredKeys?.() ?? [], hosts, log, ...(options.authenticate ? { authenticate: options.authenticate } : {}), ...(options.inbound?.length ? { inbound: options.inbound } : {}), ...(now ? { now: () => now().getTime() } : {}) }), base, log)
+    return toFetch(createHandler({ backend, key, retired: backend.retiredKeys?.() ?? [], hosts, log, ...(options.authenticate ? { authenticate: options.authenticate } : {}), ...(options.inbound?.length ? { inbound: options.inbound, outgoing: options.outgoing ?? [] } : {}), ...(now ? { now: () => now().getTime() } : {}) }), base, log)
   }
   // The sync's secrets are read on the first request, and what is missing is said to the owner, once. The board
   // is served meanwhile: only its webhooks wait (503), and its health says it isn't well.

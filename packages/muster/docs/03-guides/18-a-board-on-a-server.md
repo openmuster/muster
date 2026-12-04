@@ -73,7 +73,7 @@ A Cloudflare Tunnel or Tailscale Funnel works too, with no open port at all.
 Behind a proxy or a tunnel, every request reaches the board from one
 address. The board limits each address's requests to join, and its refused
 pickups, sign-ins as a workload and deliveries to
-[inbound webhooks](./23-inbound-webhooks.md), so all your clients share one
+[inbound webhooks](./24-inbound-webhooks.md), so all your clients share one
 allowance for those. A good pickup, sign-in or delivery is answered whatever
 is left of it. If
 strangers can reach the board, limit each client at the proxy as well.

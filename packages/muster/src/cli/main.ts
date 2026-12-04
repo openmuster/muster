@@ -1180,9 +1180,10 @@ const commands: Record<string, Command> = {
       // The module's inbound webhooks: a secret that isn't set stops the board before it listens, as a sync's does,
       // rather than leave a webhook that refuses every delivery and says so only in its log.
       const inbound = run.module && !run.module.error ? (run.team.inbound ?? []) : []
-      for (const hook of inbound) armInbound(hook, run.io.env)
+      const outgoing = run.module && !run.module.error ? (run.team.hooks ?? []).map((hook) => hook.secret) : []
+      armInbound(inbound, run.io.env, outgoing)
       try {
-        serving = await listen({ backend: run.team.backend, key, retired: retiredKeys(me.where), port, host, hosts: allowed, mcp, mcpHeaders, allowJoins, oidc, log: (line) => run.io.err(line), ...(authenticate ? { authenticate } : {}), ...(inbound.length ? { inbound, env: run.io.env } : {}) })
+        serving = await listen({ backend: run.team.backend, key, retired: retiredKeys(me.where), port, host, hosts: allowed, mcp, mcpHeaders, allowJoins, oidc, log: (line) => run.io.err(line), ...(authenticate ? { authenticate } : {}), ...(inbound.length ? { inbound, env: run.io.env, outgoing } : {}) })
         self = serving.url
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code === 'EADDRINUSE') throw new Failure('port_in_use', `Port ${port} is taken.`, { hint: 'Pass --port, or stop what holds it.' })

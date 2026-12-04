@@ -1,6 +1,7 @@
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto'
 import { isEnv, nameOf, type Env } from '../config/env.ts'
-import { Failure } from '../failure.ts'
+import { keepSecret } from '../config/redact.ts'
+import { Failure, misuse } from '../failure.ts'
 import { channelPath, labelKey, LIMITS } from '../model.ts'
 
 /**
@@ -55,7 +56,10 @@ const IN_CODE = 'board({ inbound })'
 /** The most a delivery's body may be: read before anything says who sent it, so it is held well under what a token's request gets. */
 export const INBOUND_MAX = 256 * 1024
 const MIN_SECRET = 16
-const NAME = /^[a-z0-9][a-z0-9_.-]{0,63}$/
+// No "." in a name, a delivery ID or a time: "." joins the parts of what is signed, so each part has one reading.
+const NAME = /^[a-z0-9][a-z0-9_-]{0,63}$/
+const DELIVERY = /^[A-Za-z0-9_-]{1,128}$/
+const TIMESTAMP = /^\d{1,12}$/
 const PATH = /^[^.\s]{1,64}(\.[^.\s]{1,64}){0,15}$/
 const KEYS = new Set(['secret', 'channel', 'creates', 'ready', 'map', 'auth', 'timestamp', 'delivery', 'window'])
 const MAP_KEYS = new Set(['title', 'body', 'labels'])
@@ -74,7 +78,7 @@ export function checkInbound(inbound: unknown, taken: ReadonlySet<string>, secre
   if (inbound === null || typeof inbound !== 'object' || Array.isArray(inbound)) throw fail("`inbound` is an object of webhooks by name: { alerts: { secret: env('NAME'), channel, map: { title } } }.")
   const used = new Map([...secrets].map((secret) => [secret, 'an outgoing hook']))
   return Object.entries(inbound).map(([name, entry]: [string, unknown]) => {
-    if (!NAME.test(name)) throw fail(`"${name}" in ${IN_CODE} isn't a webhook name: lowercase letters, numbers, ".", "_" and "-", up to 64.`)
+    if (!NAME.test(name)) throw fail(`"${name}" in ${IN_CODE} isn't a webhook name: lowercase letters, numbers, "_" and "-", up to 64, starting with a letter or number.`)
     if (taken.has(name)) throw fail(`"${name}" in ${IN_CODE} is also the name of a watcher, a hook or a sync. Rename one: a name is one thing.`)
     if (entry === null || typeof entry !== 'object' || Array.isArray(entry)) throw fail(`Webhook "${name}" in ${IN_CODE} is not an object: { secret, channel, map }.`)
     const given = entry as Record<string, unknown>
@@ -137,12 +141,38 @@ function checkMap(name: string, map: unknown, fail: (why: string) => Failure): I
 /** An inbound webhook with its secret read from the environment: what the server checks a delivery with. */
 export type ArmedInbound = InboundWebhook & { key: Buffer }
 
-/** Reads a webhook's secret. One that is missing or short is a config error: the board takes nothing it can't check. */
-export function armInbound(hook: InboundWebhook, env: NodeJS.ProcessEnv = process.env): ArmedInbound {
-  const key = env[hook.secret]
-  if (!key) throw new Failure('invalid_config', `${hook.secret} isn't set, and inbound webhook "${hook.name}" in ${IN_CODE} checks deliveries with it.`)
-  if (Buffer.byteLength(key) < MIN_SECRET) throw new Failure('invalid_config', `${hook.secret} is too short: inbound webhook "${hook.name}" needs a secret of ${MIN_SECRET} characters or more.`)
-  return { ...hook, key: Buffer.from(key) }
+/**
+ * Reads every inbound webhook's secret. One that is missing or short is a config error: the board takes nothing it
+ * can't check. So is one value under two variables, an inbound webhook's or an outgoing hook's (`outgoing`, by
+ * variable): a secret signs for one webhook only. The error names variables, never a value.
+ */
+export function armInbound(hooks: readonly InboundWebhook[], env: NodeJS.ProcessEnv = process.env, outgoing: readonly string[] = []): ArmedInbound[] {
+  const seen = new Map<string, string>()
+  for (const name of outgoing) {
+    const value = env[name]
+    if (value) seen.set(value, `${name}, an outgoing hook's secret`)
+  }
+  return hooks.map((hook) => {
+    const key = env[hook.secret]
+    if (!key) throw new Failure('invalid_config', `${hook.secret} isn't set, and inbound webhook "${hook.name}" in ${IN_CODE} checks deliveries with it.`)
+    if (Buffer.byteLength(key) < MIN_SECRET) throw new Failure('invalid_config', `${hook.secret} is too short: inbound webhook "${hook.name}" needs a secret of ${MIN_SECRET} characters or more.`)
+    const other = seen.get(key)
+    if (other) throw new Failure('invalid_config', `${hook.secret} holds the same value as ${other}: inbound webhook "${hook.name}" in ${IN_CODE} needs a secret of its own.`)
+    seen.set(key, `${hook.secret}, inbound webhook "${hook.name}"'s secret`)
+    keepSecret(key)
+    return { ...hook, key: Buffer.from(key) }
+  })
+}
+
+/**
+ * Checks the shape of a delivery's ID and time before its signature is: each is a part of what is signed, and
+ * must not contain the "." that joins the parts. A bad one is refused as the sender's mistake, before any secret is used.
+ */
+export function checkHeaders(headers: Readonly<Record<string, string | string[] | undefined>>): void {
+  const delivery = header(headers, 'muster-delivery')
+  if (delivery !== undefined && delivery !== '' && !DELIVERY.test(delivery)) throw misuse('invalid_delivery', 'muster-delivery is 1 to 128 letters, digits, "_" and "-".')
+  const timestamp = header(headers, 'muster-timestamp')
+  if (timestamp !== undefined && !TIMESTAMP.test(timestamp)) throw misuse('invalid_timestamp', 'muster-timestamp is the time in whole seconds since 1970, in digits.')
 }
 
 /**
@@ -181,7 +211,6 @@ export function refusal(hook: ArmedInbound, headers: Readonly<Record<string, str
   if (!same(Buffer.from(signature.trim()), wanted)) return 'the signature does not match'
   // Checked once the signature holds, so only someone with the secret learns how far off their clock is.
   if (timestamp !== undefined) {
-    if (!/^\d{1,12}$/.test(timestamp)) return 'muster-timestamp is not a time in seconds'
     const off = Math.abs(now / 1000 - Number(timestamp))
     if (off > hook.window) return `muster-timestamp is ${Math.round(off)} seconds from the board's clock, past the ${hook.window} the webhook allows`
   }

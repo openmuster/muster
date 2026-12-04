@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { board, env, Failure, listen, type InboundOptions } from '../src/index.ts'
 import { sign } from '../src/daemon/hooks.ts'
 import { LIMITS } from '../src/serve/limits.ts'
+import { armInbound, checkInbound, refusal } from '../src/serve/inbound.ts'
 import { cli, cliStart, clock, tempDir } from './helpers.ts'
 
 const SECRET = 'alerts-secret-0123456789abcdef'
@@ -182,7 +183,7 @@ describe('a delivery the board refuses writes nothing', () => {
     ['no delivery ID', () => signed(body, { delivery: null }), 'no muster-delivery, which this webhook requires'],
     ['no timestamp', () => signed(body, { timestamp: null }), 'no muster-timestamp, which this webhook requires'],
     ['a signature for another webhook', () => signed(body, { name: 'deploys' }), 'the signature does not match'],
-    ['a signature made the way outgoing webhooks sign', () => ({ 'muster-delivery': 'phone.41', 'muster-timestamp': String(T0), 'muster-signature': `v1=${sign(SECRET, 'phone.41', T0, body)}` }), 'the signature does not match'],
+    ['a signature made the way outgoing webhooks sign', () => ({ 'muster-delivery': 'phone-41', 'muster-timestamp': String(T0), 'muster-signature': `v1=${sign(SECRET, 'phone-41', T0, body)}` }), 'the signature does not match'],
     ['a signature without its v1= prefix', () => {
       const headers = signed(body)
       return { ...headers, 'muster-signature': headers['muster-signature']!.slice(3) }
@@ -198,15 +199,42 @@ describe('a delivery the board refuses writes nothing', () => {
     expect([await team.head(), await messages()]).toEqual([head, []])
   })
 
-  it('a delivery signed for one webhook is refused by another, even where both hold the same secret', async () => {
+  it('a delivery signed for one webhook is refused by another, even if both held the same secret', () => {
+    // The board refuses one value under two webhooks (below), so the two are armed by hand with one key here.
+    const [alerts, deploys] = checkInbound({ alerts: ALERTS, deploys: { ...ALERTS, secret: env('MUSTER_TEST_DEPLOYS_SECRET'), channel: 'ops/deploys' } }, new Set())
+    const key = Buffer.from(SECRET)
+    const headers = signed(body, { name: 'alerts' })
+    const now = T0 * 1000
+    expect(refusal({ ...deploys!, key }, headers, Buffer.from(body), now)).toBe('the signature does not match')
+    expect(refusal({ ...alerts!, key }, headers, Buffer.from(body), now)).toBeNull()
+  })
+
+  it('two webhooks whose secrets hold the same value take nothing, and the log names both variables', async () => {
     const OTHER = 'MUSTER_TEST_DEPLOYS_SECRET'
     const { deliver, messages, logs } = await served({ alerts: ALERTS, deploys: { ...ALERTS, secret: env(OTHER), channel: 'ops/deploys' } }, { [VAR]: SECRET, [OTHER]: SECRET })
-    const headers = signed(body, { name: 'alerts' })
-    expect((await deliver('deploys', body, headers)).body).toEqual(UNVERIFIED)
-    expect(logs).toEqual(['refused inbound deploys: the signature does not match'])
-    expect([await messages('ops/deploys'), await messages()]).toEqual([[], []])
-    // The same request is good where it was signed for.
-    expect((await deliver('alerts', body, headers)).status).toBe(200)
+    const answer = await deliver('alerts', body, signed(body))
+    expect([answer.status, answer.body.error?.reason]).toEqual([503, 'inbound_unavailable'])
+    expect(logs).toEqual([`error  inbound: ${OTHER} holds the same value as ${VAR}, inbound webhook "alerts"'s secret: inbound webhook "deploys" in board({ inbound }) needs a secret of its own.`])
+    expect(logs.join()).not.toContain(SECRET)
+    expect(await messages()).toEqual([])
+  })
+
+  it("an inbound webhook whose secret holds an outgoing hook's value is refused when the secrets are read", () => {
+    const [alerts] = checkInbound({ alerts: ALERTS }, new Set())
+    expect(() => armInbound([alerts!], { [VAR]: SECRET, AUDIT: SECRET }, ['AUDIT'])).toThrow(`${VAR} holds the same value as AUDIT, an outgoing hook's secret`)
+    expect(armInbound([alerts!], { [VAR]: SECRET, AUDIT: `${SECRET}-other` }, ['AUDIT'])).toHaveLength(1)
+  })
+
+  it.each([
+    ['a delivery ID with a "."', { 'muster-delivery': 'phone.41' }, 'invalid_delivery'],
+    ['a delivery ID with a space', { 'muster-delivery': 'alert 1' }, 'invalid_delivery'],
+    ['a delivery ID over 128 characters', { 'muster-delivery': 'd'.repeat(129) }, 'invalid_delivery'],
+    ['a timestamp that is not digits', { 'muster-timestamp': '1795000000.5' }, 'invalid_timestamp'],
+  ])('%s is 400, before any signature is checked', async (_, bad, reason) => {
+    const { deliver, messages, logs } = await served()
+    const answer = await deliver('alerts', body, { ...signed(body), ...bad })
+    expect([answer.status, answer.body.error?.reason, logs]).toEqual([400, reason, []])
+    expect(await messages()).toEqual([])
   })
 
   it('a body over 256 KB is 413, before its signature is looked at', async () => {
@@ -240,7 +268,7 @@ describe('a delivery the board refuses writes nothing', () => {
     const answer = await deliver('alerts', body, signed(body))
     expect([answer.status, answer.body.error?.reason]).toEqual([503, 'inbound_unavailable'])
     expect(answer.body.error?.message).not.toContain(VAR)
-    expect(logs).toEqual([`error  inbound alerts: ${VAR} isn't set, and inbound webhook "alerts" in board({ inbound }) checks deliveries with it.`])
+    expect(logs).toEqual([`error  inbound: ${VAR} isn't set, and inbound webhook "alerts" in board({ inbound }) checks deliveries with it.`])
     expect(await messages()).toEqual([])
   })
 })
@@ -326,6 +354,7 @@ describe('declaring one in board()', () => {
     ['ready on a message', { alerts: { ...ALERTS, ready: true } }, 'only for creates: \'task\''],
     ['a window of no seconds', { alerts: { ...ALERTS, window: 0 } }, 'a whole number of seconds from 1 to 86400'],
     ['a name with capitals', { Alerts: ALERTS }, 'isn\'t a webhook name'],
+    ['a name with a "."', { 'ops.alerts': ALERTS }, 'isn\'t a webhook name'],
   ])('refuses %s, naming it', (_, inbound, said) => {
     expect(declare(inbound)).toThrow(said)
   })

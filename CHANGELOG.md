@@ -74,7 +74,7 @@ daemon logs, or whose outgoing webhooks or watchers give up on an event.
   `muster-timestamp` and the body), or sends the secret as a bearer token
   where the module says so. The delivery ID and a timestamp within 5
   minutes are required unless the module makes either optional, a secret
-  variable serves one webhook only, a body is at most 256 KB, refusals count
+  serves one webhook only, none of the signed parts may contain a `.`, a body is at most 256 KB, refusals count
   against the address's allowance, and a repeated delivery ID writes
   nothing. What it writes is by `inbound:<name>`, labelled
   `source=<name>`, and mentions nobody; a task it makes is held, kind

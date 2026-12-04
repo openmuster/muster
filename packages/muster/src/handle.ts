@@ -120,7 +120,7 @@ export function board(options: BoardOptions = {}): Board {
   const declared: readonly DeclaredWatcher[] = Object.freeze(watchers.map((watcher) => Object.freeze({ name: watcher.name, tail: structuredClone(watcher.tail), as: watcher.as ?? null })))
   const backend = given ?? file(fileOptions)
   // Opens nothing until its first request.
-  const served = mount(backend, { ...serve, inbound, ...(fileOptions.now ? { now: fileOptions.now } : {}) })
+  const served = mount(backend, { ...serve, inbound, outgoing: hooks.map((hook) => hook.secret), ...(fileOptions.now ? { now: fileOptions.now } : {}) })
   let root: Board
   const make = (as: string | null): Board => {
     let caller: Promise<Caller> | null = null

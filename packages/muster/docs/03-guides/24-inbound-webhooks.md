@@ -39,12 +39,13 @@ export ALERTS_SECRET=$(openssl rand -hex 32)
 Set it where `mu serve` runs, and give the same value to the sender. Never
 write it in the module. Give each webhook a secret of its own: `board()`
 refuses a variable that another inbound webhook or an outgoing webhook
-already uses.
+already names, and `mu serve` refuses to start when two of them hold the
+same value.
 
 ## Declare the webhook
 
-Add it to the module under `inbound`, by name. The name is the last part of
-its URL:
+Add it to the module under `inbound`, by name: lowercase letters, numbers,
+`_` and `-`. The name is the last part of its URL:
 
 ```ts board.ts
 import { board, env } from '@openmuster/muster'
@@ -86,8 +87,9 @@ inbound http://127.0.0.1:4100/api/board/inbound/alerts  a held task in ops/alert
 ## Sign and send a delivery
 
 The sender signs five parts joined by `.`: `muster-inbound.v1`, the
-webhook's name, a delivery ID it chooses, the time in seconds, and the body
-exactly as sent. The name means a request signed for one webhook is refused
+webhook's name, a delivery ID it chooses (1 to 128 letters, digits, `_` and
+`-`, never a `.`), the time in whole seconds, and the body exactly as
+sent. The name means a request signed for one webhook is refused
 by every other. This computes the signature in a shell:
 
 ```bash steps
@@ -217,6 +219,9 @@ to 86400 seconds, 300 by default.
   `refused inbound alerts: the signature does not match`. The sender is
   signing a parsed and printed body, a different secret, another webhook's
   name, or other parts. Sign the bytes you send.
+- **400 `invalid_delivery` or `invalid_timestamp`:** the delivery ID has a
+  character other than letters, digits, `_` and `-`, or the time isn't whole
+  seconds. A `.` in either is refused, since it joins the signed parts.
 - **401, and the log says `no muster-delivery` or `no muster-timestamp`:**
   send both headers, or declare the webhook weaker as
   [Accept a sender that can't sign](#accept-a-sender-that-cant-sign) shows.

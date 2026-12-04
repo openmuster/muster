@@ -116,7 +116,10 @@ payload become text and label values. The sender chooses none of these.
   to a window of 5 minutes, and a delivery ID is required and written once.
   The webhook's name is signed, so a request signed for one webhook fails at
   another, and what an outgoing webhook signs fails at every inbound one.
-  `board()` refuses one secret variable named by two webhooks. A module can
+  `board()` refuses one secret variable named by two webhooks, and
+  `mu serve` one value held by two. No signed part may contain the `.` that
+  joins them: a webhook's name, a delivery ID and a time are checked for
+  their characters before the signature is. A module can
   make the time or the ID optional for a sender that can't send them, which
   is weaker, and says so per webhook.
 - **A bearer secret is weaker.** With `auth: 'bearer'` the sender sends the

@@ -262,11 +262,11 @@ For any other system, with no token: a secret the sender shares with the
 board proves the request. Each one is declared in the
 [board module](../01-concepts/17-board-module.md) under `inbound`, by name,
 and writes a message or makes a task in one channel. See
-[Take webhooks from your own systems](../03-guides/23-inbound-webhooks.md).
+[Take webhooks from your own systems](../03-guides/24-inbound-webhooks.md).
 
 | Key | Meaning |
 | --- | --- |
-| `secret` | `env('NAME')`: the variable whose value is the shared secret, 16 characters or more. Read when `mu serve` starts, or on the first delivery under `team.fetch`. No other inbound or outgoing webhook in the module may name the same variable |
+| `secret` | `env('NAME')`: the variable whose value is the shared secret, 16 characters or more. Read when `mu serve` starts, or on the first delivery under `team.fetch`. No other inbound or outgoing webhook in the module may name the same variable, or one that holds the same value |
 | `channel` | The one channel it writes in, by its full name |
 | `creates` | `'message'` (the default) or `'task'` |
 | `ready` | With `creates: 'task'`: `true` makes each task claimable at once. Left out, a task is held with the kind `inbound` until someone unblocks it |
@@ -278,8 +278,10 @@ and writes a message or makes a task in one channel. See
 | `delivery` | `'required'` (the default) or `'optional'`, which is weaker: a retry without an ID is written again |
 | `window` | How many seconds a timestamp may be from the board's clock: 1 to 86400, default 300. Only with `auth: 'signature'` |
 
-A name is lowercase letters, numbers, `.`, `_` and `-`, and no watcher,
-outgoing webhook or sync in the module may share it.
+A name is 1 to 64 lowercase letters, numbers, `_` and `-`, starting with a
+letter or number, and no watcher, outgoing webhook or sync in the module may
+share it. None of the parts of what is signed may contain `.`, which joins
+them: not the name, not the delivery ID, not the time.
 
 A path is keys and list positions joined by `.`: `alert.name`,
 `alerts.0.id`. It reads the payload's own keys only. A string is written as
@@ -291,8 +293,8 @@ The headers it reads:
 | Header | Value |
 | --- | --- |
 | `muster-signature` | `v1=` and an HMAC-SHA256, in lowercase hex, of `muster-inbound.v1.<name>.<delivery>.<timestamp>.<body>` under the secret, where `<name>` is the webhook's and `<body>` the exact bytes sent. An ID or time a webhook lets a sender leave out is empty there |
-| `muster-timestamp` | When it was sent, in seconds since 1970. Required unless the webhook says `timestamp: 'optional'`; when sent, it is signed and checked against `window` |
-| `muster-delivery` | The delivery's ID, any text. Required unless the webhook says `delivery: 'optional'`. A second delivery with an ID already written is answered with the first one's ID and writes nothing, whatever its body |
+| `muster-timestamp` | When it was sent, in whole seconds since 1970, in digits only. Required unless the webhook says `timestamp: 'optional'`; when sent, it is signed and checked against `window` |
+| `muster-delivery` | The delivery's ID: 1 to 128 letters, digits, `_` and `-`. Required unless the webhook says `delivery: 'optional'`. A second delivery with an ID already written is answered with the first one's ID and writes nothing, whatever its body |
 | `authorization` | `Bearer <secret>`, with `auth: 'bearer'` instead of a signature |
 
 The string starts with what it is for and the webhook's name, so a request
@@ -308,13 +310,13 @@ sync can have, held to posting in its channel. It has the label
 | Answer | Means |
 | --- | --- |
 | 200 | Written, or written before under this delivery ID: `{ "ok": { "id": <message> } }` |
-| 400 | `invalid_json`; `missing_field`, the payload has no text at the title's path; or `invalid_label`, a mapped value over 256 characters or with a line break |
+| 400 | `invalid_delivery` or `invalid_timestamp`, a header with characters it can't have, refused before the signature is checked; `invalid_json`; `missing_field`, the payload has no text at the title's path; or `invalid_label`, a mapped value over 256 characters or with a line break |
 | 401 | `unauthorized`: no signature, a signature that doesn't match, a delivery ID or a time missing where required, or a time outside the window. The answer is the same for each; `mu serve` prints which on its error output |
 | 404 | `not_found`, the same answer as for any route the board doesn't have |
 | 409 | `text_too_long`: the title and body come to more than 10,000 characters |
 | 413 | `body_too_large`: a delivery is at most 256 KB |
 | 429 | `rate_limited`: see [the limits](#limits-on-the-routes-with-no-token) |
-| 503 | `inbound_unavailable`: the webhook's secret isn't set, under `team.fetch`. `mu serve` doesn't start without it |
+| 503 | `inbound_unavailable`, under `team.fetch`: a webhook's secret isn't set, is too short, or holds another webhook's value. `mu serve` doesn't start with any of these |
 
 ## What it won't answer
 

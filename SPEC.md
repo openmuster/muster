@@ -414,7 +414,9 @@ Specified as they are built: see `docs/`. Their rules in brief:
   named by `env()`, compared in constant time, or with the secret as a bearer
   token where the module says so. The name and purpose in the string keep a
   request signed for one webhook, or by an outgoing one, from passing at
-  another, and `board()` refuses a secret variable two of them share. The
+  another. `board()` refuses a secret variable two of them share, and
+  `mu serve` a value two share; a name, a delivery ID and a time contain no
+  `.`, so the string has one reading. The
   delivery ID and a timestamp held to a window are required unless the
   module opts out per webhook. A body is capped at 256 KB before
   the check, and every refusal before it is verified reads the same. A

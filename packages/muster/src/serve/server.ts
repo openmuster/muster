@@ -9,7 +9,7 @@ import { verify, type Claims } from './token.ts'
 import { normalCode } from './joins.ts'
 import { ROUTES, SANDBOX_ROUTES } from './routes.ts'
 import { clientOf, limiter, type LimitedRoute } from './limits.ts'
-import { armInbound, deliveryKey, INBOUND_MAX, refusal, written, type ArmedInbound, type InboundWebhook } from './inbound.ts'
+import { armInbound, checkHeaders, deliveryKey, INBOUND_MAX, refusal, written, type ArmedInbound, type InboundWebhook } from './inbound.ts'
 
 export { ROUTES }
 const ALLOWED = new Set<string>(ROUTES)
@@ -140,6 +140,8 @@ export type ServeOptions = {
   inbound?: readonly InboundWebhook[]
   /** Where the inbound webhooks' secrets are read from. Default: `process.env`. */
   env?: NodeJS.ProcessEnv
+  /** The variables the module's outgoing hooks sign with: an inbound webhook's secret must not hold the same value. */
+  outgoing?: readonly string[]
 }
 
 /** An inbound webhook's answers: what its sender can act on, and nothing about why a signature failed. */
@@ -222,9 +224,10 @@ export function createHandler(options: ServeOptions) {
     return caller
   }
 
-  // Each inbound webhook's secret is read on its first delivery, and kept: one that isn't set is said once.
+  // The inbound webhooks' secrets are read together on the first delivery, and kept: a problem with one is said once,
+  // and stops them all, as it stops `mu serve` before it listens.
   const inbound = new Map((options.inbound ?? []).map((hook) => [hook.name, hook]))
-  const armed = new Map<string, ArmedInbound | null>()
+  let armed: Map<string, ArmedInbound> | null | undefined
   /**
    * A delivery to an inbound webhook. Its sender holds no token: the webhook's secret is what proves it, and until
    * it has, every refusal reads the same and counts against the address. What it writes is the owner's choice,
@@ -236,17 +239,16 @@ export function createHandler(options: ServeOptions) {
       const hook = inbound.get(name)
       if (!hook) throw new Failure('not_found', 'No such route.')
       if (req.method !== 'POST') throw misuse('method_not_allowed', 'An inbound webhook takes POST.')
-      let key = armed.get(name)
-      if (key === undefined) {
+      if (armed === undefined) {
         try {
-          key = armInbound(hook, options.env)
+          armed = new Map(armInbound([...inbound.values()], options.env, options.outgoing).map((hook) => [hook.name, hook]))
         } catch (error) {
-          options.log?.(`error  inbound ${name}: ${error instanceof Error ? error.message : String(error)}`)
-          key = null
+          options.log?.(`error  inbound: ${error instanceof Error ? error.message : String(error)}`)
+          armed = null
         }
-        armed.set(name, key)
       }
-      if (key === null) throw new Failure('inbound_unavailable', "This webhook can't take deliveries now. Whoever runs the board can see why in its output.")
+      const key = armed?.get(name)
+      if (!key) throw new Failure('inbound_unavailable', "This webhook can't take deliveries now. Whoever runs the board can see why in its output.")
       // The body is capped before anything else is done with it, and read as bytes: the signature is over those.
       const tooLarge = () => misuse('body_too_large', `A delivery is at most ${INBOUND_MAX / 1024} KB.`)
       if (Number(req.headers['content-length'] ?? 0) > INBOUND_MAX) throw tooLarge()
@@ -258,6 +260,7 @@ export function createHandler(options: ServeOptions) {
         chunks.push(chunk as Buffer)
       }
       const body = Buffer.concat(chunks)
+      checkHeaders(req.headers)
       const why = refusal(key, req.headers, body, now())
       if (why !== null) {
         // Why is the owner's to read: told to the sender, it would help someone without the secret more than one with it.
