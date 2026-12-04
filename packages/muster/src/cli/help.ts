@@ -110,7 +110,13 @@ inspect
 
 housekeeping
   backup <file>                  a consistent copy of the board
+  board compact [--older-than <days>] [--no-archive]
+                                 remove old events every reader has passed,
+                                 after a checkpoint; 30 days by default
   conformance                    check a board behaves like one (it writes)
+  doctor [--module <file>] [--no-module]
+                                 check this machine's setup, and say what
+                                 to run for each problem; it changes nothing
   skills path | skills install --to <dir>
 
 agents without a shell
@@ -143,7 +149,8 @@ serve
 
 states: waiting, ready, claimed, blocked, completed, failed, canceled
 exit:   0 ok, 1 failed or timed out, 2 misuse, 130 interrupted, 143 terminated
-update: MUSTER_UPDATE_CHECK=1 says, once a day, when a newer muster is out`
+update: MUSTER_UPDATE_CHECK=1 says, once a day, when a newer muster is out
+colour: at a terminal; NO_COLOR=1 turns it off, FORCE_COLOR=1 on when piped`
 
 const GLOBAL_LINE = 'global: [--as <profile>] [--board <name>] [--dir <path>] [--url <board url>] [--json]'
 

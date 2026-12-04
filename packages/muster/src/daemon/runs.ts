@@ -131,14 +131,29 @@ export function issueRefs(value: string): string[] | null {
 }
 
 /**
+ * The event at `seq`, when it is of `type`: how something was made, as the board's log recorded it. Null when
+ * there is none, and when `mu board compact` removed it: what the log no longer says is never read from labels
+ * in its place.
+ */
+export async function eventAt(team: Board, seq: number, type: string): Promise<BoardEvent | null> {
+  try {
+    const found = (await team.events({ after: seq - 1, filter: { types: [type] }, limit: 1 })).events[0]
+    return found?.seq === seq ? found : null
+  } catch (error) {
+    if (error instanceof Failure && error.reason === 'cursor_compacted') return null
+    throw error
+  }
+}
+
+/**
  * `{thread.ref}`: the asking thread's `ref` label as sync made the thread, the issue's key for a Linear issue
  * (`ENG-123`). Read from the board's record of the thread's first message, and only when sync wrote it: a
  * message posted on the board can't carry where it came from, so a `ref` someone filed by hand, or set since,
  * counts for nothing. Empty for any other thread.
  */
 async function syncedRef(team: Board, thread: number): Promise<string> {
-  const made = (await team.events({ after: thread - 1, filter: { types: ['message.posted'] }, limit: 1 })).events[0]
-  if (made === undefined || made.seq !== thread || fromSync(made) === undefined) return ''
+  const made = await eventAt(team, thread, 'message.posted')
+  if (made === null || fromSync(made) === undefined) return ''
   const labels = (made.data as { labels?: Record<string, unknown> }).labels
   return typeof labels?.ref === 'string' ? labels.ref : ''
 }
@@ -679,8 +694,8 @@ async function noteReopen(team: Board, owner: string, runs: OpenRuns, event: Boa
   const known = into.get(seq)
   let asked = known?.asked ?? (unsummed ? runs.open!.get(seq) : undefined)
   if (asked === undefined) {
-    asked = (await team.events({ after: seq - 1, filter: { types: ['workflow.requested'] }, limit: 1 })).events[0]
-    if (asked?.seq !== seq) return
+    asked = (await eventAt(team, seq, 'workflow.requested')) ?? undefined
+    if (asked === undefined) return
   }
   // The run's own channel, exactly: another channel whose name ends in the same number is someone else's.
   if (`${asked.channel}/${(asked.data as { name?: unknown }).name}-${seq}` !== event.channel) return

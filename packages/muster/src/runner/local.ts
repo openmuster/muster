@@ -1,10 +1,11 @@
 import { spawn } from 'node:child_process'
 import { execFileSync } from 'node:child_process'
-import { chmodSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { Failure } from '../failure.ts'
 import { signingOff, type SandboxPlan } from './sandbox.ts'
 import type { Agent, ExitKind, Parsed, PermissionMode } from './agents.ts'
+import { agentLogs } from './logs.ts'
 
 export type RunRequest = {
   agent: Agent
@@ -105,12 +106,10 @@ export function runLocal(request: RunRequest): { pid: number; done: Promise<RunR
   chmodSync(request.logDir, 0o700)
   const stdoutPath = join(request.logDir, 'stdout.log')
   const stderrPath = join(request.logDir, 'stderr.log')
-  const out = openSync(stdoutPath, 'w', 0o600)
-  const err = openSync(stderrPath, 'w', 0o600)
+  const logs = agentLogs(stdoutPath, stderrPath)
   const { bin, args } = request.agent.command({ permissionMode: request.permissionMode ?? 'safe', ...(request.full ? { full: true } : {}), ...(request.writable ? { writable: request.writable } : {}), ...(request.sandbox ? { sandbox: request.sandbox } : {}), ...(request.resume ? { resume: request.resume } : {}), ...(request.model ? { model: request.model } : {}) })
-  const child = spawn(bin, args, { cwd: request.cwd, env: sandboxed ? sandboxEnv(agentEnv(request.agent, request), request.sandbox!) : agentEnv(request.agent, request), stdio: ['pipe', out, err], detached: true })
-  closeSync(out)
-  closeSync(err)
+  const child = spawn(bin, args, { cwd: request.cwd, env: sandboxed ? sandboxEnv(agentEnv(request.agent, request), request.sandbox!) : agentEnv(request.agent, request), stdio: 'pipe', detached: true })
+  logs.attach(child)
   child.stdin!.on('error', () => {})
   child.stdin!.end(request.prompt)
 
@@ -133,11 +132,13 @@ export function runLocal(request: RunRequest): { pid: number; done: Promise<RunR
   request.signal?.addEventListener('abort', stop)
 
   const done = new Promise<RunResult>((resolve) => {
-    const finish = (code: number | null, signal: NodeJS.Signals | null, failedToStart = false) => {
+    const finish = async (code: number | null, signal: NodeJS.Signals | null, failedToStart = false) => {
       if (timer) clearTimeout(timer)
       request.signal?.removeEventListener('abort', stop)
       // Whatever it started goes with it.
       if (!failedToStart) killGroup('SIGKILL')
+      // The log is read once all the agent printed is in it.
+      await logs.closed()
       const read = (path: string) => {
         try {
           return readFileSync(path, 'utf8')

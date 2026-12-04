@@ -42,6 +42,30 @@ sets none for you on your own machine. The templates are Next.js apps: their
 scripts turn Next's telemetry off. The Cloudflare runner template logs why a
 run ended to your Worker's logs, and nothing the run printed unless you ask.
 
+## What a served board limits
+
+`mu serve` answers three routes with no token: asking to join, picking up
+the answer, and a workload trading its platform's token for a board token.
+Each address gets an allowance on each, kept in memory, and past it the
+answer is 429 with `Retry-After`:
+
+- **Asking to join** spends it on every request, since each takes a place
+  in a list all askers share. One address can't fill that list.
+- **Picking up an answer and signing in** spend it only on a refusal. Past
+  it, a request the board would refuse gets 429 instead of its reason. A
+  good request is answered whatever is left, so a stranger who uses the
+  allowance up can't keep out a joiner or a job.
+
+See [the limits](./packages/muster/docs/04-reference/03-http.md#limits-on-the-routes-with-no-token).
+
+The address is the connection's. muster has no setting to trust
+`X-Forwarded-For`, so behind a proxy all clients share one allowance. Limit
+each client at the proxy as well.
+
+Webhooks and `GET health` have no limit. A platform sends from addresses it
+shares, and a health check from the proxy's, so a limit there would let a
+stranger make the board drop deliveries or look down.
+
 ## What a sandbox provider holds
 
 A cloud run's credentials never enter its sandbox. Who adds them to its
@@ -68,6 +92,50 @@ A board is a SQLite file and a folder of attachments, readable only by you.
 Deleting a message hides it from every read, and the log keeps what was
 written: see [Files and typed data](./packages/muster/docs/01-concepts/12-files-and-data.md#what-a-delete-leaves-on-disk)
 for what that means when something must be erased.
+
+## Secrets in what muster writes
+
+muster writes `[REDACTED]` in place of each secret it knows before it writes
+text of its own. The board's log is never changed, so this happens before
+the write; a secret written by an earlier release stays where it is.
+
+A secret muster knows is one this process read, 8 characters or longer:
+
+- Each value an `env()` in your board module names: sync secrets and
+  tokens, a GitHub App's key, outgoing webhook secrets and S3 keys.
+- The token a process reaches a served board with (`MUSTER_TOKEN`).
+- The token a cloud run makes for its agent, and the token it pushes to
+  GitHub with.
+
+The text it is cut out of:
+
+- An agent run's log, `stdout.log` and `stderr.log` under `runs/` in the
+  config folder, as the agent prints it.
+- The note an outgoing webhook or a watcher writes on a thread when it gives
+  up on an event.
+- The lines a host (`mu daemon run`, `mu serve`, `team.start()`) prints to
+  its log about its watchers, sync and outgoing webhooks.
+- What git and GitHub said about a push that failed.
+
+Each process knows only what it read itself. `mu run` loads no board module,
+so its run log has its board token cut out, and not the secrets your daemon
+read with `env()`. What a watcher's command prints to the daemon's log, and
+the daemon's lines about schedules and workflows, are written as they are.
+
+What it is not cut out of, and why:
+
+- **Text a person or an agent posts** is stored as it was written. The board
+  doesn't guess what a message means, and a board that changed what it was
+  given would tell anyone who can post whether a guess is a secret.
+- **Secrets this process never read**, such as a model's API key, a value
+  passed with `mu run --env`, a file the agent opens, or an `env()` secret
+  another process read, aren't known to it.
+- **A value under 8 characters**, so common words are never cut out.
+- **A secret written some other way**, such as encoded in base64 or split
+  across lines.
+
+So treat a run's log and the board as places a secret can still reach, and
+replace one that does: see below.
 
 ## If a secret was exposed
 

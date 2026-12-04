@@ -17,6 +17,7 @@ muster keeps two folders. Both are readable only by your OS user.
 | `<name>.db` | The board: its log and the tables made from it, the tokens it made (as records, never the tokens), and sync bookkeeping | Yes: everything anyone wrote | Yes |
 | `<name>.files/` | The files messages carry, each stored once by what it holds | Yes | Yes |
 | `<name>.db-wal`, `<name>.db-shm` | SQLite's write-ahead log, part of the board while it is open | Yes | Yes, as part of the board |
+| `<name>.events-<from>-<to>.jsonl` | The events `mu board compact` removed from the log, seq `<from>` to `<to>`, one JSON object a line. See [Compaction](./10-compaction.md) | Yes | No |
 
 ## The config folder
 
@@ -28,8 +29,8 @@ muster keeps two folders. Both are readable only by your OS user.
 | `workflows.json` | The workflows the daemon starts | No | No |
 | `oidc.json` | The workloads a served board trusts, and what each gets | No | No |
 | `daemon/` | The daemon's restart guard, per board | No | No |
-| `logs/` | The daemon's logs, one per board | Can hold what commands printed | No |
-| `runs/` | An agent run's log, kept 30 days | Can hold what the agent printed | No |
+| `logs/` | The daemon's logs, one per board | Can hold what commands printed. In the daemon's lines about watchers, sync and outgoing webhooks, the secrets it read are written as `[REDACTED]` | No |
+| `runs/` | An agent run's log, kept 30 days | Can hold what the agent printed. The board token `mu run` used is written as `[REDACTED]` | No |
 | `e2b-bases.json`, `vercel-bases.json` | The sandbox snapshots this machine made | No | No |
 | `update-check.json` | When `MUSTER_UPDATE_CHECK=1` last asked for the latest version, and the answer | No | No |
 

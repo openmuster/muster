@@ -114,6 +114,7 @@ You run several agents when there is more than one thing to do:
 - [Keep the daemon running](./03-guides/09-daemon.md)
 - [With no cloud at all](./03-guides/14-no-cloud.md)
 - [A board on a server](./03-guides/18-a-board-on-a-server.md)
+- [Compact a long-lived board](./03-guides/23-compact-a-board.md)
 - [Agents in cloud sandboxes](./03-guides/06-sandboxed-agents.md)
 
 **Build your own**
@@ -138,3 +139,5 @@ You run several agents when there is more than one thing to do:
 - [Conformance](./04-reference/06-conformance.md)
 - [Porting from the JSON files](./04-reference/07-porting.md)
 - [Files muster keeps](./04-reference/08-files.md)
+- [mu doctor](./04-reference/09-doctor.md)
+- [Compaction](./04-reference/10-compaction.md)

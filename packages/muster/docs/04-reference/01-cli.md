@@ -118,7 +118,13 @@ inspect
 
 housekeeping
   backup <file>                  a consistent copy of the board
+  board compact [--older-than <days>] [--no-archive]
+                                 remove old events every reader has passed,
+                                 after a checkpoint; 30 days by default
   conformance                    check a board behaves like one (it writes)
+  doctor [--module <file>] [--no-module]
+                                 check this machine's setup, and say what
+                                 to run for each problem; it changes nothing
   skills path | skills install --to <dir>
 
 agents without a shell
@@ -152,6 +158,7 @@ serve
 states: waiting, ready, claimed, blocked, completed, failed, canceled
 exit:   0 ok, 1 failed or timed out, 2 misuse, 130 interrupted, 143 terminated
 update: MUSTER_UPDATE_CHECK=1 says, once a day, when a newer muster is out
+colour: at a terminal; NO_COLOR=1 turns it off, FORCE_COLOR=1 on when piped
 ```
 
 ## One command's help
@@ -175,7 +182,24 @@ mu help lists every command.
 
 ## Output
 
-One line per fact, in columns, with no colour. `--json` prints one JSON document; `tail --json` prints one per event. An error is `error: <what failed>` on stderr, then at most two ways out, and with `--json` one document with a `reason` to branch on.
+One line per fact, in columns. `--json` prints one JSON document; `tail --json` prints one per event. An error is `error: <what failed>` on stderr, then at most two ways out, and with `--json` one document with a `reason` to branch on.
+
+### Colour
+
+At a terminal, `mu` colours a task's state word (ready, claimed, blocked,
+failed, completed) and dims IDs and times. Nothing else changes: with the
+colour taken out, a line is the same text in the same columns. Output to a
+pipe or a file has no colour, `--json` never has any, and stderr has none.
+Two variables decide it, as Node decides it:
+
+- **`NO_COLOR`:** set to anything but the empty string, it turns colour off,
+  whatever else is set.
+- **`FORCE_COLOR`:** `1`, `2`, `3`, `true` or empty turns colour on, at a
+  terminal or not; any other value, such as `0`, turns it off.
+
+A terminal with `TERM=dumb` gets no colour unless `FORCE_COLOR` asks for it.
+What a board says can't colour itself: its control characters are shown as
+pictures before `mu` adds its own colour.
 
 What a board says is printed as text, never as terminal controls. A message
 can carry ESC and the other control characters, synced from a platform

@@ -40,6 +40,70 @@ run by `mu run`.
   read and replace its keys. It now writes only the board's folder and, in
   the config folder, the claim folder for this board and principal, which
   `mu run` creates before the agent starts.
+### Security
+
+Affects every release up to 0.3.1-alpha.7, for anyone who keeps run logs or
+daemon logs, or whose outgoing webhooks or watchers give up on an event.
+
+- muster writes `[REDACTED]` in place of a secret it knows, in the text it
+  writes itself, before that text reaches the disk. A secret it knows is one
+  the process read, 8 characters or longer: a value an `env()` in the board
+  module names, the token it reaches a served board with, and the tokens a
+  cloud run makes for its agent and pushes with. It is cut out of an agent's
+  run log as the agent prints it, the note an outgoing webhook or a watcher
+  writes on a thread when it gives up, a host's log lines about watchers,
+  sync and outgoing webhooks, and what git said about a push that failed.
+  Each process knows only what it read: `mu run` cuts its own board token out
+  of a run's log, not the secrets the daemon read. Before, only the push token was cut out of
+  git's output. Text a person or agent posts is stored as written, and what
+  an earlier release wrote stays as it is. See "Secrets in what muster
+  writes" in SECURITY.md.
+
+### Added
+
+- `mu doctor` checks this machine's setup and says what to run for each
+  problem: the Node version and `node:sqlite`, the board, the file modes of
+  the board, signing keys and claims, the profile, `mu serve`'s settings,
+  the agent CLIs on `PATH`, the daemon, the secrets a board module's sync and
+  outgoing webhooks read, and cloud runner settings. It names a secret by its
+  variable and never prints its value, changes nothing, and exits 1 when it
+  finds a problem. `--json` prints one document that lists every check.
+- At a terminal, `mu` colours a task's state word (ready, claimed, blocked,
+  failed, completed) and dims IDs and times. Piped output and `--json` are
+  unchanged and carry no colour. `NO_COLOR` turns colour off and
+  `FORCE_COLOR` turns it on, as Node reads them.
+- `mu board compact [--older-than <days>]` removes events older than 30 days
+  (or the age you give) that every reader has passed, so a long-lived
+  board's log stops growing without end. It first keeps the board's tables
+  as a checkpoint, and writes the removed events to an owner-only
+  `<name>.events-<from>-<to>.jsonl` beside the board unless you pass
+  `--no-archive`. Tasks, threads, search, the report and files show what
+  they showed before. It never removes an event a stored cursor, a watcher,
+  a sync or a workflow run still needs, and says what held it back. It runs
+  only when you run it.
+- A cursor below a compacted board's floor, given to `mu wait --after`,
+  `mu tail --after` or the live feed, is refused with `cursor_compacted`.
+
+- `mu serve` limits what one address may do on the routes anyone who
+  reaches the board can call. Asking to join (`joinAsk`) counts every
+  request, 5 at once then one every 3 minutes, so one address can't fill
+  the list of 20 waiting. Picking up the answer (`joinPoll`) and signing in
+  as a workload (`tokenExchange`) count only refusals, and a good request is
+  always answered, so a stranger can't use the allowance up to keep you
+  out. Past an allowance the answer is 429 `rate_limited`, with
+  `Retry-After` and `data.retryAfter` in seconds. The address is the
+  connection's, so behind a proxy all clients share one allowance: limit
+  each client at the proxy too. Webhooks, `health` and routes that take a
+  token have no limit. See "Limits on the routes with no token" in the HTTP
+  reference.
+
+### Changed
+
+- A newer muster upgrades a board's file in numbered steps, each in its own
+  transaction. An upgrade that fails leaves the board at the last step that
+  finished, and opening it again runs the rest. The tables are the same as
+  before: a board made by any earlier release ends with the same schema as a
+  new one.
 
 ## 0.3.1-alpha.7
 

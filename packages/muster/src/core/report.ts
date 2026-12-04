@@ -30,7 +30,7 @@ const round = (n: number, places: number) => Math.round(n * 10 ** places) / 10 *
 /**
  * How the tasks under a channel went since a time: grouped by the agent that ran them (the `agent` label
  * `mu run` writes) and by workflow (the `workflow` label a run's tasks are made with). A task counts when
- * its latest change is at or after `since`. Read only, from the tables and the log; the caller sees only
+ * its latest change is at or after `since`. Read only, from the tables; the caller sees only
  * the tasks it may read.
  */
 export function report(ctx: Context, caller: Caller, request: { channel?: string; since: string }): Report {
@@ -38,14 +38,14 @@ export function report(ctx: Context, caller: Caller, request: { channel?: string
   if (typeof request.since !== 'string' || !Number.isFinite(since)) throw misuse('invalid_since', `"${String(request.since)}" isn't a time.`, 'Give an ISO time: 2026-11-01T00:00:00Z.')
   const scope = request.channel === undefined ? null : { path: channelScope(request.channel.replace(/\/$/, '')).path, tree: true }
   const rows = ctx.db.raw
-    .prepare('select t.id as id, t.state as state, t.rounds as rounds, e.at as at from tasks t join events e on e.seq = t.updated_seq order by t.id')
+    .prepare('select id, state, rounds, updated_at as at from tasks order by id')
     .all() as Row[]
-  // Each time a task was held, by kind: the log keeps every hold, the table only the latest.
+  // How often each task was held, by kind: the task's row keeps only the latest hold, task_holds every one.
   const holds = new Map<number, { needsInput: number; failing: boolean }>()
-  const blocked = ctx.db.raw.prepare("select json_extract(data, '$.id') as id, json_extract(data, '$.kind') as kind from events where type = 'task.blocked'").all() as { id: number; kind: string | null }[]
+  const blocked = ctx.db.raw.prepare("select task as id, kind, times from task_holds where kind in ('needs_input', 'failing')").all() as { id: number; kind: string; times: number }[]
   for (const hold of blocked) {
     const seen = holds.get(hold.id) ?? { needsInput: 0, failing: false }
-    if (hold.kind === 'needs_input') seen.needsInput += 1
+    if (hold.kind === 'needs_input') seen.needsInput += hold.times
     if (hold.kind === 'failing') seen.failing = true
     holds.set(hold.id, seen)
   }

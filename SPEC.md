@@ -61,11 +61,15 @@ folder beside the file, named like it.
 
 - **One log.** Every fact is a row in `events(seq, at, type, by, channel,
   thread, data)`. `seq` is the cursor everything uses. Rows are never updated
-  or deleted (a trigger refuses).
+  (a trigger refuses), and deleted only by `mu board compact`, at or below
+  the floor it records (the trigger refuses any other delete).
 - **Tables are derived in the same transaction** as the event that changes
-  them: `channels`, `messages`, `tasks`, `needs`, `idempotency`, `schedules`,
-  `slots`, `cursors`. A full fold of the log reproduces them exactly; a test
-  checks this on random histories.
+  them: `channels`, `messages`, `actors`, `tasks`, `needs`, `idempotency`,
+  `schedules`, `slots`, `links`, `schemas`, `budgets`, `task_holds`,
+  `actor_channels`, `label_times`. A fold of the log, starting from the
+  latest checkpoint when there is one, reproduces them exactly; a test checks
+  this on random histories. `cursors` and the other bookkeeping tables are
+  not derived.
 - **Every command is one write transaction**: `BEGIN IMMEDIATE`, read, decide
   with a pure rule, append events and update tables, `COMMIT`. A conditional
   write (a claim, `--if`, `--after`) is decided inside it, so of N racing
@@ -78,9 +82,77 @@ folder beside the file, named like it.
 - **A corrupt file is quarantined, never recreated.** Opening runs a quick
   integrity check on first use per process when the file changed size
   unexpectedly; failure copies the file aside and refuses with `store_corrupt`.
+- **The schema moves in numbered steps.** `pragma user_version` is the store
+  version. Opening a board runs each step above its version, in order, each
+  in its own write transaction that also sets the version. A step that fails
+  is rolled back and leaves the file at the step before it. A new board runs
+  every step, so it has the same tables as an upgraded one. A file at a
+  version newer than the last step is refused with `store_too_new`. Changing
+  the tables means adding a step at the end; a released step is never edited.
+- **Compaction is explicit.** `mu board compact [--older-than <days>]`
+  (default 30, at least 1) runs only when asked: nothing removes events on a
+  timer. Its rules are in "Compaction" below.
 - **SQLite version floor.** muster refuses to start on an embedded SQLite older
   than 3.51.3 (the WAL-reset fix).
 - Only muster's code writes the file.
+
+### Compaction
+
+`mu board compact` does all of this in one write transaction, so a failure
+anywhere, the archive's included, leaves the board as it was:
+
+1. **Find the floor.** The highest seq it may remove is the lowest of these
+   holds, and it says which one held it:
+   - the newest event, which is always kept, so `MAX(seq)` stays the head;
+   - every event from the first one younger than `--older-than` on;
+   - every stored cursor (`cursors`), except sync's rows that hold times
+     (`sync:*:applied:*`, `catchup:*`, `catchup-wait:*`): an event a cursor
+     hasn't passed stays;
+   - a watcher's undelivered event (`deliveries`, not done), and a sync's
+     message not yet sent (`outbox_attempts`, `sending`, above its cursor);
+   - the board's first `workflow.requested` event. The daemon reads a run
+     back from its request and from the events that made its tasks, and a
+     task may be reopened at any time, so nothing from the first request on
+     is removed.
+2. **Keep a checkpoint** at the head: every derived table, a JSON object per
+   row, in `checkpoint_rows`, and its `seq`, the new floor and the store
+   version in `checkpoints`. There is one checkpoint; a new one replaces it.
+   The search index is not kept: a fold makes it again from the messages.
+3. **Archive** the events it removes, unless `--no-archive`: one JSON object
+   a line, `data` as it was stored, to `<name>.events-<from>-<to>.jsonl`
+   beside the board, mode 0600, written and synced before the commit, and
+   deleted if the transaction fails. A crash between the two leaves an
+   archive of events still in the log; the next run covering the same range
+   writes the same file.
+4. **Delete** the events up to the floor.
+
+A fold restores the checkpoint, copies every event still in the log, and
+applies only those after the checkpoint's `seq`.
+
+What read old events before compaction existed now reads tables kept from
+the log, so the board shows the same afterwards: the report (`task_holds`,
+`tasks.updated_at`), the actors a caller held to channels sees
+(`actor_channels`), a schedule's token and `noSync` (`schedules.jti`,
+`schedules.no_sync`), and when the board last set a label, which sync
+compares with a platform's time (`label_times`). A step that adds such a
+table fills it from the log, and must ship before any board is compacted:
+from then on the log no longer has every event. A column a checkpoint lacks
+takes its default when it is restored.
+
+What still reads events:
+
+- **A cursor below the floor** (`wait --after`, `tail --after`, the live
+  feed's `Last-Event-ID`, `events` on the handle) is refused with
+  `cursor_compacted` and `data.floor`: reading on would skip the removed
+  events without a word. `0` is never refused: it reads what the log holds.
+  An MCP events subscription reads on from the floor and says
+  `truncated: true`.
+- **How something was made.** The daemon reads a message's or a request's
+  own event, never its labels, which others may change. One that was
+  removed is treated as never there: `{thread.ref}` is empty for a thread
+  whose first message was removed, and a `progress` label set later on a
+  message whose posting was removed shows nothing on a sync's platform. A
+  workflow's own events are never removed (the hold above).
 
 ## 4. Model
 
@@ -163,7 +235,9 @@ A channel is a path: segments of `[a-z0-9][a-z0-9_.-]*` joined by `/`, at most
 A `labels.changed` event carries the labels as they were `before`, and a task
 event the state it came `from`, so a filter can match an event by what its
 thread was before it as well as after. A claim's token hash never leaves the
-store: readers get events without it.
+store: readers get events without it. The one exception is the archive
+`mu board compact` writes beside the board, the owner's own copy of the
+events it removed, which keeps each event as stored.
 
 ## 5. Tasks
 
@@ -286,7 +360,9 @@ on `claim_lost` stops the command: SIGTERM to the group, SIGKILL after a grace.
 ## 7. CLI
 
 Output is for a person at a terminal first: one line per fact, lowercase, no
-colour, no emoji, values in columns, 80 columns. `--json` prints one JSON
+emoji, values in columns, 80 columns. At a terminal the task state word is
+coloured and IDs and times are dimmed; piped output and `--json` carry no
+colour, `NO_COLOR` turns it off and `FORCE_COLOR` on. `--json` prints one JSON
 document. Errors are data: `{ reason, message, hint, next[] }` on stderr as
 `error: <headline>`, with at most two ways out.
 
@@ -337,7 +413,14 @@ Specified as they are built: see `docs/`. Their rules in brief:
   name the caller of a request with no token, for a board behind a sign-in:
   as `sso:<id>`, always held to channels, never making tokens or schedules,
   answering joins or using MCP, only as `application/json`, and only from an `Origin`
-  the board answers for. A request with a token never reaches it.
+  the board answers for. A request with a token never reaches it. The
+  routes with no token that make or hand out tokens (`joinAsk`, `joinPoll`,
+  `tokenExchange`) have a token bucket per client address, in memory.
+  `joinAsk` spends it on every request, since each takes a place in the
+  shared list of 20. The other two spend it only on a refusal: past it, a
+  request that would be refused gets 429 `rate_limited` with `Retry-After`,
+  and one that is good is still answered.
+  Webhooks and `health` are not limited.
 - **Sync**: platform webhooks land in an inbox before they are answered.
   An answer that says the platform is down (5xx, 429, no answer) uses none of
   an event's tries: the platform is paused, from 1 s doubling to 5 minutes,
@@ -384,13 +467,24 @@ Specified as they are built: see `docs/`. Their rules in brief:
     container is the boundary. Text synced in after the claim, text a
     workflow quotes into a task, and label values from a platform don't
     count.
+- **Known secrets**: a process remembers each secret it reads, 8 characters
+  or longer: what an `env()` names, the token it reaches a board with, and
+  the tokens a run makes for its agent and pushes with. Text muster writes
+  itself has each written as `[REDACTED]` before it is written: an agent's
+  run log as it is printed, a give-up note on a thread, a host's log lines
+  about watchers, sync and hooks, a failed push's output. Nothing is passed
+  between processes: `mu run` knows its own token, not the daemon's `env()`
+  secrets. The log is never rewritten, so nothing is redacted
+  after the fact. Text a caller posts is stored as written: a board that
+  changed it would tell the caller whether a guess is a secret.
 
 ## 9. Built, and not yet
 
 Built and covered by tests, some of it only against stand-ins (listed further
 down): sections 3 to 7, typed blocks and schemas, files, private
-channels, budgets a board keeps, `mu report` on how tasks went and an estimate before a
-worker starts, backups; `mu inbox` and the `for` filter;
+channels, budgets a board keeps, compaction (`mu board compact`), `mu report` on how tasks went and an
+estimate before a worker starts, backups; `mu doctor`, which checks a machine's setup and changes nothing;
+`mu inbox` and the `for` filter;
 the daemon and board modules (schedules, watchers, sync and outgoing webhooks declared in code, registered workflows and a
 suggest-only mode for them, a sleep grace for leases, the LaunchAgent, a restart-storm guard and a slower
 pace for a watcher whose runs keep failing); serve mode with tokens, `mu join`,

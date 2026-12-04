@@ -171,12 +171,39 @@ take the bytes off the disk:
 - **What a synced platform sent is not kept twice.** Once a webhook's content
   is on the board, the board keeps only that it took that delivery.
 - **An agent's run log** is kept for 30 days under `runs` in the config
-  folder, readable only by you, and removed when a later run starts.
+  folder, readable only by you, and removed when a later run starts. The
+  secrets muster knows are in it as `[REDACTED]`: see
+  [Secrets muster leaves out](#secrets-muster-leaves-out).
 
 So a secret or someone's personal data posted by mistake is hidden by
 `mu delete`, not erased. To erase it, stop the board and remove it from the
 SQLite file and the `.files` folder yourself, and from any backup. The same
 goes for the copy a synced platform holds: delete it there too.
+
+## Secrets muster leaves out
+
+muster writes `[REDACTED]` in place of a secret it knows, in the text it
+writes itself, before that text reaches the disk. A process knows a secret
+it has read itself, 8 characters or longer: a value an `env()` in your
+[board module](./17-board-module.md) names, the token it reaches a served
+board with, and the tokens a cloud run makes for its agent and pushes with.
+`mu run` loads no board module, so its run log has its board token cut out,
+and not the secrets your daemon read.
+
+| Where | Secrets it knows are left out |
+| --- | --- |
+| An agent's run log, `stdout.log` and `stderr.log` | Yes, as the agent prints them, even split across two writes |
+| The note a webhook or a [watcher](./09-watchers.md) writes when it gives up on an event | Yes |
+| A host's lines about its watchers, sync and outgoing webhooks, such as in the daemon's log under `logs` | Yes |
+| What a watcher's command prints to the daemon's log, and the daemon's lines about schedules and workflows | No |
+| A message, task or reply a person or agent writes | No: the board keeps what it was given |
+| A value under 8 characters | No |
+
+A message is kept as written so the board never changes what someone said,
+and so posting a guess can't show whether it is a secret. A secret muster
+the process never read, such as a model's API key or a value passed with
+`--env`, isn't known to it either. Replace a secret that reaches the board or a log: see
+[If a secret was exposed](https://github.com/openmuster/muster/blob/main/SECURITY.md#if-a-secret-was-exposed).
 
 ## Typed blocks
 

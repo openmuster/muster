@@ -8,6 +8,7 @@ import { memoryRegistry, mintToken, PERMISSIONS, type MintRequest, type Registry
 import { verify, type Claims } from './token.ts'
 import { normalCode } from './joins.ts'
 import { ROUTES, SANDBOX_ROUTES } from './routes.ts'
+import { clientOf, limiter, type LimitedRoute } from './limits.ts'
 
 export { ROUTES }
 const ALLOWED = new Set<string>(ROUTES)
@@ -70,17 +71,19 @@ function signInCaller(said: unknown): Caller | string {
   const principal = `sso:${id.toLowerCase()}`
   return { principal, profile: named, can: can as Record<string, Permission[]>, meter: '', ...(noSync === true ? { noSync: true as const } : {}), ...(named ? { profileHeld: true as const } : {}) }
 }
+/** A refusal that doesn't count against the caller's address: the board couldn't reach an issuer, which is not the caller's doing. */
+const UNCOUNTED = new Set(['issuer_unreachable'])
 /** Room for one file, as base64, and its envelope. */
 const BODY_MAX = 36 * 1024 * 1024
 /** A webhook is read before anything can say who sent it, so it gets far less room than a request with a token. */
 const WEBHOOK_MAX = 1024 * 1024
 
 const statusOf = (failure: Failure) =>
-  failure.reason === 'unauthorized' ? 401 : failure.reason === 'forbidden' ? 403 : failure.reason === 'not_found' ? 404 : failure.exit === 2 ? 400 : failure.reason === 'internal' ? 500 : 409
+  failure.reason === 'rate_limited' ? 429 : failure.reason === 'unauthorized' ? 401 : failure.reason === 'forbidden' ? 403 : failure.reason === 'not_found' ? 404 : failure.exit === 2 ? 400 : failure.reason === 'internal' ? 500 : 409
 
-function send(res: ServerResponse, status: number, body: unknown) {
+function send(res: ServerResponse, status: number, body: unknown, headers: Record<string, string> = {}) {
   const text = JSON.stringify(body)
-  res.writeHead(status, { 'content-type': 'application/json', 'content-length': Buffer.byteLength(text), 'cache-control': 'no-store' })
+  res.writeHead(status, { 'content-type': 'application/json', 'content-length': Buffer.byteLength(text), 'cache-control': 'no-store', ...headers })
   res.end(text)
 }
 
@@ -147,6 +150,29 @@ export function createHandler(options: ServeOptions) {
     // A token the board's owner stopped is refused like one that ran out.
     if (claims.jti && tokens.revoked(claims.jti)) throw new Failure('unauthorized', 'That token was revoked.', { hint: 'Get a new one from whoever runs the board.' })
     return claims
+  }
+  // The routes that take no token are open to anyone who reaches the board: each address gets an allowance on each.
+  const limits = limiter({ now })
+  /** Takes one from the address's allowance, or says how long to wait for it. */
+  const spend = (req: IncomingMessage, route: LimitedRoute, what: string) => {
+    // A request handed over with no connection of its own, as team.fetch hands one, has no address to go by.
+    const client = clientOf(req.socket?.remoteAddress)
+    const wait = client === null ? 0 : limits.take(route, client)
+    if (wait === 0) return
+    const seconds = Math.max(1, Math.ceil(wait / 1000))
+    throw new Failure('rate_limited', `Too many ${what} to ${route} from this address.`, { hint: `Try again in ${seconds} second${seconds === 1 ? '' : 's'}.`, data: { retryAfter: seconds } })
+  }
+  // Spends the allowance only on a refusal, so a stranger at the same address, or behind the same proxy, who uses it
+  // up can't keep out a request that is good: that one is answered whatever is left.
+  const limited = async (req: IncomingMessage, route: LimitedRoute, work: () => Promise<void>) => {
+    try {
+      await work()
+    } catch (error) {
+      if (!(error instanceof Failure) || UNCOUNTED.has(error.reason)) throw error
+      // Past it, every refusal reads the same, so guessing learns nothing more until the allowance comes back.
+      spend(req, route, 'refused requests')
+      throw error
+    }
   }
   const workloads = options.oidc?.length ? verifier(options.oidc, { now, ...(options.fetch ? { fetch: options.fetch } : {}), ...(options.log ? { log: options.log } : {}) }) : null
   // When each workload's board tokens run out, so one job in a loop can't use up what the board keeps.
@@ -246,34 +272,45 @@ export function createHandler(options: ServeOptions) {
         if (req.method !== 'POST') throw misuse('method_not_allowed', 'Board routes take POST.')
         const store = options.allowJoins ? options.backend.joinStore?.() : undefined
         if (!store) throw new Failure('joins_closed', "This board doesn't take requests to join.", { hint: 'Ask whoever runs it for a token.' })
-        const [request] = ((await bodyOf(req, 4096)) as { args?: unknown[] }).args ?? []
-        const given = (request ?? {}) as Record<string, unknown>
-        if (route === 'joinAsk') {
-          if (typeof given.profile !== 'string') throw misuse('invalid_profile', 'Say the name to join under.')
-          return send(res, 200, { ok: store.ask({ profile: given.profile, ...(typeof given.note === 'string' ? { note: given.note } : {}) }) })
+        // Every request to join takes a place in the list all askers share, so each one spends the allowance, before
+        // its body is read. Only a pickup's refusals do: the agent that asked must never be kept from its answer.
+        const answer = async () => {
+          // The body is capped before anything else is done with it.
+          const [request] = ((await bodyOf(req, 4096)) as { args?: unknown[] }).args ?? []
+          const given = (request ?? {}) as Record<string, unknown>
+          if (route === 'joinAsk') {
+            if (typeof given.profile !== 'string') throw misuse('invalid_profile', 'Say the name to join under.')
+            return send(res, 200, { ok: store.ask({ profile: given.profile, ...(typeof given.note === 'string' ? { note: given.note } : {}) }) })
+          }
+          if (typeof given.code !== 'string' || typeof given.secret !== 'string') throw misuse('invalid_code', 'Send the code and the secret the request answered with.')
+          return send(res, 200, { ok: store.poll(given.code, given.secret) })
         }
-        if (typeof given.code !== 'string' || typeof given.secret !== 'string') throw misuse('invalid_code', 'Send the code and the secret the request answered with.')
-        return send(res, 200, { ok: store.poll(given.code, given.secret) })
+        if (route === 'joinPoll') return await limited(req, route, answer)
+        spend(req, route, 'requests')
+        return await answer()
       }
       // A workload signs in with its platform's token, which is all it has: it is checked against the
       // owner's trusts, and what it gets is a board token like any other, held to what the trust says.
       if (route === 'tokenExchange') {
         if (req.method !== 'POST') throw misuse('method_not_allowed', 'Board routes take POST.')
         if (!workloads) throw new Failure('exchange_closed', "This board takes no workload's token.", { hint: 'Ask whoever runs it for a token, or to name your workload in its oidc.json.' })
-        const [request] = ((await bodyOf(req, 16 * 1024)) as { args?: unknown[] } | null)?.args ?? []
-        const { trust, release } = await workloads((request as { token?: unknown } | null)?.token)
-        try {
-          const at = Math.floor(now() / 1000)
-          const held = (live.get(trust.name) ?? []).filter((exp) => exp > at)
-          if (held.length >= OIDC_LIVE_MAX) throw new Failure('too_many_tokens', `"${trust.name}" holds ${OIDC_LIVE_MAX} tokens that still work, which is the most one workload has at once.`, { hint: 'They run out on their own. A job needs one, and can use it for every command.' })
-          const made = mintToken(options.key, tokens, { principal: `oidc:${trust.name}`, claims: null, workload: true }, { profile: trust.as, can: trust.can, ttl: trust.ttl, ...(trust.noSync ? { noSync: true } : {}) }, now())
-          live.set(trust.name, [...held, made.record.exp])
-          return send(res, 200, { ok: { token: made.token, record: made.record, trust: trust.name } })
-        } catch (error) {
-          // No board token came of it, so the job's token isn't spent.
-          release()
-          throw error
-        }
+        return await limited(req, route, async () => {
+          // The body is capped before anything else is done with it.
+          const [request] = ((await bodyOf(req, 16 * 1024)) as { args?: unknown[] } | null)?.args ?? []
+          const { trust, release } = await workloads((request as { token?: unknown } | null)?.token)
+          try {
+            const at = Math.floor(now() / 1000)
+            const held = (live.get(trust.name) ?? []).filter((exp) => exp > at)
+            if (held.length >= OIDC_LIVE_MAX) throw new Failure('too_many_tokens', `"${trust.name}" holds ${OIDC_LIVE_MAX} tokens that still work, which is the most one workload has at once.`, { hint: 'They run out on their own. A job needs one, and can use it for every command.' })
+            const made = mintToken(options.key, tokens, { principal: `oidc:${trust.name}`, claims: null, workload: true }, { profile: trust.as, can: trust.can, ttl: trust.ttl, ...(trust.noSync ? { noSync: true } : {}) }, now())
+            live.set(trust.name, [...held, made.record.exp])
+            return send(res, 200, { ok: { token: made.token, record: made.record, trust: trust.name } })
+          } catch (error) {
+            // No board token came of it, so the job's token isn't spent.
+            release()
+            throw error
+          }
+        })
       }
       // A request with a token is checked as one, always: only one with none is the owner's sign-in to name.
       const signedIn = bearer === undefined && options.authenticate !== undefined
@@ -456,7 +493,8 @@ export function createHandler(options: ServeOptions) {
       if (error instanceof Failure) {
         // Why, where the caller is told only what: for the owner, in the board's output, never in the answer.
         if (error.cause instanceof Error) options.log?.(`error  ${req.method} ${(req.url ?? '').split('?')[0]}: ${error.reason}: ${error.cause.message}`)
-        return send(res, statusOf(error), { error: error.toJSON(), exit: error.exit })
+        const wait = error.reason === 'rate_limited' ? error.data?.retryAfter : undefined
+        return send(res, statusOf(error), { error: error.toJSON(), exit: error.exit }, wait === undefined ? {} : { 'retry-after': String(wait) })
       }
       // Not the board's own answer: a bug, or the machine's (a full disk, a file it can't open). What it says can
       // name paths and users on this machine, so it goes to the owner, in the board's output, and not to the caller.

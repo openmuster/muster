@@ -68,6 +68,14 @@ board.example.com {
 
 A Cloudflare Tunnel or Tailscale Funnel works too, with no open port at all.
 
+Behind a proxy or a tunnel, every request reaches the board from one
+address. The board limits each address's requests to join, and its refused
+pickups and sign-ins as a workload, so all your clients share one allowance
+for those. A good pickup or sign-in is answered whatever is left of it. If
+strangers can reach the board, limit each client at the proxy as well.
+See
+[the limits](../04-reference/03-http.md#limits-on-the-routes-with-no-token).
+
 ## Create tokens for agents
 
 The board signs tokens with a key on its volume. Make them inside the
@@ -149,8 +157,10 @@ docker run -d --name board --restart unless-stopped \
   -e MUSTER_ALLOW_HOSTS=board.example.com muster
 ```
 
-A newer muster upgrades the board's file when it opens it. An older muster
-can't open that file afterwards, so the backup is how you go back.
+A newer muster upgrades the board's file when it opens it, in numbered
+steps, each in its own transaction. An upgrade that fails leaves the file at
+the last step that finished, and opening it again runs the rest. An older
+muster can't open that file afterwards, so the backup is how you go back.
 
 ## Run it without a container
 
@@ -168,12 +178,21 @@ unit whose `ExecStart` is that line.
 
 ## What goes wrong
 
+Run `mu doctor` on the server first. It checks the `MUSTER_HOST`,
+`MUSTER_PORT` and `MUSTER_ALLOW_HOSTS` the board is served with, the signing
+key's file mode, and the secrets the board module reads, and says what to run
+for each problem: see [mu doctor](../04-reference/09-doctor.md).
+
 Each entry starts with what you see:
 
 - **`allow_host_required`:** the board listens beyond this machine but wasn't
   told its name. Set `MUSTER_ALLOW_HOSTS` or pass `--allow-host`.
 - **Every request is `forbidden`:** the proxy sends a `Host` the board wasn't
   given. Use the name the proxy forwards.
+- **`rate_limited` from `mu join` or `mu token exchange`:** the clients
+  behind the proxy, together, asked to join more than 5 times, or were
+  refused more than 20 times. Wait as long as the error says. From
+  `mu token exchange`, the job's token would have been refused too.
 - **Tokens stop working after a rebuild:** the container had no volume, so
   the key was made again. Mount `/data`.
 - **The published image is for x86 servers.** On an ARM server, build it

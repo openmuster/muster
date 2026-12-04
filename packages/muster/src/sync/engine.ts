@@ -272,8 +272,8 @@ function applied(ctx: Context, key: string, thing: string, updated: string | und
 function changedSince(ctx: Context, message: number, name: string, at: string | undefined) {
   if (at === undefined || Number.isNaN(Date.parse(at))) return false
   const latest = ctx.db.raw
-    .prepare("select max(at) as at from events where seq = ? or (type = 'labels.changed' and json_extract(data, '$.id') = ? and json_extract(data, '$.set.\"' || ? || '\"') is not null)")
-    .get(message, message, name.replaceAll('"', '')) as { at: string | null }
+    .prepare('select max(at) as at from (select at from messages where id = ? union all select at from label_times where message = ? and key = ?)')
+    .get(message, message, name) as { at: string | null }
   return latest.at !== null && Date.parse(latest.at) > Date.parse(at)
 }
 

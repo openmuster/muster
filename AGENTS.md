@@ -160,7 +160,8 @@ restating it, and name that in the table. A new rule gets a row.
 
 | Rule | Meaning | Enforced by |
 | --- | --- | --- |
-| A single log | Each fact on a board is one event. Tables are updated in the same transaction and can be rebuilt from the log alone | `test/store.test.ts` (a fold of the log rebuilds every table) |
+| A single log | Each fact on a board is one event. Tables are updated in the same transaction and can be rebuilt from the log alone, starting from its checkpoint once it is compacted | `test/store.test.ts` (a fold of the log rebuilds every table); `test/compact.test.ts` (a fold from the checkpoint gives the same tables) |
+| Compaction removes only what nothing needs | `mu board compact` never passes a stored cursor, an undelivered event or a workflow request, and what the board shows is the same after it. A reader that looked something up in old events reads a table instead | `test/compact.test.ts`; a new reader of old events is judgment |
 | The board says who wrote it | Authorship, mentions and `board.*` labels come from the verified caller, never from a request body | `test/serve.test.ts` (a token can't forge who wrote); the conformance suite, `src/conformance.ts`, run by `test/conformance.test.ts` (reserved labels) |
 | No commands in the database | What runs is code the operator wrote: watchers, sync and outgoing webhooks are declared in a board module, a file outside any board, with secrets named by `env()`. A row says what happened, never what to run or where to send it | Judgment |
 | Deadlines are stored, not timed | Nothing depends on a timer having gone off | Partly: `test/leases.test.ts` (a lapsed lease), `test/daemon.test.ts` (slots missed while down); otherwise judgment |
@@ -168,6 +169,7 @@ restating it, and name that in the table. A new rule gets a row.
 | No favourite agent | The core reads no agent-specific environment variables and assumes no particular terminal or vendor | `test/agents-env.test.ts` (variables); the terminal and vendor part is judgment |
 | Erasable TypeScript | No enums, namespaces or parameter properties, so tests can run the CLI from source | `erasableSyntaxOnly` in `tsconfig.base.json`, through `pnpm typecheck` |
 | The CLI is a product | Plain text in columns, a line per fact, errors as data, exit codes 0, 1, 2, 130 and 143. `--json` prints exactly one document | `test/cli.test.ts` (exit codes, one `--json` document); the layout is judgment |
+| Tables change by migration | A change to a board's tables is a new numbered step at the end of `MIGRATIONS` in `src/store/schema.ts`, never an edit to a released step. A new board and an upgraded one end with the same schema | Partly: `test/migrations.test.ts` (every released shape upgrades to a new board's schema); editing a released step is judgment |
 | The layers point one way | See Structure: the CLI calls the handle, the policy layer sits on the store | `no-restricted-imports` in `.oxlintrc.json`, through `pnpm lint` |
 
 ## Credit
