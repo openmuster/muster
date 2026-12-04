@@ -48,6 +48,9 @@ daemon logs, or whose outgoing webhooks or watchers give up on an event.
   only when you run it.
 - A cursor below a compacted board's floor, given to `mu wait --after`,
   `mu tail --after` or the live feed, is refused with `cursor_compacted`.
+- `mu completion zsh|bash|fish` prints a script that completes `mu` and
+  `muster`: commands, a command's forms and its flags. It is made from the
+  help, so it offers what `mu help --all` lists, and it opens no board.
 
 - `mu serve` limits what one address may do on the routes anyone who
   reaches the board can call. Asking to join (`joinAsk`) counts every

@@ -223,6 +223,8 @@ claimed answers `task_ready`, with the claim to run first.
 | `unknown_command` | No such command, with `--help` too. The hint names the one that was likely meant |
 | `unknown_flag` | No such flag for that command |
 | `missing_value` | A flag needs a value |
+| `missing_shell` | `mu completion` needs a shell: `zsh`, `bash` or `fish` |
+| `unknown_shell` | `mu completion` has no script for that shell. The hint names the one that was likely meant |
 | `module_not_found` | No board module at the path given with `--module` or `MUSTER_MODULE` |
 | `module_failed` | The board module didn't load: Node's message, and what to change in the module. `mu daemon run` says so and exits 0, so a service manager leaves it stopped; `mu serve` serves the board without it |
 | `module_not_a_board` | The board module exports no board: `export default board({ ... })`, or `export const team` |

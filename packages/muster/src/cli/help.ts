@@ -115,6 +115,8 @@ housekeeping
                                  check this machine's setup, and say what
                                  to run for each problem; it changes nothing
   skills path | skills install --to <dir>
+  completion zsh|bash|fish       a script that completes mu's commands and
+                                 flags in that shell
 
 agents without a shell
   mcp                            the board as one MCP tool, on stdin/stdout

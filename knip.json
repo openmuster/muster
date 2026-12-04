@@ -10,7 +10,7 @@
     "packages/muster": {
       "entry": ["scripts/*.mjs", "spike/*.ts", "test/fixtures/*.mjs", "browser/*.test.ts"],
       "project": ["src/**", "test/**", "browser/**", "spike/**", "scripts/**"],
-      "ignoreBinaries": ["next"]
+      "ignoreBinaries": ["next", "fish"]
     },
     "apps/docs": {
       "entry": ["open-next.config.ts"],
