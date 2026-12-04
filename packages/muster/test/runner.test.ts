@@ -427,6 +427,20 @@ describe('mu run --sandbox', () => {
     expect(existsSync(join(dir, 'claude.args'))).toBe(false)
   }, 30_000)
 
+  it("an include git can't expand in the folder's config stops the run before the agent starts, and gives the task back", async () => {
+    const dir = tempDir()
+    const env = sandboxFakes(dir, [`echo called > ${dir}/called`, ...done])
+    const repo = repoOf(dir)
+    execFileSync('git', ['init', '-q', repo])
+    // Under a condition that doesn't hold, so git itself reads the config without complaint: which file it names can't be known.
+    execFileSync('git', ['-C', repo, 'config', 'includeIf.onbranch:feature.path', '~no-such-user-muster/x.inc'])
+    await cli(dir, ['tasks', 'create', 'work', 't'])
+    const run = await cli(dir, ['run', '1', '--agent', 'claude', '--cwd', repo, '--sandbox', '--json'], { env })
+    expect([run.code, JSON.parse(run.stderr).error.reason]).toEqual([1, 'sandbox_unavailable'])
+    expect(await states(dir)).toEqual(['ready'])
+    expect(existsSync(join(dir, 'called'))).toBe(false)
+  }, 30_000)
+
   it.runIf(process.platform === 'linux')('with no sandbox on this machine it takes no claim and says why', async () => {
     const dir = tempDir()
     const env = { ...sandboxFakes(dir, [`echo called > ${dir}/called`, ...done]), PATH: `${join(dir, 'bin')}:${dirname(process.execPath)}` }

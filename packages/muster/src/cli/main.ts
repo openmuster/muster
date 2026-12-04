@@ -1898,7 +1898,13 @@ async function runClaimed(run: Run, parsed: Parsed, agent: Agent, me: Holder, cw
   const tree = worktree ? { repo: resolvePath(worktree), branch: str(parsed.flags, 'branch') ?? `task-${task}` } : undefined
   // A plan asks git about the folder, so a first round's worktree is made before it.
   if (tree && plan) ensureWorktree(cwd, tree)
-  const sandbox = plan?.(authors.length > 0)
+  // A plan that can't be made (git can't expand an include in the folder's config) stops the run before the agent starts.
+  let sandbox: SandboxPlan | undefined
+  try {
+    sandbox = plan?.(authors.length > 0)
+  } catch (error) {
+    return giveBack(error)
+  }
   const start = (resume: string | undefined) => runLocal({
     agent,
     prompt: agentPrompt(task, me.profile, claimed.task.rounds),

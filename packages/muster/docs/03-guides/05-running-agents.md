@@ -399,6 +399,7 @@ Use something else when:
 | `sandbox_unavailable` from `mu run --sandbox` | This machine can't sandbox Claude Code: bwrap or socat is missing, or Ubuntu's AppArmor stops bwrap. Follow the hint, and install the profile above |
 | A task blocked with the kind `sandbox_unavailable` | A `--bypass-permissions` run found outside text, and either the machine couldn't sandbox it or the working folder holds secrets. Unblock it with `mu tasks unblock <id>`, then run it with `--bypass-permissions --trust-external`, fix the machine, or use `--cwd <repo>` |
 | `sandbox_unavailable` naming a Claude Code version | Claude Code is older than 2.1.336. Run `claude update` |
+| `sandbox_unavailable` naming an include | git can't expand the name in an include of your git config, such as `~ada/` for a user this machine doesn't have. muster can't tell which file git would read, so it gives the task back. Fix or remove the include |
 | `sandbox_cwd_has_secrets` | The working folder is your home folder, or holds or sits inside a folder of your secrets. Pass the repository's folder with `--cwd <repo>` |
 | `npm install` can't reach the registry | The registry isn't open. Add `--allow-host registry.npmjs.org` |
 | `git push` fails | Your keys and credentials are closed to the agent. Push from your own shell after the run, once you have reviewed the diff: a `pre-push` hook can run files the agent changed. `git push --no-verify` skips that hook |

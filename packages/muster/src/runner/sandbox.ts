@@ -1,6 +1,7 @@
 import { execFileSync, spawnSync } from 'node:child_process'
-import { accessSync, closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readdirSync, readFileSync, realpathSync } from 'node:fs'
+import { accessSync, closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { Failure } from '../failure.ts'
 import { PACKAGE_ROOT } from '../version.ts'
 
 export type SandboxSupport = { ok: true; detail: string } | { ok: false; detail: string; fix: string }
@@ -113,46 +114,58 @@ const gitOut = (args: string[], env: NodeJS.ProcessEnv): string[] | undefined =>
 /** How far a chain of includes is followed: git itself gives up at 10. */
 const INCLUDE_DEPTH = 10
 
-/** A file an `include.path` or `includeIf.<condition>.path` names: relative to the file that names it, `~/` in home. */
-const includeOf = (key: string, value: string, from: string, home: string) =>
-  value && /^include(if\..+)?\.path$/.test(key) ? (value.startsWith('~/') ? join(home, value.slice(2)) : resolve(dirname(from), value)) : undefined
+/** The keys that name a config file to include. */
+const INCLUDE_KEYS = '^include(if\\..+)?\\.path$'
 
 /**
  * Every config file git reads in `cwd`, as git's own `--includes` finds them, and every file an include in any of them names, read
  * now or not (a conditional include for another branch), followed to what those name in turn. Relative origins are resolved against
- * `base`, the folder git ran in. Nothing when git fails.
+ * `base`, the folder git ran in. Nothing when git can't list the config; a failure when it can't expand an include's name.
  */
 function configFiles(cwd: string, base: string, home: string): string[] {
-  const env = cleanEnv({ HOME: home })
-  const list = (args: string[]) => {
-    try {
-      return execFileSync('git', [...args, '--list', '-z'], { stdio: ['ignore', 'pipe', 'ignore'], env }).toString().split('\0')
-    } catch {
-      return undefined
-    }
-  }
-  const read = list(['-C', cwd, 'config', '--show-origin', '--includes'])
-  if (!read) return []
-  const files = new Set<string>()
+  const git = (args: string[]) => spawnSync('git', args, { env: cleanEnv({ HOME: home }), stdio: ['ignore', 'pipe', 'pipe'], timeout: 10_000 })
+  const read = git(['-C', cwd, 'config', '-z', '--list', '--show-origin', '--includes'])
+  if (read.status !== 0) return []
   // With `--show-origin`: an origin, then the key, a newline and the value, each ended by a NUL.
-  for (let i = 0; i + 1 < read.length; i += 2) if (read[i]!.startsWith('file:')) files.add(resolve(base, read[i]!.slice('file:'.length)))
-  // Each file is read on its own, so an include git skips now is still followed. Without an origin: the key, a newline and the value.
+  const parts = read.stdout.toString().split('\0')
+  const files = new Set<string>()
+  for (let i = 0; i + 1 < parts.length; i += 2) if (parts[i]!.startsWith('file:')) files.add(resolve(base, parts[i]!.slice('file:'.length)))
+  // Each file is read on its own, so an include git skips now is still followed. A FIFO or a folder names nothing, and isn't opened.
   let next = [...files]
   for (let depth = 0; next.length && depth < INCLUDE_DEPTH; depth++) {
     const found: string[] = []
     for (const file of next) {
-      for (const entry of list(['config', '--file', file]) ?? []) {
-        const [key = '', ...value] = entry.split('\n')
-        const named = includeOf(key, value.join('\n'), file, home)
-        if (named && !files.has(named)) {
-          files.add(named)
-          found.push(named)
+      if (!isFileAt(file)) continue
+      // git expands each name as it does for an include (`~`, `~user/`, `%(prefix)/`): one left relative is the naming file's folder's.
+      const named = git(['config', '-z', '--file', file, '--type=path', '--get-regexp', INCLUDE_KEYS])
+      if (named.status === 1) continue
+      if (named.status !== 0) {
+        const why = named.stderr?.toString().trim().split('\n')[0] || 'git gave no reason'
+        throw new Failure('sandbox_unavailable', `A sandbox can't tell which config git would run: git can't read the includes in ${file} (${why}).`, { hint: 'Fix or remove that include, then run it again.' })
+      }
+      // Without an origin: the key, a newline and the value.
+      for (const entry of named.stdout.toString().split('\0')) {
+        const at = entry.indexOf('\n')
+        if (at < 0 || at === entry.length - 1) continue
+        const target = resolve(dirname(file), entry.slice(at + 1))
+        if (!files.has(target)) {
+          files.add(target)
+          found.push(target)
         }
       }
     }
     next = found
   }
   return [...files]
+}
+
+/** Whether a path is a regular file, through any link. */
+const isFileAt = (path: string) => {
+  try {
+    return statSync(path).isFile()
+  } catch {
+    return false
+  }
 }
 
 /** What a folder holds, as paths; nothing when it can't be read. */

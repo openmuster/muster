@@ -1,6 +1,7 @@
 import { execFileSync, spawnSync } from 'node:child_process'
 import { existsSync, linkSync, mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { userInfo } from 'node:os'
+import { dirname, join, relative } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { boardHost, claude, claudeSettings, codex, generic, runLocal, sandboxPlan, sandboxSupport, secretIn, type Agent, type SandboxPlan } from '../src/index.ts'
 import { reason, tempDir } from './helpers.ts'
@@ -245,6 +246,31 @@ describe('sandboxPlan', () => {
     writeFileSync(join(repo, 'conf/b.inc'), '[include]\n\tpath = a.inc\n\tpath = c.inc\n')
     const { locked } = sandboxPlan({ ...base, home: join(dir, 'home'), cwd: repo })
     expect(locked).toEqual(expect.arrayContaining([join(repo, 'conf/a.inc'), join(repo, 'conf/b.inc'), join(repo, 'conf/c.inc')]))
+  })
+
+  it('an include is locked where git reads it, as git expands the name: ~user/ and %(prefix)/ too', () => {
+    const dir = realpathSync(tempDir())
+    const repo = join(dir, 'repo')
+    const board = join(dir, 'board')
+    for (const folder of [repo, board]) mkdirSync(folder, { recursive: true })
+    git(repo, 'init', '-q')
+    // ~user/ is that user's home as the system knows it, and %(prefix)/ where git is installed: each reaches the board from there.
+    const user = `~${userInfo().username}/${relative(userInfo().homedir, join(board, 'user.inc'))}`
+    const prefix = execFileSync('git', ['-c', 'muster.probe=%(prefix)/', 'config', '--type=path', '--get', 'muster.probe']).toString().trim()
+    git(repo, 'config', '--add', 'include.path', user)
+    git(repo, 'config', '--add', 'includeIf.onbranch:feature.path', `%(prefix)/${relative(prefix, join(board, 'prefix.inc'))}`)
+    const { locked } = sandboxPlan({ ...base, home: join(dir, 'home'), cwd: repo, writable: [board] })
+    expect(locked).toEqual(expect.arrayContaining([join(board, 'user.inc'), join(board, 'prefix.inc')]))
+  })
+
+  it("an include git can't expand stops the plan: what git would read there can't be known", () => {
+    const dir = realpathSync(tempDir())
+    const repo = join(dir, 'repo')
+    mkdirSync(repo, { recursive: true })
+    git(repo, 'init', '-q')
+    // Under a condition that doesn't hold, so git itself reads the repository's config without complaint.
+    git(repo, 'config', 'includeIf.onbranch:feature.path', '~no-such-user-muster/x.inc')
+    expect(() => sandboxPlan({ ...base, home: join(dir, 'home'), cwd: repo })).toThrow(expect.objectContaining({ reason: 'sandbox_unavailable', message: expect.stringContaining(join(repo, '.git/config')) }))
   })
 
   it('the config folder is never writable, only its claims; keys are a secret', () => {
