@@ -19,6 +19,7 @@ process.emitWarning = ((warning: string | Error, ...rest: unknown[]) => {
 // this process becomes that install's `mu` before loading anything else.
 await (await import('./module.ts')).prepare(process.argv.slice(2), process.env)
 const { main } = await import('./main.ts')
+const { colourWanted } = await import('./colour.ts')
 
 // `mu mcp` isn't a command that runs and ends: it serves the board to an agent over this process's own pipes.
 if (process.argv[2] === 'mcp' && process.argv.length === 3) {
@@ -33,6 +34,7 @@ const code = await main(process.argv.slice(2), {
   stdin: () => readFileSync(0, 'utf8'),
   env: process.env,
   tty: process.stdout.isTTY === true,
+  colour: colourWanted(process.env, process.stdout.isTTY === true),
   stop: stop.signal,
 })
 process.exitCode = code

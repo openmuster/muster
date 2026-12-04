@@ -293,7 +293,9 @@ on `claim_lost` stops the command: SIGTERM to the group, SIGKILL after a grace.
 ## 7. CLI
 
 Output is for a person at a terminal first: one line per fact, lowercase, no
-colour, no emoji, values in columns, 80 columns. `--json` prints one JSON
+emoji, values in columns, 80 columns. At a terminal the task state word is
+coloured and IDs and times are dimmed; piped output and `--json` carry no
+colour, `NO_COLOR` turns it off and `FORCE_COLOR` on. `--json` prints one JSON
 document. Errors are data: `{ reason, message, hint, next[] }` on stderr as
 `error: <headline>`, with at most two ways out.
 

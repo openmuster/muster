@@ -143,7 +143,8 @@ serve
 
 states: waiting, ready, claimed, blocked, completed, failed, canceled
 exit:   0 ok, 1 failed or timed out, 2 misuse, 130 interrupted, 143 terminated
-update: MUSTER_UPDATE_CHECK=1 says, once a day, when a newer muster is out`
+update: MUSTER_UPDATE_CHECK=1 says, once a day, when a newer muster is out
+colour: at a terminal; NO_COLOR=1 turns it off, FORCE_COLOR=1 on when piped`
 
 const GLOBAL_LINE = 'global: [--as <profile>] [--board <name>] [--dir <path>] [--url <board url>] [--json]'
 
