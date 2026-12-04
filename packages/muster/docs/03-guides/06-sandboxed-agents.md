@@ -17,9 +17,10 @@ sandbox of its own with its own clone of the repository. You end with
 sandbox, and a pull request for what each agent changed.
 
 An agent on your own machine signs in as you, with your files and your
-network. `mu run --sandbox` narrows that: see
+network. `mu run --sandbox` closes your home folder and most of the network
+to a Claude Code agent: see
 [Run an agent in a sandbox on this machine](./05-running-agents.md#run-an-agent-in-a-sandbox-on-this-machine).
-A cloud sandbox goes further, because it never holds your credentials.
+A cloud sandbox never holds your credentials at all.
 
 ## Before you begin
 

@@ -56,11 +56,11 @@ Each agent `mu run` starts gets:
   needs, the board's variables, and what you pass with `--env K=V`. Secrets in
   your shell don't reach it by accident.
 - **Permissions on:** `--bypass-permissions` turns on the agent's own
-  skip-permissions flag, and only when you pass it by name. `--sandbox` is
-  the other way to let it work without prompts: it runs the agent in a
-  sandbox on this machine
+  skip-permissions flag, and only when you pass it by name. `--sandbox`
+  instead lets the agent work without prompts inside a sandbox on this
+  machine
   ([Run an agent in a sandbox on this machine](#run-an-agent-in-a-sandbox-on-this-machine)).
-  In a cloud sandbox it is the other way round: see
+  A cloud runner starts the agent without prompts by default: see
   [Sandboxed agents](./06-sandboxed-agents.md).
 - **Claude Code starts lean.** It gets a shell and file tools, without your
   plugins, skills and connected tools. `--full` loads everything.
@@ -103,8 +103,9 @@ muster records how it exited and nothing else.
 ## Run an agent in a sandbox on this machine
 
 `--sandbox` starts Claude Code or Codex inside an operating system sandbox,
-so the agent works without permission prompts and still can't read your home
-folder or reach the network at large.
+so the agent works without permission prompts. With Claude Code, it also
+can't read your home folder or reach the network at large. Codex's sandbox
+limits less: see [With Codex](#with-codex).
 
 ### Who this is for
 
@@ -119,8 +120,8 @@ You need:
 
 - **macOS, or Linux with bubblewrap and socat.** On Debian and Ubuntu:
   `sudo apt install bubblewrap socat`.
-- **Claude Code 2.1.336 or later,** if you run Claude Code. Earlier
-  versions lack the `--restricted` flag the sandbox needs.
+- **Claude Code 2.1.336 or later, to run Claude Code:** earlier versions
+  lack the `--restricted` flag the sandbox needs.
 - **On Ubuntu 24.04 and later, an AppArmor profile for bwrap.** Ubuntu stops
   unprivileged programs from creating the user namespaces bubblewrap needs.
   Install the profile once, with these two commands:
@@ -139,7 +140,8 @@ EOF
 sudo apparmor_parser -r /etc/apparmor.d/bwrap
 ```
 
-The profile frees bwrap alone. The other fix you may find online sets
+The profile lets bwrap alone create user namespaces. The other fix you may
+find online sets
 `kernel.apparmor_restrict_unprivileged_userns=0`, which turns the protection
 off for every program on the machine. Don't use it.
 
@@ -157,8 +159,9 @@ off for every program on the machine. Don't use it.
    mu run 12 --agent claude --sandbox --allow-host registry.npmjs.org
    ```
 
-   A host is a name or address, optionally starting `*.`, with no scheme,
-   port or path: `registry.npmjs.org` or `*.example.com`.
+   A host is a host name or an IPv4 address, optionally starting `*.`, with
+   no scheme, port or path: `registry.npmjs.org` or `*.example.com`. IPv6
+   addresses are refused.
 
 `--sandbox` works with `--ready` and `--loop` too. On a machine that can't
 sandbox, the run stops before it claims anything. That refusal is the check:
@@ -166,18 +169,39 @@ there is no separate command for it.
 
 ### What the agent can do
 
-| The agent | In a sandbox |
+With Claude Code, the sandbox holds the agent to this:
+
+| The agent | In a Claude Code sandbox |
 | --- | --- |
 | Reads and writes | Its working folder (`--cwd`) |
 | Writes | The board's folder when the board is a file, its own claims, and, in a git worktree, the repository's shared objects and refs |
 | Reads | Your tools on `PATH`, git's global files, and nothing else under your home folder |
-| Never reads | `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.netrc`, `~/.npmrc`, `~/.config/gh`, `~/.kube`, git and cargo credentials, and muster's `keys/` folder |
+| Never reads | `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.netrc`, `~/.npmrc`, `~/.docker/config.json`, `~/.config/gh`, `~/.kube`, `~/.claude/.credentials.json`, git and cargo credentials, and muster's `keys/` folder |
 | Reaches | The board's host, if the board is served, and the hosts you name with `--allow-host` |
 | Sees | An empty model key in the commands it runs |
 
-The agent reaches only its own claim folder, not your other claims. It can't
-write the working folder's git hooks or config, so nothing it leaves there
-runs the next time you use git.
+The agent reaches only the claim folder for this board and principal, and
+none of the claims kept for other boards or principals. With Claude Code, it
+also can't write the working folder's git hooks or config, so nothing it
+leaves there runs the next time you use git.
+
+### With Codex
+
+Codex's own sandbox is all that holds it, and muster gives it less to work
+with:
+
+- **Writes:** it limits writes to the working folder, the board's folder and
+  the agent's claims.
+- **Network:** it is all or nothing. Any allowed host, the board's included,
+  opens every host.
+- **Reads:** it reads your files, your home folder and secrets included.
+- **No file locks:** muster can't lock files in its folder, so Codex can
+  rewrite `AGENTS.md`, `CLAUDE.md` and git's hooks and config there.
+- **The model key:** muster doesn't hide it from the commands Codex runs.
+- **Worktrees:** it can't write a worktree's shared git folder, so it can't
+  commit in a worktree.
+
+Where those limits matter, use Claude Code.
 
 ### What you see
 
@@ -190,14 +214,16 @@ note     codex's sandbox limits its writes and network, but it reads your files 
 network  codex opens its network to every host, not only the ones this run allows
 ```
 
-- **The first line** appears when the board is served from this machine
+The lines mean:
+
+- **The first line:** appears when the board's address is this machine
   (`localhost`, an address in 127.0.0.0/8, or `::1`). The board's host is
   opened to the agent, and a host name has no port, so every port on this
   machine opens with it. The line names the host as the board's address
   gives it.
-- **The second line** appears for Codex. Codex's sandbox limits what it
+- **The second line:** appears for Codex. Codex's sandbox limits what it
   writes, but it reads your files, and muster can't lock files in its folder.
-- **The third line** appears for Codex when any host is open, the board's
+- **The third line:** appears for Codex when any host is open, the board's
   included. Codex's network switch is all or nothing, so it opens to every
   host.
 
@@ -205,15 +231,16 @@ A machine that can't sandbox stops the run with `sandbox_unavailable`. The
 message says why, and the hint says what to do:
 
 ```text
-This machine can't sandbox Claude Code: missing bwrap and socat.
-Install them: sudo apt install bubblewrap socat
+error: This machine can't sandbox Claude Code: missing bwrap and socat.
+
+  Install them: sudo apt install bubblewrap socat
 ```
 
 ### Text from outside
 
 Text that sync wrote into a task's thread is instructions that nobody on the
-board wrote. muster treats it as outside text, and `--sandbox` is how a run
-holds it.
+board wrote. muster calls it outside text, and runs the agent sandboxed
+when it finds some.
 
 **Which runs this covers:** a `mu run` you start yourself, including your
 own `mu run --ready --loop` worker. The daemon's local workers start without
@@ -240,14 +267,17 @@ These don't count:
   runs it as asked`. The network is the board's host alone, and `--full` is
   dropped, because a sandboxed run is lean.
 - **The task is blocked where it can't be sandboxed.** When the machine or
-  the working folder can't be sandboxed, `mu run` blocks the task with the
-  kind `sandbox_unavailable` and says why, for example `blocked  #12  its
-  thread has text from gh:user:nico, and this machine can't sandbox claude:`
-  and the cause. It waits for a person, who can run it with
-  `--trust-external` or on a machine that can sandbox it.
-- **The instruction files are locked.** In a sandboxed run on such a task,
-  the agent can't write `CLAUDE.md` or `AGENTS.md` at the working folder's
-  root, because the next agent reads them.
+  the working folder holds secrets, `mu run` blocks the task with the kind
+  `sandbox_unavailable` and says why, for example `blocked  #12  its thread
+  has text from gh:user:nico, and this machine can't sandbox claude:` and
+  the cause. A blocked task can't be claimed. Unblock it with
+  `mu tasks unblock <id>`, then run it with
+  `--bypass-permissions --trust-external`, or on a machine that can sandbox
+  it.
+- **The instruction files are locked, for Claude Code.** In a sandboxed run
+  on such a task, the agent can't write `CLAUDE.md` or `AGENTS.md` at the
+  working folder's root, because the next agent reads them. Codex has no
+  file locks: it can still rewrite `AGENTS.md`.
 - **An agent muster can't sandbox gets a warning.** A command you name after
   `--` runs as it always did, with a line such as
   `warning  #12  its thread has text from gh:user:nico, and sh runs
@@ -260,14 +290,19 @@ files.
 
 **Cloud runners are outside this rule.** A cloud runner's own run keeps
 bypass, because the cloud sandbox is the boundary there. `MUSTER_RUNNER`
-marks it, and `IS_SANDBOX=1` keeps bypass too.
+marks it, and `IS_SANDBOX=1` keeps bypass too. Either one skips the whole
+rule: muster reads no thread, so there is no bypass switch, no lock on the
+instruction files and no warning for a command after `--`. Dev containers
+set `IS_SANDBOX=1` as well, so set it only where the container is the
+boundary.
 
 ### What is different in a sandboxed run
 
 Expect these:
 
 - **Your Claude Code setup doesn't load.** `~/.claude/CLAUDE.md`, hooks,
-  skills, plugins and MCP servers stay out. The repository's `CLAUDE.md`
+  skills, plugins and Model Context Protocol (MCP) servers stay out. The
+  repository's `CLAUDE.md`
   does reach the agent: muster reads it, and passes on its text, when it is
   a regular file of at most 100 KB.
 - **Claude Code's file tools run outside the operating system sandbox.**
@@ -280,7 +315,8 @@ Expect these:
   so a repeated `npm install` downloads again.
 - **On Linux, `git add -A` fails.** Claude Code masks shell startup files in
   the working folder, such as `.bashrc` and `.zshrc`, and git can't stage
-  them. The agent stages files by name.
+  them. Tell the agent, in the brief or the repository's `CLAUDE.md`, to
+  stage files by name.
 - **In a worktree, the agent can't write the repository's shared
   `packed-refs` or `HEAD`.** `git gc`, `git pack-refs` and deleting a packed
   ref fail inside the sandbox. Do those from your own shell.
@@ -296,20 +332,20 @@ Use something else when:
 - **The task needs your ssh keys, your git credentials or your home
   configuration:** they are closed to the agent. Run it without `--sandbox`,
   or give it a [cloud sandbox](./06-sandboxed-agents.md).
-- **You are on Windows outside WSL:** there is no sandbox for it.
+- **You are on Windows outside the Windows Subsystem for Linux (WSL):**
+  there is no sandbox for it.
 
 ### What goes wrong
 
 | What you see | Why, and what to do |
 | --- | --- |
 | `sandbox_unavailable` from `mu run --sandbox` | This machine can't sandbox Claude Code: bwrap or socat is missing, or Ubuntu's AppArmor stops bwrap. Follow the hint, and install the profile above |
-| A task blocked with the kind `sandbox_unavailable` | A bypass run met outside text, and the machine couldn't sandbox it. Fix the machine, or run it with `--trust-external` |
+| A task blocked with the kind `sandbox_unavailable` | A `--bypass-permissions` run found outside text, and either the machine couldn't sandbox it or the working folder holds secrets. Unblock it with `mu tasks unblock <id>`, then run it with `--bypass-permissions --trust-external`, fix the machine, or use `--cwd <repo>` |
 | `sandbox_unavailable` naming a Claude Code version | Claude Code is older than 2.1.336. Run `claude update` |
 | `sandbox_cwd_has_secrets` | The working folder is your home folder, or holds or sits inside a folder of your secrets. Pass the repository's folder with `--cwd <repo>` |
 | `npm install` can't reach the registry | The registry isn't open. Add `--allow-host registry.npmjs.org` |
 | `git push` fails | Your keys and credentials are closed to the agent. Push from your own shell after the run |
-| A served board answers 403 "with something that isn't JSON" | The board's host isn't open to the agent. Add it with `--allow-host <host>` |
-| Codex reaches hosts you didn't name | Codex's network switch is all or nothing: any host opens every host. Prefer Claude Code where the network limit matters |
+| Codex reaches hosts you didn't name | Codex's network switch is all or nothing: any host opens every host. Use Claude Code where the network limit matters |
 | Codex reads files outside its folder | Codex's sandbox limits its writes and network, not its reads. Use Claude Code where the files must stay closed |
 
 ## When not to run an agent this way

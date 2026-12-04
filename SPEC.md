@@ -349,25 +349,32 @@ Specified as they are built: see `docs/`. Their rules in brief:
 - **Runners**: start an agent for a task locally or in a cloud sandbox. A
   cloud runner reaches the board only through `mu serve`. A run on this
   machine has three modes: `safe` (the agent's own prompts, the default),
-  `sandboxed` (`--sandbox`) and `bypass` (`--bypass-permissions`).
+  `sandboxed` (`--sandbox`) and `bypass` (`--bypass-permissions`). Two parts
+  of it:
+
   - **The plan:** a sandboxed run is worked out once, as a `SandboxPlan`, from
     where it runs: the folders it writes (the working folder, the board's
     folder when the board is a file, its own claims, a package cache made for
-    the run, and a worktree's shared objects and refs), what it reads under
+    the run, and, for Claude Code, a worktree's shared objects and refs), what
+    it reads under
     the home folder, the secrets it never reads, the paths it can't write
     (git's hooks and config, `.claude`, `.mcp.json`), and the hosts it
-    reaches: the board's host and each `--allow-host`. Claude Code gets it as
-    `--restricted` and `--settings`, with its own `CLAUDE.md` read by muster
-    (a regular file of at most 100 KB). Codex gets `workspace-write` with
-    its network opened whole when any host is allowed, and reads your files.
+    reaches: the board's host and each `--allow-host`. Claude Code gets all
+    of it as `--restricted` and `--settings`, with the working folder's
+    `CLAUDE.md` read by muster (a regular file of at most 100 KB). Codex gets
+    only the writable folders and the hosts, as `workspace-write` with its
+    network opened whole when any host is allowed: it reads your files, has
+    no file locks, and muster doesn't hide the model key from it.
     `--sandbox` runs only Claude Code and Codex.
   - **The outside rule:** `mu run` reads the task's thread once, when it
     claims the task. When sync wrote a message or an edit in it, a
     `--bypass-permissions` run is sandboxed instead (lean, with `--full`
-    dropped, and `CLAUDE.md` and `AGENTS.md` locked), or the task is blocked
-    with the kind `sandbox_unavailable` where it can't be. `--trust-external`
-    keeps bypass. A cloud runner's own run (`MUSTER_RUNNER`, or
-    `IS_SANDBOX=1`) keeps bypass. Text synced in after the claim, text a
+    dropped, and, for Claude Code, `CLAUDE.md` and `AGENTS.md` locked), or the
+    task is blocked with the kind `sandbox_unavailable` where it can't be.
+    `--trust-external` keeps bypass. `MUSTER_RUNNER` (a cloud runner's own
+    run) and `IS_SANDBOX=1` skip the rule: no thread is read, and bypass
+    stays. Dev containers set `IS_SANDBOX=1` too, so set it only where the
+    container is the boundary. Text synced in after the claim, text a
     workflow quotes into a task, and label values from a platform don't
     count.
 

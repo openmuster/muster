@@ -103,9 +103,10 @@ Replace it anyway. Where everything muster keeps lives is on
   [Sandboxed agents](./packages/muster/docs/03-guides/06-sandboxed-agents.md)
   before giving one a model key or a repository.
 - `mu run --sandbox` runs Claude Code or Codex in an operating system
-  sandbox on your machine, and the
+  sandbox on your machine. The locks below are Claude Code's; Codex gets
+  less, as the list of what stays open says. The
   [guide](./packages/muster/docs/03-guides/05-running-agents.md#run-an-agent-in-a-sandbox-on-this-machine)
-  has the detail. It closes:
+  has the detail. For Claude Code it closes:
   - your home folder and your secrets (`~/.ssh`, cloud and registry
     credentials, muster's `keys/` folder)
   - every write outside the working folder, the board's folder, the agent's
@@ -117,7 +118,10 @@ Replace it anyway. Where everything muster keeps lives is on
   - Claude Code's own file tools run outside the operating system sandbox,
     held by permission rules.
   - Codex reads your files, and opens its whole network when any host is
-    allowed, the board's included.
+    allowed, the board's included. It has no file locks, so it can rewrite
+    `AGENTS.md`, `CLAUDE.md` and git's hooks and config in its folder, even
+    in a run that outside text switched to a sandbox. muster doesn't hide
+    the model key from it.
   - A served board's host is open to the agent, and when that host is this
     machine, so is every port on it.
   - A board that is a file is writable by the agent, by design.
@@ -127,13 +131,15 @@ Replace it anyway. Where everything muster keeps lives is on
 - Text that sync wrote into a task's thread is outside text. `mu run` reads
   the thread once, when it claims the task, and counts the messages and edits
   sync wrote. A `--bypass-permissions` run on such a task runs sandboxed, or
-  the task is blocked where it can't be, and the agent can't write
-  `CLAUDE.md` or `AGENTS.md` at the working folder's root. Text synced in
+  the task is blocked where it can't be. Claude Code can't write `CLAUDE.md`
+  or `AGENTS.md` at the working folder's root then; Codex can. Text synced in
   after the claim, text a workflow quotes into a task, and label values from
   a platform don't count. This covers a `mu run` you start yourself, and not
   the daemon's local workers, which start without `--bypass-permissions`.
 - Three things keep bypass on a task with outside text: `--trust-external`,
-  `MUSTER_RUNNER` (a cloud runner's own run), and `IS_SANDBOX=1`. Dev
+  `MUSTER_RUNNER` (a cloud runner's own run), and `IS_SANDBOX=1`. The last
+  two skip the whole rule: no thread is read, so no lock and no warning
+  either. Dev
   containers set `IS_SANDBOX=1` too, so set it only where the container is
   the boundary. `--trust-external` only keeps bypass: a `--sandbox` run
   still locks the instruction files.
