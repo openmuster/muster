@@ -361,7 +361,8 @@ Specified as they are built: see `docs/`. Their rules in brief:
     folder of one in a version manager's tree, and muster's own package), the
     secrets it never reads (with each opened install folder's `etc/npmrc`),
     the paths it can't write (git's hooks and config, the config files git
-    includes from the working folder, the hooks folder git says it runs,
+    includes from a folder the agent writes, followed through includes git
+    doesn't read now, the hooks folder git says it runs,
     which `core.hooksPath` can put in the working folder, with the top folder
     there that holds it, `.claude`, `.mcp.json`), and the hosts it reaches:
     the board's host and each `--allow-host`. Claude Code gets all

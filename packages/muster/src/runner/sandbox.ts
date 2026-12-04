@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from 'node:child_process'
-import { accessSync, closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readFileSync, realpathSync } from 'node:fs'
+import { accessSync, closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readdirSync, readFileSync, realpathSync } from 'node:fs'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { PACKAGE_ROOT } from '../version.ts'
 
@@ -110,29 +110,58 @@ const gitOut = (args: string[], env: NodeJS.ProcessEnv): string[] | undefined =>
   }
 }
 
+/** How far a chain of includes is followed: git itself gives up at 10. */
+const INCLUDE_DEPTH = 10
+
+/** A file an `include.path` or `includeIf.<condition>.path` names: relative to the file that names it, `~/` in home. */
+const includeOf = (key: string, value: string, from: string, home: string) =>
+  value && /^include(if\..+)?\.path$/.test(key) ? (value.startsWith('~/') ? join(home, value.slice(2)) : resolve(dirname(from), value)) : undefined
+
 /**
- * Every config file git reads in `cwd`, as git's own `--includes` finds them, and each file an include names though git doesn't read it
- * now (a conditional include for another branch): resolved, relative ones against `base`, the folder git ran in. Nothing when git fails.
+ * Every config file git reads in `cwd`, as git's own `--includes` finds them, and every file an include in any of them names, read
+ * now or not (a conditional include for another branch), followed to what those name in turn. Relative origins are resolved against
+ * `base`, the folder git ran in. Nothing when git fails.
  */
 function configFiles(cwd: string, base: string, home: string): string[] {
-  let out: string
+  const env = cleanEnv({ HOME: home })
+  const list = (args: string[]) => {
+    try {
+      return execFileSync('git', [...args, '--list', '-z'], { stdio: ['ignore', 'pipe', 'ignore'], env }).toString().split('\0')
+    } catch {
+      return undefined
+    }
+  }
+  const read = list(['-C', cwd, 'config', '--show-origin', '--includes'])
+  if (!read) return []
+  const files = new Set<string>()
+  // With `--show-origin`: an origin, then the key, a newline and the value, each ended by a NUL.
+  for (let i = 0; i + 1 < read.length; i += 2) if (read[i]!.startsWith('file:')) files.add(resolve(base, read[i]!.slice('file:'.length)))
+  // Each file is read on its own, so an include git skips now is still followed. Without an origin: the key, a newline and the value.
+  let next = [...files]
+  for (let depth = 0; next.length && depth < INCLUDE_DEPTH; depth++) {
+    const found: string[] = []
+    for (const file of next) {
+      for (const entry of list(['config', '--file', file]) ?? []) {
+        const [key = '', ...value] = entry.split('\n')
+        const named = includeOf(key, value.join('\n'), file, home)
+        if (named && !files.has(named)) {
+          files.add(named)
+          found.push(named)
+        }
+      }
+    }
+    next = found
+  }
+  return [...files]
+}
+
+/** What a folder holds, as paths; nothing when it can't be read. */
+const versionsIn = (folder: string): string[] => {
   try {
-    out = execFileSync('git', ['-C', cwd, 'config', '--list', '--show-origin', '--includes', '-z'], { stdio: ['ignore', 'pipe', 'ignore'], env: cleanEnv({ HOME: home }) }).toString()
+    return readdirSync(folder).map((name) => join(folder, name))
   } catch {
     return []
   }
-  // `-z`: an origin, then the key, a newline and the value, each ended by a NUL.
-  const parts = out.split('\0')
-  const files = new Set<string>()
-  for (let i = 0; i + 1 < parts.length; i += 2) {
-    if (!parts[i]!.startsWith('file:')) continue
-    const file = resolve(base, parts[i]!.slice('file:'.length))
-    files.add(file)
-    const [key = '', ...value] = parts[i + 1]!.split('\n')
-    const named = value.join('\n')
-    if (named && /^include(if\..+)?\.path$/.test(key)) files.add(named.startsWith('~/') ? join(home, named.slice(2)) : resolve(dirname(file), named))
-  }
-  return [...files]
 }
 
 const kind = (path: string) => {
@@ -148,6 +177,9 @@ const INSTALL_TREES = ['/mise/installs/', '/.asdf/installs/', '/.nvm/versions/',
 
 /** A version manager whose `bin` holds shims that run the tools kept in the rest of its folder: that folder is opened whole. It holds toolchains, not secrets. */
 const TOOL_HOMES = ['.volta']
+
+/** Where such a folder keeps each version of a tool: each is an install prefix, with a global npmrc of its own. */
+const TOOL_IMAGES = ['tools/image/node', 'tools/image/npm', 'tools/image/yarn']
 
 /** Whether `path` lies inside home, as either is given or really is. */
 const underHome = (path: string, home: string) => forms(home).some((one) => path !== one && within(path, one))
@@ -215,9 +247,6 @@ export function sandboxPlan(options: { cwd: string; home: string; path: string; 
       locked.push(join(cwd, top), join(real, top), join(cwd, inside))
     }
   }
-  // A config file git includes from the working folder (`include.path`, `includeIf`) is config an unsandboxed git runs, as `.git/config` is.
-  const cwdForms = forms(cwd)
-  for (const file of configFiles(cwd, top ? resolve(top) : real, home)) if (forms(file).some((one) => cwdForms.some((folder) => within(one, folder)))) locked.push(file)
   locked.push(join(cwd, '.claude'), join(cwd, '.mcp.json'))
   if (options.outside) locked.push(join(cwd, 'CLAUDE.md'), join(cwd, 'AGENTS.md'))
 
@@ -228,6 +257,11 @@ export function sandboxPlan(options: { cwd: string; home: string; path: string; 
   const shared = !outside ? [] : commonDir !== gitDir ? [join(commonDir, 'objects'), join(commonDir, 'refs'), join(commonDir, 'reftable'), join(commonDir, 'logs'), gitDir] : [commonDir]
   if (commonDir && gitDir === commonDir) locked.push(join(commonDir, 'worktrees'))
   const writable = [...options.writable.map((path) => resolve(path)), cache, ...shared]
+  // Every folder the agent writes, in every form: what lies in one is the agent's to fill.
+  const agents = [cwd, ...writable].flatMap(forms)
+
+  // A config file git includes (`include.path`, `includeIf`) from a folder the agent writes is config an unsandboxed git runs, as `.git/config` is.
+  for (const file of configFiles(cwd, top ? resolve(top) : real, home)) if (forms(file).some((one) => agents.some((folder) => within(one, folder)))) locked.push(file)
 
   // Git's own global files: the folder they sit in also holds the credential store, so only the files are opened.
   const global = gitOut(['config', '--global', '--get', 'core.excludesFile'], cleanEnv({ HOME: home }))?.[0]
@@ -240,7 +274,6 @@ export function sandboxPlan(options: { cwd: string; home: string; path: string; 
   // secret is dropped below, and the bin itself stays.
   // An entry in a folder the agent writes is its to fill: a link it planted there (in a folder mise's `_.path` or direnv's `PATH_add` puts on PATH,
   // or node_modules/.bin) would open what it names to the next run. Its tools still run, from a folder the agent reads anyway.
-  const agents = [cwd, ...writable].flatMap(forms)
   const opened: string[] = []
   const tools = options.path
     .split(':')
@@ -254,8 +287,10 @@ export function sandboxPlan(options: { cwd: string; home: string; path: string; 
       opened.push(...parents, ...links)
       return [dir, ...parents, ...links]
     })
-  // An install folder holds the global npmrc, where `npm config set --global` keeps a registry token: closed like any secret.
-  const npmrcs = opened.map((parent) => join(parent, 'etc/npmrc')).flatMap(forms)
+  // An install folder holds the global npmrc, where `npm config set --global` keeps a registry token: closed like any secret. A tool
+  // home opened whole holds one in each version it keeps, as it is when the run starts (the agent can't add one there).
+  const images = opened.filter((parent) => TOOL_HOMES.includes(basename(parent))).flatMap((at) => TOOL_IMAGES.flatMap((tool) => versionsIn(join(at, tool))))
+  const npmrcs = [...opened, ...images].map((parent) => join(parent, 'etc/npmrc')).flatMap(forms)
 
   return {
     home,

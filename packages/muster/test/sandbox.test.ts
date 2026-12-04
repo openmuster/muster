@@ -219,6 +219,34 @@ describe('sandboxPlan', () => {
     expect(locked).not.toContain(shared)
   })
 
+  it('a config file git includes from a folder the run writes is locked too: the board\'s folder or the cache', () => {
+    const dir = realpathSync(tempDir())
+    const repo = join(dir, 'repo')
+    const board = join(dir, 'board')
+    const cache = join(dir, 'cache')
+    for (const folder of [repo, board, cache]) mkdirSync(folder, { recursive: true })
+    git(repo, 'init', '-q')
+    for (const file of [join(board, 'git.inc'), join(cache, 'git.inc')]) {
+      writeFileSync(file, '')
+      git(repo, 'config', '--add', 'include.path', file)
+    }
+    const { locked } = sandboxPlan({ ...base, home: join(dir, 'home'), cwd: repo, writable: [board], cache })
+    expect(locked).toEqual(expect.arrayContaining([join(board, 'git.inc'), join(cache, 'git.inc')]))
+  })
+
+  it('an include named in a file git does not read now is followed: what it names in turn is locked, and a loop ends', () => {
+    const dir = realpathSync(tempDir())
+    const repo = join(dir, 'repo')
+    mkdirSync(join(repo, 'conf'), { recursive: true })
+    git(repo, 'init', '-q', '-b', 'main')
+    // On main, git reads neither: the agent can make the condition hold by switching branch.
+    git(repo, 'config', 'includeIf.onbranch:feature.path', '../conf/a.inc')
+    writeFileSync(join(repo, 'conf/a.inc'), '[include]\n\tpath = b.inc\n')
+    writeFileSync(join(repo, 'conf/b.inc'), '[include]\n\tpath = a.inc\n\tpath = c.inc\n')
+    const { locked } = sandboxPlan({ ...base, home: join(dir, 'home'), cwd: repo })
+    expect(locked).toEqual(expect.arrayContaining([join(repo, 'conf/a.inc'), join(repo, 'conf/b.inc'), join(repo, 'conf/c.inc')]))
+  })
+
   it('the config folder is never writable, only its claims; keys are a secret', () => {
     const plan = sandboxPlan({ ...base, writable: ['/home/ada/board', '/home/ada/.config/muster/claims'] })
     expect(plan.writable).toContain('/home/ada/.config/muster/claims')
@@ -325,6 +353,18 @@ describe('sandboxPlan', () => {
     const { sandbox, permissions } = claudeSettings(plan) as any
     expect(sandbox.filesystem.denyRead).toContain('//home/ada/.local/share/mise/installs/node/24/etc/npmrc')
     expect(permissions.deny).toEqual(expect.arrayContaining(['Read(//home/ada/.local/share/mise/installs/node/24/etc/npmrc)']))
+  })
+
+  it("volta's own installs keep their global npmrc closed too: each node, npm and yarn it keeps", () => {
+    const home = join(realpathSync(tempDir()), 'home')
+    const volta = join(home, '.volta')
+    const prefixes = ['node/20.11.0', 'node/22.3.0', 'npm/10.8.1', 'yarn/4.1.0'].map((version) => join(volta, 'tools/image', version))
+    for (const folder of [join(volta, 'bin'), ...prefixes]) mkdirSync(folder, { recursive: true })
+    const plan = sandboxPlan({ ...base, home, path: join(volta, 'bin') })
+    expect(plan.readable).toContain(volta)
+    expect(plan.secrets).toEqual(expect.arrayContaining([join(volta, 'etc/npmrc'), ...prefixes.map((prefix) => join(prefix, 'etc/npmrc'))]))
+    const { sandbox } = claudeSettings(plan) as any
+    expect(sandbox.filesystem.denyRead).toContain(`/${join(prefixes[1]!, 'etc/npmrc')}`)
   })
 
   it("volta's bin opens volta's folder, where its shims find the tools; other shims stay closed", () => {

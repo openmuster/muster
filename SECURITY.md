@@ -112,9 +112,9 @@ Replace it anyway. Where everything muster keeps lives is on
   - every write outside the working folder, the board's folder, the agent's
     own claims and git's shared objects and refs
   - git's hooks and config: `.git/hooks`, git's config files, a config file
-    git's config includes from the working folder, and the hooks folder
-    `core.hooksPath` names, such as husky's `.husky`, with the top folder in
-    the working folder that holds it
+    git's config includes from a folder the agent writes, read now or not,
+    and the hooks folder `core.hooksPath` names, such as husky's `.husky`,
+    with the top folder in the working folder that holds it
   - the `etc/npmrc` of each toolchain install folder it reads, where
     `npm config set --global` keeps a registry token
   - every host you didn't name

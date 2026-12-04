@@ -195,7 +195,8 @@ and `packed-refs`, because they sit in the working folder.
 With Claude Code, the agent can't write git's hooks or config:
 
 - `.git/hooks` and git's config files
-- a config file that git's config includes from the working folder
+- a config file that git's config includes from a folder the agent writes,
+  whether git reads it now or only on another branch
 - the hooks folder that `core.hooksPath` names, such as husky's `.husky`,
   and the top folder in the working folder that holds it
 
