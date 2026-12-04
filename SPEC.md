@@ -344,7 +344,14 @@ Specified as they are built: see `docs/`. Their rules in brief:
   name the caller of a request with no token, for a board behind a sign-in:
   as `sso:<id>`, always held to channels, never making tokens or schedules,
   answering joins or using MCP, only as `application/json`, and only from an `Origin`
-  the board answers for. A request with a token never reaches it.
+  the board answers for. A request with a token never reaches it. The
+  routes with no token that make or hand out tokens (`joinAsk`, `joinPoll`,
+  `tokenExchange`) have a token bucket per client address, in memory.
+  `joinAsk` spends it on every request, since each takes a place in the
+  shared list of 20. The other two spend it only on a refusal: past it, a
+  request that would be refused gets 429 `rate_limited` with `Retry-After`,
+  and one that is good is still answered.
+  Webhooks and `health` are not limited.
 - **Sync**: platform webhooks land in an inbox before they are answered.
   An answer that says the platform is down (5xx, 429, no answer) uses none of
   an event's tries: the platform is paused, from 1 s doubling to 5 minutes,
