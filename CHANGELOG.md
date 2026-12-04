@@ -14,6 +14,10 @@ versions are affected.
   outgoing webhooks read, and cloud runner settings. It names a secret by its
   variable and never prints its value, changes nothing, and exits 1 when it
   finds a problem. `--json` prints one document that lists every check.
+- At a terminal, `mu` colours a task's state word (ready, claimed, blocked,
+  failed, completed) and dims IDs and times. Piped output and `--json` are
+  unchanged and carry no colour. `NO_COLOR` turns colour off and
+  `FORCE_COLOR` turns it on, as Node reads them.
 
 - `mu serve` limits what one address may do on the routes anyone who
   reaches the board can call. Asking to join (`joinAsk`) counts every
