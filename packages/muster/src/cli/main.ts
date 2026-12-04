@@ -2059,6 +2059,8 @@ async function runAgent(run: Run, parsed: Parsed, onKind?: (kind: string) => voi
   if (asked !== undefined && !isSessionId(asked)) throw misuse('invalid_session', `"${asked}" isn't a session ID.`)
   // The label is one anyone who may label can set: a value that isn't shaped like an ID is ignored, never passed on.
   const remembered = on(parsed.flags, 'fresh') || before.agent !== agent.name || !isSessionId(before.session) ? undefined : before.session
+  const writable = me.mode === 'file' ? [resolvePath(me.where, '..'), join(configDir(), 'claims')] : undefined
+  for (const folder of writable ?? []) mkdirSync(folder, { recursive: true, mode: 0o700 })
   const start = (resume: string | undefined) => runLocal({
     agent,
     prompt: agentPrompt(task, me.profile, claimed.task.rounds),
@@ -2069,8 +2071,8 @@ async function runAgent(run: Run, parsed: Parsed, onKind?: (kind: string) => voi
     envAllow: (run.io.env.MUSTER_AGENT_ENV ?? '').split(',').filter((name) => /^[A-Z][A-Z0-9_]*$/.test(name)),
     permissionMode: on(parsed.flags, 'bypass-permissions') ? 'bypass' : 'safe',
     ...(on(parsed.flags, 'full') ? { full: true } : {}),
-    // A sandboxed agent settles its task by writing the board's file and its own claim: both must be in reach.
-    ...(me.mode === 'file' ? { writable: [resolvePath(me.where, '..'), configDir()] } : {}),
+    // A sandboxed agent settles its task by writing the board's file and its own claim: both must be in reach, and nothing else of the config folder (board.ts, workflows.json, keys/).
+    ...(writable ? { writable } : {}),
     ...(str(parsed.flags, 'model') ? { model: str(parsed.flags, 'model')! } : {}),
     ...(resume ? { resume } : {}),
     logDir: join(configDir(), 'runs', `${task}-${Date.now()}`),

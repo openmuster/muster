@@ -56,6 +56,15 @@ or Notion, or sends scheduled messages.
   were not affected. Upgrading fills in each message's mentions from the
   log, never from its text.
 
+Affects every release up to 0.3.1-alpha.7, for a board on a file, with Codex
+run by `mu run`.
+
+- The agent could write the whole config folder, including `board.ts`,
+  `workflows.json` and `keys/`, so it could change what the board runs or
+  read and replace its keys. It now writes only the board's folder and
+  `claims/` in the config folder, and `mu run` creates `claims/` before the
+  agent starts.
+
 ### Added
 
 - The inspector has a palette: press `/`, or **jump to or search** in the
