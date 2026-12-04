@@ -205,14 +205,7 @@ describe.skipIf(!process.env.SANDBOX_TEST_CLAUDE)('mu run --sandbox with the rea
     }
   }, CASE)
 
-  /*
-   * Fails for a bug in muster this suite found. For a served board, `runAgent` in src/cli/main.ts opens no `<config>/claims` to the
-   * sandbox (its `writable` list is for a board on a file only), so the agent's `mu` reaches the board but can't read the claim it
-   * settles the task with: "Task 1 is held under a claim, and this isn't it." Opening the claims folder for a served board too makes
-   * it pass (checked by hand). It is expected to fail for that reason alone: anything else returns early, and the case goes red.
-   * Make it `it` again once the claims folder is opened.
-   */
-  it.fails('reaches a served board on localhost and completes its task', async () => {
+  it('reaches a served board on localhost and completes its task', async () => {
     const h = home()
     const serving = cliStart(h.dir, ['serve', '--port', '0', '--print-token'])
     try {
@@ -220,13 +213,12 @@ describe.skipIf(!process.env.SANDBOX_TEST_CLAUDE)('mu run --sandbox with the rea
       const board = { MUSTER_URL: /MUSTER_URL=(\S+)/.exec(serving.output())![1]!, MUSTER_TOKEN: /MUSTER_TOKEN=(\S+)/.exec(serving.output())![1]! }
       expect(new URL(board.MUSTER_URL).hostname).toBe('127.0.0.1')
       const id = await created(h, board)
+      // The agent's mu goes through the sandbox's proxy to the board, and settles the task with the claim muster keeps for it.
       const out = await sandboxed(h, id, [bash(`mu reply ${id} 'from inside the sandbox'`)], { env: board })
-      // The agent's mu reached the board through the sandbox's proxy.
-      const thread = JSON.parse((await cli(h.dir, ['read', String(id), '--json'], { env: board })).stdout) as { replies: { text: string }[] }
-      const replied = thread.replies.map((reply) => reply.text).includes('from inside the sandbox')
-      if (!replied || !out.results.at(-1)?.includes("is held under a claim, and this isn't it")) return
       through(out, 1)
       expect(await stateOf(h, id, board)).toBe('completed')
+      const thread = JSON.parse((await cli(h.dir, ['read', String(id), '--json'], { env: board })).stdout) as { replies: { text: string }[] }
+      expect(thread.replies.map((reply) => reply.text)).toContain('from inside the sandbox')
     } finally {
       serving.child.kill('SIGTERM')
       await serving.done

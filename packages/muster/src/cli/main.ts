@@ -1781,8 +1781,9 @@ async function runAgent(run: Run, parsed: Parsed, onKind?: (kind: string) => voi
   if (allowHost.length && !sandboxed) throw misuse('allow_host_needs_sandbox', '--allow-host names a host the sandbox may reach, and there is no sandbox.', "Add --sandbox: without it the agent's network isn't limited.")
   const me = await run.team.whoami()
   const cwd = resolvePath(str(parsed.flags, 'cwd') ?? process.cwd())
-  // A sandboxed agent settles its task by writing the board's file and its own claim: both must be in reach, and nothing else of the config folder (board.ts, workflows.json, keys/).
-  const writable = me.mode === 'file' ? [resolvePath(me.where, '..'), join(configDir(), 'claims')] : undefined
+  // A sandboxed agent settles its task with its own claim, which `mu` keeps in the config folder for any board, and on a board that is a file by writing the board's folder too:
+  // those must be in reach, and nothing else of the config folder (board.ts, workflows.json, keys/).
+  const writable = me.mode === 'file' ? [resolvePath(me.where, '..'), join(configDir(), 'claims')] : [join(configDir(), 'claims')]
   for (const folder of writable ?? []) mkdirSync(folder, { recursive: true, mode: 0o700 })
   if (sandboxed) {
     if (on(parsed.flags, 'bypass-permissions')) throw misuse('sandbox_and_bypass', '--sandbox and --bypass-permissions ask for opposite things.')
@@ -1931,7 +1932,7 @@ async function runClaimed(run: Run, parsed: Parsed, agent: Agent, me: Holder, cw
     ...(sandbox ? { sandbox } : {}),
     // A sandboxed run is always lean: --full is refused with --sandbox, and dropped when outside text sandboxes a run.
     ...(on(parsed.flags, 'full') && !sandbox ? { full: true } : {}),
-    // A sandboxed agent settles its task by writing the board's file and its own claim: both must be in reach, and nothing else of the config folder (board.ts, workflows.json, keys/).
+    // A sandboxed agent settles its task with its own claim, and on a board that is a file by writing the board's folder: those must be in reach, and nothing else of the config folder (board.ts, workflows.json, keys/).
     ...(writable ? { writable } : {}),
     ...(str(parsed.flags, 'model') ? { model: str(parsed.flags, 'model')! } : {}),
     ...(resume ? { resume } : {}),

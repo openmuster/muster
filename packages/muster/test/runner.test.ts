@@ -536,6 +536,33 @@ describe('mu run --sandbox', () => {
     }
   }, 30_000)
 
+  it('on a served board the agent may write its claims, where its mu finds the claim it settles with, and nothing else of the config folder', async () => {
+    const dir = tempDir()
+    const board = await served(dir)
+    try {
+      const env = { ...sandboxFakes(dir, [`printf '%s\\n' "$@" > ${dir}/claude.args`, 'cat >/dev/null', complete, ...done]), MUSTER_URL: board.url, MUSTER_TOKEN: board.token }
+      await cli(dir, ['tasks', 'create', 'work', 't'], { env })
+      const run = await cli(dir, ['run', '1', '--agent', 'claude', '--cwd', repoOf(dir), '--sandbox'], { env })
+      expect(run.code).toBe(0)
+      const args = readFileSync(join(dir, 'claude.args'), 'utf8').split('\n')
+      const allowWrite = JSON.parse(args[args.indexOf('--settings') + 1]!).sandbox.filesystem.allowWrite as string[]
+      // Settings paths are absolute with a leading `//`, each as given and as its realpath.
+      const config = [join(dir, 'config'), join(realpathSync(dir), 'config')].map((path) => `/${path}`)
+      const inConfig = allowWrite.filter((path) => config.some((folder) => path === folder || path.startsWith(`${folder}/`)))
+      expect(inConfig).toContain(`/${join(dir, 'config', 'claims')}`)
+      expect(inConfig.every((path) => path.endsWith('/config/claims'))).toBe(true)
+      // The served board's own folder is the server's to write, not the agent's.
+      expect(allowWrite.some((path) => path.endsWith('/board'))).toBe(false)
+      // Codex is given the same folder.
+      const codexEnv = { ...fakes(dir, { codex: [`echo "$@" > ${dir}/codex.args`, 'cat >/dev/null', complete, `echo '{"type":"turn.completed","usage":{}}'`].join('\n'), bwrap: 'exit 0', socat: 'exit 0' }), MUSTER_URL: board.url, MUSTER_TOKEN: board.token }
+      const second = JSON.parse((await cli(dir, ['tasks', 'create', 'work', 't2', '--json'], { env })).stdout).task.id
+      expect((await cli(dir, ['run', String(second), '--agent', 'codex', '--cwd', repoOf(dir), '--sandbox'], { env: codexEnv })).code).toBe(0)
+      expect(readFileSync(join(dir, 'codex.args'), 'utf8')).toContain(`--add-dir ${join(dir, 'config', 'claims')}`)
+    } finally {
+      await board.stop()
+    }
+  }, 30_000)
+
   it('--allow-host without --sandbox is misuse and takes no claim', async () => {
     const dir = tempDir()
     const env = sandboxFakes(dir, [`echo "$@" >> ${dir}/claude.args`, 'cat >/dev/null', ...done])
