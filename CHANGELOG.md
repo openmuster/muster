@@ -64,6 +64,11 @@ daemon logs, or whose outgoing webhooks or watchers give up on an event.
 
 ### Changed
 
+- `mu help`, `mu --help` and a bare `mu` print a short page: the usage, the
+  commands to start with (`demo`, `post`, `tasks create`, `tasks claim`,
+  `run`, `inspect`, `doctor`) and the groups of the whole help.
+  `mu help --all` prints every command, as `mu help` did before. Both are cut
+  from the same help text.
 - A newer muster upgrades a board's file in numbered steps, each in its own
   transaction. An upgrade that fails leaves the board at the last step that
   finished, and opening it again runs the rest. The tables are the same as

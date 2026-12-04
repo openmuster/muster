@@ -5,7 +5,7 @@ import ts from 'typescript'
 import { describe, expect, it } from 'vitest'
 import { cli, tempDir } from './helpers.ts'
 import { GLOBAL } from '../src/cli/args.ts'
-import { HELP } from '../src/cli/help.ts'
+import { HELP, startHelp } from '../src/cli/help.ts'
 import { SPECS } from '../src/cli/main.ts'
 import { FILE_MAX } from '../src/core/files.ts'
 import { LEASE_DEFAULT_S, LEASE_MAX_S, LEASE_MIN_S, NEEDS_MAX, PLAN_MAX, RESULT_MAX } from '../src/core/tasks.ts'
@@ -105,8 +105,10 @@ describe('docs and skills', () => {
     expect(broken).toEqual([])
   })
 
-  it('the CLI reference page is what mu help prints', () => {
-    expect(readFileSync(join(root, 'packages/muster/docs/04-reference/01-cli.md'), 'utf8')).toContain(HELP)
+  it('the CLI reference page is what mu help and mu help --all print', () => {
+    const page = readFileSync(join(root, 'packages/muster/docs/04-reference/01-cli.md'), 'utf8')
+    expect(page).toContain(HELP)
+    expect(page).toContain(startHelp())
   })
 
   it('every reason the code refuses with is on the errors page', () => {
