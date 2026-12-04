@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { describe, expect, it } from 'vitest'
@@ -469,6 +469,43 @@ describe('mu run --sandbox', () => {
     expect([run.code, JSON.parse(run.stderr).error.reason]).toEqual([2, 'sandbox_cwd_has_secrets'])
     expect(await states(dir)).toEqual(['ready'])
     expect(existsSync(join(dir, 'called'))).toBe(false)
+  }, 30_000)
+
+  it('refuses a working folder that is the root, holds a secret folder, or sits inside one', async () => {
+    const dir = tempDir()
+    mkdirSync(join(dir, '.config', 'gh'), { recursive: true })
+    mkdirSync(join(dir, '.ssh', 'x'), { recursive: true })
+    const env = sandboxFakes(dir, [`echo called > ${dir}/called`, ...done])
+    await cli(dir, ['tasks', 'create', 'work', 't'])
+    const seen: [number | null, string][] = []
+    for (const cwd of ['/', join(dir, '.config'), join(dir, '.ssh', 'x')]) {
+      const run = await cli(dir, ['run', '1', '--agent', 'claude', '--cwd', cwd, '--sandbox', '--json'], { env })
+      seen.push([run.code, JSON.parse(run.stderr).error.reason])
+    }
+    expect(seen).toEqual([[2, 'sandbox_cwd_has_secrets'], [2, 'sandbox_cwd_has_secrets'], [2, 'sandbox_cwd_has_secrets']])
+    expect(await states(dir)).toEqual(['ready'])
+    expect(existsSync(join(dir, 'called'))).toBe(false)
+  }, 30_000)
+
+  it("a first round in a new worktree lets the agent reach the repository's git folder", async () => {
+    const dir = tempDir()
+    const repo = join(dir, 'src')
+    mkdirSync(repo)
+    const git = (...args: string[]) => execFileSync('git', ['-C', repo, '-c', 'user.email=t@example.com', '-c', 'user.name=t', '-c', 'commit.gpgsign=false', ...args], { stdio: 'pipe' })
+    git('init', '-q')
+    writeFileSync(join(repo, 'README.md'), 'hi')
+    git('add', '.')
+    git('commit', '-q', '-m', 'init')
+    const env = sandboxFakes(dir, [`printf '%s\\n' "$@" > ${dir}/claude.args`, 'cat >/dev/null', complete, ...done])
+    await cli(dir, ['tasks', 'create', 'work', 't'])
+    const run = await cli(dir, ['run', '1', '--agent', 'claude', '--sandbox', '--worktree', repo, '--cwd', join(dir, 'wt')], { env })
+    expect(run.code).toBe(0)
+    const args = readFileSync(join(dir, 'claude.args'), 'utf8').split('\n')
+    const settings = JSON.parse(args[args.indexOf('--settings') + 1]!)
+    const common = join(realpathSync(repo), '.git')
+    // Claude Code's absolute paths start with `//`.
+    expect(settings.sandbox.filesystem.allowRead).toContain(`/${common}`)
+    expect(settings.sandbox.filesystem.allowWrite).toContain(`/${common}/objects`)
   }, 30_000)
 
   it('refuses a Claude Code older than 2.1.336 before claiming', async () => {

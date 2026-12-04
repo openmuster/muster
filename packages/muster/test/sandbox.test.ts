@@ -2,7 +2,7 @@ import { execFileSync, spawnSync } from 'node:child_process'
 import { existsSync, linkSync, mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { claude, claudeSettings, codex, generic, runLocal, sandboxPlan, sandboxSupport, type Agent, type SandboxPlan } from '../src/index.ts'
+import { claude, claudeSettings, codex, generic, runLocal, sandboxPlan, sandboxSupport, secretIn, type Agent, type SandboxPlan } from '../src/index.ts'
 import { reason, tempDir } from './helpers.ts'
 
 const base = { cwd: '/home/ada/dev/app', home: '/home/ada', path: '/usr/bin', config: '/home/ada/.config/muster', writable: ['/home/ada/board'], cache: '/tmp/c' }
@@ -273,6 +273,20 @@ describe('sandboxPlan', () => {
     const started = Date.now()
     expect(sandboxPlan({ ...base, cwd }).claudeMd).toBeUndefined()
     expect(Date.now() - started).toBeLessThan(5000)
+  })
+})
+
+describe('secretIn', () => {
+  it('names the first secret a folder is, holds or sits inside, and none for a repository', () => {
+    const home = realpathSync(tempDir())
+    mkdirSync(join(home, '.config', 'gh'), { recursive: true })
+    mkdirSync(join(home, 'repo'))
+    expect(secretIn('/', home)).toBe(join(home, '.ssh'))
+    expect(secretIn(home, home)).toBe(join(home, '.ssh'))
+    expect(secretIn(join(home, '.config'), home)).toBe(join(home, '.config/gh'))
+    expect(secretIn(join(home, '.ssh', 'x'), home)).toBe(join(home, '.ssh'))
+    expect(secretIn(join(home, 'repo'), home)).toBeUndefined()
+    expect(secretIn(join(home, 'repo'), home, join(home, 'repo', 'cfg'))).toBe(join(home, 'repo', 'cfg', 'keys'))
   })
 })
 

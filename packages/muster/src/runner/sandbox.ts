@@ -87,6 +87,13 @@ const forms = (path: string): string[] => {
 /** Whether `path` is `of` or lies inside it, by path segment. */
 const within = (path: string, of: string) => path === of || path.startsWith(of.endsWith('/') ? of : `${of}/`)
 
+/** The first secret a working folder is, holds or sits inside, as the entry's path: the folder is closed to a sandboxed agent then. Needs no plan. */
+export function secretIn(cwd: string, home: string, config?: string): string | undefined {
+  const folders = forms(resolve(cwd))
+  const secrets = [...SECRET_PATHS.map((path) => join(resolve(home), path)), ...(config ? [join(resolve(config), 'keys')] : [])].flatMap(forms)
+  return secrets.find((secret) => folders.some((folder) => within(secret, folder) || within(folder, secret)))
+}
+
 /** The paths of a list, each as its forms; an entry any of whose forms meets a secret is dropped in all of them. */
 const clear = (paths: string[], secrets: string[]): string[] =>
   [...new Set(paths.map(forms).filter((all) => !all.some((one) => secrets.some((secret) => within(secret, one) || within(one, secret)))).flat())]

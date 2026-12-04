@@ -26,7 +26,7 @@ import { stopAll as stopMcpTasks } from './mcp-tasks.ts'
 import * as launchd from '../daemon/launchd.ts'
 import { configDir } from './claims.ts'
 import { HELP, helpFor } from './help.ts'
-import { mkdtempSync, realpathSync, rmSync } from 'node:fs'
+import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { conformance } from '../conformance.ts'
 import { e2b } from '../runner/e2b.ts'
@@ -38,8 +38,8 @@ import { basename } from 'node:path'
 import { inspect } from '../inspect/server.ts'
 import { spawn as spawnProcess, spawnSync } from 'node:child_process'
 import { AGENTS, generic, isSessionId, type Agent } from '../runner/agents.ts'
-import { KEEP_LOGS_MS, agentEnv, runLocal } from '../runner/local.ts'
-import { CLAUDE_FLOOR, sandboxPlan, sandboxSupport, type SandboxPlan } from '../runner/sandbox.ts'
+import { KEEP_LOGS_MS, agentEnv, ensureWorktree, runLocal } from '../runner/local.ts'
+import { CLAUDE_FLOOR, sandboxPlan, sandboxSupport, secretIn, type SandboxPlan } from '../runner/sandbox.ts'
 import { resolve as resolvePath } from 'node:path'
 import { http } from '../backend/http.ts'
 import { openBoard } from './open.ts'
@@ -1783,23 +1783,16 @@ async function runAgent(run: Run, parsed: Parsed, onKind?: (kind: string) => voi
   if (on(parsed.flags, 'bypass-permissions')) throw misuse('sandbox_and_bypass', '--sandbox and --bypass-permissions ask for opposite things.')
   if (on(parsed.flags, 'full')) throw misuse('sandbox_and_full', '--sandbox loads none of your Claude Code setup: leave --full out.')
   if (!agent.sandboxes) throw misuse('sandbox_unsupported', '--sandbox needs an agent muster can sandbox.', 'Use --agent claude or --agent codex.')
-  // The per-run cache folder is removed however the run ends.
+  // Without this the plan drops the working folder from what the agent may read, and the run fails in a way that is hard to read.
+  const secret = secretIn(cwd, homedir(), configDir())
+  if (secret) throw misuse('sandbox_cwd_has_secrets', `--sandbox can't open a working folder that holds your secrets (${secret}).`, "Run it in the repository's folder: --cwd <repo>.")
+  const env = agentEnv(agent, { env: {}, envAllow: [] }, run.io.env)
+  if (agent.name === 'claude') claudeCanSandbox(env)
+  if (agent.name === 'codex') run.io.err("note     codex's sandbox limits its writes and network, but it reads your files and can't lock files in its folder")
+  // The per-run cache folder is removed however the run ends. The plan itself is made after the claim, once a worktree exists for git to be asked about.
   const cache = mkdtempSync(join(tmpdir(), 'muster-cache-'))
   try {
-    const env = agentEnv(agent, { env: {}, envAllow: [] }, run.io.env)
-    const plan = sandboxPlan({ cwd, home: homedir(), path: env.PATH ?? '', config: configDir(), writable: writable ?? [], cache, hiddenEnv: agent.model ? [agent.model.keyEnv] : [] })
-    // Without this the plan drops the working folder from what the agent may read, and the run fails in a way that is hard to read.
-    const real = (() => {
-      try {
-        return realpathSync(cwd)
-      } catch {
-        return cwd
-      }
-    })()
-    const secret = plan.secrets.find((entry) => [cwd, real].some((folder) => entry === folder || entry.startsWith(`${folder}/`) || folder.startsWith(`${entry}/`)))
-    if (secret) throw misuse('sandbox_cwd_has_secrets', `--sandbox can't open a working folder that holds your secrets (${secret}).`, "Run it in the repository's folder: --cwd <repo>.")
-    if (agent.name === 'claude') claudeCanSandbox(env)
-    if (agent.name === 'codex') run.io.err("note     codex's sandbox limits its writes and network, but it reads your files and can't lock files in its folder")
+    const plan = () => sandboxPlan({ cwd, home: homedir(), path: env.PATH ?? '', config: configDir(), writable: writable ?? [], cache, hiddenEnv: agent.model ? [agent.model.keyEnv] : [] })
     return await runClaimed(run, parsed, agent, me, cwd, writable, plan, onKind, onCost)
   } finally {
     rmSync(cache, { recursive: true, force: true })
@@ -1821,7 +1814,7 @@ function claudeCanSandbox(env: Record<string, string>): void {
 }
 
 /** Claims the task and runs the agent on it to the end, in the plan's sandbox when there is one. */
-async function runClaimed(run: Run, parsed: Parsed, agent: Agent, me: Holder, cwd: string, writable: string[] | undefined, sandbox: SandboxPlan | undefined, onKind?: (kind: string) => void, onCost?: (cost: number) => void): Promise<number> {
+async function runClaimed(run: Run, parsed: Parsed, agent: Agent, me: Holder, cwd: string, writable: string[] | undefined, makePlan: (() => SandboxPlan) | undefined, onKind?: (kind: string) => void, onCost?: (cost: number) => void): Promise<number> {
   const worktree = str(parsed.flags, 'worktree')
   const claimed = await claimWith(run, parsed, parsed.positionals[0], me, process.pid)
   const task = claimed.task.id
@@ -1844,11 +1837,15 @@ async function runClaimed(run: Run, parsed: Parsed, agent: Agent, me: Holder, cw
   if (asked !== undefined && !isSessionId(asked)) throw misuse('invalid_session', `"${asked}" isn't a session ID.`)
   // The label is one anyone who may label can set: a value that isn't shaped like an ID is ignored, never passed on.
   const remembered = on(parsed.flags, 'fresh') || before.agent !== agent.name || !isSessionId(before.session) ? undefined : before.session
+  const tree = worktree ? { repo: resolvePath(worktree), branch: str(parsed.flags, 'branch') ?? `task-${task}` } : undefined
+  // A plan asks git about the folder, so a first round's worktree is made before it.
+  if (tree && makePlan) ensureWorktree(cwd, tree)
+  const sandbox = makePlan?.()
   const start = (resume: string | undefined) => runLocal({
     agent,
     prompt: agentPrompt(task, me.profile, claimed.task.rounds),
     cwd,
-    ...(worktree ? { worktree: { repo: resolvePath(worktree), branch: str(parsed.flags, 'branch') ?? `task-${task}` } } : {}),
+    ...(tree ? { worktree: tree } : {}),
     env,
     // Names a runner gave for this place: what the sandbox set that the agent must still see.
     envAllow: (run.io.env.MUSTER_AGENT_ENV ?? '').split(',').filter((name) => /^[A-Z][A-Z0-9_]*$/.test(name)),
