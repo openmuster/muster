@@ -26,7 +26,7 @@ import { stopAll as stopMcpTasks } from './mcp-tasks.ts'
 import * as launchd from '../daemon/launchd.ts'
 import { configDir } from './claims.ts'
 import { HELP, helpFor } from './help.ts'
-import { mkdtempSync } from 'node:fs'
+import { mkdtempSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { conformance } from '../conformance.ts'
 import { e2b } from '../runner/e2b.ts'
@@ -36,9 +36,10 @@ import { githubApp, installationToken, type GithubApp } from '../runner/github-a
 import { cpSync, existsSync, mkdirSync, readdirSync, renameSync, statSync, writeFileSync } from 'node:fs'
 import { basename } from 'node:path'
 import { inspect } from '../inspect/server.ts'
-import { spawn as spawnProcess } from 'node:child_process'
-import { AGENTS, generic, isSessionId } from '../runner/agents.ts'
-import { KEEP_LOGS_MS, runLocal } from '../runner/local.ts'
+import { spawn as spawnProcess, spawnSync } from 'node:child_process'
+import { AGENTS, generic, isSessionId, type Agent } from '../runner/agents.ts'
+import { KEEP_LOGS_MS, agentEnv, runLocal } from '../runner/local.ts'
+import { CLAUDE_FLOOR, sandboxPlan, sandboxSupport, type SandboxPlan } from '../runner/sandbox.ts'
 import { resolve as resolvePath } from 'node:path'
 import { http } from '../backend/http.ts'
 import { openBoard } from './open.ts'
@@ -840,7 +841,7 @@ const commands: Record<string, Command> = {
   },
 
   run: {
-    spec: { value: ['agent', 'cwd', 'worktree', 'branch', 'model', 'timeout', 'lease', 'ready', 'wait', 'resume', 'budget', 'runner', 'repo', 'by', 'template'], many: ['label', 'from', 'env'], bool: ['bypass-permissions', 'safe', 'loop', 'fresh', 'full', 'detach', 'no-install', 'push', 'estimate'] },
+    spec: { value: ['agent', 'cwd', 'worktree', 'branch', 'model', 'timeout', 'lease', 'ready', 'wait', 'resume', 'budget', 'runner', 'repo', 'by', 'template'], many: ['label', 'from', 'env'], bool: ['bypass-permissions', 'safe', 'loop', 'fresh', 'full', 'detach', 'no-install', 'push', 'estimate', 'sandbox'] },
     async run(run, parsed) {
       // Checked here, on what was typed: a cloud worker passes its flags on to each task it runs by ID.
       refuseByWithoutReady(parsed)
@@ -1766,6 +1767,8 @@ async function runAgent(run: Run, parsed: Parsed, onKind?: (kind: string) => voi
   const agent = named !== undefined ? AGENTS[named] : parsed.rest.length ? generic(parsed.rest[0]!, parsed.rest.slice(1)) : undefined
   if (!agent) throw misuse('unknown_agent', named ? `No agent "${named}".` : 'Name an agent: --agent claude, --agent codex, or a command after "--".', `Known agents: ${Object.keys(AGENTS).join(', ')}.`)
   const where = str(parsed.flags, 'runner') ?? 'local'
+  const sandboxed = on(parsed.flags, 'sandbox')
+  if (sandboxed && where !== 'local') throw misuse('unknown_flag', `--sandbox is for a run on this machine, and this run is on ${where}.`, 'A cloud runner is a sandbox already: leave --sandbox out.')
   // Checked before the board is asked anything: starting a sandbox needs only where the board is.
   if (where !== 'local') return runInCloud(run, parsed, where, agent)
   // These are about a sandbox: on this machine they would do nothing, so they are refused, not ignored.
@@ -1773,6 +1776,52 @@ async function runAgent(run: Run, parsed: Parsed, onKind?: (kind: string) => voi
   if (cloudOnly) throw misuse(cloudOnly === 'push' ? 'push_unsupported' : 'unknown_flag', `--${cloudOnly} is for a cloud runner, and this run is on this machine.`, 'Add --runner vercel, --runner cloudflare or --runner e2b, or leave it out.')
   const me = await run.team.whoami()
   const cwd = resolvePath(str(parsed.flags, 'cwd') ?? process.cwd())
+  // A sandboxed agent settles its task by writing the board's file and its own claim: both must be in reach, and nothing else of the config folder (board.ts, workflows.json, keys/).
+  const writable = me.mode === 'file' ? [resolvePath(me.where, '..'), join(configDir(), 'claims')] : undefined
+  for (const folder of writable ?? []) mkdirSync(folder, { recursive: true, mode: 0o700 })
+  if (!sandboxed) return runClaimed(run, parsed, agent, me, cwd, writable, undefined, onKind, onCost)
+  if (on(parsed.flags, 'bypass-permissions')) throw misuse('sandbox_and_bypass', '--sandbox and --bypass-permissions ask for opposite things.')
+  if (on(parsed.flags, 'full')) throw misuse('sandbox_and_full', '--sandbox loads none of your Claude Code setup: leave --full out.')
+  if (!agent.sandboxes) throw misuse('sandbox_unsupported', '--sandbox needs an agent muster can sandbox.', 'Use --agent claude or --agent codex.')
+  // The per-run cache folder is removed however the run ends.
+  const cache = mkdtempSync(join(tmpdir(), 'muster-cache-'))
+  try {
+    const env = agentEnv(agent, { env: {}, envAllow: [] }, run.io.env)
+    const plan = sandboxPlan({ cwd, home: homedir(), path: env.PATH ?? '', config: configDir(), writable: writable ?? [], cache, hiddenEnv: agent.model ? [agent.model.keyEnv] : [] })
+    // Without this the plan drops the working folder from what the agent may read, and the run fails in a way that is hard to read.
+    const real = (() => {
+      try {
+        return realpathSync(cwd)
+      } catch {
+        return cwd
+      }
+    })()
+    const secret = plan.secrets.find((entry) => [cwd, real].some((folder) => entry === folder || entry.startsWith(`${folder}/`) || folder.startsWith(`${entry}/`)))
+    if (secret) throw misuse('sandbox_cwd_has_secrets', `--sandbox can't open a working folder that holds your secrets (${secret}).`, "Run it in the repository's folder: --cwd <repo>.")
+    if (agent.name === 'claude') claudeCanSandbox(env)
+    if (agent.name === 'codex') run.io.err("note     codex's sandbox limits its writes and network, but it reads your files and can't lock files in its folder")
+    return await runClaimed(run, parsed, agent, me, cwd, writable, plan, onKind, onCost)
+  } finally {
+    rmSync(cache, { recursive: true, force: true })
+  }
+}
+
+/** Refuses, before any task is claimed, when this machine can't sandbox Claude Code or the installed one is older than the first that can. */
+function claudeCanSandbox(env: Record<string, string>): void {
+  const support = sandboxSupport()
+  if (!support.ok) throw new Failure('sandbox_unavailable', `This machine can't sandbox Claude Code: ${support.detail}.`, { hint: support.fix })
+  const found = spawnSync('claude', ['--version'], { env, encoding: 'utf8', timeout: 10_000, stdio: ['ignore', 'pipe', 'ignore'] })
+  const seen = /(\d+)\.(\d+)\.(\d+)/.exec(found.stdout ?? '')
+  const parts = seen ? seen.slice(1).map(Number) : undefined
+  const floor = CLAUDE_FLOOR.split('.').map(Number)
+  const at = parts?.findIndex((part, i) => part !== floor[i]) ?? -1
+  if (!parts || (at !== -1 && parts[at]! < floor[at]!)) {
+    throw new Failure('sandbox_unavailable', `Claude Code ${seen ? seen[0] : '(version unreadable)'} can't run sandboxed: muster needs ${CLAUDE_FLOOR} or later, the first with --restricted.`, { hint: 'Update it: claude update.' })
+  }
+}
+
+/** Claims the task and runs the agent on it to the end, in the plan's sandbox when there is one. */
+async function runClaimed(run: Run, parsed: Parsed, agent: Agent, me: Holder, cwd: string, writable: string[] | undefined, sandbox: SandboxPlan | undefined, onKind?: (kind: string) => void, onCost?: (cost: number) => void): Promise<number> {
   const worktree = str(parsed.flags, 'worktree')
   const claimed = await claimWith(run, parsed, parsed.positionals[0], me, process.pid)
   const task = claimed.task.id
@@ -1795,8 +1844,6 @@ async function runAgent(run: Run, parsed: Parsed, onKind?: (kind: string) => voi
   if (asked !== undefined && !isSessionId(asked)) throw misuse('invalid_session', `"${asked}" isn't a session ID.`)
   // The label is one anyone who may label can set: a value that isn't shaped like an ID is ignored, never passed on.
   const remembered = on(parsed.flags, 'fresh') || before.agent !== agent.name || !isSessionId(before.session) ? undefined : before.session
-  const writable = me.mode === 'file' ? [resolvePath(me.where, '..'), join(configDir(), 'claims')] : undefined
-  for (const folder of writable ?? []) mkdirSync(folder, { recursive: true, mode: 0o700 })
   const start = (resume: string | undefined) => runLocal({
     agent,
     prompt: agentPrompt(task, me.profile, claimed.task.rounds),
@@ -1805,7 +1852,8 @@ async function runAgent(run: Run, parsed: Parsed, onKind?: (kind: string) => voi
     env,
     // Names a runner gave for this place: what the sandbox set that the agent must still see.
     envAllow: (run.io.env.MUSTER_AGENT_ENV ?? '').split(',').filter((name) => /^[A-Z][A-Z0-9_]*$/.test(name)),
-    permissionMode: on(parsed.flags, 'bypass-permissions') ? 'bypass' : 'safe',
+    permissionMode: sandbox ? 'sandboxed' : on(parsed.flags, 'bypass-permissions') ? 'bypass' : 'safe',
+    ...(sandbox ? { sandbox } : {}),
     ...(on(parsed.flags, 'full') ? { full: true } : {}),
     // A sandboxed agent settles its task by writing the board's file and its own claim: both must be in reach, and nothing else of the config folder (board.ts, workflows.json, keys/).
     ...(writable ? { writable } : {}),

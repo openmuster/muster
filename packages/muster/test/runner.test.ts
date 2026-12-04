@@ -1,5 +1,5 @@
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { describe, expect, it } from 'vitest'
 import { agentEnv, claude, codex, generic } from '../src/index.ts'
@@ -365,5 +365,131 @@ describe('mu run', () => {
     await cli(dir, ['tasks', 'reopen', '1'])
     const bad = await cli(dir, ['run', '1', '--agent', 'claude', '--cwd', dir, '--resume=--model x', '--json'], { env })
     expect([bad.code, JSON.parse(bad.stderr).error.reason]).toEqual([2, 'invalid_session'])
+  }, 30_000)
+})
+
+describe('mu run --sandbox', () => {
+  const done = [`echo '{"type":"system","subtype":"init","session_id":"sess-1"}'`, `echo '{"type":"result","subtype":"success","is_error":false,"session_id":"sess-1"}'`]
+  /** Fake `claude` that answers --version first, then does `body`; and the tools Linux needs to say it can sandbox. */
+  const sandboxFakes = (dir: string, body: string[], version = '2.1.336') =>
+    fakes(dir, { claude: [`case "$1" in --version) echo "${version} (Claude Code)"; exit 0;; esac`, ...body].join('\n'), bwrap: 'exit 0', socat: 'exit 0' })
+  /** A working folder that is not the home folder: HOME is the test's dir. */
+  const repoOf = (dir: string) => {
+    mkdirSync(join(dir, 'repo'), { recursive: true })
+    return join(dir, 'repo')
+  }
+  const complete = 'mu tasks complete $MUSTER_TASK "done" >/dev/null'
+  const states = async (dir: string) => (JSON.parse((await cli(dir, ['tasks', '--state', 'all', '--json'])).stdout).tasks as { state: string }[]).map((t) => t.state)
+
+  it('starts Claude Code with its sandbox on, and the agent completes its task', async () => {
+    const dir = tempDir()
+    const env = sandboxFakes(dir, [`echo "$@" > ${dir}/claude.args`, 'cat >/dev/null', complete, ...done])
+    await cli(dir, ['tasks', 'create', 'work', 't'])
+    const run = await cli(dir, ['run', '1', '--agent', 'claude', '--cwd', repoOf(dir), '--sandbox', '--json'], { env })
+    expect([run.code, JSON.parse(run.stdout).outcome]).toEqual([0, 'completed'])
+    const args = readFileSync(join(dir, 'claude.args'), 'utf8')
+    expect(args).toContain('--restricted')
+    expect(args).toContain('--settings')
+    expect(await task(dir)).toMatchObject({ state: 'completed' })
+  }, 30_000)
+
+  it('refuses --sandbox with --bypass-permissions, with --full, with a command after --, and with --runner, taking no claim', async () => {
+    const dir = tempDir()
+    const env = sandboxFakes(dir, [`echo "$@" >> ${dir}/claude.args`, 'cat >/dev/null', ...done])
+    await cli(dir, ['tasks', 'create', 'work', 't'])
+    const attempts = [
+      ['--agent', 'claude', '--bypass-permissions'],
+      ['--agent', 'claude', '--full'],
+      ['--', 'sh', '-c', 'true'],
+      ['--agent', 'claude', '--runner', 'vercel'],
+    ]
+    const seen: [number | null, string][] = []
+    for (const extra of attempts) {
+      const flags = extra[0] === '--' ? ['--sandbox', ...extra] : [...extra, '--sandbox']
+      const run = await cli(dir, ['run', '1', '--cwd', repoOf(dir), '--json', ...flags], { env })
+      seen.push([run.code, JSON.parse(run.stderr).error.reason])
+    }
+    expect(seen).toEqual([[2, 'sandbox_and_bypass'], [2, 'sandbox_and_full'], [2, 'sandbox_unsupported'], [2, 'unknown_flag']])
+    expect(await states(dir)).toEqual(['ready'])
+    expect(existsSync(join(dir, 'claude.args'))).toBe(false)
+  }, 30_000)
+
+  it.runIf(process.platform === 'linux')('with no sandbox on this machine it takes no claim and says why', async () => {
+    const dir = tempDir()
+    const env = { ...sandboxFakes(dir, [`echo called > ${dir}/called`, ...done]), PATH: `${join(dir, 'bin')}:${dirname(process.execPath)}` }
+    rmSync(join(dir, 'bin', 'bwrap'))
+    await cli(dir, ['tasks', 'create', 'work', 't'])
+    const run = await cli(dir, ['run', '1', '--agent', 'claude', '--cwd', repoOf(dir), '--sandbox', '--json'], { env })
+    expect([run.code, JSON.parse(run.stderr).error.reason]).toEqual([1, 'sandbox_unavailable'])
+    expect(await states(dir)).toEqual(['ready'])
+    expect(existsSync(join(dir, 'called'))).toBe(false)
+  }, 30_000)
+
+  it.runIf(process.platform === 'linux')('--ready --loop --sandbox with no sandbox stops at once', async () => {
+    const dir = tempDir()
+    const env = { ...sandboxFakes(dir, [`echo "$@" > ${dir}/claude.args`, ...done]), PATH: `${join(dir, 'bin')}:${dirname(process.execPath)}` }
+    rmSync(join(dir, 'bin', 'bwrap'))
+    await cli(dir, ['tasks', 'create', 'work', 'a'])
+    await cli(dir, ['tasks', 'create', 'work', 'b'])
+    const started = Date.now()
+    const run = await cli(dir, ['run', '--ready', 'work', '--loop', '--agent', 'claude', '--cwd', repoOf(dir), '--sandbox'], { env })
+    expect(run.code).toBe(1)
+    expect(Date.now() - started).toBeLessThan(10_000)
+    expect(await states(dir)).toEqual(['ready', 'ready'])
+    expect(existsSync(join(dir, 'claude.args'))).toBe(false)
+  }, 30_000)
+
+  it('a resumed session keeps its sandbox', async () => {
+    const dir = tempDir()
+    const env = sandboxFakes(dir, [`echo "$@" >> ${dir}/claude.args`, 'cat >/dev/null', complete, ...done])
+    await cli(dir, ['tasks', 'create', 'work', 't'])
+    expect((await cli(dir, ['run', '1', '--agent', 'claude', '--cwd', repoOf(dir), '--sandbox'], { env })).code).toBe(0)
+    await cli(dir, ['tasks', 'reopen', '1', '--round'])
+    expect((await cli(dir, ['run', '1', '--agent', 'claude', '--cwd', repoOf(dir), '--sandbox'], { env })).code).toBe(0)
+    const second = readFileSync(join(dir, 'claude.args'), 'utf8').trim().split('\n')[1]!
+    expect(second).toContain('--resume sess-1')
+    expect(second).toContain('--settings')
+  }, 30_000)
+
+  it("codex --sandbox says what its sandbox doesn't cover", async () => {
+    const dir = tempDir()
+    const env = fakes(dir, { codex: ['cat >/dev/null', complete, `echo '{"type":"turn.completed","usage":{}}'`].join('\n'), bwrap: 'exit 0', socat: 'exit 0' })
+    await cli(dir, ['tasks', 'create', 'work', 't'])
+    const run = await cli(dir, ['run', '1', '--agent', 'codex', '--cwd', repoOf(dir), '--sandbox'], { env })
+    expect(run.code).toBe(0)
+    expect(run.stderr).toContain("codex's sandbox limits its writes and network")
+  }, 30_000)
+
+  it('refuses a working folder that holds your secrets', async () => {
+    const dir = tempDir()
+    mkdirSync(join(dir, '.ssh'))
+    const env = sandboxFakes(dir, [`echo called > ${dir}/called`, ...done])
+    await cli(dir, ['tasks', 'create', 'work', 't'])
+    const run = await cli(dir, ['run', '1', '--agent', 'claude', '--cwd', dir, '--sandbox', '--json'], { env })
+    expect([run.code, JSON.parse(run.stderr).error.reason]).toEqual([2, 'sandbox_cwd_has_secrets'])
+    expect(await states(dir)).toEqual(['ready'])
+    expect(existsSync(join(dir, 'called'))).toBe(false)
+  }, 30_000)
+
+  it('refuses a Claude Code older than 2.1.336 before claiming', async () => {
+    const dir = tempDir()
+    const env = sandboxFakes(dir, [`echo "$@" > ${dir}/claude.args`, ...done], '2.1.300')
+    await cli(dir, ['tasks', 'create', 'work', 't'])
+    const run = await cli(dir, ['run', '1', '--agent', 'claude', '--cwd', repoOf(dir), '--sandbox', '--json'], { env })
+    const error = JSON.parse(run.stderr).error
+    expect([run.code, error.reason]).toEqual([1, 'sandbox_unavailable'])
+    expect(error.message).toContain('2.1.336')
+    expect(await states(dir)).toEqual(['ready'])
+    expect(existsSync(join(dir, 'claude.args'))).toBe(false)
+  }, 30_000)
+
+  it("the run's cache folder is gone after the agent exits", async () => {
+    const dir = tempDir()
+    const env = sandboxFakes(dir, [`echo "$npm_config_cache" > ${dir}/cache.txt`, 'mkdir -p "$npm_config_cache"', 'cat >/dev/null', complete, ...done])
+    await cli(dir, ['tasks', 'create', 'work', 't'])
+    expect((await cli(dir, ['run', '1', '--agent', 'claude', '--cwd', repoOf(dir), '--sandbox'], { env })).code).toBe(0)
+    const cache = readFileSync(join(dir, 'cache.txt'), 'utf8').trim()
+    expect(cache).toContain('muster-cache-')
+    expect(existsSync(cache)).toBe(false)
   }, 30_000)
 })
