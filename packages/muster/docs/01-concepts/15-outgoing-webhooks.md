@@ -127,6 +127,8 @@ function fromMuster(headers, raw, secret) {
 - **After eight tries the event is passed over.** The host says so in a
   reply on the event's thread and carries on with the next. It never sends
   that reply of its own to a hook. A watcher on the thread does wake for it.
+  A secret the host read that the failure names is in the reply as
+  `[REDACTED]`.
 - **A new hook starts from now.** It never replays a board's history.
 - **A slow receiver can't stall the board.** The host makes a pass about
   once a second. A hook sends at most 20 events in one, and stops early once

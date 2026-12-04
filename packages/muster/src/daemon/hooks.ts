@@ -3,6 +3,7 @@ import type { FeedEvent, Filter } from '../core/reads.ts'
 import { Failure } from '../failure.ts'
 import type { Board } from '../handle.ts'
 import { isEnv, nameOf, type Env } from '../config/env.ts'
+import { keepSecret, redact } from '../config/redact.ts'
 import { checkFilter } from '../watch/watch.ts'
 import { holdLease, LEASE_TTL, type Held } from './lease.ts'
 
@@ -111,6 +112,7 @@ export function armHooks(hooks: Hook[], env: NodeJS.ProcessEnv = process.env, pa
     const key = env[hook.secret]
     if (!key) throw new Failure('invalid_config', `${hook.secret} isn't set, and hook "${hook.name}" in ${path} signs with it.`)
     if (Buffer.byteLength(key) < MIN_SECRET) throw new Failure('invalid_config', `${hook.secret} is too short to sign with: hook "${hook.name}" needs ${MIN_SECRET} characters or more.`)
+    keepSecret(key)
     return { ...hook, key }
   })
 }
@@ -201,7 +203,8 @@ export async function runHook(team: Board, hook: ArmedHook, state: HookState, de
     state.attempts = 0
     out.dropped.push(event.seq)
     if (event.thread !== null) {
-      const note = await team.reply({ to: event.thread, text: `outgoing webhook "${hook.name}" couldn't deliver event ${event.seq} after ${HOOK_ATTEMPTS} tries (${out.why}).`, noSync: true }).catch(() => null)
+      // Why it failed is what the network said, and may repeat a secret this process read: the log keeps it for ever.
+      const note = await team.reply({ to: event.thread, text: redact(`outgoing webhook "${hook.name}" couldn't deliver event ${event.seq} after ${HOOK_ATTEMPTS} tries (${out.why}).`), noSync: true }).catch(() => null)
       if (note) notes.add(note.id)
     }
   }

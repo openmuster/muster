@@ -93,6 +93,44 @@ Deleting a message hides it from every read, and the log keeps what was
 written: see [Files and typed data](./packages/muster/docs/01-concepts/12-files-and-data.md#what-a-delete-leaves-on-disk)
 for what that means when something must be erased.
 
+## Secrets in what muster writes
+
+muster writes `[REDACTED]` in place of each secret it knows before it writes
+text of its own. The board's log is never changed, so this happens before
+the write; a secret written by an earlier release stays where it is.
+
+A secret muster knows is one this process read, 8 characters or longer:
+
+- Each value an `env()` in your board module names: sync secrets and
+  tokens, a GitHub App's key, outgoing webhook secrets and S3 keys.
+- The token a process reaches a served board with (`MUSTER_TOKEN`).
+- The token a cloud run makes for its agent, and the token it pushes to
+  GitHub with.
+
+The text it is cut out of:
+
+- An agent run's log, `stdout.log` and `stderr.log` under `runs/` in the
+  config folder, as the agent prints it.
+- The note an outgoing webhook or a watcher writes on a thread when it gives
+  up on an event.
+- The lines a host (`mu daemon run`, `mu serve`, `team.start()`) prints to
+  its log. What a watcher's command prints there is passed on as it is.
+- What git and GitHub said about a push that failed.
+
+What it is not cut out of, and why:
+
+- **Text a person or an agent posts** is stored as it was written. The board
+  doesn't guess what a message means, and a board that changed what it was
+  given would tell anyone who can post whether a guess is a secret.
+- **Secrets muster never read**, such as a model's API key, a value passed
+  with `mu run --env`, or a file the agent opens, aren't known to it.
+- **A value under 8 characters**, so common words are never cut out.
+- **A secret written some other way**, such as encoded in base64 or split
+  across lines.
+
+So treat a run's log and the board as places a secret can still reach, and
+replace one that does: see below.
+
 ## If a secret was exposed
 
 Replace it where it comes from, then tell muster. muster keeps only the

@@ -3,6 +3,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
+import { keepSecret, redact } from '../config/redact.ts'
 import { Failure } from '../failure.ts'
 import type { VercelRule } from './cloud.ts'
 import { githubApp, installationToken } from './github-app.ts'
@@ -213,6 +214,7 @@ export async function pushBundle(options: { repo: { slug: string }; token: strin
   if (options.expect !== null && !COMMIT.test(options.expect)) throw new Failure('push_failed', `Where ${options.branch} was when the run started isn't a commit ID.`)
   if (!/^mu\/task-\d+$/.test(options.branch)) throw new Failure('push_failed', `${options.branch} isn't a branch mu run pushes.`)
   if (options.bundle.length > BUNDLE_MAX) throw new Failure('push_failed', `The agent's changes are over ${BUNDLE_MAX / 1024 / 1024} MB as a bundle: nothing was pushed.`)
+  keepSecret(options.token)
   const dir = await mkdtemp(join(tmpdir(), 'mu-push-'))
   const remote = options.remote ?? `https://github.com/${options.repo.slug}.git`
   const env = {
@@ -252,7 +254,7 @@ export async function pushBundle(options: { repo: { slug: string }; token: strin
     if (error instanceof Failure) throw error
     // What the remote said and what git made of it, whole: the line that says why a push was refused comes before
     // git's last ones, and can run over several. Cut only where it would be longer than a reply should carry.
-    const said = String((error as { stderr?: string }).stderr ?? (error as Error).message)
+    const said = redact(String((error as { stderr?: string }).stderr ?? (error as Error).message))
       .replaceAll(options.token, '[REDACTED]')
       .split('\n')
       .map((line) => line.trim())

@@ -3,6 +3,7 @@
 // module can be imported anywhere (a test, `mu daemon status`, a build) without the secrets being there.
 import { spawnSync } from 'node:child_process'
 import { isEnv, looksNamed, nameOf, type Env } from '../config/env.ts'
+import { keepSecret } from '../config/redact.ts'
 import { Failure, misuse } from '../failure.ts'
 import type { Provider } from './types.ts'
 
@@ -82,6 +83,7 @@ export function declared<O extends SyncOptions>(type: string, options: O, make: 
       const value = from[name]
       // Empty is refused like unset: a webhook signed with an empty key is one anybody can sign.
       if (!value) throw new Failure('invalid_config', `${name} ${value === undefined ? "isn't set" : 'is empty'}, and sync "${key}" needs it.`, { hint: `Set ${name} where the board runs. A service installed with mu daemon install gets it with --env ${name}.` })
+      keepSecret(value)
       read[field] = value
     }
     return { ...make({ ...rest, ...read } as unknown as Resolved<O>), ...extras }
