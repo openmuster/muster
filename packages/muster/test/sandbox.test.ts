@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, linkSync, mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { claude, claudeSettings, codex, generic, runLocal, sandboxPlan, sandboxSupport, type Agent, type SandboxPlan } from '../src/index.ts'
@@ -64,9 +64,13 @@ describe('sandboxPlan', () => {
     const wt = join(dir, 'wt')
     git(repo, 'worktree', 'add', '-q', '-b', 'b', wt)
     const plan = sandboxPlan({ ...base, home: join(dir, 'home'), cwd: wt })
-    expect(plan.writable).toContain(realpathSync(join(repo, '.git')))
     expect(plan.locked).toEqual(expect.arrayContaining([join(repo, '.git/hooks'), join(repo, '.git/config')]))
     expect(plan.writable).not.toContain(join(repo, '.git/hooks'))
+    // Only what a commit writes: another worktree's pointers and config live in the rest of the common folder.
+    expect(plan.writable).not.toContain(join(repo, '.git'))
+    expect(plan.writable).not.toContain(realpathSync(join(repo, '.git')))
+    for (const name of ['objects', 'refs', 'logs']) expect(plan.writable).toContain(join(repo, '.git', name))
+    expect(plan.writable).toContain(realpathSync(join(repo, '.git/worktrees/wt')))
     for (const name of ['hooks', 'config', 'config.worktree', 'info', 'modules']) expect(plan.locked).toContain(join(repo, '.git', name))
     const mine = realpathSync(join(repo, '.git/worktrees/wt'))
     for (const name of ['hooks', 'config', 'config.worktree', 'commondir', 'gitdir']) expect(plan.locked).toContain(join(mine, name))
@@ -78,6 +82,7 @@ describe('sandboxPlan', () => {
     expect(own.writable).not.toContain(join(repo, '.git'))
     expect(own.locked).toContain(join(repo, '.git/hooks'))
     expect(own.locked).not.toContain(join(repo, '.git'))
+    expect(own.locked).toContain(join(repo, '.git/worktrees'))
   })
 
   it("git's own variables can't point it at another repository, and a repository it can't read is locked whole", () => {
@@ -210,6 +215,11 @@ describe('sandboxPlan', () => {
     writeFileSync(join(linked, 'secret'), 'hunter2')
     symlinkSync(join(linked, 'secret'), join(linked, 'CLAUDE.md'))
     expect(sandboxPlan({ ...base, cwd: linked }).claudeMd).toBeUndefined()
+    // A hard link is a plain file too, with a second name for what may be a secret.
+    const hard = tempDir()
+    writeFileSync(join(hard, 'secret'), 'hunter2')
+    linkSync(join(hard, 'secret'), join(hard, 'CLAUDE.md'))
+    expect(sandboxPlan({ ...base, cwd: hard }).claudeMd).toBeUndefined()
   })
 })
 

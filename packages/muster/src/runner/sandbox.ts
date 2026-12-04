@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from 'node:child_process'
-import { accessSync, constants, existsSync, lstatSync, readFileSync, realpathSync } from 'node:fs'
+import { accessSync, closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readFileSync, realpathSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
 
 export type SandboxSupport = { ok: true; detail: string } | { ok: false; detail: string; fix: string }
@@ -135,7 +135,11 @@ export function sandboxPlan(options: { cwd: string; home: string; path: string; 
   locked.push(join(cwd, '.claude'), join(cwd, '.mcp.json'))
   if (options.outside) locked.push(join(cwd, 'CLAUDE.md'), join(cwd, 'AGENTS.md'))
 
-  const writable = [...options.writable.map((path) => resolve(path)), cache, ...(commonDir && !within(commonDir, cwd) ? [commonDir] : [])]
+  // A worktree commits into the common folder's objects, refs and logs and its own folder, and nothing else there: the rest holds
+  // the other worktrees' pointers and config, which an unsandboxed git would run. A plain repository lists its worktrees there.
+  const shared = commonDir && gitDir && commonDir !== gitDir && !within(commonDir, cwd) ? [join(commonDir, 'objects'), join(commonDir, 'refs'), join(commonDir, 'logs'), gitDir] : []
+  if (commonDir && gitDir === commonDir) locked.push(join(commonDir, 'worktrees'))
+  const writable = [...options.writable.map((path) => resolve(path)), cache, ...shared]
 
   // Git's own global files: the folder they sit in also holds the credential store, so only the files are opened.
   const global = gitOut(['config', '--global', '--get', 'core.excludesFile'], cleanEnv({ HOME: home }))?.[0]
@@ -173,13 +177,17 @@ const INSTRUCTIONS_MAX = 100 * 1024
 
 /** The folder's CLAUDE.md, when it is a plain file of a sensible size: a link could carry a secret into the prompt. */
 function claudeMdOf(cwd: string): { claudeMd?: string } {
-  const path = join(cwd, 'CLAUDE.md')
-  const info = kind(path)
-  if (!info?.isFile() || info.size > INSTRUCTIONS_MAX) return {}
+  let fd: number | undefined
   try {
-    return { claudeMd: readFileSync(path, 'utf8') }
+    // Opened without following a link, and judged on the open handle: a hard link to a secret is a plain file with a second name.
+    fd = openSync(join(cwd, 'CLAUDE.md'), constants.O_RDONLY | constants.O_NOFOLLOW)
+    const info = fstatSync(fd)
+    if (!info.isFile() || info.nlink !== 1 || info.size > INSTRUCTIONS_MAX) return {}
+    return { claudeMd: readFileSync(fd, 'utf8') }
   } catch {
     return {}
+  } finally {
+    if (fd !== undefined) closeSync(fd)
   }
 }
 
