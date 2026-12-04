@@ -49,6 +49,7 @@ import { openBoard } from './open.ts'
 import { isLoopback, listen, type Authenticate } from '../serve/server.ts'
 import { boardKey, dropRetiredKeys, retiredKeys, rotateKey } from '../serve/token.ts'
 import { loadOidc } from '../serve/oidc.ts'
+import { armInbound } from '../serve/inbound.ts'
 import { actorId, fileName, INVISIBLE, profileName } from '../model.ts'
 import { fileURLToPath } from 'node:url'
 import { homedir } from 'node:os'
@@ -1176,8 +1177,12 @@ const commands: Record<string, Command> = {
       // Who a request with no token is from, when the module says so: board({ serve: { authenticate } }).
       const authenticate = run.module && !run.module.error ? ((run.team as unknown as Record<symbol, unknown>)[Symbol.for('muster.authenticate')] as Authenticate | undefined) : undefined
       if (authenticate) run.io.err('sign-in  requests with no token are named by the module\'s authenticate')
+      // The module's inbound webhooks: a secret that isn't set stops the board before it listens, as a sync's does,
+      // rather than leave a webhook that refuses every delivery and says so only in its log.
+      const inbound = run.module && !run.module.error ? (run.team.inbound ?? []) : []
+      for (const hook of inbound) armInbound(hook, run.io.env)
       try {
-        serving = await listen({ backend: run.team.backend, key, retired: retiredKeys(me.where), port, host, hosts: allowed, mcp, mcpHeaders, allowJoins, oidc, log: (line) => run.io.err(line), ...(authenticate ? { authenticate } : {}) })
+        serving = await listen({ backend: run.team.backend, key, retired: retiredKeys(me.where), port, host, hosts: allowed, mcp, mcpHeaders, allowJoins, oidc, log: (line) => run.io.err(line), ...(authenticate ? { authenticate } : {}), ...(inbound.length ? { inbound, env: run.io.env } : {}) })
         self = serving.url
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code === 'EADDRINUSE') throw new Failure('port_in_use', `Port ${port} is taken.`, { hint: 'Pass --port, or stop what holds it.' })
@@ -1190,6 +1195,7 @@ const commands: Record<string, Command> = {
       run.io.out(`mcp    ${serving.url}/mcp`)
       if (!isLoopback(host)) run.io.out(`listen ${host}  for ${allowed.join(', ')}`)
       if (allowJoins) run.io.out(`joins  open: mu join <url> --as <name>, then mu join approve <code>`)
+      for (const hook of inbound) run.io.out(`inbound ${serving.url}/inbound/${hook.name}  ${hook.creates === 'task' ? (hook.ready ? 'a task' : 'a held task') : 'a message'} in ${hook.channel}`)
       if (oidc.length) run.io.out(`oidc   ${oidc.length === 1 ? '1 workload signs' : `${oidc.length} workloads sign`} in with mu token exchange: ${oidc.map((trust) => trust.name).join(', ')}`)
       if (on(parsed.flags, 'no-token')) {
         // A server's output usually ends up in a log: a token there is a token anyone reading the log holds.

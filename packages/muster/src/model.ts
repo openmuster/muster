@@ -18,6 +18,11 @@ export type Caller = {
   noSync?: true
   /** Its profile is the one its token is held to, not one the request named. Set by the server, never by a request. */
   profileHeld?: true
+  /**
+   * The inbound webhook it writes for, by name. Its text is a stranger's, so it mentions nobody. Set by the
+   * server for a delivery it verified, never by a request.
+   */
+  inbound?: string
 }
 
 /**

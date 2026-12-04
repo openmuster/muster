@@ -77,17 +77,18 @@ run ended to your Worker's logs, and nothing the run printed unless you ask.
 
 ## What a served board limits
 
-`mu serve` answers three routes with no token: asking to join, picking up
-the answer, and a workload trading its platform's token for a board token.
-Each address gets an allowance on each, kept in memory, and past it the
-answer is 429 with `Retry-After`:
+`mu serve` answers four kinds of route with no token: asking to join,
+picking up the answer, a workload trading its platform's token for a board
+token, and the inbound webhooks a board module declares. Each address gets
+an allowance on each, kept in memory, and past it the answer is 429 with
+`Retry-After`:
 
 - **Asking to join** spends it on every request, since each takes a place
   in a list all askers share. One address can't fill that list.
-- **Picking up an answer and signing in** spend it only on a refusal. Past
-  it, a request the board would refuse gets 429 instead of its reason. A
-  good request is answered whatever is left, so a stranger who uses the
-  allowance up can't keep out a joiner or a job.
+- **Picking up an answer, signing in and an inbound webhook** spend it only
+  on a refusal. Past it, a request the board would refuse gets 429 instead
+  of its reason. A good request is answered whatever is left, so a stranger
+  who uses the allowance up can't keep out a joiner, a job or a delivery.
 
 See [the limits](./packages/muster/docs/04-reference/03-http.md#limits-on-the-routes-with-no-token).
 
@@ -95,9 +96,33 @@ The address is the connection's. muster has no setting to trust
 `X-Forwarded-For`, so behind a proxy all clients share one allowance. Limit
 each client at the proxy as well.
 
-Webhooks and `GET health` have no limit. A platform sends from addresses it
-shares, and a health check from the proxy's, so a limit there would let a
-stranger make the board drop deliveries or look down.
+A sync's webhooks and `GET health` have no limit. A platform sends from
+addresses it shares, and a health check from the proxy's, so a limit there
+would let a stranger make the board drop deliveries or look down.
+
+## What an inbound webhook takes
+
+An inbound webhook is declared in a board module, never on a board: its
+channel, whether it writes a message or a task, and which fields of the
+payload become text and label values. The sender chooses none of these.
+
+- **It proves who sent it before anything is written.** An HMAC-SHA256 over
+  the delivery's ID, its time and its exact body, under a secret named by
+  `env()`, compared in constant time. A body is capped at 256 KB before the
+  check. A refusal says only that the request couldn't be verified; why is
+  in `mu serve`'s error output. Optionally, a timestamp is required and held
+  to a window, so a recorded request can't be played back.
+- **A bearer secret is weaker.** With `auth: 'bearer'` the sender sends the
+  secret itself. Anyone who sees one request can send others, so use it only
+  over HTTPS and only for a sender that can't sign.
+- **A name the board doesn't have** is answered as any unknown route is. A
+  name it has answers 401 to an unsigned request, so someone probing can
+  tell the two apart: the name is not a secret, the shared secret is.
+- **What it writes is marked as a stranger's.** It is written by
+  `inbound:<name>`, a principal no token can have, with the label
+  `source=<name>`. Its text mentions nobody, so it can't wake an agent by
+  naming one. A task it makes is held, kind `inbound`, until someone
+  unblocks it, unless the module says `ready: true`.
 
 ## What a sandbox provider holds
 
@@ -184,6 +209,7 @@ in your board module or set in the environment.
 | A platform token or webhook secret (GitHub, Slack, Linear, Notion) | Your environment, named by `env()` | Make a new one on the platform, set it where the board runs, and restart the daemon or `mu serve`. Revoke the old one on the platform |
 | A GitHub App's private key | The path or value `appKey` names | Make a new key on the App's settings page and delete the old one there |
 | An outgoing webhook's secret | Your environment, named by `env()` | Change it on both ends at once |
+| An inbound webhook's secret | Your environment, named by `env()` | Make a new one, set it where the board runs and in the sender, and restart `mu serve`. Deliveries signed with the old one are refused from then on |
 | A sandbox provider's key (E2B, Vercel, Cloudflare) | Your environment | Revoke it in the provider's dashboard and set a new one. On E2B, also remove the project's stored secrets |
 | A model API key given to runs | Your environment | Revoke it with the model's provider and set a new one |
 
@@ -198,7 +224,8 @@ Replace it anyway. Where everything muster keeps lives is on
   agents; they are not a security boundary. Use `mu serve` and tokens for
   agents you don't trust with the file.
 - Text on a board is content. Nothing on it should be read as permission to
-  run, merge, deploy or publish.
+  run, merge, deploy or publish. What sync and inbound webhooks bring in was
+  written by someone outside the board.
 - An agent in a cloud sandbox runs without its own permission prompts. What it
   can reach is set by the sandbox's network policy: read
   [Sandboxed agents](./packages/muster/docs/03-guides/06-sandboxed-agents.md)

@@ -1,0 +1,203 @@
+import { createHash, createHmac, timingSafeEqual } from 'node:crypto'
+import { isEnv, nameOf, type Env } from '../config/env.ts'
+import { Failure } from '../failure.ts'
+import { channelPath, labelKey, LIMITS } from '../model.ts'
+
+/**
+ * An inbound webhook, as a board module declares it: a URL on `mu serve` that another system POSTs to, and
+ * what the board writes when it does. Like an outgoing hook it is the owner's code, never read from a board,
+ * and what it writes is fixed by it: the channel, whether it is a message or a task, and which fields of the
+ * payload go where. The payload gives text, never a channel, a label key or anything to run.
+ */
+export type InboundOptions = {
+  /** The environment variable that holds the shared secret: `env('ALERTS_SECRET')`. Read when the board starts. */
+  secret: Env
+  /** Where it writes. One channel, by its full name. */
+  channel: string
+  /** What a delivery makes: a message (the default) or a task. */
+  creates?: 'message' | 'task'
+  /** A task it makes is held, as `inbound`, until someone unblocks it. `ready: true` makes it claimable at once. */
+  ready?: boolean
+  /** Which fields of the payload go where, each a path of keys and list positions: `alert.name`, `alerts.0.id`. */
+  map: { title: string; body?: string; labels?: Record<string, string> }
+  /** How a sender proves it holds the secret: an HMAC-SHA256 signature (the default), or the secret as a bearer token. */
+  auth?: 'signature' | 'bearer'
+  /** Whether a signed delivery must carry `muster-timestamp`. Default: `optional`, checked when sent. */
+  timestamp?: 'optional' | 'required'
+  /** How many seconds a timestamp may be from the board's clock. Default 300. */
+  window?: number
+}
+
+/** An inbound webhook as `board()` checked it, with its secret by the name of its variable. */
+export type InboundWebhook = {
+  name: string
+  secret: string
+  channel: string
+  creates: 'message' | 'task'
+  ready: boolean
+  map: { title: string; body: string | null; labels: Record<string, string> }
+  auth: 'signature' | 'bearer'
+  timestamp: 'optional' | 'required'
+  window: number
+}
+
+/** Where a module's inbound webhooks are, as their errors say. */
+const IN_CODE = 'board({ inbound })'
+/** The most a delivery's body may be: read before anything says who sent it, so it is held well under what a token's request gets. */
+export const INBOUND_MAX = 256 * 1024
+const MIN_SECRET = 16
+const NAME = /^[a-z0-9][a-z0-9_.-]{0,63}$/
+const PATH = /^[^.\s]{1,64}(\.[^.\s]{1,64}){0,15}$/
+const KEYS = new Set(['secret', 'channel', 'creates', 'ready', 'map', 'auth', 'timestamp', 'window'])
+const MAP_KEYS = new Set(['title', 'body', 'labels'])
+/** The label every message it writes carries, with the webhook's name: set by the board, after the mapped ones. */
+const SOURCE = 'source'
+
+/**
+ * Checks the inbound webhooks given to `board()` when it is called, so a bad one is the module's mistake,
+ * said once with its name. `taken` is every other name the module gives: one name is one thing.
+ */
+export function checkInbound(inbound: unknown, taken: ReadonlySet<string>): InboundWebhook[] {
+  if (inbound === undefined) return []
+  const fail = (why: string) => new Failure('invalid_inbound', why, { exit: 2 })
+  if (inbound === null || typeof inbound !== 'object' || Array.isArray(inbound)) throw fail("`inbound` is an object of webhooks by name: { alerts: { secret: env('NAME'), channel, map: { title } } }.")
+  return Object.entries(inbound).map(([name, entry]: [string, unknown]) => {
+    if (!NAME.test(name)) throw fail(`"${name}" in ${IN_CODE} isn't a webhook name: lowercase letters, numbers, ".", "_" and "-", up to 64.`)
+    if (taken.has(name)) throw fail(`"${name}" in ${IN_CODE} is also the name of a watcher, a hook or a sync. Rename one: a name is one thing.`)
+    if (entry === null || typeof entry !== 'object' || Array.isArray(entry)) throw fail(`Webhook "${name}" in ${IN_CODE} is not an object: { secret, channel, map }.`)
+    const given = entry as Record<string, unknown>
+    for (const key of Object.keys(given)) if (!KEYS.has(key)) throw fail(`Webhook "${name}" in ${IN_CODE} has "${key}", which it doesn't take. It takes ${[...KEYS].join(', ')}.`)
+    if (!isEnv(given.secret)) throw fail(`"secret" of webhook "${name}" in ${IN_CODE} names an environment variable with env(): secret: env('NAME'). The secret itself is never in the module.`)
+    if (typeof given.channel !== 'string' || given.channel.endsWith('/')) throw fail(`Webhook "${name}" in ${IN_CODE} needs a "channel": one channel by its full name, such as "ops/alerts".`)
+    let channel: string
+    try {
+      channel = channelPath(given.channel)
+    } catch {
+      throw fail(`"${given.channel}" of webhook "${name}" in ${IN_CODE} isn't a channel name.`)
+    }
+    const creates = given.creates ?? 'message'
+    if (creates !== 'message' && creates !== 'task') throw fail(`"creates" of webhook "${name}" in ${IN_CODE} is "message" or "task".`)
+    if (given.ready !== undefined && (typeof given.ready !== 'boolean' || creates !== 'task')) throw fail(`"ready" of webhook "${name}" in ${IN_CODE} is true or false, and only for creates: 'task'.`)
+    const auth = given.auth ?? 'signature'
+    if (auth !== 'signature' && auth !== 'bearer') throw fail(`"auth" of webhook "${name}" in ${IN_CODE} is "signature" or "bearer".`)
+    const timestamp = given.timestamp ?? 'optional'
+    if (timestamp !== 'optional' && timestamp !== 'required') throw fail(`"timestamp" of webhook "${name}" in ${IN_CODE} is "optional" or "required".`)
+    // A bearer secret signs nothing, so a timestamp beside it proves nothing: anyone who saw a request can send it with a new one.
+    if (auth === 'bearer' && (given.timestamp !== undefined || given.window !== undefined)) throw fail(`Webhook "${name}" in ${IN_CODE} takes a bearer secret, which signs no timestamp: "timestamp" and "window" go with auth: 'signature'.`)
+    const window = given.window ?? 300
+    if (typeof window !== 'number' || !Number.isInteger(window) || window < 1 || window > 86_400) throw fail(`"window" of webhook "${name}" in ${IN_CODE} is a whole number of seconds from 1 to 86400.`)
+    return { name, secret: nameOf(given.secret), channel, creates, ready: given.ready === true, map: checkMap(name, given.map, fail), auth, timestamp, window }
+  })
+}
+
+function checkMap(name: string, map: unknown, fail: (why: string) => Failure): InboundWebhook['map'] {
+  const where = `"map" of webhook "${name}" in ${IN_CODE}`
+  if (map === null || typeof map !== 'object' || Array.isArray(map)) throw fail(`Webhook "${name}" in ${IN_CODE} needs a "map": { title: 'path.to.title' }.`)
+  const given = map as Record<string, unknown>
+  for (const key of Object.keys(given)) if (!MAP_KEYS.has(key)) throw fail(`${where} has "${key}": it takes title, body and labels.`)
+  const path = (value: unknown, what: string) => {
+    if (typeof value !== 'string' || !PATH.test(value)) throw fail(`${where} gives ${what} as ${JSON.stringify(value)}: a path is keys and list positions joined by ".", such as "alert.name" or "alerts.0.id".`)
+    return value
+  }
+  const labels: Record<string, string> = {}
+  if (given.labels !== undefined) {
+    if (given.labels === null || typeof given.labels !== 'object' || Array.isArray(given.labels)) throw fail(`"labels" in ${where} is an object of label keys to paths: { severity: 'alert.severity' }.`)
+    for (const [key, value] of Object.entries(given.labels)) {
+      try {
+        labelKey(key)
+      } catch {
+        throw fail(`"${key}" in the labels of ${where} isn't a label key you can set: lowercase letters, numbers, ".", "_" and "-", not under "board.".`)
+      }
+      if (key === SOURCE) throw fail(`${where} maps "${SOURCE}", which the board sets to the webhook's name.`)
+      labels[key] = path(value, `the label "${key}"`)
+    }
+    if (Object.keys(labels).length >= LIMITS.labels) throw fail(`${where} maps ${Object.keys(labels).length} labels: a message carries at most ${LIMITS.labels}, one of them "${SOURCE}".`)
+  }
+  return { title: path(given.title, 'the title'), body: given.body === undefined ? null : path(given.body, 'the body'), labels }
+}
+
+/** An inbound webhook with its secret read from the environment: what the server checks a delivery with. */
+export type ArmedInbound = InboundWebhook & { key: Buffer }
+
+/** Reads a webhook's secret. One that is missing or short is a config error: the board takes nothing it can't check. */
+export function armInbound(hook: InboundWebhook, env: NodeJS.ProcessEnv = process.env): ArmedInbound {
+  const key = env[hook.secret]
+  if (!key) throw new Failure('invalid_config', `${hook.secret} isn't set, and inbound webhook "${hook.name}" in ${IN_CODE} checks deliveries with it.`)
+  if (Buffer.byteLength(key) < MIN_SECRET) throw new Failure('invalid_config', `${hook.secret} is too short: inbound webhook "${hook.name}" needs a secret of ${MIN_SECRET} characters or more.`)
+  return { ...hook, key: Buffer.from(key) }
+}
+
+/** The signature a sender sends: HMAC-SHA256, in hex, over the delivery's ID, its time and the exact bytes of the body, each part empty when not sent. */
+const inboundSignature = (key: Buffer | string, delivery: string, timestamp: string, body: Buffer) =>
+  createHmac('sha256', key).update(`${delivery}.${timestamp}.`).update(body).digest('hex')
+
+const header = (headers: Readonly<Record<string, string | string[] | undefined>>, name: string) => {
+  const value = headers[name]
+  return Array.isArray(value) ? value[0] : value
+}
+
+/** Equal in time that doesn't depend on where they differ. Both sides are hashed first, so their lengths match. */
+const same = (given: Buffer, wanted: Buffer) => timingSafeEqual(createHash('sha256').update(given).digest(), createHash('sha256').update(wanted).digest())
+
+/**
+ * Whether a delivery proves it holds the webhook's secret, and was sent recently enough when it says when:
+ * null when it does, and otherwise why not, which is for the owner's log and never the sender's answer.
+ */
+export function refusal(hook: ArmedInbound, headers: Readonly<Record<string, string | string[] | undefined>>, body: Buffer, now: number): string | null {
+  if (hook.auth === 'bearer') {
+    const given = header(headers, 'authorization')
+    if (!given?.startsWith('Bearer ')) return 'no bearer secret'
+    return same(Buffer.from(given.slice(7)), hook.key) ? null : 'the bearer secret is not this webhook\'s'
+  }
+  const signature = header(headers, 'muster-signature')
+  if (signature === undefined) return 'no muster-signature'
+  const delivery = header(headers, 'muster-delivery') ?? ''
+  const timestamp = header(headers, 'muster-timestamp')
+  if (timestamp === undefined && hook.timestamp === 'required') return 'no muster-timestamp, which this webhook requires'
+  const wanted = Buffer.from(`v1=${inboundSignature(hook.key, delivery, timestamp ?? '', body)}`)
+  if (!same(Buffer.from(signature.trim()), wanted)) return 'the signature does not match'
+  // Checked once the signature holds, so only someone with the secret learns how far off their clock is.
+  if (timestamp !== undefined) {
+    if (!/^\d{1,12}$/.test(timestamp)) return 'muster-timestamp is not a time in seconds'
+    const off = Math.abs(now / 1000 - Number(timestamp))
+    if (off > hook.window) return `muster-timestamp is ${Math.round(off)} seconds from the board's clock, past the ${hook.window} the webhook allows`
+  }
+  return null
+}
+
+/** What is at a path in a payload: own keys and list positions only, so nothing inherited is ever read. */
+function pick(payload: unknown, path: string): unknown {
+  let at = payload
+  for (const part of path.split('.')) {
+    if (Array.isArray(at)) {
+      if (!/^\d+$/.test(part)) return undefined
+      at = at[Number(part)]
+    } else if (at !== null && typeof at === 'object' && Object.hasOwn(at, part)) at = (at as Record<string, unknown>)[part]
+    else return undefined
+  }
+  return at
+}
+
+/** Text from a payload: a string, number or boolean. Anything else, an object or a list among them, is not there. */
+function textAt(payload: unknown, path: string): string | null {
+  const value = pick(payload, path)
+  if (typeof value === 'string') return value
+  if (typeof value === 'number' || typeof value === 'boolean') return String(value)
+  return null
+}
+
+/** The message a delivery's payload makes: its title, a blank line and its body, and its labels, with the webhook's name last. */
+export function written(hook: InboundWebhook, payload: unknown): { text: string; labels: Record<string, string> } {
+  const title = textAt(payload, hook.map.title)?.trim()
+  if (!title) throw new Failure('missing_field', `The payload has no text at "${hook.map.title}", which webhook "${hook.name}" takes its title from.`, { exit: 2, hint: 'Send it, or ask whoever runs the board to map the title from another field.' })
+  const body = hook.map.body === null ? null : textAt(payload, hook.map.body)?.trim()
+  const labels: Record<string, string> = {}
+  for (const [key, path] of Object.entries(hook.map.labels)) {
+    const value = textAt(payload, path)
+    if (value !== null) labels[key] = value
+  }
+  return { text: body ? `${title}\n\n${body}` : title, labels: { ...labels, [SOURCE]: hook.name } }
+}
+
+/** The idempotency key a delivery's ID becomes: hashed, so an ID of any length or shape is one key. */
+export const deliveryKey = (delivery: string) => `inbound:${createHash('sha256').update(delivery).digest('hex')}`

@@ -95,7 +95,8 @@ export function post(ctx: Context, caller: Caller, request: PostRequest): Messag
     (emit) => {
       checkBlocks(ctx, text)
       knownFiles(ctx, caller, attachments)
-      const settled = settleMentions(ctx, text)
+      // What an inbound webhook posts, a stranger wrote: like a synced platform's text, it wakes nobody by naming them.
+      const settled = caller.inbound === undefined ? settleMentions(ctx, text) : { text, mentions: [] }
       const event = emit({
         type: 'message.posted',
         by: byOf(caller),

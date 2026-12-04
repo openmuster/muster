@@ -9,6 +9,7 @@ import { verify, type Claims } from './token.ts'
 import { normalCode } from './joins.ts'
 import { ROUTES, SANDBOX_ROUTES } from './routes.ts'
 import { clientOf, limiter, type LimitedRoute } from './limits.ts'
+import { armInbound, deliveryKey, INBOUND_MAX, refusal, written, type ArmedInbound, type InboundWebhook } from './inbound.ts'
 
 export { ROUTES }
 const ALLOWED = new Set<string>(ROUTES)
@@ -71,8 +72,11 @@ function signInCaller(said: unknown): Caller | string {
   const principal = `sso:${id.toLowerCase()}`
   return { principal, profile: named, can: can as Record<string, Permission[]>, meter: '', ...(noSync === true ? { noSync: true as const } : {}), ...(named ? { profileHeld: true as const } : {}) }
 }
-/** A refusal that doesn't count against the caller's address: the board couldn't reach an issuer, which is not the caller's doing. */
-const UNCOUNTED = new Set(['issuer_unreachable'])
+/**
+ * A refusal that doesn't count against the caller's address: the board couldn't reach an issuer, or can't read an
+ * inbound webhook's secret, which is not the caller's doing.
+ */
+const UNCOUNTED = new Set(['issuer_unreachable', 'inbound_unavailable'])
 /** Room for one file, as base64, and its envelope. */
 const BODY_MAX = 36 * 1024 * 1024
 /** A webhook is read before anything can say who sent it, so it gets far less room than a request with a token. */
@@ -132,7 +136,15 @@ export type ServeOptions = {
   log?: (line: string) => void
   /** Who a request with no token is from, for a board behind a sign-in. None unless the owner's module gives one. */
   authenticate?: Authenticate
+  /** The inbound webhooks the owner's module declares, at `/api/board/inbound/<name>`. None unless it declares some. */
+  inbound?: readonly InboundWebhook[]
+  /** Where the inbound webhooks' secrets are read from. Default: `process.env`. */
+  env?: NodeJS.ProcessEnv
 }
+
+/** An inbound webhook's answers: what its sender can act on, and nothing about why a signature failed. */
+const inboundStatus = (failure: Failure) =>
+  failure.reason === 'body_too_large' ? 413 : failure.reason === 'inbound_unavailable' ? 503 : statusOf(failure)
 
 /**
  * The board over HTTP. Every request names its caller with a token this board signed: the token fixes
@@ -210,6 +222,67 @@ export function createHandler(options: ServeOptions) {
     return caller
   }
 
+  // Each inbound webhook's secret is read on its first delivery, and kept: one that isn't set is said once.
+  const inbound = new Map((options.inbound ?? []).map((hook) => [hook.name, hook]))
+  const armed = new Map<string, ArmedInbound | null>()
+  /**
+   * A delivery to an inbound webhook. Its sender holds no token: the webhook's secret is what proves it, and until
+   * it has, every refusal reads the same and counts against the address. What it writes is the owner's choice,
+   * from the module: the channel, a message or a task, and which fields of the payload go where.
+   */
+  const deliver = async (req: IncomingMessage, res: ServerResponse, name: string) => {
+    await limited(req, 'inbound', async () => {
+      // An undeclared name is answered as a route the board doesn't have, and says nothing of the names it does.
+      const hook = inbound.get(name)
+      if (!hook) throw new Failure('not_found', 'No such route.')
+      if (req.method !== 'POST') throw misuse('method_not_allowed', 'An inbound webhook takes POST.')
+      let key = armed.get(name)
+      if (key === undefined) {
+        try {
+          key = armInbound(hook, options.env)
+        } catch (error) {
+          options.log?.(`error  inbound ${name}: ${error instanceof Error ? error.message : String(error)}`)
+          key = null
+        }
+        armed.set(name, key)
+      }
+      if (key === null) throw new Failure('inbound_unavailable', "This webhook can't take deliveries now. Whoever runs the board can see why in its output.")
+      // The body is capped before anything else is done with it, and read as bytes: the signature is over those.
+      const tooLarge = () => misuse('body_too_large', `A delivery is at most ${INBOUND_MAX / 1024} KB.`)
+      if (Number(req.headers['content-length'] ?? 0) > INBOUND_MAX) throw tooLarge()
+      const chunks: Buffer[] = []
+      let size = 0
+      for await (const chunk of req) {
+        size += (chunk as Buffer).length
+        if (size > INBOUND_MAX) throw tooLarge()
+        chunks.push(chunk as Buffer)
+      }
+      const body = Buffer.concat(chunks)
+      const why = refusal(key, req.headers, body, now())
+      if (why !== null) {
+        // Why is the owner's to read: told to the sender, it would help someone without the secret more than one with it.
+        options.log?.(`refused inbound ${name}: ${why}`)
+        throw new Failure('unauthorized', "This webhook couldn't verify the request.")
+      }
+      let payload: unknown
+      try {
+        payload = JSON.parse(body.toString('utf8'))
+      } catch {
+        throw misuse('invalid_json', "The delivery's body isn't JSON.")
+      }
+      const message = written(hook, payload)
+      const delivery = req.headers['muster-delivery']
+      // A retry carries the same ID and gets the first answer, whatever its body says now: nothing is written twice.
+      const once = typeof delivery === 'string' && delivery.length > 0 ? { idempotencyKey: deliveryKey(delivery), idempotencyMatch: 'shape' as const } : {}
+      const caller: Caller = { principal: `inbound:${name}`, profile: null, can: { [hook.channel]: ['post'] }, meter: '', inbound: name }
+      const request = { channel: hook.channel, ...message, ...once }
+      if (hook.creates === 'message') return send(res, 200, { ok: { id: (await options.backend.post(caller, request)).id } })
+      // Held unless the owner said otherwise: its brief is a stranger's words, and somebody looks before an agent works on it.
+      const hold = hook.ready ? {} : { hold: { kind: 'inbound', reason: `From the inbound webhook "${name}".` } }
+      return send(res, 200, { ok: { id: (await options.backend.taskCreate(caller, { ...request, ...hold })).message.id } })
+    })
+  }
+
   return async function handle(req: IncomingMessage, res: ServerResponse) {
     try {
       const host = (req.headers.host ?? '').toLowerCase()
@@ -252,6 +325,16 @@ export function createHandler(options: ServeOptions) {
         for (const note of answer.skipped ?? []) options.log?.(`skipped sync ${note}`)
         res.writeHead(answer.status, { 'content-type': 'text/plain' })
         return res.end(answer.body)
+      }
+      if (url.pathname.startsWith(MOUNT + '/inbound/')) {
+        try {
+          return await deliver(req, res, url.pathname.slice((MOUNT + '/inbound/').length))
+        } catch (error) {
+          if (!(error instanceof Failure)) throw error
+          if (error.cause instanceof Error) options.log?.(`error  ${req.method} ${url.pathname}: ${error.reason}: ${error.cause.message}`)
+          const wait = error.reason === 'rate_limited' ? error.data?.retryAfter : undefined
+          return send(res, inboundStatus(error), { error: error.toJSON(), exit: error.exit }, wait === undefined ? {} : { 'retry-after': String(wait) })
+        }
       }
       const route = url.pathname.slice(MOUNT.length + 1)
       // A token made for a sandbox reads and writes the board and does nothing else with it, whatever the

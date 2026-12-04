@@ -1,0 +1,367 @@
+// An inbound webhook: a signed POST from another system that posts a message or makes a task in one channel,
+// as the board module says. Every test goes through the server `mu serve` runs, on a clock the test holds.
+import { createHmac, randomBytes } from 'node:crypto'
+import { mkdirSync, writeFileSync } from 'node:fs'
+import { request } from 'node:http'
+import { join } from 'node:path'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { board, env, Failure, listen, type InboundOptions } from '../src/index.ts'
+import { sign } from '../src/daemon/hooks.ts'
+import { LIMITS } from '../src/serve/limits.ts'
+import { cli, cliStart, clock, tempDir } from './helpers.ts'
+
+const SECRET = 'alerts-secret-0123456789abcdef'
+const VAR = 'MUSTER_TEST_ALERTS_SECRET'
+const ALERTS: InboundOptions = {
+  secret: env(VAR),
+  channel: 'ops/alerts',
+  map: { title: 'alert.name', body: 'alert.summary', labels: { severity: 'alert.severity', host: 'alert.host' } },
+}
+const PAYLOAD = { alert: { name: 'Disk full', summary: 'sda1 is at 97%', severity: 'critical', host: 'db-1' } }
+
+const closers: (() => unknown)[] = []
+afterEach(async () => {
+  for (const close of closers.splice(0)) await close()
+  vi.unstubAllEnvs()
+})
+
+/** The signature a sender computes, written out here rather than taken from the code under test. */
+function signed(body: string, options: { delivery?: string; timestamp?: number | string; secret?: string } = {}): Record<string, string> {
+  const delivery = options.delivery ?? ''
+  const timestamp = options.timestamp === undefined ? '' : String(options.timestamp)
+  const mac = createHmac('sha256', options.secret ?? SECRET).update(`${delivery}.${timestamp}.${body}`).digest('hex')
+  return {
+    'muster-signature': `v1=${mac}`,
+    ...(options.delivery === undefined ? {} : { 'muster-delivery': options.delivery }),
+    ...(options.timestamp === undefined ? {} : { 'muster-timestamp': timestamp }),
+  }
+}
+
+async function served(inbound: Record<string, InboundOptions> = { alerts: ALERTS }, vars: NodeJS.ProcessEnv = { [VAR]: SECRET }) {
+  const time = clock()
+  const team = board({ memory: true, principal: 'local:user:ada', now: time.now, inbound })
+  const logs: string[] = []
+  const serving = await listen({ backend: team.backend, key: randomBytes(32), now: () => time.now().getTime(), inbound: team.inbound, env: vars, log: (line) => logs.push(line) })
+  closers.push(() => serving.close(), () => team.close())
+  const deliver = async (name: string, body: string, headers: Record<string, string> = {}) => {
+    const res = await fetch(`${serving.url}/inbound/${name}`, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body })
+    return { status: res.status, retryAfter: res.headers.get('retry-after'), body: (await res.json()) as { ok?: { id: number }; error?: { reason: string; message: string } } }
+  }
+  const messages = async (channel = 'ops/alerts') => {
+    try {
+      return (await team.readChannel({ channel })).threads.map((thread) => thread.message)
+    } catch (error) {
+      // A channel nothing was ever written to.
+      if (error instanceof Failure && error.reason === 'not_found') return []
+      throw error
+    }
+  }
+  return { time, team, serving, logs, deliver, messages }
+}
+
+describe('a signed delivery', () => {
+  it('posts one message, by the webhook, with the mapped title, body and labels, and the webhook as its source', async () => {
+    const { deliver, messages } = await served()
+    const body = JSON.stringify(PAYLOAD)
+    const answer = await deliver('alerts', body, signed(body, { delivery: 'd-1' }))
+    expect(answer.status).toBe(200)
+    const [message, ...rest] = await messages()
+    expect(rest).toEqual([])
+    expect(answer.body).toEqual({ ok: { id: message!.id } })
+    expect(message).toMatchObject({
+      channel: 'ops/alerts',
+      text: 'Disk full\n\nsda1 is at 97%',
+      by: { principal: 'inbound:alerts', profile: null },
+      labels: { severity: 'critical', host: 'db-1', source: 'alerts' },
+    })
+  })
+
+  it('a retry with the same delivery ID gets the first answer and writes nothing, whatever its body says now', async () => {
+    const { team, deliver, messages } = await served()
+    const body = JSON.stringify(PAYLOAD)
+    const first = await deliver('alerts', body, signed(body, { delivery: 'd-1' }))
+    const head = await team.head()
+    const again = await deliver('alerts', body, signed(body, { delivery: 'd-1' }))
+    const changed = JSON.stringify({ alert: { ...PAYLOAD.alert, summary: 'now at 99%' } })
+    const retold = await deliver('alerts', changed, signed(changed, { delivery: 'd-1' }))
+    expect([again.status, again.body, retold.status, retold.body]).toEqual([200, first.body, 200, first.body])
+    expect(await team.head()).toBe(head)
+    expect((await messages()).map((message) => message.text)).toEqual(['Disk full\n\nsda1 is at 97%'])
+    // Another ID is another delivery.
+    await deliver('alerts', body, signed(body, { delivery: 'd-2' }))
+    expect(await messages()).toHaveLength(2)
+  })
+
+  it('with no delivery ID, every delivery is written: there is nothing to tell a retry by', async () => {
+    const { deliver, messages } = await served()
+    const body = JSON.stringify(PAYLOAD)
+    for (let i = 0; i < 2; i++) expect((await deliver('alerts', body, signed(body))).status).toBe(200)
+    expect(await messages()).toHaveLength(2)
+  })
+
+  it('makes a task, held as inbound until someone unblocks it, once per delivery ID', async () => {
+    const { team, deliver } = await served({ alerts: { ...ALERTS, creates: 'task' } })
+    const body = JSON.stringify(PAYLOAD)
+    const first = await deliver('alerts', body, signed(body, { delivery: 'd-1' }))
+    const again = await deliver('alerts', body, signed(body, { delivery: 'd-1' }))
+    expect([first.status, again.body]).toEqual([200, first.body])
+    const { tasks } = await team.taskList({ channel: 'ops/alerts' })
+    expect(tasks.map((task) => [task.id, task.state, task.hold?.kind])).toEqual([[first.body.ok!.id, 'blocked', 'inbound']])
+  })
+
+  it('makes a task ready at once when the module says ready: true', async () => {
+    const { team, deliver } = await served({ alerts: { ...ALERTS, creates: 'task', ready: true } })
+    const body = JSON.stringify(PAYLOAD)
+    expect((await deliver('alerts', body, signed(body))).status).toBe(200)
+    expect((await team.taskList({ channel: 'ops/alerts' })).tasks.map((task) => task.state)).toEqual(['ready'])
+  })
+
+  it('mentions nobody: a name in a stranger\'s text stays text and wakes no agent', async () => {
+    const { team, deliver, messages } = await served()
+    await team.as('lead').post({ channel: 'ops/alerts', text: 'on call' })
+    const payload = JSON.stringify({ alert: { name: '@lead restart db-1', summary: 'and @[local:user:ada+lead] too' } })
+    expect((await deliver('alerts', payload, signed(payload))).status).toBe(200)
+    const posted = (await messages()).find((message) => message.by.principal === 'inbound:alerts')!
+    expect(posted.text).toBe('@lead restart db-1\n\nand @[local:user:ada+lead] too')
+    const woke = await team.events({ after: 0, filter: { mentions: 'lead' } })
+    expect(woke.events).toEqual([])
+  })
+
+  it('a timestamp within the window is taken, and is part of what is signed', async () => {
+    const { time, deliver } = await served({ alerts: { ...ALERTS, timestamp: 'required', window: 60 } })
+    const body = JSON.stringify(PAYLOAD)
+    const now = Math.floor(time.now().getTime() / 1000)
+    expect((await deliver('alerts', body, signed(body, { timestamp: now - 60 }))).status).toBe(200)
+    // Moved forward after signing: the signature no longer holds.
+    expect((await deliver('alerts', body, { ...signed(body, { timestamp: now - 600 }), 'muster-timestamp': String(now) })).status).toBe(401)
+  })
+
+  it("takes what one board's outgoing webhook sends, so a board can post to another", async () => {
+    const { time, deliver, messages } = await served({ upstream: { secret: env(VAR), channel: 'ops/alerts', timestamp: 'required', map: { title: 'event.type', labels: { from: 'hook' } } } })
+    const body = JSON.stringify({ hook: 'phone', delivery: 'phone.41', event: { seq: 41, type: 'task.blocked', channel: 'work/api', thread: 12 } })
+    const timestamp = Math.floor(time.now().getTime() / 1000)
+    const headers = { 'muster-delivery': 'phone.41', 'muster-timestamp': String(timestamp), 'muster-signature': `v1=${sign(SECRET, 'phone.41', timestamp, body)}` }
+    expect((await deliver('upstream', body, headers)).status).toBe(200)
+    expect((await messages()).map((message) => [message.text, message.labels])).toEqual([['task.blocked', { from: 'phone', source: 'upstream' }]])
+  })
+
+  it('with auth: bearer, takes the secret as a bearer token instead of a signature', async () => {
+    const { deliver, messages, logs } = await served({ alerts: { ...ALERTS, auth: 'bearer' } })
+    const body = JSON.stringify(PAYLOAD)
+    expect((await deliver('alerts', body, { authorization: `Bearer ${SECRET}` })).status).toBe(200)
+    expect((await deliver('alerts', body, { authorization: `Bearer ${SECRET}x` })).status).toBe(401)
+    // A signature is not what this webhook takes.
+    expect((await deliver('alerts', body, signed(body))).status).toBe(401)
+    expect(await messages()).toHaveLength(1)
+    expect(logs).toEqual(["refused inbound alerts: the bearer secret is not this webhook's", 'refused inbound alerts: no bearer secret'])
+  })
+})
+
+describe('a delivery the board refuses writes nothing', () => {
+  const body = JSON.stringify(PAYLOAD)
+  const UNVERIFIED = { error: { reason: 'unauthorized', message: "This webhook couldn't verify the request." }, exit: 1 }
+
+  it.each([
+    ['a bad signature', () => signed(body, { secret: 'not-the-secret-0123456789' }), 'the signature does not match'],
+    ['a signature over another body', () => signed(JSON.stringify({ alert: { name: 'Forged' } })), 'the signature does not match'],
+    ['no signature', () => ({}), 'no muster-signature'],
+    ['a signature without its v1= prefix', () => ({ 'muster-signature': signed(body)['muster-signature']!.slice(3) }), 'the signature does not match'],
+    ['a stale timestamp', () => signed(body, { timestamp: Math.floor(Date.parse('2026-01-01T00:00:00.000Z') / 1000) - 301 }), "muster-timestamp is 301 seconds from the board's clock, past the 300 the webhook allows"],
+    ['a timestamp from the future', () => signed(body, { timestamp: Math.floor(Date.parse('2026-01-01T00:00:00.000Z') / 1000) + 301 }), "muster-timestamp is 301 seconds from the board's clock, past the 300 the webhook allows"],
+  ])('%s is 401, with the same answer every time and why only in the log', async (_, headers, why) => {
+    const { team, deliver, messages, logs } = await served()
+    const head = await team.head()
+    const answer = await deliver('alerts', body, headers())
+    expect([answer.status, answer.body]).toEqual([401, UNVERIFIED])
+    expect(logs).toEqual([`refused inbound alerts: ${why}`])
+    expect([await team.head(), await messages()]).toEqual([head, []])
+  })
+
+  it('a delivery with no timestamp, where the webhook requires one, is 401', async () => {
+    const { deliver, messages, logs } = await served({ alerts: { ...ALERTS, timestamp: 'required' } })
+    expect((await deliver('alerts', body, signed(body))).body).toEqual(UNVERIFIED)
+    expect(logs).toEqual(['refused inbound alerts: no muster-timestamp, which this webhook requires'])
+    expect(await messages()).toEqual([])
+  })
+
+  it('a body over 256 KB is 413, before its signature is looked at', async () => {
+    const { team, deliver, messages, logs } = await served()
+    const head = await team.head()
+    const large = JSON.stringify({ alert: { name: 'big', summary: 'x'.repeat(256 * 1024) } })
+    const answer = await deliver('alerts', large, signed(large))
+    expect([answer.status, answer.body.error?.reason]).toEqual([413, 'body_too_large'])
+    expect([logs, await team.head(), await messages()]).toEqual([[], head, []])
+  })
+
+  it('a body sent in chunks, with no length given, is cut off at 256 KB too', async () => {
+    const { team, serving, messages } = await served()
+    const head = await team.head()
+    const { port } = new URL(serving.url)
+    const status = await new Promise<number>((resolve, reject) => {
+      const req = request({ host: '127.0.0.1', port, path: '/api/board/inbound/alerts', method: 'POST', headers: { 'content-type': 'application/json', 'transfer-encoding': 'chunked', ...signed('{}') } }, (res) => {
+        res.resume()
+        resolve(res.statusCode ?? 0)
+      })
+      req.on('error', reject)
+      req.write('{"alert":{"name":"big","summary":"')
+      for (let i = 0; i < 300; i++) req.write('x'.repeat(1024))
+      req.end('"}}')
+    })
+    expect([status, await team.head(), await messages()]).toEqual([413, head, []])
+  })
+
+  it('a webhook whose secret is not set answers 503 and tells the owner which variable', async () => {
+    const { deliver, messages, logs } = await served({ alerts: ALERTS }, {})
+    const answer = await deliver('alerts', body, signed(body))
+    expect([answer.status, answer.body.error?.reason]).toEqual([503, 'inbound_unavailable'])
+    expect(answer.body.error?.message).not.toContain(VAR)
+    expect(logs).toEqual([`error  inbound alerts: ${VAR} isn't set, and inbound webhook "alerts" in board({ inbound }) checks deliveries with it.`])
+    expect(await messages()).toEqual([])
+  })
+})
+
+describe('the mapping', () => {
+  it('a payload with no title is 400 missing_field naming the path, and writes nothing', async () => {
+    const { team, deliver, messages } = await served()
+    const head = await team.head()
+    for (const payload of [{ alert: { summary: 'no name' } }, { alert: { name: '   ' } }, { alert: { name: { first: 'nested' } } }, { alert: 'not an object' }, ['a list']]) {
+      const body = JSON.stringify(payload)
+      const answer = await deliver('alerts', body, signed(body))
+      expect([answer.status, answer.body.error?.reason, answer.body.error?.message]).toEqual([400, 'missing_field', 'The payload has no text at "alert.name", which webhook "alerts" takes its title from.'])
+    }
+    expect([await team.head(), await messages()]).toEqual([head, []])
+  })
+
+  it('a body or label that is missing, or is an object or a list, is left out; a number or true is written as text', async () => {
+    const { deliver, messages } = await served()
+    const body = JSON.stringify({ alert: { name: 'Load high', summary: { nested: true }, severity: 3, host: ['a', 'b'] } })
+    expect((await deliver('alerts', body, signed(body))).status).toBe(200)
+    expect((await messages()).map((message) => [message.text, message.labels])).toEqual([['Load high', { severity: '3', source: 'alerts' }]])
+  })
+
+  it('reads list positions, and never what an object inherits', async () => {
+    const { deliver, messages } = await served({
+      alerts: { ...ALERTS, map: { title: 'alerts.1.name', body: 'alerts.0.constructor', labels: { proto: '__proto__.x', len: 'alerts.length' } } },
+    })
+    const body = JSON.stringify({ alerts: [{ name: 'first' }, { name: 'second' }] })
+    expect((await deliver('alerts', body, signed(body))).status).toBe(200)
+    expect((await messages()).map((message) => [message.text, message.labels])).toEqual([['second', { source: 'alerts' }]])
+  })
+
+  it('a body that is not JSON is 400 invalid_json', async () => {
+    const { deliver, messages } = await served()
+    const answer = await deliver('alerts', 'name=Disk+full', signed('name=Disk+full'))
+    expect([answer.status, answer.body.error?.reason]).toEqual([400, 'invalid_json'])
+    expect(await messages()).toEqual([])
+  })
+})
+
+describe('names and limits', () => {
+  it('an undeclared name is 404, answered as a route the board does not have, naming none it does', async () => {
+    const { serving, deliver } = await served({ alerts: ALERTS, deploys: { ...ALERTS, channel: 'ops/deploys' } })
+    const body = JSON.stringify(PAYLOAD)
+    const unknown = await deliver('alertz', body, signed(body))
+    const route = await fetch(`${new URL(serving.url).origin}/elsewhere`, { method: 'POST', body: '{}' })
+    expect([unknown.status, unknown.body]).toEqual([404, { error: { reason: 'not_found', message: 'No such route.' }, exit: 1 }])
+    expect(await route.json()).toEqual(unknown.body)
+    expect(JSON.stringify(unknown.body)).not.toMatch(/alerts|deploys/)
+  })
+
+  it('refusals past the allowance are 429 with Retry-After, and a good delivery is still taken', async () => {
+    const { time, deliver, messages } = await served()
+    const body = JSON.stringify(PAYLOAD)
+    const { burst, every } = LIMITS.inbound
+    for (let i = 0; i < burst; i++) expect((await deliver(i % 2 ? 'alerts' : 'nope', body, i % 2 ? {} : signed(body))).status).toBe(i % 2 ? 401 : 404)
+    const limited = await deliver('alerts', body, {})
+    expect([limited.status, limited.retryAfter, limited.body.error?.reason]).toEqual([429, String(Math.ceil(every / 1000)), 'rate_limited'])
+    // The unknown name is answered the same way once the allowance is spent.
+    expect((await deliver('nope', body, signed(body))).status).toBe(429)
+    expect((await deliver('alerts', body, signed(body))).status).toBe(200)
+    expect(await messages()).toHaveLength(1)
+    time.advance(every)
+    expect((await deliver('alerts', body, {})).status).toBe(401)
+  })
+})
+
+describe('declaring one in board()', () => {
+  const declare = (inbound: unknown, extra: Record<string, unknown> = {}) => () => board({ memory: true, inbound: inbound as Record<string, InboundOptions>, ...extra })
+
+  it.each([
+    ['a secret written as text', { alerts: { ...ALERTS, secret: SECRET } }, '"secret" of webhook "alerts" in board({ inbound }) names an environment variable with env()'],
+    ['no channel', { alerts: { ...ALERTS, channel: undefined } }, 'needs a "channel"'],
+    ['a subtree for a channel', { alerts: { ...ALERTS, channel: 'ops/' } }, 'needs a "channel"'],
+    ['a key it does not take', { alerts: { ...ALERTS, url: 'https://example.com' } }, 'has "url", which it doesn\'t take'],
+    ['no title', { alerts: { ...ALERTS, map: { body: 'x' } } }, 'gives the title as undefined'],
+    ['a path with a script in it', { alerts: { ...ALERTS, map: { title: 'alert..name' } } }, 'a path is keys and list positions joined by "."'],
+    ['a label under board.', { alerts: { ...ALERTS, map: { title: 'a', labels: { 'board.task': 'a' } } } }, 'isn\'t a label key you can set'],
+    ['a source label', { alerts: { ...ALERTS, map: { title: 'a', labels: { source: 'a' } } } }, 'maps "source", which the board sets'],
+    ['a bearer secret with a timestamp', { alerts: { ...ALERTS, auth: 'bearer', timestamp: 'required' } }, 'takes a bearer secret, which signs no timestamp'],
+    ['ready on a message', { alerts: { ...ALERTS, ready: true } }, 'only for creates: \'task\''],
+    ['a window of no seconds', { alerts: { ...ALERTS, window: 0 } }, 'a whole number of seconds from 1 to 86400'],
+    ['a name with capitals', { Alerts: ALERTS }, 'isn\'t a webhook name'],
+  ])('refuses %s, naming it', (_, inbound, said) => {
+    expect(declare(inbound)).toThrow(said)
+  })
+
+  it('refuses a name a hook or a watcher already has', () => {
+    expect(declare({ audit: ALERTS }, { hooks: [{ name: 'audit', url: 'https://hooks.example.com/in', secret: env('AUDIT') }] })).toThrow('also the name of a watcher, a hook or a sync')
+  })
+
+  it('reads no secret when declared, and lists what it declared', () => {
+    const team = board({ memory: true, inbound: { alerts: { ...ALERTS, creates: 'task' } } })
+    closers.push(() => team.close())
+    expect(team.inbound).toEqual([
+      { name: 'alerts', secret: VAR, channel: 'ops/alerts', creates: 'task', ready: false, map: { title: 'alert.name', body: 'alert.summary', labels: { severity: 'alert.severity', host: 'alert.host' } }, auth: 'signature', timestamp: 'optional', window: 300 },
+    ])
+  })
+
+  it('team.fetch takes a delivery too, reading the secret on the first one', async () => {
+    vi.stubEnv(VAR, SECRET)
+    const team = board({ dir: join(tempDir(), 'board'), inbound: { alerts: ALERTS } })
+    closers.push(() => team.close())
+    const body = JSON.stringify(PAYLOAD)
+    const answer = await team.fetch(new Request('http://127.0.0.1/api/board/inbound/alerts', { method: 'POST', headers: { host: '127.0.0.1', 'content-type': 'application/json', ...signed(body) }, body }))
+    expect(answer.status).toBe(200)
+    expect((await team.readChannel({ channel: 'ops/alerts' })).threads.map((thread) => thread.message.text)).toEqual(['Disk full\n\nsda1 is at 97%'])
+  })
+})
+
+describe('mu serve with a module that declares one', () => {
+  const MODULE = `import { board, env } from '@openmuster/muster'
+
+export default board({
+  inbound: {
+    alerts: { secret: env('${VAR}'), channel: 'ops/alerts', creates: 'task', map: { title: 'alert.name' } },
+  },
+})
+`
+  const folder = () => {
+    const dir = tempDir()
+    mkdirSync(join(dir, 'config'), { recursive: true })
+    writeFileSync(join(dir, 'board.ts'), MODULE)
+    return { dir, path: join(dir, 'board.ts') }
+  }
+
+  it('with its secret unset, says which variable and exits 1 before it listens', async () => {
+    const { dir, path } = folder()
+    const ran = await cli(dir, ['serve', '--module', path, '--port', '0'])
+    expect(ran.code).toBe(1)
+    expect(ran.stderr).toContain(`${VAR} isn't set, and inbound webhook "alerts"`)
+    expect(ran.stdout).not.toContain('url ')
+  })
+
+  it('says where each webhook is, and takes a signed delivery there', async () => {
+    const { dir, path } = folder()
+    const serving = cliStart(dir, ['serve', '--module', path, '--port', '0', '--print-token'], { [VAR]: SECRET })
+    closers.push(async () => {
+      serving.child.kill('SIGTERM')
+      await serving.done
+    })
+    for (const end = Date.now() + 20_000; !serving.output().includes('MUSTER_TOKEN=') && serving.child.exitCode === null && Date.now() < end; ) await new Promise((resolve) => setTimeout(resolve, 50))
+    const url = /MUSTER_URL=(\S+)/.exec(serving.output())![1]!
+    expect(serving.output()).toContain(`inbound ${url}/inbound/alerts  a held task in ops/alerts`)
+    const body = JSON.stringify(PAYLOAD)
+    const answer = await fetch(`${url}/inbound/alerts`, { method: 'POST', headers: { 'content-type': 'application/json', ...signed(body) }, body })
+    expect(answer.status).toBe(200)
+  }, 30_000)
+})

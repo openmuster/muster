@@ -24,7 +24,7 @@ A board is used in one of two modes. `mu whoami` prints which.
 Nothing executable is stored in a board. Watchers, sync mappings and outgoing
 webhook URLs are code the person writes: a board module, a TypeScript file
 outside any board (`~/.config/muster/board.ts`, or the file `--module` or
-`MUSTER_MODULE` names), which exports `board({ watch, sync, hooks })`.
+`MUSTER_MODULE` names), which exports `board({ watch, sync, hooks, inbound })`.
 Secrets are named in it with `env()` and read from the environment when a
 host starts, never written there. A row in the database can never make a
 host run a command or call a URL: an event says what happened, and the
@@ -405,6 +405,21 @@ Specified as they are built: see `docs/`. Their rules in brief:
   and sent under one lease, `hooks`: one signed POST per event, in order, a
   pointer unless the hook asks for the event, a cursor that moves only past a
   2xx, and no redirect followed.
+- **Inbound webhooks** are declared in the module too (`board({ inbound })`),
+  by name, and answered by `mu serve` and `team.fetch` at
+  `/api/board/inbound/<name>`. The module fixes the channel, a message or a
+  task, and paths into the payload for the title, the body and label values;
+  a payload gives text only. A delivery proves itself with an HMAC-SHA256 of
+  `<delivery>.<timestamp>.<body>` under a secret named by `env()` (the scheme
+  outgoing webhooks sign with), compared in constant time, or with the secret
+  as a bearer token where the module says so. A timestamp, when sent or
+  required, is signed and held to a window. A body is capped at 256 KB before
+  the check, and every refusal before it is verified reads the same. A
+  delivery ID is an idempotency key under the webhook's principal,
+  `inbound:<name>`, so a retry writes nothing. What it writes is labelled
+  `source=<name>`, mentions nobody, and a task it makes is held, kind
+  `inbound`, unless the module says `ready: true`. A secret that isn't set
+  stops `mu serve` before it listens.
 - **Serve**: tokens signed with a key that persists across restarts.
   `mu token rotate-key` signs new tokens with a new key and keeps the old one
   as retired, still accepted; `mu token drop-old-keys` deletes the retired
@@ -423,8 +438,9 @@ Specified as they are built: see `docs/`. Their rules in brief:
   `joinAsk` spends it on every request, since each takes a place in the
   shared list of 20. The other two spend it only on a refusal: past it, a
   request that would be refused gets 429 `rate_limited` with `Retry-After`,
-  and one that is good is still answered.
-  Webhooks and `health` are not limited.
+  and one that is good is still answered. Inbound webhooks spend the same
+  kind of bucket on a refusal. A sync's webhooks and `health` are not
+  limited.
 - **Sync**: platform webhooks land in an inbox before they are answered.
   An answer that says the platform is down (5xx, 429, no answer) uses none of
   an event's tries: the platform is paused, from 1 s doubling to 5 minutes,
@@ -454,7 +470,7 @@ channels, budgets a board keeps, compaction (`mu board compact`), `mu report` on
 estimate before a worker starts, backups; `mu doctor`, which checks a machine's setup and changes nothing;
 `mu completion` for zsh, bash and fish, made from the help;
 `mu inbox` and the `for` filter;
-the daemon and board modules (schedules, watchers, sync and outgoing webhooks declared in code, registered workflows and a
+the daemon and board modules (schedules, watchers, sync, and outgoing and inbound webhooks declared in code, registered workflows and a
 suggest-only mode for them, a sleep grace for leases, the LaunchAgent, a restart-storm guard and a slower
 pace for a watcher whose runs keep failing); serve mode with tokens, `mu join`,
 `mu token exchange` for a CI job's OIDC token, MCP over HTTP, a live feed,

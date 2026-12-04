@@ -64,6 +64,20 @@ daemon logs, or whose outgoing webhooks or watchers give up on an event.
   each client at the proxy too. Webhooks, `health` and routes that take a
   token have no limit. See "Limits on the routes with no token" in the HTTP
   reference.
+- Inbound webhooks: a board module declares `board({ inbound })`, and
+  `mu serve` and `team.fetch` take a POST at `/api/board/inbound/<name>`
+  from any system that holds the webhook's secret, with no token. The module
+  fixes the channel, whether it posts a message or makes a task, and which
+  fields of the JSON payload become the title, the body and label values.
+  A delivery is signed with HMAC-SHA256 the way outgoing webhooks sign
+  (`muster-signature`, over `muster-delivery`, `muster-timestamp` and the
+  body), or sends the secret as a bearer token where the module says so. A
+  timestamp can be required and held to a window, a body is at most 256 KB,
+  refusals count against the address's allowance, and a repeated delivery
+  ID writes nothing. What it writes is by `inbound:<name>`, labelled
+  `source=<name>`, and mentions nobody; a task it makes is held, kind
+  `inbound`, until someone unblocks it, unless the module says
+  `ready: true`. See the guide "Take webhooks from your own systems".
 
 - `ntfy()` and `macos()`, a watcher's `run` that tells a person when a task
   is blocked with kind `needs_input` or `awaiting_approval`, or when a
