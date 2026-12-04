@@ -1,9 +1,10 @@
 /**
  * What one client may do on the routes that take no token. Anyone who can reach the board can call them, so each
  * address gets an allowance on each: `burst` at once, and one more every `every` milliseconds. Asking to join
- * spends it on every request, since each one takes a place in a list all askers share. Picking up an answer and
- * signing in as a workload spend it only on a refusal, so a client whose allowance is used up still gets in with a
- * good request. Kept in memory: a restart gives every address its full allowance again.
+ * spends it on every request, since each one takes a place in a list all askers share. Picking up an answer,
+ * signing in as a workload and a delivery to an inbound webhook spend it only on a refusal, so a client whose
+ * allowance is used up still gets in with a good request. Kept in memory: a restart gives every address its full
+ * allowance again.
  */
 export type Limit = { burst: number; every: number }
 
@@ -15,6 +16,9 @@ export const LIMITS = {
   joinPoll: { burst: 20, every: 3_000 },
   // A platform's token is refused when it isn't one this board takes. A job's own is taken.
   tokenExchange: { burst: 20, every: 3_000 },
+  // An inbound webhook is refused for a name the board doesn't have, a body too large, or a signature that isn't
+  // the webhook's. A delivery the board takes is never refused for the allowance.
+  inbound: { burst: 20, every: 3_000 },
 } as const satisfies Record<string, Limit>
 
 export type LimitedRoute = keyof typeof LIMITS

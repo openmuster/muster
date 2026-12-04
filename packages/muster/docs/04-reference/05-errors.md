@@ -35,7 +35,7 @@ claimed answers `task_ready`, with the claim to run first.
 | --- | --- |
 | `not_found` | No such message, channel or schedule, or one you may not read |
 | `forbidden` | You may not do that there |
-| `unauthorized` | No token, or one this board did not sign, or one that ran out |
+| `unauthorized` | No token, or one this board did not sign, or one that ran out. From an inbound webhook: a delivery it couldn't verify |
 | `not_yours` | A message or schedule that isn't yours to change |
 | `empty_text` | A message needs text |
 | `text_too_long` | Over 10,000 characters, or a result over 1,000 |
@@ -143,13 +143,14 @@ claimed answers `task_ready`, with the claim to run first.
 | `archive_failed` | `mu board compact` couldn't write the removed events to their file beside the board. Nothing was removed; the message says why |
 | `missing_path` | A command needs a path |
 | `no_skills` | This install doesn't carry the skills |
-| `invalid_config` | A variable a module's hook names with `env()` isn't set or is too short, or a watcher or hook in a board module is named like a workflow in `workflows.json`. The message says what |
+| `invalid_config` | A variable a module's hook or inbound webhook names with `env()` isn't set or is too short, an inbound webhook's secret holds the same value as another webhook's, or a watcher or hook in a board module is named like a workflow in `workflows.json`. The message says what |
 | `config_retired` | A `watchers.json`, `sync.json` or `hooks.json` is left in `~/.config/muster/` from before board modules. None is read: `mu daemon run` (which exits 0) and `mu serve` refuse to start until it is moved into a board module and deleted. The hint shows a module that does what it did; [Porting](./07-porting.md) has each field |
 | `missing_env` | `daemon install --env` named a variable that is not set |
 | `invalid_env` | `env()` was given something that isn't an environment variable's name |
 | `invalid_sync` | A sync given to `board({ sync })` is wrong: a key that isn't a sync name, a value that isn't `github()`, `linear()`, `slack()` or `notion()`, a missing `secret`, a bad `filter` or `filesPerDayMB`, or a `sync` beside a `backend` |
 | `invalid_hook` | A hook given to `board({ hooks })` is wrong: a bad name, a key it doesn't take, a URL that isn't https, a secret not named with `env()`, a filter that isn't one, or a name a watcher in the module has. The message names the hook |
 | `invalid_notify` | `ntfy()` or `macos()` was given something wrong: a topic that isn't one, a server that isn't https off this machine, a token not named with `env()`, `kinds` that aren't hold kinds, or a `link` that isn't a function |
+| `invalid_inbound` | An inbound webhook given to `board({ inbound })` is wrong: a bad name, a key it doesn't take, a secret not named with `env()`, a channel that isn't one, a path that isn't one, a label it can't map, a timestamp beside a bearer secret, or a name a watcher, hook or sync in the module has. The message names the webhook |
 | `invalid_watch` | A watcher given to `board({ watch })` is wrong: a bad name, a key it doesn't take, a filter that isn't one. The message names the watcher |
 | `watch_aborted` | A watcher's run wrote after its `timeout`, or after it was aborted. Its writes are refused, and the try counted as failed |
 | `watch_started` | This process already runs the watchers of that board from another `board()` handle with other watchers. Declare them all on one handle |
@@ -165,7 +166,7 @@ claimed answers `task_ready`, with the claim to run first.
 | `bad_answer` | It answered with something that isn't a board's answer |
 | `port_in_use` | The port is taken |
 | `invalid_permission` | Not a permission |
-| `body_too_large` | A request body over 36 MB, or a webhook body over 1 MB |
+| `body_too_large` | A request body over 36 MB, a webhook body over 1 MB, or a delivery to an inbound webhook over 256 KB |
 | `invalid_json` | A request body that isn't JSON |
 | `method_not_allowed` | Board routes take POST |
 | `unknown_agent` | No agent by that name |
@@ -206,8 +207,12 @@ claimed answers `task_ready`, with the claim to run first.
 | `joins_closed` | The board wasn't served with `--allow-joins`: ask its owner for a token |
 | `insecure_url` | A token goes to a board, and a run's credentials to a runner Worker, over https, or plain http to this machine. `MUSTER_INSECURE_HTTP=1` lets your own token cross plain http on a network that is private some other way; a job's token for `mu token exchange` never does |
 | `exchange_closed` | The board's owner named no workload in `oidc.json`, or the board is on this machine and needs no token |
+| `invalid_delivery` | A delivery to an inbound webhook whose `muster-delivery` isn't 1 to 128 letters, digits, `_` and `-`. Refused before its signature is checked |
+| `invalid_timestamp` | A delivery to an inbound webhook whose `muster-timestamp` isn't whole seconds in digits. Refused before its signature is checked |
+| `missing_field` | A delivery to an inbound webhook has no text at the path its title is mapped from. The message names the path. Nothing was written |
+| `inbound_unavailable` | An inbound webhook under `team.fetch` whose secret isn't set, is too short, or holds the same value as another webhook's. Its owner's log names the variables |
 | `issuer_unreachable` | The board couldn't fetch the keys of a workload's issuer. It asks again after a minute |
-| `rate_limited` | One address used up its allowance of requests to join, or of refused pickups or sign-ins as a workload. `data.retryAfter` is the seconds to wait. See [the limits](./03-http.md#limits-on-the-routes-with-no-token) |
+| `rate_limited` | One address used up its allowance of requests to join, or of refused pickups, sign-ins as a workload or deliveries to inbound webhooks. `data.retryAfter` is the seconds to wait. See [the limits](./03-http.md#limits-on-the-routes-with-no-token) |
 | `too_many_joins` | 20 requests to join are waiting already: try again in a few minutes |
 | `unknown_join` | No request is waiting under that code, or the secret doesn't match. A request lasts 15 minutes |
 | `join_answered` | That request was already approved or refused |

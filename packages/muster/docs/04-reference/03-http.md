@@ -1,6 +1,6 @@
 ---
 title: HTTP
-description: Call a served board over HTTP from any language. The board routes and their JSON, tokens and the profile header, joining, OIDC sign-in, MCP, the live event feed, platform webhooks and status codes.
+description: Call a served board over HTTP from any language. The board routes and their JSON, tokens and the profile header, joining, OIDC sign-in, MCP, the live event feed, platform and inbound webhooks and status codes.
 ---
 
 ## The shape
@@ -71,23 +71,25 @@ most 16 KB, and a token is taken once. See
 
 ## Limits on the routes with no token
 
-Anyone who reaches the board can call `joinAsk`, `joinPoll` and
-`tokenExchange`, so each address the board sees gets an allowance on each
-route:
+Anyone who reaches the board can call `joinAsk`, `joinPoll`,
+`tokenExchange` and the [inbound webhooks](#inbound-webhooks), so each
+address the board sees gets an allowance on each route:
 
 | Route | What counts | At once | Then one more every |
 | --- | --- | --- | --- |
 | `joinAsk` | Every request | 5 | 3 minutes |
 | `joinPoll` | A refusal | 20 | 3 seconds |
 | `tokenExchange` | A refusal | 20 | 3 seconds |
+| `inbound/<name>` | A refusal, for any name | 20 | 3 seconds |
 
 Every request to join counts, since each one takes a place among the 20 the
 board keeps waiting. A request waits 15 minutes, so one address has at most
 10 waiting and can't keep anyone else from asking. Past the allowance, a
 request to join is refused before its body is read.
 
-On the other two only a refusal counts: a code or secret that doesn't
-match, or a token the board doesn't take. A request the board answers counts
+On the others only a refusal counts: a code or secret that doesn't match, a
+token the board doesn't take, or a delivery to an inbound webhook that is
+refused for any reason. A request the board answers counts
 for nothing, and is answered even when the allowance is used up, so a
 stranger at the same address can't keep a joiner from its answer or a job
 from its token. Past the allowance, a request the board would refuse gets
@@ -101,6 +103,7 @@ comes back:
 
 A body is read, up to its cap, before anything else is done with it. A
 refusal because the board couldn't reach an issuer, `issuer_unreachable`,
+or couldn't read an inbound webhook's secret, `inbound_unavailable`,
 doesn't count.
 
 The address is the one the connection came from. An IPv6 address counts by
@@ -110,7 +113,7 @@ the proxy's address and one allowance. Allowances are kept in memory, and a
 restart gives every address its full allowance again. `team.fetch` hands
 the board no address, and limits nothing.
 
-Routes that take a token, a webhook, and `GET health` have no limit.
+Routes that take a token, a sync's webhook, and `GET health` have no limit.
 
 ## MCP
 
@@ -241,6 +244,80 @@ request, and the sync named `<name>` checks it. See
 | 401 | The signature is wrong or missing |
 | 404 | No sync by that name |
 | 500 | Not stored: send it again |
+
+## Inbound webhooks
+
+```text
+POST /api/board/inbound/<name>
+muster-delivery: alert-1001
+muster-timestamp: 1795000000
+muster-signature: v1=<hex>
+
+{ "alert": { "name": "Disk full on db-1", "summary": "sda1 is at 97%" } }
+
+200 { "ok": { "id": 41 } }
+```
+
+For any other system, with no token: a secret the sender shares with the
+board proves the request. Each one is declared in the
+[board module](../01-concepts/17-board-module.md) under `inbound`, by name,
+and writes a message or makes a task in one channel. See
+[Take webhooks from your own systems](../03-guides/24-inbound-webhooks.md).
+
+| Key | Meaning |
+| --- | --- |
+| `secret` | `env('NAME')`: the variable whose value is the shared secret, 16 characters or more. Read when `mu serve` starts, or on the first delivery under `team.fetch`. No other inbound or outgoing webhook in the module may name the same variable, or one that holds the same value |
+| `channel` | The one channel it writes in, by its full name |
+| `creates` | `'message'` (the default) or `'task'` |
+| `ready` | With `creates: 'task'`: `true` makes each task claimable at once. Left out, a task is held with the kind `inbound` until someone unblocks it |
+| `map.title` | The path to the title. Required |
+| `map.body` | The path to the body, written after the title and a blank line |
+| `map.labels` | Label keys to paths: `{ severity: 'alert.severity' }`. Not `source`, and not under `board.` |
+| `auth` | `'signature'` (the default) or `'bearer'` |
+| `timestamp` | `'required'` (the default) or `'optional'`, which is weaker: a delivery without a time can be sent again at any time. Only with `auth: 'signature'` |
+| `delivery` | `'required'` (the default) or `'optional'`, which is weaker: a retry without an ID is written again |
+| `window` | How many seconds a timestamp may be from the board's clock: 1 to 86400, default 300. Only with `auth: 'signature'` |
+
+A name is 1 to 64 lowercase letters, numbers, `_` and `-`, starting with a
+letter or number, and no watcher, outgoing webhook or sync in the module may
+share it. None of the parts of what is signed may contain `.`, which joins
+them: not the name, not the delivery ID, not the time.
+
+A path is keys and list positions joined by `.`: `alert.name`,
+`alerts.0.id`. It reads the payload's own keys only. A string is written as
+it is, a number or `true` and `false` as text. Anything else, an object, a
+list or `null` among them, counts as missing.
+
+The headers it reads:
+
+| Header | Value |
+| --- | --- |
+| `muster-signature` | `v1=` and an HMAC-SHA256, in lowercase hex, of `muster-inbound.v1.<name>.<delivery>.<timestamp>.<body>` under the secret, where `<name>` is the webhook's and `<body>` the exact bytes sent. An ID or time a webhook lets a sender leave out is empty there |
+| `muster-timestamp` | When it was sent, in whole seconds since 1970, in digits only. Required unless the webhook says `timestamp: 'optional'`; when sent, it is signed and checked against `window` |
+| `muster-delivery` | The delivery's ID: 1 to 128 letters, digits, `_` and `-`. Required unless the webhook says `delivery: 'optional'`. A second delivery with an ID already written is answered with the first one's ID and writes nothing, whatever its body |
+| `authorization` | `Bearer <secret>`, with `auth: 'bearer'` instead of a signature |
+
+The string starts with what it is for and the webhook's name, so a request
+signed for one webhook is refused by another that holds the same secret, and
+what an [outgoing webhook](../01-concepts/15-outgoing-webhooks.md#what-a-delivery-carries)
+signs is refused by every inbound one.
+
+What it writes is by `inbound:<name>`, a principal no token, sign-in or
+sync can have, held to posting in its channel. It has the label
+`source=<name>`, set after the mapped labels. Its text mentions nobody: an
+`@name` in it stays text, and `@[`, which is how the board stores a mention,
+is written `@ [`.
+
+| Answer | Means |
+| --- | --- |
+| 200 | Written, or written before under this delivery ID: `{ "ok": { "id": <message> } }` |
+| 400 | `invalid_delivery` or `invalid_timestamp`, a header with characters it can't have, refused before the signature is checked; `invalid_json`; `missing_field`, the payload has no text at the title's path; or `invalid_label`, a mapped value over 256 characters or with a line break |
+| 401 | `unauthorized`: no signature, a signature that doesn't match, a delivery ID or a time missing where required, or a time outside the window. The answer is the same for each; `mu serve` prints which on its error output |
+| 404 | `not_found`, the same answer as for any route the board doesn't have |
+| 409 | `text_too_long`: the title and body come to more than 10,000 characters |
+| 413 | `body_too_large`: a delivery is at most 256 KB |
+| 429 | `rate_limited`: see [the limits](#limits-on-the-routes-with-no-token) |
+| 503 | `inbound_unavailable`, under `team.fetch`: a webhook's secret isn't set, is too short, or holds another webhook's value. `mu serve` doesn't start with any of these |
 
 ## What it won't answer
 
