@@ -2,8 +2,9 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, w
 import { dirname, join } from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { createServer, request as httpRequest, type Server } from 'node:http'
+import { connect, type Socket } from 'node:net'
 import { describe, expect, it } from 'vitest'
-import { agentEnv, claude, codex, generic } from '../src/index.ts'
+import { agentEnv, claude, codex, generic, runLocal, sandboxPlan } from '../src/index.ts'
 import { BIN, cli, cliStart, tempDir } from './helpers.ts'
 
 /** A folder of fake agent CLIs, and a `mu` they can call, put first on PATH. */
@@ -558,7 +559,7 @@ describe('mu run --sandbox', () => {
     const dir = tempDir()
     const env = fakes(dir, { codex: [`echo "$@" > ${dir}/codex.args`, 'cat >/dev/null', complete, `echo '{"type":"turn.completed","usage":{}}'`].join('\n'), bwrap: 'exit 0', socat: 'exit 0' })
     const network = 'sandbox_workspace_write.network_access=true'
-    const line = 'network  codex opens its network to every host, not only those --allow-host names'
+    const line = 'network  codex opens its network to every host, not only the ones this run allows'
     await cli(dir, ['tasks', 'create', 'work', 't'])
     const closed = await cli(dir, ['run', '1', '--agent', 'codex', '--cwd', repoOf(dir), '--sandbox'], { env })
     expect(closed.code).toBe(0)
@@ -572,9 +573,10 @@ describe('mu run --sandbox', () => {
     expect(open.stderr.indexOf("note     codex's sandbox")).toBeLessThan(open.stderr.indexOf(line))
   }, 30_000)
 
-  /** A forwarding HTTP proxy that counts the absolute-form requests it is given. */
+  /** A forwarding HTTP proxy that counts what it is given: absolute-form requests (Node 26) and CONNECT tunnels (Node 22 and 24). */
   const proxy = async () => {
     const seen: string[] = []
+    const sockets = new Set<Socket>()
     const server: Server = createServer((req, res) => {
       const target = new URL(req.url!)
       seen.push(target.href)
@@ -582,11 +584,37 @@ describe('mu run --sandbox', () => {
         res.writeHead(answer.statusCode ?? 502, answer.headers)
         answer.pipe(res)
       })
+      onward.on('error', () => res.destroy())
       req.pipe(onward)
+    })
+    server.on('connection', (socket) => {
+      sockets.add(socket)
+      socket.on('close', () => sockets.delete(socket))
+    })
+    server.on('connect', (req, client, head) => {
+      seen.push(`CONNECT ${req.url}`)
+      const [host, port] = req.url!.split(':')
+      const upstream = connect(Number(port), host!, () => {
+        client.write('HTTP/1.1 200 Connection Established\r\n\r\n')
+        if (head.length) upstream.write(head)
+        upstream.pipe(client)
+        client.pipe(upstream)
+      })
+      sockets.add(upstream)
+      upstream.on('error', () => client.destroy())
+      client.on('error', () => upstream.destroy())
+      upstream.on('close', () => sockets.delete(upstream))
     })
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
     const { port } = server.address() as { port: number }
-    return { url: `http://127.0.0.1:${port}`, seen, close: () => new Promise<void>((resolve) => { server.close(() => resolve()); server.closeAllConnections() }) }
+    return {
+      url: `http://127.0.0.1:${port}`,
+      seen,
+      close: () => new Promise<void>((resolve) => {
+        server.close(() => resolve())
+        for (const socket of sockets) socket.destroy()
+      }),
+    }
   }
 
   it('a sandboxed mu reaches a served board through the proxy it is given', async () => {
@@ -594,30 +622,65 @@ describe('mu run --sandbox', () => {
     const board = await served(dir)
     const through = await proxy()
     try {
-      const env = { MUSTER_URL: board.url, MUSTER_TOKEN: board.token, HTTP_PROXY: through.url, http_proxy: through.url, NO_PROXY: 'localhost,127.0.0.1', no_proxy: 'localhost,127.0.0.1', NODE_USE_ENV_PROXY: '1' }
+      // What the sandbox gives its agent, from a real plan: only the proxy and the sandbox's NO_PROXY are the test's.
+      const given = sandboxPlan({ cwd: dir, home: dir, path: '', config: join(dir, 'config'), writable: [], cache: join(dir, 'cache') }).env
+      const env = { MUSTER_URL: board.url, MUSTER_TOKEN: board.token, HTTP_PROXY: through.url, http_proxy: through.url, NO_PROXY: 'localhost,127.0.0.1', no_proxy: 'localhost,127.0.0.1' }
       const posted = await cli(dir, ['post', 'general', 'hello'], { env: { MUSTER_URL: board.url, MUSTER_TOKEN: board.token } })
       expect(posted.code).toBe(0)
-      const direct = await cli(dir, ['reply', '1', 'hi'], { env })
+      const direct = await cli(dir, ['reply', '1', 'hi'], { env: { ...env, ...given, MUSTER_SANDBOXED: '0' }, timeout: 20_000 })
       expect(direct.code).toBe(0)
       expect(through.seen).toEqual([])
-      const sandboxed = await cli(dir, ['reply', '1', 'hi again'], { env: { ...env, MUSTER_SANDBOXED: '1' } })
+      const sandboxed = await cli(dir, ['reply', '1', 'hi again'], { env: { ...env, ...given }, timeout: 20_000 })
       expect([sandboxed.code, sandboxed.stderr]).toEqual([0, expect.not.stringContaining('UNDICI-EHPA')])
       expect(through.seen.length).toBeGreaterThan(0)
-      expect(direct.stderr).not.toContain('UNDICI-EHPA')
     } finally {
       await through.close()
       await board.stop()
     }
+  }, 40_000)
+
+  it("a sandboxed agent's environment hides Node's proxy warning, and keeps the NODE_OPTIONS it was given", async () => {
+    const dir = tempDir()
+    const sandbox = sandboxPlan({ cwd: dir, home: dir, path: '', config: join(dir, 'config'), writable: [], cache: join(dir, 'cache') })
+    const printEnv = { ...claude, command: () => ({ bin: 'sh', args: ['-c', 'echo "NODE_OPTIONS=$NODE_OPTIONS"'] }) }
+    const optionsOf = async (env: Record<string, string>) => {
+      const run = await runLocal({ agent: printEnv, prompt: '', cwd: dir, logDir: join(dir, 'log'), permissionMode: 'sandboxed', sandbox, env }).done
+      return /NODE_OPTIONS=(.*)/.exec(readFileSync(run.stdoutPath, 'utf8'))![1]
+    }
+    expect(await optionsOf({})).toBe('--disable-warning=UNDICI-EHPA')
+    expect(await optionsOf({ NODE_OPTIONS: '--max-old-space-size=512' })).toBe('--max-old-space-size=512 --disable-warning=UNDICI-EHPA')
   }, 30_000)
 
-  it("Node's one warning that a proxy from the environment is experimental is hidden, and no other warning is", async () => {
+  it('--sandbox leaves a board address that is no host name to the board, and plain mu run is never refused for it', async () => {
     const dir = tempDir()
-    // Node 22 raises it on its own; a newer Node doesn't, so the warning is raised here, after the CLI has set up its filter.
-    const raise = join(dir, 'raise.mjs')
-    writeFileSync(raise, "setTimeout(() => { process.emitWarning('proxy is experimental', 'ExperimentalWarning', 'UNDICI-EHPA'); process.emitWarning('something else', 'Warning', 'OTHER') }, 20)\nsetTimeout(() => {}, 400)\n")
-    const run = await cli(dir, ['channels'], { env: { NODE_OPTIONS: `--import ${raise}` } })
-    expect(run.stderr).toContain('something else')
-    expect(run.stderr).not.toContain('UNDICI-EHPA')
+    const env = sandboxFakes(dir, ['cat >/dev/null', ...done])
+    const seen: (string | undefined)[] = []
+    for (const url of ['http://muster_board:9/api/board', 'http://[::1]:9/api/board', 'not a url']) {
+      const run = await cli(dir, ['run', '1', '--agent', 'claude', '--cwd', repoOf(dir), '--json'], { env: { ...env, MUSTER_URL: url, MUSTER_TOKEN: 'mu1.x.y' } })
+      seen.push(JSON.parse(run.stderr).error.reason)
+    }
+    expect(seen).not.toContain('invalid_host')
+    expect(seen).not.toContain('internal')
+  }, 30_000)
+
+  it('a sandboxed run says it opens every port on a loopback board, and a file board says nothing of the network', async () => {
+    const dir = tempDir()
+    const board = await served(dir)
+    try {
+      const env = { ...sandboxFakes(dir, ['cat >/dev/null', complete, ...done]), MUSTER_URL: board.url, MUSTER_TOKEN: board.token }
+      await cli(dir, ['tasks', 'create', 'work', 't'], { env })
+      const run = await cli(dir, ['run', '1', '--agent', 'claude', '--cwd', repoOf(dir), '--sandbox'], { env })
+      expect(run.code).toBe(0)
+      expect(run.stderr).toContain("network  the agent can reach every port on 127.0.0.1, not only the board's")
+    } finally {
+      await board.stop()
+    }
+    const own = tempDir()
+    const fileEnv = sandboxFakes(own, ['cat >/dev/null', complete, ...done])
+    await cli(own, ['tasks', 'create', 'work', 't'])
+    const file = await cli(own, ['run', '1', '--agent', 'claude', '--cwd', repoOf(own), '--sandbox'], { env: fileEnv })
+    expect(file.code).toBe(0)
+    expect(file.stderr).not.toContain('network  ')
   }, 30_000)
 
   it('refuses a Claude Code older than 2.1.336 before claiming', async () => {

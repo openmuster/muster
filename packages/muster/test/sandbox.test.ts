@@ -59,6 +59,10 @@ describe('boardHost', () => {
     expect(boardHost('http://127.0.0.1:4100/api/board')).toEqual(['127.0.0.1'])
     expect(boardHost('https://board.example.com/api/board')).toEqual(['board.example.com'])
     expect(boardHost(undefined)).toEqual([])
+    // An IPv6 address is bare in a host list, and an address that isn't a URL is the board's own error to give.
+    expect(boardHost('http://[::1]:9/x')).toEqual(['::1'])
+    expect(boardHost('http://muster_board:9/x')).toEqual(['muster_board'])
+    expect(boardHost('not a url')).toEqual([])
   })
 })
 
@@ -253,7 +257,7 @@ describe('sandboxPlan', () => {
   it("the run's cache is writable and the environment points package managers at it", () => {
     const plan = sandboxPlan(base)
     expect(plan.writable).toContain('/tmp/c')
-    expect(plan.env).toEqual({ MUSTER_SANDBOXED: '1', NODE_USE_ENV_PROXY: '1', npm_config_cache: '/tmp/c/npm', XDG_CACHE_HOME: '/tmp/c' })
+    expect(plan.env).toEqual({ MUSTER_SANDBOXED: '1', NODE_USE_ENV_PROXY: '1', NODE_OPTIONS: '--disable-warning=UNDICI-EHPA', npm_config_cache: '/tmp/c/npm', XDG_CACHE_HOME: '/tmp/c' })
   })
 
   it("claudeMd is the text of the folder's CLAUDE.md, when that is a plain file of a sensible size", () => {

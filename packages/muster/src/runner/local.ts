@@ -82,7 +82,8 @@ export function agentEnv(agent: Agent, request: Pick<RunRequest, 'env' | 'envAll
 
 /** What a sandboxed agent's environment holds: the plan's, then signing turned off on top of the whole. */
 const sandboxEnv = (env: Record<string, string>, plan: SandboxPlan) => {
-  const all = { ...env, ...plan.env }
+  // NODE_OPTIONS is the one the plan adds to rather than replaces: the run's own may carry flags it needs.
+  const all = { ...env, ...plan.env, ...(env.NODE_OPTIONS && plan.env.NODE_OPTIONS ? { NODE_OPTIONS: `${env.NODE_OPTIONS} ${plan.env.NODE_OPTIONS}` } : {}) }
   return { ...all, ...signingOff(all) }
 }
 

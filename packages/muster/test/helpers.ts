@@ -57,12 +57,12 @@ export const BIN = fileURLToPath(new URL('../src/cli/bin.ts', import.meta.url))
 export type Ran = { code: number | null; signal: NodeJS.Signals | null; stdout: string; stderr: string }
 
 /** Runs the CLI from source as a subprocess, on a board and a config folder of the test's own. */
-export function cli(dir: string, args: string[], options: { input?: string; env?: Record<string, string> } = {}): Promise<Ran> {
+export function cli(dir: string, args: string[], options: { input?: string; env?: Record<string, string>; timeout?: number } = {}): Promise<Ran> {
   return new Promise((resolve) => {
     const child = execFile(
       process.execPath,
       [BIN, ...args],
-      { env: { PATH: process.env.PATH, HOME: dir, MUSTER_DIR: join(dir, 'board'), MUSTER_CONFIG: join(dir, 'config'), USER: 'ada', LOGNAME: 'ada', ...options.env } },
+      { env: { PATH: process.env.PATH, HOME: dir, MUSTER_DIR: join(dir, 'board'), MUSTER_CONFIG: join(dir, 'config'), USER: 'ada', LOGNAME: 'ada', ...options.env }, ...(options.timeout ? { timeout: options.timeout, killSignal: 'SIGKILL' as const } : {}) },
       (error, stdout, stderr) => {
         const failed = error as (Error & { code?: number | string; signal?: NodeJS.Signals }) | null
         resolve({ code: failed ? (typeof failed.code === 'number' ? failed.code : null) : 0, signal: failed?.signal ?? null, stdout, stderr })

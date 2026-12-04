@@ -39,7 +39,7 @@ import { inspect } from '../inspect/server.ts'
 import { spawn as spawnProcess, spawnSync } from 'node:child_process'
 import { AGENTS, generic, isSessionId, type Agent } from '../runner/agents.ts'
 import { KEEP_LOGS_MS, agentEnv, ensureWorktree, runLocal } from '../runner/local.ts'
-import { CLAUDE_FLOOR, boardHost, sandboxPlan, sandboxSupport, secretIn, type SandboxPlan } from '../runner/sandbox.ts'
+import { CLAUDE_FLOOR, boardHost, isThisMachine, sandboxPlan, sandboxSupport, secretIn, type SandboxPlan } from '../runner/sandbox.ts'
 import { resolve as resolvePath } from 'node:path'
 import { http } from '../backend/http.ts'
 import { openBoard } from './open.ts'
@@ -1777,9 +1777,6 @@ async function runAgent(run: Run, parsed: Parsed, onKind?: (kind: string) => voi
   const cloudOnly = (['repo', 'template', 'push', 'detach', 'no-install'] as const).find((flag) => (flag === 'repo' || flag === 'template' ? str(parsed.flags, flag) !== undefined : on(parsed.flags, flag)))
   if (cloudOnly) throw misuse(cloudOnly === 'push' ? 'push_unsupported' : 'unknown_flag', `--${cloudOnly} is for a cloud runner, and this run is on this machine.`, 'Add --runner vercel, --runner cloudflare or --runner e2b, or leave it out.')
   if (allowHost.length && !sandboxed) throw misuse('allow_host_needs_sandbox', '--allow-host names a host the sandbox may reach, and there is no sandbox.', "Add --sandbox: without it the agent's network isn't limited.")
-  // The board's own host first: a sandboxed `mu` must reach it. Each is a name Claude Code's proxy can match.
-  const hosts = [...boardHost(run.io.env.MUSTER_URL), ...allowHost]
-  for (const host of hosts) if (!/^(\*\.)?[A-Za-z0-9.-]+$/.test(host)) throw misuse('invalid_host', `"${host}" isn't a host name.`, 'Give a name or address only, such as registry.npmjs.org or *.example.com: no scheme, port or path.')
   const me = await run.team.whoami()
   const cwd = resolvePath(str(parsed.flags, 'cwd') ?? process.cwd())
   // A sandboxed agent settles its task by writing the board's file and its own claim: both must be in reach, and nothing else of the config folder (board.ts, workflows.json, keys/).
@@ -1788,15 +1785,21 @@ async function runAgent(run: Run, parsed: Parsed, onKind?: (kind: string) => voi
   if (!sandboxed) return runClaimed(run, parsed, agent, me, cwd, writable, undefined, onKind, onCost)
   if (on(parsed.flags, 'bypass-permissions')) throw misuse('sandbox_and_bypass', '--sandbox and --bypass-permissions ask for opposite things.')
   if (on(parsed.flags, 'full')) throw misuse('sandbox_and_full', '--sandbox loads none of your Claude Code setup: leave --full out.')
+  // Checked before the claim. Only what --allow-host names is held to a pattern: the board's own host is what its address says.
+  for (const host of allowHost) if (!/^(\*\.)?[A-Za-z0-9.-]+$/.test(host)) throw misuse('invalid_host', `"${host}" isn't a host name.`, 'Give a name or address only, such as registry.npmjs.org or *.example.com: no scheme, port or path.')
+  // The board's own host first: a sandboxed `mu` must reach it.
+  const hosts = [...boardHost(run.io.env.MUSTER_URL), ...allowHost]
   if (!agent.sandboxes) throw misuse('sandbox_unsupported', '--sandbox needs an agent muster can sandbox.', 'Use --agent claude or --agent codex.')
   // Without this the plan drops the working folder from what the agent may read, and the run fails in a way that is hard to read.
   const secret = secretIn(cwd, homedir(), configDir())
   if (secret) throw misuse('sandbox_cwd_has_secrets', `--sandbox can't open a working folder that holds your secrets (${secret}).`, "Run it in the repository's folder: --cwd <repo>.")
   const env = agentEnv(agent, { env: {}, envAllow: [] }, run.io.env)
   if (agent.name === 'claude') claudeCanSandbox(env)
+  const loopback = boardHost(run.io.env.MUSTER_URL).find(isThisMachine)
+  if (loopback) run.io.err(`network  the agent can reach every port on ${loopback}, not only the board's`)
   if (agent.name === 'codex') {
     run.io.err("note     codex's sandbox limits its writes and network, but it reads your files and can't lock files in its folder")
-    if (hosts.length) run.io.err('network  codex opens its network to every host, not only those --allow-host names')
+    if (hosts.length) run.io.err('network  codex opens its network to every host, not only the ones this run allows')
   }
   // The per-run cache folder is removed however the run ends. The plan itself is made after the claim, once a worktree exists for git to be asked about.
   const cache = mkdtempSync(join(tmpdir(), 'muster-cache-'))

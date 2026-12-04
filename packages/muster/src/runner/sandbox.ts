@@ -120,9 +120,20 @@ const kind = (path: string) => {
 /** Where a version manager keeps one tool per version: a `bin` in one has siblings (npm's lib) the tool needs. */
 const INSTALL_TREES = ['/mise/installs/', '/.asdf/installs/', '/.nvm/versions/', '/fnm/node-versions/', '/.volta/tools/image/', '/.rbenv/versions/', '/.pyenv/versions/', '/.nodenv/versions/', '/.rustup/toolchains/']
 
-/** The host of a served board, which a sandboxed `mu` must reach; a board that is a file has none. */
+/** The host of a served board, which a sandboxed `mu` must reach; a board that is a file has none, and an address that isn't one is the board's own error to give. */
 export function boardHost(url: string | undefined): string[] {
-  return url ? [new URL(url).hostname] : []
+  if (!url) return []
+  try {
+    // An IPv6 address is bracketed in a URL and bare in a host list.
+    return [new URL(url).hostname.replace(/^\[|\]$/g, '')]
+  } catch {
+    return []
+  }
+}
+
+/** Whether a host is this machine: Claude Code's allowed domains have no ports, so such a host opens every port on it. */
+export function isThisMachine(host: string): boolean {
+  return host === 'localhost' || host === '::1' || /^127\.\d+\.\d+\.\d+$/.test(host)
 }
 
 /** Everything a sandboxed run is allowed and denied, worked out once from where it runs. */
@@ -183,7 +194,8 @@ export function sandboxPlan(options: { cwd: string; home: string; path: string; 
     secrets,
     hosts: options.hosts ?? [],
     hiddenEnv: options.hiddenEnv ?? [],
-    env: { MUSTER_SANDBOXED: '1', NODE_USE_ENV_PROXY: '1', npm_config_cache: join(cache, 'npm'), XDG_CACHE_HOME: cache },
+    // Node 22 says on stderr that using a proxy from the environment is experimental, before any code of ours runs: only a flag hides it.
+    env: { MUSTER_SANDBOXED: '1', NODE_USE_ENV_PROXY: '1', NODE_OPTIONS: '--disable-warning=UNDICI-EHPA', npm_config_cache: join(cache, 'npm'), XDG_CACHE_HOME: cache },
     ...claudeMdOf(cwd),
   }
 }
