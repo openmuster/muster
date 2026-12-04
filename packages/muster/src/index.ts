@@ -18,7 +18,7 @@ export { listen, createHandler, type Authenticate, type SignedIn, type SignInReq
 export type { MountOptions } from './serve/fetch.ts'
 export { mint, verify, boardKey, type Claims } from './serve/token.ts'
 export { claude, codex, generic, AGENTS, type Agent, type ExitKind, type PermissionMode } from './runner/agents.ts'
-export { sandboxPlan, secretIn, claudeSettings, sandboxSupport, SECRET_PATHS, CLAUDE_FLOOR, SANDBOX_PROBE, type SandboxPlan, type SandboxSupport } from './runner/sandbox.ts'
+export { boardHost, sandboxPlan, secretIn, claudeSettings, sandboxSupport, SECRET_PATHS, CLAUDE_FLOOR, SANDBOX_PROBE, type SandboxPlan, type SandboxSupport } from './runner/sandbox.ts'
 export { runLocal, agentEnv, type RunRequest, type RunResult } from './runner/local.ts'
 export { github, linear, LINEAR_SCOPES, notion, slack, type GitHubOptions, type LinearOptions, type NotionOptions, type SlackOptions } from './sync/providers.ts'
 export { env, type Env } from './config/env.ts'

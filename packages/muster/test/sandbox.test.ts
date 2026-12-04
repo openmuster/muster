@@ -2,7 +2,7 @@ import { execFileSync, spawnSync } from 'node:child_process'
 import { existsSync, linkSync, mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { claude, claudeSettings, codex, generic, runLocal, sandboxPlan, sandboxSupport, secretIn, type Agent, type SandboxPlan } from '../src/index.ts'
+import { boardHost, claude, claudeSettings, codex, generic, runLocal, sandboxPlan, sandboxSupport, secretIn, type Agent, type SandboxPlan } from '../src/index.ts'
 import { reason, tempDir } from './helpers.ts'
 
 const base = { cwd: '/home/ada/dev/app', home: '/home/ada', path: '/usr/bin', config: '/home/ada/.config/muster', writable: ['/home/ada/board'], cache: '/tmp/c' }
@@ -51,6 +51,14 @@ describe('claudeSettings', () => {
     const { args } = claude.command({ permissionMode: 'sandboxed', sandbox })
     expect(JSON.parse(argsOf(args, '--settings')!)).toEqual(claudeSettings(sandbox))
     expect(argsOf(args, '--settings')).toContain("/tmp/a b/it's")
+  })
+})
+
+describe('boardHost', () => {
+  it("boardHost reads a served board's host and nothing for a file", () => {
+    expect(boardHost('http://127.0.0.1:4100/api/board')).toEqual(['127.0.0.1'])
+    expect(boardHost('https://board.example.com/api/board')).toEqual(['board.example.com'])
+    expect(boardHost(undefined)).toEqual([])
   })
 })
 

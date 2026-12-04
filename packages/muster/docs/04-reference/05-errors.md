@@ -188,6 +188,8 @@ claimed answers `task_ready`, with the claim to run first.
 | `sandbox_unavailable` | `--sandbox` was asked on a machine that can't sandbox Claude Code, or with a Claude Code older than the first that can. No task was claimed |
 | `sandbox_and_bypass` | `--sandbox` was given with `--bypass-permissions` |
 | `sandbox_and_full` | `--sandbox` was given with `--full` |
+| `allow_host_needs_sandbox` | `--allow-host` was given without `--sandbox`, so nothing limits the agent's network |
+| `invalid_host` | A `--allow-host` value, or the board's host, isn't a host name: a name or address, optionally starting `*.`, with no scheme, port or path |
 | `sandbox_cwd_has_secrets` | `--sandbox` was asked in a working folder that is your home folder, or holds or sits inside a folder of your secrets |
 | `runner_setup_failed` | A step that prepares the sandbox failed; the sandbox was removed |
 | `push_unsupported` | `--push` was asked of a run that can't push: `--runner local`, `--detach`, `--ready` without `--loop`, or an SDK or runner Worker too old |

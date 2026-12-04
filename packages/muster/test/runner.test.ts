@@ -1,6 +1,7 @@
 import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { execFileSync } from 'node:child_process'
+import { createServer, request as httpRequest, type Server } from 'node:http'
 import { describe, expect, it } from 'vitest'
 import { agentEnv, claude, codex, generic } from '../src/index.ts'
 import { BIN, cli, cliStart, tempDir } from './helpers.ts'
@@ -506,6 +507,117 @@ describe('mu run --sandbox', () => {
     // Claude Code's absolute paths start with `//`.
     expect(settings.sandbox.filesystem.allowRead).toContain(`/${common}`)
     expect(settings.sandbox.filesystem.allowWrite).toContain(`/${common}/objects`)
+  }, 30_000)
+
+  /** `mu serve` on this machine, as a full-access token: what a run's MUSTER_URL and MUSTER_TOKEN point at. */
+  const served = async (dir: string) => {
+    const serving = cliStart(dir, ['serve', '--port', '0', '--print-token'])
+    for (let i = 0; i < 100 && !serving.output().includes('MUSTER_TOKEN='); i++) await new Promise((resolve) => setTimeout(resolve, 50))
+    const url = /MUSTER_URL=(\S+)/.exec(serving.output())![1]!
+    const token = /MUSTER_TOKEN=(\S+)/.exec(serving.output())![1]!
+    return { url, token, stop: () => { serving.child.kill('SIGTERM'); return serving.done } }
+  }
+
+  it("a served board's host and each --allow-host are the hosts Claude Code may reach", async () => {
+    const dir = tempDir()
+    const board = await served(dir)
+    try {
+      const env = { ...sandboxFakes(dir, [`printf '%s\\n' "$@" > ${dir}/claude.args`, 'cat >/dev/null', complete, ...done]), MUSTER_URL: board.url, MUSTER_TOKEN: board.token }
+      await cli(dir, ['tasks', 'create', 'work', 't'], { env })
+      const run = await cli(dir, ['run', '1', '--agent', 'claude', '--cwd', repoOf(dir), '--sandbox', '--allow-host', 'registry.npmjs.org'], { env })
+      expect(run.code).toBe(0)
+      const args = readFileSync(join(dir, 'claude.args'), 'utf8').split('\n')
+      const settings = JSON.parse(args[args.indexOf('--settings') + 1]!)
+      expect(settings.sandbox.network.allowedDomains).toEqual(['127.0.0.1', 'registry.npmjs.org'])
+    } finally {
+      await board.stop()
+    }
+  }, 30_000)
+
+  it('--allow-host without --sandbox is misuse and takes no claim', async () => {
+    const dir = tempDir()
+    const env = sandboxFakes(dir, [`echo "$@" >> ${dir}/claude.args`, 'cat >/dev/null', ...done])
+    await cli(dir, ['tasks', 'create', 'work', 't'])
+    const seen: [number | null, string, string?][] = []
+    for (const extra of [['--allow-host', 'registry.npmjs.org'], ['--sandbox', '--allow-host', 'not a host'], ['--sandbox', '--allow-host', 'https://registry.npmjs.org'], ['--sandbox', '--runner', 'vercel', '--allow-host', 'registry.npmjs.org']]) {
+      const run = await cli(dir, ['run', '1', '--agent', 'claude', '--cwd', repoOf(dir), '--json', ...extra], { env })
+      const error = JSON.parse(run.stderr).error
+      seen.push([run.code, error.reason, error.hint])
+    }
+    expect(seen).toEqual([
+      [2, 'allow_host_needs_sandbox', "Add --sandbox: without it the agent's network isn't limited."],
+      [2, 'invalid_host', expect.any(String)],
+      [2, 'invalid_host', expect.any(String)],
+      [2, 'unknown_flag', expect.any(String)],
+    ])
+    expect(await states(dir)).toEqual(['ready'])
+    expect(existsSync(join(dir, 'claude.args'))).toBe(false)
+  }, 30_000)
+
+  it('codex with a host opens its whole network and says so', async () => {
+    const dir = tempDir()
+    const env = fakes(dir, { codex: [`echo "$@" > ${dir}/codex.args`, 'cat >/dev/null', complete, `echo '{"type":"turn.completed","usage":{}}'`].join('\n'), bwrap: 'exit 0', socat: 'exit 0' })
+    const network = 'sandbox_workspace_write.network_access=true'
+    const line = 'network  codex opens its network to every host, not only those --allow-host names'
+    await cli(dir, ['tasks', 'create', 'work', 't'])
+    const closed = await cli(dir, ['run', '1', '--agent', 'codex', '--cwd', repoOf(dir), '--sandbox'], { env })
+    expect(closed.code).toBe(0)
+    expect(readFileSync(join(dir, 'codex.args'), 'utf8')).not.toContain(network)
+    expect(closed.stderr).not.toContain('network  ')
+    const second = JSON.parse((await cli(dir, ['tasks', 'create', 'work', 't2', '--json'])).stdout).task.id
+    const open = await cli(dir, ['run', String(second), '--agent', 'codex', '--cwd', repoOf(dir), '--sandbox', '--allow-host', 'registry.npmjs.org'], { env })
+    expect(open.code).toBe(0)
+    expect(readFileSync(join(dir, 'codex.args'), 'utf8')).toContain(`-c ${network}`)
+    expect(open.stderr).toContain(line)
+    expect(open.stderr.indexOf("note     codex's sandbox")).toBeLessThan(open.stderr.indexOf(line))
+  }, 30_000)
+
+  /** A forwarding HTTP proxy that counts the absolute-form requests it is given. */
+  const proxy = async () => {
+    const seen: string[] = []
+    const server: Server = createServer((req, res) => {
+      const target = new URL(req.url!)
+      seen.push(target.href)
+      const onward = httpRequest({ host: target.hostname, port: target.port, path: target.pathname + target.search, method: req.method, headers: req.headers }, (answer) => {
+        res.writeHead(answer.statusCode ?? 502, answer.headers)
+        answer.pipe(res)
+      })
+      req.pipe(onward)
+    })
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+    const { port } = server.address() as { port: number }
+    return { url: `http://127.0.0.1:${port}`, seen, close: () => new Promise<void>((resolve) => { server.close(() => resolve()); server.closeAllConnections() }) }
+  }
+
+  it('a sandboxed mu reaches a served board through the proxy it is given', async () => {
+    const dir = tempDir()
+    const board = await served(dir)
+    const through = await proxy()
+    try {
+      const env = { MUSTER_URL: board.url, MUSTER_TOKEN: board.token, HTTP_PROXY: through.url, http_proxy: through.url, NO_PROXY: 'localhost,127.0.0.1', no_proxy: 'localhost,127.0.0.1', NODE_USE_ENV_PROXY: '1' }
+      const posted = await cli(dir, ['post', 'general', 'hello'], { env: { MUSTER_URL: board.url, MUSTER_TOKEN: board.token } })
+      expect(posted.code).toBe(0)
+      const direct = await cli(dir, ['reply', '1', 'hi'], { env })
+      expect(direct.code).toBe(0)
+      expect(through.seen).toEqual([])
+      const sandboxed = await cli(dir, ['reply', '1', 'hi again'], { env: { ...env, MUSTER_SANDBOXED: '1' } })
+      expect([sandboxed.code, sandboxed.stderr]).toEqual([0, expect.not.stringContaining('UNDICI-EHPA')])
+      expect(through.seen.length).toBeGreaterThan(0)
+      expect(direct.stderr).not.toContain('UNDICI-EHPA')
+    } finally {
+      await through.close()
+      await board.stop()
+    }
+  }, 30_000)
+
+  it("Node's one warning that a proxy from the environment is experimental is hidden, and no other warning is", async () => {
+    const dir = tempDir()
+    // Node 22 raises it on its own; a newer Node doesn't, so the warning is raised here, after the CLI has set up its filter.
+    const raise = join(dir, 'raise.mjs')
+    writeFileSync(raise, "setTimeout(() => { process.emitWarning('proxy is experimental', 'ExperimentalWarning', 'UNDICI-EHPA'); process.emitWarning('something else', 'Warning', 'OTHER') }, 20)\nsetTimeout(() => {}, 400)\n")
+    const run = await cli(dir, ['channels'], { env: { NODE_OPTIONS: `--import ${raise}` } })
+    expect(run.stderr).toContain('something else')
+    expect(run.stderr).not.toContain('UNDICI-EHPA')
   }, 30_000)
 
   it('refuses a Claude Code older than 2.1.336 before claiming', async () => {

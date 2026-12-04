@@ -39,7 +39,7 @@ import { inspect } from '../inspect/server.ts'
 import { spawn as spawnProcess, spawnSync } from 'node:child_process'
 import { AGENTS, generic, isSessionId, type Agent } from '../runner/agents.ts'
 import { KEEP_LOGS_MS, agentEnv, ensureWorktree, runLocal } from '../runner/local.ts'
-import { CLAUDE_FLOOR, sandboxPlan, sandboxSupport, secretIn, type SandboxPlan } from '../runner/sandbox.ts'
+import { CLAUDE_FLOOR, boardHost, sandboxPlan, sandboxSupport, secretIn, type SandboxPlan } from '../runner/sandbox.ts'
 import { resolve as resolvePath } from 'node:path'
 import { http } from '../backend/http.ts'
 import { openBoard } from './open.ts'
@@ -841,7 +841,7 @@ const commands: Record<string, Command> = {
   },
 
   run: {
-    spec: { value: ['agent', 'cwd', 'worktree', 'branch', 'model', 'timeout', 'lease', 'ready', 'wait', 'resume', 'budget', 'runner', 'repo', 'by', 'template'], many: ['label', 'from', 'env'], bool: ['bypass-permissions', 'safe', 'loop', 'fresh', 'full', 'detach', 'no-install', 'push', 'estimate', 'sandbox'] },
+    spec: { value: ['agent', 'cwd', 'worktree', 'branch', 'model', 'timeout', 'lease', 'ready', 'wait', 'resume', 'budget', 'runner', 'repo', 'by', 'template'], many: ['label', 'from', 'env', 'allow-host'], bool: ['bypass-permissions', 'safe', 'loop', 'fresh', 'full', 'detach', 'no-install', 'push', 'estimate', 'sandbox'] },
     async run(run, parsed) {
       // Checked here, on what was typed: a cloud worker passes its flags on to each task it runs by ID.
       refuseByWithoutReady(parsed)
@@ -1768,12 +1768,18 @@ async function runAgent(run: Run, parsed: Parsed, onKind?: (kind: string) => voi
   if (!agent) throw misuse('unknown_agent', named ? `No agent "${named}".` : 'Name an agent: --agent claude, --agent codex, or a command after "--".', `Known agents: ${Object.keys(AGENTS).join(', ')}.`)
   const where = str(parsed.flags, 'runner') ?? 'local'
   const sandboxed = on(parsed.flags, 'sandbox')
+  const allowHost = list(parsed.flags, 'allow-host')
   if (sandboxed && where !== 'local') throw misuse('unknown_flag', `--sandbox is for a run on this machine, and this run is on ${where}.`, 'A cloud runner is a sandbox already: leave --sandbox out.')
+  if (allowHost.length && where !== 'local') throw misuse('unknown_flag', `--allow-host is for a sandboxed run on this machine, and this run is on ${where}.`, 'A cloud runner has its own network rules: leave --allow-host out.')
   // Checked before the board is asked anything: starting a sandbox needs only where the board is.
   if (where !== 'local') return runInCloud(run, parsed, where, agent)
   // These are about a sandbox: on this machine they would do nothing, so they are refused, not ignored.
   const cloudOnly = (['repo', 'template', 'push', 'detach', 'no-install'] as const).find((flag) => (flag === 'repo' || flag === 'template' ? str(parsed.flags, flag) !== undefined : on(parsed.flags, flag)))
   if (cloudOnly) throw misuse(cloudOnly === 'push' ? 'push_unsupported' : 'unknown_flag', `--${cloudOnly} is for a cloud runner, and this run is on this machine.`, 'Add --runner vercel, --runner cloudflare or --runner e2b, or leave it out.')
+  if (allowHost.length && !sandboxed) throw misuse('allow_host_needs_sandbox', '--allow-host names a host the sandbox may reach, and there is no sandbox.', "Add --sandbox: without it the agent's network isn't limited.")
+  // The board's own host first: a sandboxed `mu` must reach it. Each is a name Claude Code's proxy can match.
+  const hosts = [...boardHost(run.io.env.MUSTER_URL), ...allowHost]
+  for (const host of hosts) if (!/^(\*\.)?[A-Za-z0-9.-]+$/.test(host)) throw misuse('invalid_host', `"${host}" isn't a host name.`, 'Give a name or address only, such as registry.npmjs.org or *.example.com: no scheme, port or path.')
   const me = await run.team.whoami()
   const cwd = resolvePath(str(parsed.flags, 'cwd') ?? process.cwd())
   // A sandboxed agent settles its task by writing the board's file and its own claim: both must be in reach, and nothing else of the config folder (board.ts, workflows.json, keys/).
@@ -1788,11 +1794,14 @@ async function runAgent(run: Run, parsed: Parsed, onKind?: (kind: string) => voi
   if (secret) throw misuse('sandbox_cwd_has_secrets', `--sandbox can't open a working folder that holds your secrets (${secret}).`, "Run it in the repository's folder: --cwd <repo>.")
   const env = agentEnv(agent, { env: {}, envAllow: [] }, run.io.env)
   if (agent.name === 'claude') claudeCanSandbox(env)
-  if (agent.name === 'codex') run.io.err("note     codex's sandbox limits its writes and network, but it reads your files and can't lock files in its folder")
+  if (agent.name === 'codex') {
+    run.io.err("note     codex's sandbox limits its writes and network, but it reads your files and can't lock files in its folder")
+    if (hosts.length) run.io.err('network  codex opens its network to every host, not only those --allow-host names')
+  }
   // The per-run cache folder is removed however the run ends. The plan itself is made after the claim, once a worktree exists for git to be asked about.
   const cache = mkdtempSync(join(tmpdir(), 'muster-cache-'))
   try {
-    const plan = () => sandboxPlan({ cwd, home: homedir(), path: env.PATH ?? '', config: configDir(), writable: writable ?? [], cache, hiddenEnv: agent.model ? [agent.model.keyEnv] : [] })
+    const plan = () => sandboxPlan({ cwd, home: homedir(), path: env.PATH ?? '', config: configDir(), writable: writable ?? [], cache, hosts, hiddenEnv: agent.model ? [agent.model.keyEnv] : [] })
     return await runClaimed(run, parsed, agent, me, cwd, writable, plan, onKind, onCost)
   } finally {
     rmSync(cache, { recursive: true, force: true })

@@ -120,6 +120,11 @@ const kind = (path: string) => {
 /** Where a version manager keeps one tool per version: a `bin` in one has siblings (npm's lib) the tool needs. */
 const INSTALL_TREES = ['/mise/installs/', '/.asdf/installs/', '/.nvm/versions/', '/fnm/node-versions/', '/.volta/tools/image/', '/.rbenv/versions/', '/.pyenv/versions/', '/.nodenv/versions/', '/.rustup/toolchains/']
 
+/** The host of a served board, which a sandboxed `mu` must reach; a board that is a file has none. */
+export function boardHost(url: string | undefined): string[] {
+  return url ? [new URL(url).hostname] : []
+}
+
 /** Everything a sandboxed run is allowed and denied, worked out once from where it runs. */
 export function sandboxPlan(options: { cwd: string; home: string; path: string; config: string; writable: string[]; cache: string; hosts?: string[]; hiddenEnv?: string[]; outside?: boolean }): SandboxPlan {
   // Resolved first: containment is checked by segment, and `/home/ada/.`, `x/../.ssh` and `//.cargo` would slip past it.

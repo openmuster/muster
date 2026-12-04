@@ -128,7 +128,7 @@ export const claude: Agent = {
 export const codex: Agent = {
   name: 'codex',
   sandboxes: true,
-  command({ resume, permissionMode, model, writable }) {
+  command({ resume, permissionMode, model, writable, sandbox }) {
     // Found by running it: outside a Git repository Codex refuses to start without the first flag, and its
     // default sandbox can write nowhere, so it could neither do the work nor reach the board's file.
     const args = ['exec', '--json', '--skip-git-repo-check']
@@ -137,6 +137,8 @@ export const codex: Agent = {
     else {
       args.push('--sandbox', 'workspace-write')
       for (const dir of writable ?? []) args.push('--add-dir', dir)
+      // Codex's switch is all or nothing: it can't be told which hosts, so any host opens the lot.
+      if (sandbox?.hosts.length) args.push('-c', 'sandbox_workspace_write.network_access=true')
     }
     if (resume) args.push('resume', resume)
     args.push('-')
