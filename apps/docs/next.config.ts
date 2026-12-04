@@ -2,9 +2,10 @@ import { createMDX } from 'fumadocs-mdx/next'
 import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { dirname, join, relative } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import type { NextConfig } from 'next'
 
-const here = new URL('.', import.meta.url).pathname
+const here = fileURLToPath(new URL('.', import.meta.url))
 /** A package's ESM-only entry point, read from its own exports map (Next loads this file as CommonJS). */
 function esmEntry(name: string, subpath: string): string {
   const manifest = createRequire(import.meta.url).resolve(`${name}/package.json`)
@@ -17,7 +18,7 @@ const config: NextConfig = {
   // Next's dev server would write its own AGENTS.md into this folder; the repository has one already.
   agentRules: false,
   // The docs' markdown lives outside this app, in the package that ships it.
-  outputFileTracingRoot: new URL('../..', import.meta.url).pathname,
+  outputFileTracingRoot: fileURLToPath(new URL('../..', import.meta.url)),
   // The compiled pages import fumadocs-core from where the markdown lives, in packages/muster, which
   // doesn't depend on it. They get this app's copy.
   turbopack: {

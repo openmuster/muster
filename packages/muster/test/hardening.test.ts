@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto'
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs'
 import { networkInterfaces } from 'node:os'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 import { agentEnv, board, claude, cloudflare, codex, file, generic, http, listen, mint, runLocal } from '../src/index.ts'
 import { watcherEnv } from '../src/watch/command.ts'
@@ -194,7 +195,7 @@ describe("an error that isn't the board's own answer", () => {
   })
 
   it('is not sent to the inspector page either', async () => {
-    const serving = await inspect({ backend: broken(), bundle: new URL('./helpers.ts', import.meta.url).pathname })
+    const serving = await inspect({ backend: broken(), bundle: fileURLToPath(new URL('./helpers.ts', import.meta.url)) })
     const response = await fetch(`${serving.url}/board/head`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-muster-inspect': serving.token, origin: serving.url }, body: '{"args":[]}' })
     const body = await response.text()
     expect(response.status).toBe(500)
