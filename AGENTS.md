@@ -98,12 +98,17 @@ too (`src/cli/module.ts`).
 2. Merge it to `main`, then push the tag `v<version>`.
 3. `.github/workflows/release.yml` checks that the tag matches the version,
    runs `pnpm check`, packs the package, installs the tarball and runs it,
-   and attaches it as `muster-<version>.tgz` and as `muster.tgz`, with a
-   `SHA256SUMS` file, to a GitHub release that isn't "latest" yet. Its `npm`
-   job publishes that tarball to npm with no token: npm trusts this workflow
-   (trusted publishing: repository `openmuster/muster`, workflow
-   `release.yml`, no environment, set on the package's page on npm). Only
-   once npm's `latest` is that version does the `latest` job mark the GitHub
+   and attaches it as `muster-<version>.tgz` and as `muster.tgz`, with an
+   SPDX SBOM (`muster-<version>.spdx.json`, from `pnpm sbom`) and a
+   `SHA256SUMS` file, to a GitHub release that isn't "latest" yet. Its
+   `provenance` job downloads those files, checks their sums and signs build
+   provenance for each; `image-provenance` does the same for the pushed
+   image's digest. Its `npm` job publishes that tarball to npm with no token:
+   npm trusts this workflow (trusted publishing: repository
+   `openmuster/muster`, workflow `release.yml`, no environment, set on the
+   package's page on npm). Only those three jobs hold an OIDC token, and none
+   of them runs an install or a build. Only once npm's `latest` is that
+   version, and the files are attested, does the `latest` job mark the GitHub
    release latest, and the `image` job push the container image as `latest`,
    so none of them disagree.
 4. If a job fails, fix the cause and re-run the failed jobs: every one can

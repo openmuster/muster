@@ -91,6 +91,15 @@ daemon logs, or whose outgoing webhooks or watchers give up on an event.
   finished, and opening it again runs the rest. The tables are the same as
   before: a board made by any earlier release ends with the same schema as a
   new one.
+### Added
+
+- Each release attaches a software bill of materials (SBOM) in SPDX JSON,
+  `muster-<version>.spdx.json`, listing the packages it was built from. It is
+  listed in `SHA256SUMS` with the tarballs.
+- Each file on a release, and the container image on `ghcr.io`, comes with
+  signed build provenance. `gh attestation verify` checks that the release
+  workflow in this repository built it:
+  [Check a release](./SECURITY.md#check-a-release) has the commands.
 
 ## 0.3.1-alpha.7
 
