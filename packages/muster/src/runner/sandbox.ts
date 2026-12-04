@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from 'node:child_process'
-import { accessSync, constants, existsSync, realpathSync } from 'node:fs'
+import { accessSync, constants, existsSync, lstatSync, readFileSync, realpathSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
 
 export type SandboxSupport = { ok: true; detail: string } | { ok: false; detail: string; fix: string }
@@ -63,89 +63,143 @@ export type SandboxPlan = {
   hiddenEnv: string[]
   /** Added to the agent's environment. */
   env: Record<string, string>
-  /** The folder's CLAUDE.md, handed over by path when it is outside the writable folders. */
+  /** The text of the folder's CLAUDE.md, read by muster: Claude Code would read a path from outside the sandbox. */
   claudeMd?: string
 }
 
-/** A path as given and as it really is: dotfiles are often links into a dotfiles folder, and the sandbox checks both. */
-const real = (path: string): string[] => {
-  try {
-    const target = realpathSync(path)
-    return target === path ? [path] : [path, target]
-  } catch {
-    return [path]
+/** A path as given and as it really is. Where it doesn't exist yet, as its nearest folder that does, plus the rest. */
+const forms = (path: string): string[] => {
+  const rest: string[] = []
+  let at = path
+  for (;;) {
+    try {
+      const target = join(realpathSync(at), ...rest)
+      return target === path ? [path] : [path, target]
+    } catch {
+      const up = dirname(at)
+      if (up === at) return [path]
+      rest.unshift(basename(at))
+      at = up
+    }
   }
 }
-const both = (paths: string[]): string[] => [...new Set(paths.flatMap(real))]
 
 /** Whether `path` is `of` or lies inside it, by path segment. */
 const within = (path: string, of: string) => path === of || path.startsWith(of.endsWith('/') ? of : `${of}/`)
 
-const gitOut = (args: string[], env?: NodeJS.ProcessEnv): string[] | undefined => {
+/** The paths of a list, each as its forms; an entry any of whose forms meets a secret is dropped in all of them. */
+const clear = (paths: string[], secrets: string[]): string[] =>
+  [...new Set(paths.map(forms).filter((all) => !all.some((one) => secrets.some((secret) => within(secret, one) || within(one, secret)))).flat())]
+
+/** git's own variables would point it somewhere else than where it is asked. */
+const cleanEnv = (extra: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv => ({ ...Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith('GIT_'))), ...extra })
+
+const gitOut = (args: string[], env: NodeJS.ProcessEnv): string[] | undefined => {
   try {
-    return execFileSync('git', args, { stdio: ['ignore', 'pipe', 'ignore'], ...(env ? { env } : {}) }).toString().split('\n').map((line) => line.trim()).filter(Boolean)
+    return execFileSync('git', args, { stdio: ['ignore', 'pipe', 'ignore'], env }).toString().split('\n').map((line) => line.trim()).filter(Boolean)
   } catch {
     return undefined
   }
 }
 
+const kind = (path: string) => {
+  try {
+    return lstatSync(path)
+  } catch {
+    return undefined
+  }
+}
+
+/** Where a version manager keeps one tool per version: a `bin` in one has siblings (npm's lib) the tool needs. */
+const INSTALL_TREES = ['/mise/installs/', '/.asdf/installs/', '/.nvm/versions/', '/fnm/node-versions/', '/.volta/tools/image/', '/.rbenv/versions/', '/.pyenv/versions/', '/.nodenv/versions/', '/.rustup/toolchains/']
+
 /** Everything a sandboxed run is allowed and denied, worked out once from where it runs. */
-export function sandboxPlan(options: { cwd: string; home: string; path: string; config: string; writable: string[]; cache: string; env?: Record<string, string | undefined>; hosts?: string[]; hiddenEnv?: string[]; outside?: boolean }): SandboxPlan {
-  const { cwd, home, cache } = options
-  const gitDirs = gitOut(['-C', cwd, 'rev-parse', '--absolute-git-dir', '--git-common-dir'])?.map((dir) => resolve(cwd, dir)) ?? []
-  const commonDir = gitDirs[1]
-  const folders = [...new Set(gitDirs)]
-  const writable = [...options.writable, cache, ...(commonDir && !within(commonDir, cwd) ? [commonDir] : [])]
-  const locked = folders.flatMap((repo) => [join(repo, 'hooks'), join(repo, 'config')])
-  if (options.outside) locked.push(join(cwd, 'CLAUDE.md'), join(cwd, 'AGENTS.md'), join(cwd, '.claude'), join(cwd, '.mcp.json'))
-  const secrets = both([...SECRET_PATHS.map((path) => join(home, path)), join(options.config, 'keys')])
+export function sandboxPlan(options: { cwd: string; home: string; path: string; config: string; writable: string[]; cache: string; hosts?: string[]; hiddenEnv?: string[]; outside?: boolean }): SandboxPlan {
+  // Resolved first: containment is checked by segment, and `/home/ada/.`, `x/../.ssh` and `//.cargo` would slip past it.
+  const home = resolve(options.home)
+  const cwd = resolve(options.cwd)
+  const cache = resolve(options.cache)
+  const secrets = [...new Set([...SECRET_PATHS.map((path) => join(home, path)), join(resolve(options.config), 'keys')].flatMap(forms))]
+
+  const found = gitOut(['-C', cwd, 'rev-parse', '--absolute-git-dir', '--git-common-dir'], cleanEnv())
+  const gitDirs = found?.map((dir) => resolve(cwd, dir)) ?? []
+  const [gitDir, commonDir] = gitDirs
+  const pointer = join(cwd, '.git')
+  const locked: string[] = []
+  if (commonDir) for (const name of ['hooks', 'config', 'config.worktree', 'info', 'modules']) locked.push(join(commonDir, name))
+  if (gitDir) for (const name of ['hooks', 'config', 'config.worktree', 'commondir', 'gitdir']) locked.push(join(gitDir, name))
+  // A worktree's pointer file names its git folder: rewritten, the next git outside the sandbox runs a folder the agent made.
+  if (kind(pointer)?.isFile()) locked.push(pointer)
+  // Closed when git can't say where it is: better a repository the agent can't commit to than one it can redirect.
+  if (!found && kind(pointer)) locked.push(pointer)
+  locked.push(join(cwd, '.claude'), join(cwd, '.mcp.json'))
+  if (options.outside) locked.push(join(cwd, 'CLAUDE.md'), join(cwd, 'AGENTS.md'))
+
+  const writable = [...options.writable.map((path) => resolve(path)), cache, ...(commonDir && !within(commonDir, cwd) ? [commonDir] : [])]
 
   // Git's own global files: the folder they sit in also holds the credential store, so only the files are opened.
-  const global = gitOut(['config', '--global', '--get', 'core.excludesFile'], { ...process.env, HOME: home })?.[0]
-  const excludes = global ? [global.startsWith('~/') ? join(home, global.slice(2)) : global] : []
+  const global = gitOut(['config', '--global', '--get', 'core.excludesFile'], cleanEnv({ HOME: home }))?.[0]
+  const excludes = global ? [global.startsWith('~/') ? join(home, global.slice(2)) : resolve(home, global)] : []
   const git = [join(home, '.gitconfig'), join(home, '.config/git/config'), join(home, '.config/git/ignore'), join(home, '.config/git/attributes'), ...excludes]
 
-  // allowRead beats denyRead, so nothing that is or holds a secret, or sits inside one, may be listed below.
-  // A toolchain on PATH needs its siblings (npm finds its lib beside bin), unless the parent is a place that holds more than tools.
+  // A toolchain on PATH needs its siblings (npm finds its lib beside bin), but only inside a version manager's tree: a bin elsewhere sits beside whatever else its owner keeps.
   const tools = options.path
     .split(':')
+    .filter(Boolean)
+    .map((dir) => resolve(dir))
     .filter((dir) => dir.startsWith(`${home}/`))
     .map((dir) => {
       const parent = dirname(dir)
-      const broad = parent === home || parent === join(home, '.local') || secrets.some((secret) => within(secret, parent))
-      return basename(dir) === 'bin' && !broad ? parent : dir
+      const opens = basename(dir) === 'bin' && INSTALL_TREES.some((tree) => `${parent}/`.includes(tree)) && !secrets.some((secret) => within(secret, parent))
+      return opens ? parent : dir
     })
 
-  const readable = both([cwd, ...writable, ...folders, ...git, ...tools]).filter((path) => !secrets.some((secret) => within(secret, path) || within(path, secret)))
-  const n = Number(options.env?.GIT_CONFIG_COUNT ?? 0)
   return {
     home,
     cwd,
-    writable: both(writable),
-    readable,
-    locked: both(locked),
+    writable: clear(writable, secrets),
+    // allowRead beats denyRead, so nothing that is or holds a secret, or sits inside one, may be listed.
+    readable: clear([cwd, ...writable, ...(commonDir ? [commonDir] : []), ...(gitDir ? [gitDir] : []), ...git, ...tools], secrets),
+    locked: [...new Set(locked.flatMap(forms))],
     secrets,
     hosts: options.hosts ?? [],
     hiddenEnv: options.hiddenEnv ?? [],
-    env: {
-      MUSTER_SANDBOXED: '1',
-      NODE_USE_ENV_PROXY: '1',
-      npm_config_cache: join(cache, 'npm'),
-      XDG_CACHE_HOME: cache,
-      // Signing wants a key or an agent the sandbox can't reach: a run's commits are signed, if at all, by whoever merges them.
-      [`GIT_CONFIG_KEY_${n}`]: 'commit.gpgsign',
-      [`GIT_CONFIG_VALUE_${n}`]: 'false',
-      [`GIT_CONFIG_KEY_${n + 1}`]: 'tag.gpgsign',
-      [`GIT_CONFIG_VALUE_${n + 1}`]: 'false',
-      GIT_CONFIG_COUNT: String(n + 2),
-    },
-    ...(existsSync(join(cwd, 'CLAUDE.md')) ? { claudeMd: join(cwd, 'CLAUDE.md') } : {}),
+    env: { MUSTER_SANDBOXED: '1', NODE_USE_ENV_PROXY: '1', npm_config_cache: join(cache, 'npm'), XDG_CACHE_HOME: cache },
+    ...claudeMdOf(cwd),
+  }
+}
+
+const INSTRUCTIONS_MAX = 100 * 1024
+
+/** The folder's CLAUDE.md, when it is a plain file of a sensible size: a link could carry a secret into the prompt. */
+function claudeMdOf(cwd: string): { claudeMd?: string } {
+  const path = join(cwd, 'CLAUDE.md')
+  const info = kind(path)
+  if (!info?.isFile() || info.size > INSTRUCTIONS_MAX) return {}
+  try {
+    return { claudeMd: readFileSync(path, 'utf8') }
+  } catch {
+    return {}
+  }
+}
+
+/** Signing wants a key or an agent the sandbox can't reach: its commits are signed, if at all, by whoever merges them. Added after the rest of the environment is built, on top of whatever count it holds. */
+export function signingOff(env: Record<string, string>): Record<string, string> {
+  const count = env.GIT_CONFIG_COUNT
+  const n = count !== undefined && /^\d+$/.test(count) ? Number(count) : 0
+  return {
+    [`GIT_CONFIG_KEY_${n}`]: 'commit.gpgsign',
+    [`GIT_CONFIG_VALUE_${n}`]: 'false',
+    [`GIT_CONFIG_KEY_${n + 1}`]: 'tag.gpgsign',
+    [`GIT_CONFIG_VALUE_${n + 1}`]: 'false',
+    GIT_CONFIG_COUNT: String(n + 2),
   }
 }
 
 /** Claude Code's `--settings` for a plan. Its paths start with `//` when they are absolute: one slash means relative to the settings file. */
 export function claudeSettings(plan: SandboxPlan): Record<string, unknown> {
   const abs = (path: string) => `/${path}`
+  const unique = (paths: string[]) => [...new Set(paths)].map(abs)
   return {
     sandbox: {
       enabled: true,
@@ -154,14 +208,15 @@ export function claudeSettings(plan: SandboxPlan): Record<string, unknown> {
       autoAllowBashIfSandboxed: true,
       filesystem: {
         allowWrite: plan.writable.map(abs),
-        denyWrite: plan.locked.map(abs),
-        denyRead: [plan.home, ...plan.secrets].map(abs),
+        denyWrite: unique([...plan.locked, ...plan.secrets]),
+        denyRead: unique([...forms(plan.home), ...plan.secrets]),
         allowRead: plan.readable.map(abs),
       },
       network: { allowedDomains: plan.hosts },
       // Objects: a bare name fails Claude Code's validation and the run refuses to start.
       credentials: { envVars: plan.hiddenEnv.map((name) => ({ name, mode: 'deny' })) },
     },
-    permissions: { deny: [...plan.secrets.map((path) => `Read(${abs(path)}/**)`), ...plan.locked.flatMap((path) => [`Edit(${abs(path)})`, `Edit(${abs(path)}/**)`])] },
+    // A secret is often a file, and `/**` matches only what is inside a folder: both are denied.
+    permissions: { deny: [...plan.secrets.flatMap((path) => [`Read(${abs(path)})`, `Read(${abs(path)}/**)`]), ...plan.locked.flatMap((path) => [`Edit(${abs(path)})`, `Edit(${abs(path)}/**)`])] },
   }
 }

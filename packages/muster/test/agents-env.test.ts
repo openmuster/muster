@@ -5,7 +5,8 @@ import { describe, expect, it } from 'vitest'
 // AGENTS.md, "No favourite agent": the core reads no agent-specific environment variables. The one place
 // that may name them is the adapter that says what each agent CLI needs passed through to it.
 const SRC = join(import.meta.dirname, '..', 'src')
-const ADAPTERS = new Set(['runner/agents.ts'])
+// The sandbox settings are Claude Code's own, so its version floor is named there and exported from the index.
+const ADAPTERS = new Set(['runner/agents.ts', 'runner/sandbox.ts', 'index.ts'])
 const AGENT_VARIABLE = /\b(?:(?:CLAUDE|ANTHROPIC|CODEX|OPENAI|GEMINI|CURSOR|AIDER|COPILOT)_[A-Z0-9_]+|CLAUDECODE)\b/g
 
 const sources = (dir: string): string[] =>

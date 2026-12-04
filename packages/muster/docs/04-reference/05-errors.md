@@ -184,6 +184,7 @@ claimed answers `task_ready`, with the claim to run first.
 | `runner_secrets_full` | The E2B project holds as many secrets as its plan allows, so this run's credential couldn't be stored |
 | `detach_unsupported` | `--detach` was asked of an E2B run, whose stored credentials only `mu run` removes |
 | `timeout_too_long` | The run wouldn't fit in the longest an E2B sandbox lives: an hour, or `MUSTER_E2B_MAX_LIFETIME` |
+| `sandbox_unsupported` | A sandboxed run was asked of an agent muster can't confine, or without a sandbox plan |
 | `runner_setup_failed` | A step that prepares the sandbox failed; the sandbox was removed |
 | `push_unsupported` | `--push` was asked of a run that can't push: `--runner local`, `--detach`, `--ready` without `--loop`, or an SDK or runner Worker too old |
 | `push_failed` | Pushing the agent's branch from the sandbox failed |

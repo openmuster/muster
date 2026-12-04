@@ -2,8 +2,8 @@ import { execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { claude, claudeSettings, codex, runLocal, sandboxPlan, sandboxSupport, type Agent, type SandboxPlan } from '../src/index.ts'
-import { tempDir } from './helpers.ts'
+import { claude, claudeSettings, codex, generic, runLocal, sandboxPlan, sandboxSupport, type Agent, type SandboxPlan } from '../src/index.ts'
+import { reason, tempDir } from './helpers.ts'
 
 const base = { cwd: '/home/ada/dev/app', home: '/home/ada', path: '/usr/bin', config: '/home/ada/.config/muster', writable: ['/home/ada/board'], cache: '/tmp/c' }
 const git = (cwd: string, ...args: string[]) => execFileSync('git', ['-C', cwd, '-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], { stdio: 'pipe' })
@@ -19,15 +19,31 @@ describe('claudeSettings', () => {
     for (const list of Object.values(sandbox.filesystem) as string[][]) for (const path of list) expect(path).toMatch(/^\/\//)
     expect(sandbox.credentials.envVars).toEqual([{ name: 'ANTHROPIC_API_KEY', mode: 'deny' }])
     expect(sandbox.network.allowedDomains).toEqual(['api.anthropic.com'])
+    // What protects a secret and a locked path is in the settings, not only in the plan.
+    expect(sandbox.filesystem.denyRead).toEqual(expect.arrayContaining(plan.secrets.map((path) => `/${path}`)))
+    expect(sandbox.filesystem.denyWrite).toEqual(expect.arrayContaining([...plan.locked, ...plan.secrets].map((path) => `/${path}`)))
+    expect(sandbox.filesystem.denyWrite.length).toBeGreaterThan(plan.secrets.length)
+    const { permissions } = claudeSettings(plan) as any
+    expect(permissions.deny).toEqual(expect.arrayContaining(['Read(//home/ada/.ssh)', 'Read(//home/ada/.ssh/**)', 'Read(//home/ada/.netrc)', 'Read(//home/ada/.netrc/**)']))
   })
 
-  it('with outside text, the instruction files are locked too', () => {
+  it("closes home's real folder too, when home is a link", () => {
+    const dir = realpathSync(tempDir())
+    mkdirSync(join(dir, 'real'))
+    symlinkSync(join(dir, 'real'), join(dir, 'home'))
+    const { sandbox } = claudeSettings(sandboxPlan({ ...base, home: join(dir, 'home'), cwd: join(dir, 'app') })) as any
+    expect(sandbox.filesystem.denyRead.slice(0, 2)).toEqual([`/${join(dir, 'home')}`, `/${join(dir, 'real')}`])
+  })
+
+  it('with outside text, the instruction files are locked too; the Claude Code folder and MCP file always are', () => {
+    const always = ['/home/ada/dev/app/.claude', '/home/ada/dev/app/.mcp.json']
+    const outside = ['/home/ada/dev/app/CLAUDE.md', '/home/ada/dev/app/AGENTS.md']
+    expect(sandboxPlan(base).locked).toEqual(expect.arrayContaining(always))
+    expect(sandboxPlan(base).locked).not.toEqual(expect.arrayContaining(outside))
     const plan = sandboxPlan({ ...base, outside: true })
-    const locked = ['/home/ada/dev/app/CLAUDE.md', '/home/ada/dev/app/AGENTS.md', '/home/ada/dev/app/.claude', '/home/ada/dev/app/.mcp.json']
-    expect(plan.locked).toEqual(expect.arrayContaining(locked))
+    expect(plan.locked).toEqual(expect.arrayContaining([...always, ...outside]))
     const { permissions } = claudeSettings(plan) as any
-    for (const path of locked) expect(permissions.deny).toEqual(expect.arrayContaining([`Edit(/${path})`, `Edit(/${path}/**)`]))
-    expect(sandboxPlan(base).locked).not.toContain('/home/ada/dev/app/CLAUDE.md')
+    for (const path of [...always, ...outside]) expect(permissions.deny).toEqual(expect.arrayContaining([`Edit(/${path})`, `Edit(/${path}/**)`]))
   })
 
   it('paths with spaces and quotes survive as one argument', () => {
@@ -51,11 +67,37 @@ describe('sandboxPlan', () => {
     expect(plan.writable).toContain(realpathSync(join(repo, '.git')))
     expect(plan.locked).toEqual(expect.arrayContaining([join(repo, '.git/hooks'), join(repo, '.git/config')]))
     expect(plan.writable).not.toContain(join(repo, '.git/hooks'))
+    for (const name of ['hooks', 'config', 'config.worktree', 'info', 'modules']) expect(plan.locked).toContain(join(repo, '.git', name))
+    const mine = realpathSync(join(repo, '.git/worktrees/wt'))
+    for (const name of ['hooks', 'config', 'config.worktree', 'commondir', 'gitdir']) expect(plan.locked).toContain(join(mine, name))
+    // The pointer file names the git folder: rewritten, the next unsandboxed git would run another folder's config.
+    expect(plan.locked).toContain(join(wt, '.git'))
     expect(plan.readable).toContain(join(repo, '.git'))
     // A plain repository's own folder is inside cwd already.
     const own = sandboxPlan({ ...base, home: join(dir, 'home'), cwd: repo })
     expect(own.writable).not.toContain(join(repo, '.git'))
     expect(own.locked).toContain(join(repo, '.git/hooks'))
+    expect(own.locked).not.toContain(join(repo, '.git'))
+  })
+
+  it("git's own variables can't point it at another repository, and a repository it can't read is locked whole", () => {
+    const dir = realpathSync(tempDir())
+    const [a, b] = [join(dir, 'a'), join(dir, 'b')]
+    for (const repo of [a, b]) {
+      mkdirSync(repo)
+      git(repo, 'init', '-q')
+    }
+    process.env.GIT_DIR = join(b, '.git')
+    try {
+      expect(sandboxPlan({ ...base, home: join(dir, 'home'), cwd: a }).locked).toContain(join(a, '.git/hooks'))
+    } finally {
+      delete process.env.GIT_DIR
+    }
+    // A .git that git can't make sense of: closed, not skipped.
+    const broken = join(dir, 'broken')
+    mkdirSync(join(broken, '.git'), { recursive: true })
+    expect(sandboxPlan({ ...base, home: join(dir, 'home'), cwd: broken }).locked).toContain(join(broken, '.git'))
+    expect(sandboxPlan({ ...base, home: join(dir, 'home'), cwd: join(dir, 'none') }).locked).not.toContain(join(dir, 'none/.git'))
   })
 
   it('the config folder is never writable, only its claims; keys are a secret', () => {
@@ -94,16 +136,53 @@ describe('sandboxPlan', () => {
     expect(plan.readable).toContain(join(home, 'ignore-global'))
   })
 
-  it('toolchains on PATH under home are readable, home and secrets are not', () => {
-    const path = ['/home/ada/.local/share/mise/installs/node/24/bin', '/home/ada/.local/bin', '/home/ada/.cargo/bin', '/usr/bin'].join(':')
+  it('a version manager\'s bin opens its install folder; any other bin opens only itself; home and secrets stay closed', () => {
+    const path = ['/home/ada/.local/share/mise/installs/node/24/bin', '/home/ada/.local/bin', '/home/ada/.cargo/bin', '/home/ada/.fly/bin', '/home/ada/.nvm/versions/node/v22/bin', '/usr/bin'].join(':')
     const { readable } = sandboxPlan({ ...base, path })
     expect(readable).toContain('/home/ada/.local/share/mise/installs/node/24')
-    expect(readable).toContain('/home/ada/.local/bin')
-    expect(readable).not.toContain('/home/ada/.local')
-    expect(readable).toContain('/home/ada/.cargo/bin')
-    expect(readable).not.toContain('/home/ada/.cargo')
-    expect(readable).not.toContain('/home/ada')
+    expect(readable).toContain('/home/ada/.nvm/versions/node/v22')
+    for (const own of ['/home/ada/.local/bin', '/home/ada/.cargo/bin', '/home/ada/.fly/bin']) expect(readable).toContain(own)
+    for (const parent of ['/home/ada/.local', '/home/ada/.cargo', '/home/ada/.fly', '/home/ada']) expect(readable).not.toContain(parent)
     expect(readable).not.toContain('/usr/bin')
+  })
+
+  it('a path that is not written normally cannot get past the secrets', () => {
+    for (const home of ['/home/ada/', '/home/ada/.', '//home/ada']) {
+      const plan = sandboxPlan({ ...base, home, cwd: '/home/ada/dev/app', path: '/home/ada/./x/../.ssh/bin:/home//ada/.cargo/bin:/home/ada/.local/share/mise/installs/node/24/bin' })
+      expect(plan.home).toBe('/home/ada')
+      expect(plan.readable).not.toContain('/home/ada')
+      expect(plan.readable).not.toContain('/home/ada/.ssh')
+      expect(plan.readable).not.toContain('/home/ada/.cargo')
+      expect(plan.readable).toContain('/home/ada/.local/share/mise/installs/node/24')
+    }
+    const odd = sandboxPlan({ ...base, cwd: '/home/ada/dev/../.ssh', writable: ['/home/ada/./.aws', '/home/ada/board'] })
+    expect(odd.readable).not.toContain('/home/ada/.ssh')
+    expect(odd.writable).not.toContain('/home/ada/.aws')
+    expect(odd.writable).toContain('/home/ada/board')
+  })
+
+  it('a path that does not exist yet is listed as where its folder really is', () => {
+    const dir = realpathSync(tempDir())
+    mkdirSync(join(dir, 'real'))
+    symlinkSync(join(dir, 'real'), join(dir, 'link'))
+    const plan = sandboxPlan({ ...base, writable: [join(dir, 'link/not/yet')] })
+    expect(plan.writable).toEqual(expect.arrayContaining([join(dir, 'link/not/yet'), join(dir, 'real/not/yet')]))
+  })
+
+  it('an entry with a form in a secret is dropped in every form', () => {
+    const home = realpathSync(tempDir())
+    mkdirSync(join(home, 'dotfiles/ssh'), { recursive: true })
+    symlinkSync(join(home, 'dotfiles/ssh'), join(home, '.ssh'))
+    symlinkSync(join(home, 'dotfiles/ssh'), join(home, 'df'))
+    const plan = sandboxPlan({ ...base, home, cwd: join(home, 'app'), path: `${join(home, 'df')}/bin` })
+    expect(plan.readable.filter((path) => path.includes('dotfiles/ssh') || path.includes('/df'))).toEqual([])
+  })
+
+  it('a secret is never writable', () => {
+    const plan = sandboxPlan({ ...base, writable: ['/home/ada/.ssh/keys', '/home/ada', '/home/ada/board'] })
+    expect(plan.writable).toContain('/home/ada/board')
+    expect(plan.writable).not.toContain('/home/ada/.ssh/keys')
+    expect(plan.writable).not.toContain('/home/ada')
   })
 
   it('an entry that contains a secret is dropped from readable', () => {
@@ -113,28 +192,24 @@ describe('sandboxPlan', () => {
     expect(sandboxPlan({ ...base, cwd: '/home/ada' }).readable).not.toContain('/home/ada')
   })
 
-  it("the run's cache is writable and the environment points package managers at it, with signing off", () => {
-    const plan = sandboxPlan({ ...base, env: { GIT_CONFIG_COUNT: '1' } })
+  it("the run's cache is writable and the environment points package managers at it", () => {
+    const plan = sandboxPlan(base)
     expect(plan.writable).toContain('/tmp/c')
-    expect(plan.env).toMatchObject({
-      MUSTER_SANDBOXED: '1',
-      NODE_USE_ENV_PROXY: '1',
-      npm_config_cache: '/tmp/c/npm',
-      XDG_CACHE_HOME: '/tmp/c',
-      GIT_CONFIG_COUNT: '3',
-      GIT_CONFIG_KEY_1: 'commit.gpgsign',
-      GIT_CONFIG_VALUE_1: 'false',
-      GIT_CONFIG_KEY_2: 'tag.gpgsign',
-      GIT_CONFIG_VALUE_2: 'false',
-    })
-    expect(sandboxPlan(base).env).toMatchObject({ GIT_CONFIG_COUNT: '2', GIT_CONFIG_KEY_0: 'commit.gpgsign', GIT_CONFIG_KEY_1: 'tag.gpgsign' })
+    expect(plan.env).toEqual({ MUSTER_SANDBOXED: '1', NODE_USE_ENV_PROXY: '1', npm_config_cache: '/tmp/c/npm', XDG_CACHE_HOME: '/tmp/c' })
   })
 
-  it("claudeMd is the folder's CLAUDE.md when there is one", () => {
+  it("claudeMd is the text of the folder's CLAUDE.md, when that is a plain file of a sensible size", () => {
     const cwd = tempDir()
     expect(sandboxPlan({ ...base, cwd }).claudeMd).toBeUndefined()
-    writeFileSync(join(cwd, 'CLAUDE.md'), 'x')
-    expect(sandboxPlan({ ...base, cwd }).claudeMd).toBe(join(cwd, 'CLAUDE.md'))
+    writeFileSync(join(cwd, 'CLAUDE.md'), 'be kind')
+    expect(sandboxPlan({ ...base, cwd }).claudeMd).toBe('be kind')
+    writeFileSync(join(cwd, 'CLAUDE.md'), 'x'.repeat(100 * 1024 + 1))
+    expect(sandboxPlan({ ...base, cwd }).claudeMd).toBeUndefined()
+    // A link could carry a secret into the prompt, read from outside the sandbox.
+    const linked = tempDir()
+    writeFileSync(join(linked, 'secret'), 'hunter2')
+    symlinkSync(join(linked, 'secret'), join(linked, 'CLAUDE.md'))
+    expect(sandboxPlan({ ...base, cwd: linked }).claudeMd).toBeUndefined()
   })
 })
 
@@ -166,19 +241,17 @@ describe('agents sandboxed', () => {
   it('claude runs restricted with the lean tools, its settings and acceptEdits, never the skip flag', () => {
     const sandbox = sandboxPlan(base)
     const { args } = claude.command({ permissionMode: 'sandboxed', sandbox, resume: 'abc', model: 'm' })
-    expect(args).toContain('--restricted')
-    expect(args).toContain('--strict-mcp-config')
-    expect(argsOf(args, '--tools')).toBe('Bash,Read,Edit,Write,Grep,Glob')
-    expect(argsOf(args, '--permission-mode')).toBe('acceptEdits')
+    expect(args).toEqual(['--print', '--output-format', 'stream-json', '--verbose', '--restricted', '--strict-mcp-config', '--disable-slash-commands', '--tools', 'Bash,Read,Edit,Write,Grep,Glob', '--resume', 'abc', '--model', 'm', '--settings', JSON.stringify(claudeSettings(sandbox)), '--permission-mode', 'acceptEdits'])
     expect(args).not.toContain('--setting-sources')
     expect(args).not.toContain('--dangerously-skip-permissions')
     expect(args.join(' ')).not.toContain('WebFetch')
-    expect(args).not.toContain('--append-system-prompt-file')
-    expect(args.slice(args.indexOf('--resume'), args.indexOf('--resume') + 4)).toEqual(['--resume', 'abc', '--model', 'm'])
     // Even a request for the full setup stays lean: that is refused upstream.
     expect(claude.command({ permissionMode: 'sandboxed', sandbox, full: true }).args).toContain('--tools')
-    const withMd: SandboxPlan = { ...sandbox, claudeMd: '/x/CLAUDE.md' }
-    expect(claude.command({ permissionMode: 'sandboxed', sandbox: withMd }).args.slice(-2)).toEqual(['--append-system-prompt-file', '/x/CLAUDE.md'])
+    // The text, never a path: Claude Code would read the path from outside the sandbox.
+    const withMd: SandboxPlan = { ...sandbox, claudeMd: '# rules' }
+    const last = claude.command({ permissionMode: 'sandboxed', sandbox: withMd }).args
+    expect(last.slice(-2)).toEqual(['--append-system-prompt', '# rules'])
+    expect(last).not.toContain('--append-system-prompt-file')
   })
   it('codex sandboxed is codex safe', () => {
     const sandbox = sandboxPlan(base)
@@ -187,12 +260,46 @@ describe('agents sandboxed', () => {
 })
 
 describe('runLocal', () => {
-  it("gives a sandboxed agent the plan's environment", async () => {
+  const printEnv: Agent = { ...claude, command: () => ({ bin: 'sh', args: ['-c', 'env'] }) }
+  const envOf = async (options: { env?: Record<string, string>; mode?: 'sandboxed' | 'safe' }) => {
     const dir = tempDir()
-    const agent: Agent = { ...claude, command: () => ({ bin: 'sh', args: ['-c', 'env'] }) }
-    const run = await runLocal({ agent, prompt: '', cwd: dir, logDir: join(dir, 'log'), permissionMode: 'sandboxed', sandbox: sandboxPlan({ ...base, cache: join(dir, 'cache') }) }).done
-    const out = readFileSync(run.stdoutPath, 'utf8')
+    const sandbox = sandboxPlan({ ...base, cache: join(dir, 'cache') })
+    const run = await runLocal({ agent: printEnv, prompt: '', cwd: dir, logDir: join(dir, 'log'), permissionMode: options.mode ?? 'sandboxed', sandbox, ...(options.env ? { env: options.env } : {}) }).done
+    return readFileSync(run.stdoutPath, 'utf8')
+  }
+
+  it("gives a sandboxed agent the plan's environment", async () => {
+    const out = await envOf({})
     expect(out).toContain('MUSTER_SANDBOXED=1')
-    expect(out).toContain(`npm_config_cache=${join(dir, 'cache', 'npm')}`)
+    expect(out).toMatch(/npm_config_cache=.*\/cache\/npm/)
+  })
+
+  it('gives a run that is not sandboxed nothing from the plan', async () => {
+    const out = await envOf({ mode: 'safe' })
+    expect(out).not.toContain('MUSTER_SANDBOXED')
+    expect(out).not.toContain('GIT_CONFIG_KEY')
+  })
+
+  it.each([
+    ['1', ['1', '2'], '3'],
+    ['3', ['3', '4'], '5'],
+    ['abc', ['0', '1'], '2'],
+    [undefined, ['0', '1'], '2'],
+  ])('turns signing off after the count in the environment (%s)', async (count, [first, second], total) => {
+    const out = await envOf(count ? { env: { GIT_CONFIG_COUNT: count } } : {})
+    expect(out).toContain(`GIT_CONFIG_KEY_${first}=commit.gpgsign\n`)
+    expect(out).toContain(`GIT_CONFIG_VALUE_${first}=false\n`)
+    expect(out).toContain(`GIT_CONFIG_KEY_${second}=tag.gpgsign\n`)
+    expect(out).toContain(`GIT_CONFIG_VALUE_${second}=false\n`)
+    expect(out).toContain(`GIT_CONFIG_COUNT=${total}\n`)
+  })
+
+  it("refuses a sandboxed run of an agent muster can't confine, or with no plan, before it writes anything", async () => {
+    const dir = tempDir()
+    const logDir = join(dir, 'log')
+    const plan = sandboxPlan(base)
+    expect(await reason(Promise.resolve().then(() => runLocal({ agent: generic('true'), prompt: '', cwd: dir, logDir, permissionMode: 'sandboxed', sandbox: plan })))).toBe('sandbox_unsupported')
+    expect(await reason(Promise.resolve().then(() => runLocal({ agent: claude, prompt: '', cwd: dir, logDir, permissionMode: 'sandboxed' })))).toBe('sandbox_unsupported')
+    expect(existsSync(logDir)).toBe(false)
   })
 })

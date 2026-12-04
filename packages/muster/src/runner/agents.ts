@@ -1,3 +1,4 @@
+import { Failure } from '../failure.ts'
 import { claudeSettings, type SandboxPlan } from './sandbox.ts'
 
 /** How a run ended, as far as the board cares. */
@@ -15,6 +16,8 @@ export type PermissionMode = 'safe' | 'sandboxed' | 'bypass'
  */
 export type Agent = {
   name: string
+  /** Whether `sandboxed` is something this agent can run in. Only an agent whose own flags muster knows how to confine says so. */
+  sandboxes?: boolean
   /** `full` loads everything the person's own setup has: plugins, skills, connected tools. The default is lean. */
   command(options: { resume?: string; permissionMode: PermissionMode; model?: string; full?: boolean; writable?: string[]; sandbox?: SandboxPlan }): { bin: string; args: string[] }
   /** Environment the agent needs beyond PATH and HOME, by name: its own keys and config folders. */
@@ -69,16 +72,17 @@ function classifyBy(resume: RegExp) {
 
 export const claude: Agent = {
   name: 'claude',
+  sandboxes: true,
   command({ resume, permissionMode, model, full, sandbox }) {
     const args = ['--print', '--output-format', 'stream-json', '--verbose']
     if (permissionMode === 'sandboxed') {
-      if (!sandbox) throw new Error('a sandboxed run needs a sandbox plan')
+      if (!sandbox) throw new Failure('sandbox_unsupported', 'A sandboxed run needs a sandbox plan.')
       // Always lean: the full setup is refused before a run gets here.
       args.push('--restricted', '--strict-mcp-config', '--disable-slash-commands', '--tools', LEAN_TOOLS)
       if (resume) args.push('--resume', resume)
       if (model) args.push('--model', model)
       args.push('--settings', JSON.stringify(claudeSettings(sandbox)), '--permission-mode', 'acceptEdits')
-      if (sandbox.claudeMd) args.push('--append-system-prompt-file', sandbox.claudeMd)
+      if (sandbox.claudeMd) args.push('--append-system-prompt', sandbox.claudeMd)
       return { bin: 'claude', args }
     }
     // A worker needs a shell and files, not the person's whole setup. Measured on one machine: a session starts
@@ -123,6 +127,7 @@ export const claude: Agent = {
 
 export const codex: Agent = {
   name: 'codex',
+  sandboxes: true,
   command({ resume, permissionMode, model, writable }) {
     // Found by running it: outside a Git repository Codex refuses to start without the first flag, and its
     // default sandbox can write nowhere, so it could neither do the work nor reach the board's file.
