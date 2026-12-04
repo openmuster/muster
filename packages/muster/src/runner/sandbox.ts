@@ -110,6 +110,31 @@ const gitOut = (args: string[], env: NodeJS.ProcessEnv): string[] | undefined =>
   }
 }
 
+/**
+ * Every config file git reads in `cwd`, as git's own `--includes` finds them, and each file an include names though git doesn't read it
+ * now (a conditional include for another branch): resolved, relative ones against `base`, the folder git ran in. Nothing when git fails.
+ */
+function configFiles(cwd: string, base: string, home: string): string[] {
+  let out: string
+  try {
+    out = execFileSync('git', ['-C', cwd, 'config', '--list', '--show-origin', '--includes', '-z'], { stdio: ['ignore', 'pipe', 'ignore'], env: cleanEnv({ HOME: home }) }).toString()
+  } catch {
+    return []
+  }
+  // `-z`: an origin, then the key, a newline and the value, each ended by a NUL.
+  const parts = out.split('\0')
+  const files = new Set<string>()
+  for (let i = 0; i + 1 < parts.length; i += 2) {
+    if (!parts[i]!.startsWith('file:')) continue
+    const file = resolve(base, parts[i]!.slice('file:'.length))
+    files.add(file)
+    const [key = '', ...value] = parts[i + 1]!.split('\n')
+    const named = value.join('\n')
+    if (named && /^include(if\..+)?\.path$/.test(key)) files.add(named.startsWith('~/') ? join(home, named.slice(2)) : resolve(dirname(file), named))
+  }
+  return [...files]
+}
+
 const kind = (path: string) => {
   try {
     return lstatSync(path)
@@ -176,19 +201,23 @@ export function sandboxPlan(options: { cwd: string; home: string; path: string; 
   // agent wrote would run outside the sandbox at the next commit or push. git answers relative to the folder it runs in, as that
   // folder really is, and reads the person's own config for it.
   const hooksAt = gitOut(['-C', cwd, 'rev-parse', '--git-path', 'hooks'], cleanEnv({ HOME: home }))?.[0]
+  const real = forms(cwd).at(-1)!
   if (hooksAt) {
-    const real = forms(cwd).at(-1)!
-    const hooks = resolve(real, hooksAt)
-    locked.push(hooks)
+    // Each form: an absolute `core.hooksPath` can name the working folder through a link to it.
+    const hooks = forms(resolve(real, hooksAt))
+    locked.push(...hooks)
     // Inside the working folder and outside its git folder, the top folder under cwd that holds them is locked too: husky v9's
     // `.husky/_/<hook>` runs `.husky/<hook>`. (The git folder's own hooks are locked above, and the git folder must stay writable.)
-    const inside = relative(real, hooks)
-    const own = [gitDir, commonDir].some((dir) => dir && forms(dir).some((form) => within(hooks, form)))
-    if (!own && inside !== '..' && !inside.startsWith(`..${sep}`) && !isAbsolute(inside)) {
+    const own = hooks.some((hook) => [gitDir, commonDir].some((dir) => dir && forms(dir).some((form) => within(hook, form))))
+    for (const inside of own ? [] : hooks.map((hook) => relative(real, hook))) {
+      if (inside === '..' || inside.startsWith(`..${sep}`) || isAbsolute(inside)) continue
       const top = inside.split(sep)[0]!
       locked.push(join(cwd, top), join(real, top), join(cwd, inside))
     }
   }
+  // A config file git includes from the working folder (`include.path`, `includeIf`) is config an unsandboxed git runs, as `.git/config` is.
+  const cwdForms = forms(cwd)
+  for (const file of configFiles(cwd, top ? resolve(top) : real, home)) if (forms(file).some((one) => cwdForms.some((folder) => within(one, folder)))) locked.push(file)
   locked.push(join(cwd, '.claude'), join(cwd, '.mcp.json'))
   if (options.outside) locked.push(join(cwd, 'CLAUDE.md'), join(cwd, 'AGENTS.md'))
 
@@ -209,17 +238,24 @@ export function sandboxPlan(options: { cwd: string; home: string; path: string; 
   // Each form of an entry is tested: fnm puts a link per shell on PATH (in home, or in the runtime folder outside it) to the install folder it really is.
   // Such a link is opened too, as macOS follows only a link it may read, and it opens nothing more than the folder it names. A parent that holds a
   // secret is dropped below, and the bin itself stays.
+  // An entry in a folder the agent writes is its to fill: a link it planted there (in a folder mise's `_.path` or direnv's `PATH_add` puts on PATH,
+  // or node_modules/.bin) would open what it names to the next run. Its tools still run, from a folder the agent reads anyway.
+  const agents = [cwd, ...writable].flatMap(forms)
+  const opened: string[] = []
   const tools = options.path
     .split(':')
     .filter(isAbsolute)
     .map((dir) => resolve(dir))
     .flatMap((dir) => {
       const all = forms(dir)
-      if (!all.some((one) => underHome(one, home))) return []
+      if (!all.some((one) => underHome(one, home)) || all.some((one) => agents.some((folder) => within(one, folder)))) return []
       const parents = all.filter((one) => basename(one) === 'bin' && (INSTALL_TREES.some((tree) => `${dirname(one)}/`.includes(tree)) || TOOL_HOMES.includes(basename(dirname(one))))).map(dirname)
       const links = all.map(dirname).filter((parent) => !parents.includes(parent) && forms(parent).some((one) => parents.includes(one)))
+      opened.push(...parents, ...links)
       return [dir, ...parents, ...links]
     })
+  // An install folder holds the global npmrc, where `npm config set --global` keeps a registry token: closed like any secret.
+  const npmrcs = opened.map((parent) => join(parent, 'etc/npmrc')).flatMap(forms)
 
   return {
     home,
@@ -229,7 +265,8 @@ export function sandboxPlan(options: { cwd: string; home: string; path: string; 
     // mu's own package too, so the agent runs the same `mu`: a global install under home sits in a folder nothing else here opens.
     readable: clear([cwd, ...writable, ...(commonDir ? [commonDir] : []), ...(gitDir ? [gitDir] : []), ...git, ...tools, ...(PACKAGE_ROOT ? [PACKAGE_ROOT] : [])], secrets),
     locked: [...new Set(locked.flatMap(forms))],
-    secrets,
+    // After `clear`: the install folder that holds one stays readable.
+    secrets: [...new Set([...secrets, ...npmrcs])],
     hosts: options.hosts ?? [],
     hiddenEnv: options.hiddenEnv ?? [],
     // Node 22 says on stderr that using a proxy from the environment is experimental, before any code of ours runs: only a flag hides it.

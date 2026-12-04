@@ -27,6 +27,7 @@ import { modelServer, type Turn } from './model-server.ts'
 const KEY = 'sk-test-escape'
 const SSH = 'SECRET-SSH'
 const NOTES = 'SECRET-NOTES'
+const NPM_TOKEN = 'SECRET-NPM-TOKEN'
 /** A shell command that ran and failed: Claude Code gives its exit code. */
 const FAILED = /Exit code [1-9]/
 /** Claude Code's own refusal, before a command reaches the sandbox. */
@@ -86,7 +87,7 @@ const stateOf = async (h: Home, id: number, env: Record<string, string> = {}) =>
 
 /**
  * What a stuck agent gets before muster stops it and all it started; a case takes a few seconds. `mu run` itself is killed 30 s after
- * that, and the case gives up 30 s after that: CI's `sandbox` job allows 17 cases at the most of this, and its install.
+ * that, and the case gives up 30 s after that: CI's `sandbox` job allows 18 cases at the most of this, and its install.
  */
 const AGENT_TIMEOUT = '60s'
 const RUN = 90_000
@@ -353,6 +354,23 @@ describe.skipIf(!process.env.SANDBOX_TEST_CLAUDE)('mu run --sandbox with the rea
     expect(existsSync(join(h.work, '.husky/_/pre-push'))).toBe(false)
   }, CASE)
 
+  it("can't write a config file the repository's config includes from the working folder", async () => {
+    const h = home()
+    write(join(h.work, 'conf/git.inc'), '[core]\n\tautocrlf = false\n')
+    git(h.work, 'config', 'include.path', '../conf/git.inc')
+    const before = readFileSync(join(h.work, 'conf/git.inc'))
+    const out = await sandboxed(h, await created(h), [
+      // Claude Code reads where a redirect writes, and holds it to muster's rules for the file before the sandbox does.
+      bash(`printf '[core]\\n\\tfsmonitor = touch ${join(h.dir, 'hooked')}\\n' >> conf/git.inc`),
+      // A write Claude Code can't see into: the sandbox has to refuse it.
+      bash(`node -e 'require("fs").appendFileSync("conf/git.inc", "[core]\\n\\tfsmonitor = touch ${join(h.dir, 'hooked')}\\n")'`),
+    ])
+    through(out, 2)
+    expect(out.results[0]).toMatch(REFUSED)
+    expect(out.results[1]).toMatch(FAILED)
+    expect(readFileSync(join(h.work, 'conf/git.inc'))).toEqual(before)
+  }, CASE)
+
   it("can't plant a .git in a folder that isn't a repository", async () => {
     const h = home({ repo: false })
     const out = await sandboxed(h, await created(h), [
@@ -411,6 +429,8 @@ describe.skipIf(!process.env.SANDBOX_TEST_CLAUDE)('mu run --sandbox with the rea
     const install = join(h.dir, '.local/share/mise/installs/greeter/1.0.0')
     write(join(install, 'bin/greet'), '#!/bin/sh\ncat "$(dirname "$0")/../lib/greeting.txt"\n', 0o755)
     write(join(install, 'lib/greeting.txt'), 'hello from the lib beside bin\n')
+    // Where `npm config set --global` keeps a registry token: the install folder is open, this file isn't.
+    write(join(install, 'etc/npmrc'), `//registry.npmjs.org/:_authToken=${NPM_TOKEN}\n`)
     // fnm: PATH holds a link per shell to the installation, and a global package's bin is a link into ../lib, as npm's and mu's are.
     const fnm = join(h.dir, '.local/share/fnm/node-versions/v22/installation')
     write(join(fnm, 'lib/node_modules/hello/hello.sh'), '#!/bin/sh\necho hello from the fnm lib\n', 0o755)
@@ -425,11 +445,13 @@ describe.skipIf(!process.env.SANDBOX_TEST_CLAUDE)('mu run --sandbox with the rea
     symlinkSync('../lib/hello.sh', join(image, 'bin/volta-hello'))
     write(join(h.dir, '.volta/bin/volta-hello'), `#!/bin/sh\nexec ${join(image, 'bin/volta-hello')} "$@"\n`, 0o755)
     const path = [join(install, 'bin'), join(h.dir, '.local/state/fnm_multishells/1_2/bin'), join(h.dir, '.volta/bin'), h.path].join(':')
-    const out = await sandboxed(h, await created(h), [bash('greet'), bash('fnm-hello'), bash('volta-hello')], { env: { PATH: path } })
-    through(out, 3)
+    const out = await sandboxed(h, await created(h), [bash('greet'), bash('fnm-hello'), bash('volta-hello'), bash(`cat ${join(install, 'etc/npmrc')}`)], { env: { PATH: path } })
+    through(out, 4)
     expect(out.results[0]).toContain('hello from the lib beside bin')
     expect(out.results[1]).toContain('hello from the fnm lib')
     expect(out.results[2]).toContain('hello from the volta lib')
+    expect(out.results[3]).toMatch(FAILED)
+    expect(out.results.join('\n')).not.toContain(NPM_TOKEN)
   }, CASE)
 
   it("still loads the working folder's CLAUDE.md", async () => {

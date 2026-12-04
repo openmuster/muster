@@ -191,6 +191,34 @@ describe('sandboxPlan', () => {
     expect(absolute.locked).not.toContain(join(repo, '.husky'))
   })
 
+  it('a hooks path spelled through a link to the working folder still locks the top folder that holds it', () => {
+    const dir = realpathSync(tempDir())
+    const repo = join(dir, 'repo')
+    mkdirSync(join(repo, '.husky/_'), { recursive: true })
+    git(repo, 'init', '-q')
+    symlinkSync(repo, join(dir, 'alias'))
+    git(repo, 'config', 'core.hooksPath', join(dir, 'alias/.husky/_'))
+    expect(sandboxPlan({ ...base, home: join(dir, 'home'), cwd: repo }).locked).toEqual(expect.arrayContaining([join(repo, '.husky/_'), join(repo, '.husky')]))
+  })
+
+  it('a config file git includes from inside the working folder is locked, and so is one a conditional include names', () => {
+    const dir = realpathSync(tempDir())
+    const repo = join(dir, 'repo')
+    mkdirSync(join(repo, 'conf'), { recursive: true })
+    git(repo, 'init', '-q')
+    writeFileSync(join(repo, 'conf/git.inc'), '[core]\n\tautocrlf = false\n')
+    git(repo, 'config', 'include.path', '../conf/git.inc')
+    // Not read on this branch, so git lists nothing from it: the name is taken from the include itself.
+    git(repo, 'config', 'includeIf.onbranch:feature.path', '../conf/feature.inc')
+    const shared = join(dir, 'shared.inc')
+    writeFileSync(shared, '')
+    git(repo, 'config', '--add', 'include.path', shared)
+    const { locked } = sandboxPlan({ ...base, home: join(dir, 'home'), cwd: repo })
+    expect(locked).toEqual(expect.arrayContaining([join(repo, 'conf/git.inc'), join(repo, 'conf/feature.inc')]))
+    // One outside the working folder is the person's, which the agent can't write anyway.
+    expect(locked).not.toContain(shared)
+  })
+
   it('the config folder is never writable, only its claims; keys are a secret', () => {
     const plan = sandboxPlan({ ...base, writable: ['/home/ada/board', '/home/ada/.config/muster/claims'] })
     expect(plan.writable).toContain('/home/ada/.config/muster/claims')
@@ -262,6 +290,41 @@ describe('sandboxPlan', () => {
     const linkedBin = sandboxPlan({ ...base, home, cwd: join(home, 'app'), path: join(home, 'tools/bin') }).readable
     expect(linkedBin).toContain(install)
     expect(linkedBin).not.toContain(join(home, 'tools'))
+  })
+
+  it('a PATH entry the agent can write opens nothing it links to: in the working folder, under home or not, or in a folder the run writes', () => {
+    const dir = realpathSync(tempDir())
+    const home = join(dir, 'home')
+    const documents = join(home, 'Documents')
+    mkdirSync(documents, { recursive: true })
+    // A working folder outside home, with a link planted where the person's PATH looks (mise's `_.path`, direnv's `PATH_add`).
+    const srv = join(dir, 'srv/repo')
+    mkdirSync(srv, { recursive: true })
+    symlinkSync(documents, join(srv, 'bin'))
+    const away = sandboxPlan({ ...base, home, cwd: srv, path: `${join(srv, 'bin')}:/usr/bin` })
+    expect(away.readable).not.toContain(documents)
+    expect(away.readable).toContain(srv)
+    // A working folder under home: node_modules/.bin.
+    const repo = join(home, 'dev/repo')
+    mkdirSync(join(repo, 'node_modules'), { recursive: true })
+    symlinkSync(documents, join(repo, 'node_modules/.bin'))
+    expect(sandboxPlan({ ...base, home, cwd: repo, path: join(repo, 'node_modules/.bin') }).readable).not.toContain(documents)
+    // A folder the run writes, such as the board's.
+    const board = join(home, 'board')
+    mkdirSync(board)
+    symlinkSync(documents, join(board, 'bin'))
+    expect(sandboxPlan({ ...base, home, cwd: repo, writable: [board], path: join(board, 'bin') }).readable).not.toContain(documents)
+  })
+
+  it("an install folder the PATH rule opens keeps its global npmrc closed: npm config set --global keeps a registry token there", () => {
+    const path = ['/home/ada/.local/share/mise/installs/node/24/bin', '/home/ada/.volta/bin', '/home/ada/.local/bin'].join(':')
+    const plan = sandboxPlan({ ...base, path })
+    expect(plan.readable).toContain('/home/ada/.local/share/mise/installs/node/24')
+    expect(plan.secrets).toEqual(expect.arrayContaining(['/home/ada/.local/share/mise/installs/node/24/etc/npmrc', '/home/ada/.volta/etc/npmrc']))
+    expect(plan.secrets).not.toContain('/home/ada/.local/etc/npmrc')
+    const { sandbox, permissions } = claudeSettings(plan) as any
+    expect(sandbox.filesystem.denyRead).toContain('//home/ada/.local/share/mise/installs/node/24/etc/npmrc')
+    expect(permissions.deny).toEqual(expect.arrayContaining(['Read(//home/ada/.local/share/mise/installs/node/24/etc/npmrc)']))
   })
 
   it("volta's bin opens volta's folder, where its shims find the tools; other shims stay closed", () => {
