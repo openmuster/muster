@@ -1,14 +1,16 @@
 /**
- * How often one client may be refused on the routes that take no token. Anyone who can reach the board can call
- * them, so each address gets an allowance of refusals: `burst` at once, and one more every `every` milliseconds.
- * A request that is answered doesn't count, so a client that used its allowance up still gets in with a good one.
- * Kept in memory: a restart gives every address its full allowance again.
+ * What one client may do on the routes that take no token. Anyone who can reach the board can call them, so each
+ * address gets an allowance on each: `burst` at once, and one more every `every` milliseconds. Asking to join
+ * spends it on every request, since each one takes a place in a list all askers share. Picking up an answer and
+ * signing in as a workload spend it only on a refusal, so a client whose allowance is used up still gets in with a
+ * good request. Kept in memory: a restart gives every address its full allowance again.
  */
 export type Limit = { burst: number; every: number }
 
 export const LIMITS = {
-  // A request to join is refused for a name or note that isn't one: a client gets it right in a few tries.
-  joinAsk: { burst: 10, every: 60_000 },
+  // Every request. A request waits 15 minutes, so one address has at most 10 waiting, half of `JOINS_MAX`: it
+  // can't fill the list and keep everyone else from asking.
+  joinAsk: { burst: 5, every: 180_000 },
   // A pickup is refused for a code or secret that isn't one. The agent that asked holds both, and is never refused.
   joinPoll: { burst: 20, every: 3_000 },
   // A platform's token is refused when it isn't one this board takes. A job's own is taken.

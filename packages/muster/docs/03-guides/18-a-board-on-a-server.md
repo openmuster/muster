@@ -69,10 +69,10 @@ board.example.com {
 A Cloudflare Tunnel or Tailscale Funnel works too, with no open port at all.
 
 Behind a proxy or a tunnel, every request reaches the board from one
-address. The board limits the refusals each address may get when it
-asks to join or signs in as a workload, so all your clients share one
-allowance of refusals. A good request is answered whatever is left of it.
-If strangers can reach the board, limit each client at the proxy as well.
+address. The board limits each address's requests to join, and its refused
+pickups and sign-ins as a workload, so all your clients share one allowance
+for those. A good pickup or sign-in is answered whatever is left of it. If
+strangers can reach the board, limit each client at the proxy as well.
 See
 [the limits](../04-reference/03-http.md#limits-on-the-routes-with-no-token).
 
@@ -190,9 +190,9 @@ Each entry starts with what you see:
 - **Every request is `forbidden`:** the proxy sends a `Host` the board wasn't
   given. Use the name the proxy forwards.
 - **`rate_limited` from `mu join` or `mu token exchange`:** the clients
-  behind the proxy, together, were refused more times than one address may
-  be. Your request would have been refused too: fix it, and wait as long as
-  the error says.
+  behind the proxy, together, asked to join more than 5 times, or were
+  refused more than 20 times. Wait as long as the error says. From
+  `mu token exchange`, the job's token would have been refused too.
 - **Tokens stop working after a rebuild:** the container had no volume, so
   the key was made again. Mount `/data`.
 - **The published image is for x86 servers.** On an ARM server, build it

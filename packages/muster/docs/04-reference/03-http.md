@@ -72,29 +72,36 @@ most 16 KB, and a token is taken once. See
 ## Limits on the routes with no token
 
 Anyone who reaches the board can call `joinAsk`, `joinPoll` and
-`tokenExchange`, so each address the board sees gets an allowance of
-refusals on each route. Only a refused request counts against it: a name
-that isn't one, a code or secret that doesn't match, a token the board
-doesn't take. A request the board answers counts for nothing, and is
-answered even when the allowance is used up.
+`tokenExchange`, so each address the board sees gets an allowance on each
+route:
 
-| Route | Refusals at once | Then one more every |
-| --- | --- | --- |
-| `joinAsk` | 10 | 60 seconds |
-| `joinPoll` | 20 | 3 seconds |
-| `tokenExchange` | 20 | 3 seconds |
+| Route | What counts | At once | Then one more every |
+| --- | --- | --- | --- |
+| `joinAsk` | Every request | 5 | 3 minutes |
+| `joinPoll` | A refusal | 20 | 3 seconds |
+| `tokenExchange` | A refusal | 20 | 3 seconds |
 
-Past the allowance, a request the board would refuse gets this instead of
-its reason, so guessing learns nothing until the allowance comes back:
+Every request to join counts, since each one takes a place among the 20 the
+board keeps waiting. A request waits 15 minutes, so one address has at most
+10 waiting and can't keep anyone else from asking. Past the allowance, a
+request to join is refused before its body is read.
+
+On the other two only a refusal counts: a code or secret that doesn't
+match, or a token the board doesn't take. A request the board answers counts
+for nothing, and is answered even when the allowance is used up, so a
+stranger at the same address can't keep a joiner from its answer or a job
+from its token. Past the allowance, a request the board would refuse gets
+this instead of its reason, so guessing learns nothing until the allowance
+comes back:
 
 ```text
-429 Retry-After: 60
-{ "error": { "reason": "rate_limited", "message": "Too many refused requests to joinAsk from this address.", "hint": "Try again in 60 seconds.", "data": { "retryAfter": 60 } }, "exit": 1 }
+429 Retry-After: 3
+{ "error": { "reason": "rate_limited", "message": "Too many refused requests to joinPoll from this address.", "hint": "Try again in 3 seconds.", "data": { "retryAfter": 3 } }, "exit": 1 }
 ```
 
 A body is read, up to its cap, before anything else is done with it. A
-refusal that says nothing against the caller doesn't count:
-`too_many_joins`, `too_many_tokens` and `issuer_unreachable`.
+refusal because the board couldn't reach an issuer, `issuer_unreachable`,
+doesn't count.
 
 The address is the one the connection came from. An IPv6 address counts by
 its first 64 bits, and an IPv4 address written as IPv6 counts as the IPv4
@@ -189,7 +196,7 @@ which is read before anything can say who sent it, is at most 1 MB.
 | 403 | The token may not do that there, or the request came for another host name |
 | 404 | No such message, channel or route. A channel a token can't read is this too |
 | 409 | The board refused: a conflict, a lost claim, a limit |
-| 429 | One address used up its allowance of refusals on a route with no token: wait as long as `Retry-After` says |
+| 429 | One address used up its allowance on a route with no token: wait as long as `Retry-After` says |
 | 500 | Something broke |
 
 Branch on `reason`, never on the message. See [Errors](./05-errors.md).

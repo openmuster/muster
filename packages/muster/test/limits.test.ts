@@ -45,12 +45,16 @@ describe('the routes that take no token limit how often one address is refused',
     })
   }
 
-  it('an address that used up its refusals still asks to join, and picks up the answer, with a good request', async () => {
+  it('every request to join counts, the ones the board answers too', async () => {
     const { serving, send } = await served()
-    for (let i = 0; i <= LIMITS.joinAsk.burst; i++) await send('joinAsk', REFUSED.joinAsk)
-    expect((await send('joinAsk', REFUSED.joinAsk)).status).toBe(429)
+    for (let i = 0; i < LIMITS.joinAsk.burst; i++) expect((await send('joinAsk', { args: [{ profile: `agent-${i}` }] })).status).toBe(200)
+    expect((await send('joinAsk', { args: [{ profile: 'one-more' }] })).status).toBe(429)
+    await serving.close()
+  })
+
+  it('an address that used up its refusals still picks up the answer with its code and secret', async () => {
+    const { serving, send } = await served()
     const asked = await send('joinAsk', { args: [{ profile: 'fixer' }] })
-    expect(asked.status).toBe(200)
     const { code, secret } = (await asked.json()).ok
     for (let i = 0; i <= LIMITS.joinPoll.burst; i++) await send('joinPoll', REFUSED.joinPoll)
     expect((await send('joinPoll', REFUSED.joinPoll)).status).toBe(429)
@@ -64,7 +68,7 @@ describe('the routes that take no token limit how often one address is refused',
     const time = clock()
     const backend = file({ memory: true, principal: 'local:user:ada', now: time.now })
     const handle = createHandler({ backend, key: randomBytes(32), now: () => time.now().getTime(), allowJoins: true })
-    return async (address: string | undefined, profile = 'Not A Name!') => {
+    return Object.assign(async (address: string | undefined, profile = 'Not A Name!') => {
       const text = JSON.stringify({ args: [{ profile }] })
       const req = {
         method: 'POST',
@@ -79,7 +83,7 @@ describe('the routes that take no token limit how often one address is refused',
       const res = { writeHead: (given: number) => ((status = given), res), end: () => res, write: () => true, on: () => res }
       await handle(req as unknown as IncomingMessage, res as unknown as ServerResponse)
       return status
-    }
+    }, { time })
   }
 
   it('another address has an allowance of its own', async () => {
@@ -89,7 +93,22 @@ describe('the routes that take no token limit how often one address is refused',
     // The same address written as IPv6 is the same client.
     expect(await from('::ffff:203.0.113.7')).toBe(429)
     expect(await from('203.0.113.8')).toBe(400)
-    expect(await from('203.0.113.7', 'fixer')).toBe(200)
+    expect(await from('203.0.113.7', 'fixer')).toBe(429)
+    expect(await from('203.0.113.8', 'fixer')).toBe(200)
+  })
+
+  it('one address that keeps asking to join never fills the list for everyone else', async () => {
+    const from = handlerFrom()
+    const answers: number[] = []
+    // Every 30 seconds for an hour: past the 15 minutes a request waits, so the list is as full as this address can make it.
+    for (let i = 0; i < 120; i++) {
+      answers.push(await from('203.0.113.7', `agent-${i}`))
+      from.time.advance(30_000)
+    }
+    expect(answers.filter((status) => status === 200).length).toBeGreaterThan(LIMITS.joinAsk.burst)
+    expect(answers).toContain(429)
+    expect(answers).not.toContain(409)
+    expect(await from('198.51.100.9', 'someone-else')).toBe(200)
   })
 
   it('IPv6 is limited by /64, since one machine is given at least that many addresses', async () => {

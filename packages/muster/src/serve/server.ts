@@ -71,12 +71,8 @@ function signInCaller(said: unknown): Caller | string {
   const principal = `sso:${id.toLowerCase()}`
   return { principal, profile: named, can: can as Record<string, Permission[]>, meter: '', ...(noSync === true ? { noSync: true as const } : {}), ...(named ? { profileHeld: true as const } : {}) }
 }
-/**
- * Refusals on a limited route that don't count against the caller's address: the request was all right, and was
- * refused for what others did (a full list of requests to join, a workload's tokens all live) or for an issuer the
- * board couldn't reach.
- */
-const UNCOUNTED = new Set(['too_many_joins', 'too_many_tokens', 'issuer_unreachable'])
+/** A refusal that doesn't count against the caller's address: the board couldn't reach an issuer, which is not the caller's doing. */
+const UNCOUNTED = new Set(['issuer_unreachable'])
 /** Room for one file, as base64, and its envelope. */
 const BODY_MAX = 36 * 1024 * 1024
 /** A webhook is read before anything can say who sent it, so it gets far less room than a request with a token. */
@@ -155,23 +151,27 @@ export function createHandler(options: ServeOptions) {
     if (claims.jti && tokens.revoked(claims.jti)) throw new Failure('unauthorized', 'That token was revoked.', { hint: 'Get a new one from whoever runs the board.' })
     return claims
   }
-  // The routes that take no token are open to anyone who reaches the board: each address gets an allowance of
-  // refusals on each. Only a refusal is counted, so a stranger at the same address, or behind the same proxy, who
-  // uses it up can't keep out a request that is good: that one is answered whatever is left.
+  // The routes that take no token are open to anyone who reaches the board: each address gets an allowance on each.
   const limits = limiter({ now })
+  /** Takes one from the address's allowance, or says how long to wait for it. */
+  const spend = (req: IncomingMessage, route: LimitedRoute, what: string) => {
+    // A request handed over with no connection of its own, as team.fetch hands one, has no address to go by.
+    const client = clientOf(req.socket?.remoteAddress)
+    const wait = client === null ? 0 : limits.take(route, client)
+    if (wait === 0) return
+    const seconds = Math.max(1, Math.ceil(wait / 1000))
+    throw new Failure('rate_limited', `Too many ${what} to ${route} from this address.`, { hint: `Try again in ${seconds} second${seconds === 1 ? '' : 's'}.`, data: { retryAfter: seconds } })
+  }
+  // Spends the allowance only on a refusal, so a stranger at the same address, or behind the same proxy, who uses it
+  // up can't keep out a request that is good: that one is answered whatever is left.
   const limited = async (req: IncomingMessage, route: LimitedRoute, work: () => Promise<void>) => {
     try {
       await work()
     } catch (error) {
-      // A request that was all right, refused for what others did or for what the board can't reach, isn't counted.
       if (!(error instanceof Failure) || UNCOUNTED.has(error.reason)) throw error
-      // A request handed over with no connection of its own, as team.fetch hands one, has no address to go by.
-      const client = clientOf(req.socket?.remoteAddress)
-      const wait = client === null ? 0 : limits.take(route, client)
-      if (wait === 0) throw error
       // Past it, every refusal reads the same, so guessing learns nothing more until the allowance comes back.
-      const seconds = Math.max(1, Math.ceil(wait / 1000))
-      throw new Failure('rate_limited', `Too many refused requests to ${route} from this address.`, { hint: `Try again in ${seconds} second${seconds === 1 ? '' : 's'}.`, data: { retryAfter: seconds } })
+      spend(req, route, 'refused requests')
+      throw error
     }
   }
   const workloads = options.oidc?.length ? verifier(options.oidc, { now, ...(options.fetch ? { fetch: options.fetch } : {}), ...(options.log ? { log: options.log } : {}) }) : null
@@ -272,7 +272,9 @@ export function createHandler(options: ServeOptions) {
         if (req.method !== 'POST') throw misuse('method_not_allowed', 'Board routes take POST.')
         const store = options.allowJoins ? options.backend.joinStore?.() : undefined
         if (!store) throw new Failure('joins_closed', "This board doesn't take requests to join.", { hint: 'Ask whoever runs it for a token.' })
-        return await limited(req, route, async () => {
+        // Every request to join takes a place in the list all askers share, so each one spends the allowance, before
+        // its body is read. Only a pickup's refusals do: the agent that asked must never be kept from its answer.
+        const answer = async () => {
           // The body is capped before anything else is done with it.
           const [request] = ((await bodyOf(req, 4096)) as { args?: unknown[] }).args ?? []
           const given = (request ?? {}) as Record<string, unknown>
@@ -282,7 +284,10 @@ export function createHandler(options: ServeOptions) {
           }
           if (typeof given.code !== 'string' || typeof given.secret !== 'string') throw misuse('invalid_code', 'Send the code and the secret the request answered with.')
           return send(res, 200, { ok: store.poll(given.code, given.secret) })
-        })
+        }
+        if (route === 'joinPoll') return await limited(req, route, answer)
+        spend(req, route, 'requests')
+        return await answer()
       }
       // A workload signs in with its platform's token, which is all it has: it is checked against the
       // owner's trusts, and what it gets is a board token like any other, held to what the trust says.
