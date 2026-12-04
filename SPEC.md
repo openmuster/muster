@@ -422,7 +422,8 @@ Specified as they are built: see `docs/`. Their rules in brief:
   the check, and every refusal before it is verified reads the same. A
   delivery ID is an idempotency key under the webhook's principal,
   `inbound:<name>`, so a retry writes nothing. What it writes is labelled
-  `source=<name>`, mentions nobody, and a task it makes is held, kind
+  `source=<name>`, mentions nobody (its `@[` is stored as `@ [`), and a task
+  it makes is held, kind
   `inbound`, unless the module says `ready: true`. A secret that isn't set
   stops `mu serve` before it listens.
 - **Serve**: tokens signed with a key that persists across restarts.

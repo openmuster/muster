@@ -305,7 +305,8 @@ signs is refused by every inbound one.
 What it writes is by `inbound:<name>`, a principal no token, sign-in or
 sync can have, held to posting in its channel. It has the label
 `source=<name>`, set after the mapped labels. Its text mentions nobody: an
-`@name` in it stays text.
+`@name` in it stays text, and `@[`, which is how the board stores a mention,
+is written `@ [`.
 
 | Answer | Means |
 | --- | --- |

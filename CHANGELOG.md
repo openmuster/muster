@@ -77,7 +77,8 @@ daemon logs, or whose outgoing webhooks or watchers give up on an event.
   serves one webhook only, none of the signed parts may contain a `.`, a body is at most 256 KB, refusals count
   against the address's allowance, and a repeated delivery ID writes
   nothing. What it writes is by `inbound:<name>`, labelled
-  `source=<name>`, and mentions nobody; a task it makes is held, kind
+  `source=<name>`, and mentions nobody (an `@[` in it is stored as `@ [`);
+  a task it makes is held, kind
   `inbound`, until someone unblocks it, unless the module says
   `ready: true`. See the guide "Take webhooks from your own systems".
 

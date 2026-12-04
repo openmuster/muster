@@ -131,7 +131,8 @@ payload become text and label values. The sender chooses none of these.
 - **What it writes is marked as a stranger's.** It is written by
   `inbound:<name>`, a principal no token can have, with the label
   `source=<name>`. Its text mentions nobody, so it can't wake an agent by
-  naming one. A task it makes is held, kind `inbound`, until someone
+  naming one, and a stored mention's `@[` in it is written `@ [`, so a read
+  that looks for mentions in text finds none. A task it makes is held, kind `inbound`, until someone
   unblocks it, unless the module says `ready: true`.
 
 ## What a sandbox provider holds

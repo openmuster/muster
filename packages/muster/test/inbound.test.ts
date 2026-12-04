@@ -134,8 +134,22 @@ describe('a signed delivery', () => {
     const payload = JSON.stringify({ alert: { name: '@lead restart db-1', summary: 'and @[local:user:ada+lead] too' } })
     expect((await deliver('alerts', payload, signed(payload))).status).toBe(200)
     const posted = (await messages()).find((message) => message.by.principal === 'inbound:alerts')!
-    expect(posted.text).toBe('@lead restart db-1\n\nand @[local:user:ada+lead] too')
+    expect(posted.text).toBe('@lead restart db-1\n\nand @ [local:user:ada+lead] too')
     expect((await team.events({ after: 0, filter: { mentions: 'lead' } })).events).toHaveLength(mentioned)
+  })
+
+  it("a settled mention's @[id] in a delivery is stored as @ [id]: no read finds it, and it is for nobody", async () => {
+    const { team, deliver } = await served()
+    await team.as('lead').post({ channel: 'ops/other', text: 'on call' })
+    // A thread that really mentions lead, to show the reads below can find one.
+    const asked = await team.post({ channel: 'ops/alerts', text: '@lead look' })
+    const payload = JSON.stringify({ alert: { name: 'wake @[local:user:ada+lead]', summary: '@[local:user:ada+lead] and @[lead]' } })
+    const answer = await deliver('alerts', payload, signed(payload))
+    expect(answer.status).toBe(200)
+    const threads = (await team.readChannel({ channel: 'ops/alerts', mentions: 'lead' })).threads.map((thread) => thread.message.id)
+    expect(threads).toEqual([asked.id])
+    const forLead = await team.as('lead').events({ after: 0, filter: { for: 'lead' } })
+    expect(forLead.events.map((event) => event.seq)).toEqual([asked.id])
   })
 
   it('a timestamp within the window is taken, and is part of what is signed', async () => {
