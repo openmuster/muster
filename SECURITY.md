@@ -123,7 +123,10 @@ Replace it anyway. Where everything muster keeps lives is on
     agent wrote there, at your next commit or push: lint-staged, lefthook,
     the pre-commit framework, or a hook that runs your tests. Review the diff
     before you commit or push, or use `git commit --no-verify` and
-    `git push --no-verify`.
+    `git push --no-verify`. Those skip the `pre-commit`, `commit-msg` and
+    `pre-push` hooks, not `post-commit`, `post-checkout` or `post-merge`:
+    where a runner such as lefthook runs those, review the diff before you
+    run git in the folder.
   - In a worktree, the agent writes all of the repository's `refs/`, so it
     can move any branch or tag, `main` included.
   - What the agent reads, it can send out through sync. It reads the working
@@ -143,8 +146,9 @@ Replace it anyway. Where everything muster keeps lives is on
     points elsewhere, is a repository whose hooks and config your git runs
     there, and a git-aware shell prompt or editor runs git when you open
     that subfolder. Before you open the folder, run
-    `find <dir> -name .git -not -path '<dir>/.git'` and remove what it
-    finds.
+    `find <dir> -name .git -not -path '<dir>/.git'` and look into each one
+    it lists that you don't recognise: it lists a submodule's or a vendored
+    repository's too.
 - Text that sync wrote into a task's thread is outside text. `mu run` reads
   the thread once, when it claims the task, and counts the messages and edits
   sync wrote. A `--bypass-permissions` run on such a task runs sandboxed, or

@@ -200,8 +200,11 @@ With Claude Code, the agent can't write git's hooks or config:
 A hook that runs files or config from the working folder still runs what
 the agent wrote there. Hook runners such as lint-staged, lefthook and the
 pre-commit framework read their config from it, and a hook that runs your
-tests runs the agent's. Review the diff before you commit or push, or skip
-the hooks with `git commit --no-verify` and `git push --no-verify`.
+tests runs the agent's. Review the diff before you commit or push, or use
+`git commit --no-verify` and `git push --no-verify`. Those skip the
+`pre-commit`, `commit-msg` and `pre-push` hooks, not `post-commit`,
+`post-checkout` or `post-merge`: where a runner such as lefthook runs
+those, review the diff before you run git in the folder.
 
 ### With Codex
 
@@ -360,7 +363,8 @@ Expect these:
   a subfolder, as a folder or as a file that points elsewhere, is a
   repository, and your git runs its hooks and config there. A git-aware
   shell prompt or editor runs git as soon as you open that subfolder. Run
-  this first, and remove what it finds:
+  this first, and look into each one it lists that you don't recognise. It
+  lists a submodule's or a vendored repository's too:
 
   ```bash
   find <dir> -name .git -not -path '<dir>/.git'
@@ -385,9 +389,9 @@ Use something else when:
 | `sandbox_unavailable` naming a Claude Code version | Claude Code is older than 2.1.336. Run `claude update` |
 | `sandbox_cwd_has_secrets` | The working folder is your home folder, or holds or sits inside a folder of your secrets. Pass the repository's folder with `--cwd <repo>` |
 | `npm install` can't reach the registry | The registry isn't open. Add `--allow-host registry.npmjs.org` |
-| `git push` fails | Your keys and credentials are closed to the agent. Push from your own shell after the run, once you have reviewed the diff: a `pre-push` hook can run files the agent changed. `git push --no-verify` skips it |
+| `git push` fails | Your keys and credentials are closed to the agent. Push from your own shell after the run, once you have reviewed the diff: a `pre-push` hook can run files the agent changed. `git push --no-verify` skips that hook |
 | A tool on `PATH` fails with "operation not permitted" | Its folder holds shims, and `mu run` named it in a `note` line. A shim runs its tool through the version manager's files under your home folder, which are closed. Put the tool's own install folder's `bin` on `PATH` for the run, as `mise activate` does |
-| `pnpm install`, `cargo build` or `go build` can't read or write its store | Only npm's cache moves to the run's own folder. pnpm's store, cargo's registry and Go's module cache stay under your home folder, which is closed. Run such a task without `--sandbox`, or in a [cloud sandbox](./06-sandboxed-agents.md) |
+| `pnpm install`, `cargo build` or `go build` can't read or write its store | Only npm's cache moves to the run's own folder. pnpm's store, cargo's registry and Go's module cache stay under your home folder, which is closed. Give such a task a [cloud sandbox](./06-sandboxed-agents.md). Without `--sandbox` the agent runs as you, with your files, keys and network |
 | Codex reaches hosts you didn't name | Codex's network switch is all or nothing: any host opens every host. Use Claude Code where the network limit matters |
 | Codex reads files outside its folder | Codex's sandbox limits its writes and network, not its reads. Use Claude Code where the files must stay closed |
 
