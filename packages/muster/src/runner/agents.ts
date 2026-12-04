@@ -1,11 +1,13 @@
+import { claudeSettings, type SandboxPlan } from './sandbox.ts'
+
 /** How a run ended, as far as the board cares. */
 export type ExitKind = 'ok' | 'quota' | 'auth' | 'bad_resume' | 'crash' | 'timeout' | 'stopped'
 
 export type Usage = { input: number; output: number }
 export type Parsed = { sessionId?: string; usage?: Usage; costUsd?: number; terminal: boolean; error?: string }
 
-/** `safe` passes no flag that widens what the agent may do. `bypass` is the agent's own skip-permissions flag, and is always asked for by name. */
-export type PermissionMode = 'safe' | 'bypass'
+/** `safe` passes no flag that widens what the agent may do. `sandboxed` lets it work freely inside an OS sandbox muster configures from a `SandboxPlan`. `bypass` is the agent's own skip-permissions flag, and is always asked for by name. */
+export type PermissionMode = 'safe' | 'sandboxed' | 'bypass'
 
 /**
  * How to run one agent CLI headlessly and read what it printed. It is code, not config: every agent
@@ -14,7 +16,7 @@ export type PermissionMode = 'safe' | 'bypass'
 export type Agent = {
   name: string
   /** `full` loads everything the person's own setup has: plugins, skills, connected tools. The default is lean. */
-  command(options: { resume?: string; permissionMode: PermissionMode; model?: string; full?: boolean; writable?: string[] }): { bin: string; args: string[] }
+  command(options: { resume?: string; permissionMode: PermissionMode; model?: string; full?: boolean; writable?: string[]; sandbox?: SandboxPlan }): { bin: string; args: string[] }
   /** Environment the agent needs beyond PATH and HOME, by name: its own keys and config folders. */
   envKeys: string[]
   /**
@@ -67,8 +69,18 @@ function classifyBy(resume: RegExp) {
 
 export const claude: Agent = {
   name: 'claude',
-  command({ resume, permissionMode, model, full }) {
+  command({ resume, permissionMode, model, full, sandbox }) {
     const args = ['--print', '--output-format', 'stream-json', '--verbose']
+    if (permissionMode === 'sandboxed') {
+      if (!sandbox) throw new Error('a sandboxed run needs a sandbox plan')
+      // Always lean: the full setup is refused before a run gets here.
+      args.push('--restricted', '--strict-mcp-config', '--disable-slash-commands', '--tools', LEAN_TOOLS)
+      if (resume) args.push('--resume', resume)
+      if (model) args.push('--model', model)
+      args.push('--settings', JSON.stringify(claudeSettings(sandbox)), '--permission-mode', 'acceptEdits')
+      if (sandbox.claudeMd) args.push('--append-system-prompt-file', sandbox.claudeMd)
+      return { bin: 'claude', args }
+    }
     // A worker needs a shell and files, not the person's whole setup. Measured on one machine: a session starts
     // at about 13,000 tokens this way, against about 52,000 with every plugin, skill and connected tool loaded.
     if (!full) args.push('--strict-mcp-config', '--disable-slash-commands', '--tools', LEAN_TOOLS)

@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process'
 import { execFileSync } from 'node:child_process'
 import { chmodSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs'
 import { dirname, join } from 'node:path'
+import type { SandboxPlan } from './sandbox.ts'
 import type { Agent, ExitKind, Parsed, PermissionMode } from './agents.ts'
 
 export type RunRequest = {
@@ -19,6 +20,8 @@ export type RunRequest = {
   permissionMode?: PermissionMode
   /** Folders beside `cwd` the agent must be able to write: the board's, so its own `mu` commands work in a sandbox. */
   writable?: string[]
+  /** What a `sandboxed` run is allowed; its `env` is added to the agent's environment. */
+  sandbox?: SandboxPlan
   /** Load the person's whole agent setup instead of the lean one. */
   full?: boolean
   model?: string
@@ -93,8 +96,8 @@ export function runLocal(request: RunRequest): { pid: number; done: Promise<RunR
   const stderrPath = join(request.logDir, 'stderr.log')
   const out = openSync(stdoutPath, 'w', 0o600)
   const err = openSync(stderrPath, 'w', 0o600)
-  const { bin, args } = request.agent.command({ permissionMode: request.permissionMode ?? 'safe', ...(request.full ? { full: true } : {}), ...(request.writable ? { writable: request.writable } : {}), ...(request.resume ? { resume: request.resume } : {}), ...(request.model ? { model: request.model } : {}) })
-  const child = spawn(bin, args, { cwd: request.cwd, env: agentEnv(request.agent, request), stdio: ['pipe', out, err], detached: true })
+  const { bin, args } = request.agent.command({ permissionMode: request.permissionMode ?? 'safe', ...(request.full ? { full: true } : {}), ...(request.writable ? { writable: request.writable } : {}), ...(request.sandbox ? { sandbox: request.sandbox } : {}), ...(request.resume ? { resume: request.resume } : {}), ...(request.model ? { model: request.model } : {}) })
+  const child = spawn(bin, args, { cwd: request.cwd, env: { ...agentEnv(request.agent, request), ...request.sandbox?.env }, stdio: ['pipe', out, err], detached: true })
   closeSync(out)
   closeSync(err)
   child.stdin!.on('error', () => {})
