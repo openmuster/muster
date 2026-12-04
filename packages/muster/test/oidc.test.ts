@@ -141,6 +141,14 @@ describe('a workload signs in with its platform\'s token', () => {
     expect(await reason(b.exchange('not-a-token'))).toBe('rate_limited')
   })
 
+  it("an issuer the board can't reach is not counted against the job's address", async () => {
+    const idp = await issuer()
+    const b = await served(idp)
+    idp.setDown(true)
+    for (let i = 0; i <= LIMITS.tokenExchange.burst; i++) expect(await reason(b.exchange(idp.sign(b.claims())))).toBe('issuer_unreachable')
+    expect(await reason(b.exchange('not-a-token'))).toBe('unauthorized')
+  })
+
   it('says which claim didn\'t fit once the issuer vouches for the token', async () => {
     const idp = await issuer()
     const b = await served(idp, [{ sub: 'repo:acme/api:*' }])
