@@ -16,6 +16,11 @@ sandbox of its own with its own clone of the repository. You end with
 `mu run` starting them there, a worker that gives each ready task its own
 sandbox, and a pull request for what each agent changed.
 
+An agent on your own machine signs in as you, with your files and your
+network. `mu run --sandbox` narrows that: see
+[Run an agent in a sandbox on this machine](./05-running-agents.md#run-an-agent-in-a-sandbox-on-this-machine).
+A cloud sandbox goes further, because it never holds your credentials.
+
 ## Before you begin
 
 You need:

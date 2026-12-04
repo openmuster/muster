@@ -5,6 +5,25 @@ versions are affected.
 
 ## Unreleased
 
+### Added
+
+- `mu run --sandbox` runs Claude Code or Codex in an operating system
+  sandbox on this machine: no home folder or secrets, writes only to the
+  working folder, the board's folder, its claims and git, and a network of
+  the board's host and the hosts you name with `--allow-host`. On Linux it
+  needs bubblewrap and socat, and on Ubuntu 24.04 and later an AppArmor
+  profile for bwrap. Claude Code needs 2.1.336 or later.
+- `--trust-external` keeps `--bypass-permissions` on a task that has text
+  from another platform. See
+  [Run an agent in a sandbox on this machine](./packages/muster/docs/03-guides/05-running-agents.md#run-an-agent-in-a-sandbox-on-this-machine).
+
+### Changed
+
+- `--bypass-permissions` on a task whose thread holds text that sync wrote
+  runs sandboxed, with `--full` dropped, or blocks the task as
+  `sandbox_unavailable` where the machine can't sandbox it. It applies to a
+  `mu run` you start yourself, and not to a cloud runner's own run.
+
 ### Security
 
 Affects every release up to 0.3.1-alpha.7, for a board on a file, with Codex
