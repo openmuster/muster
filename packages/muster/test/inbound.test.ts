@@ -25,15 +25,22 @@ afterEach(async () => {
   vi.unstubAllEnvs()
 })
 
-/** The signature a sender computes, written out here rather than taken from the code under test. */
-function signed(body: string, options: { delivery?: string; timestamp?: number | string; secret?: string } = {}): Record<string, string> {
-  const delivery = options.delivery ?? ''
-  const timestamp = options.timestamp === undefined ? '' : String(options.timestamp)
-  const mac = createHmac('sha256', options.secret ?? SECRET).update(`${delivery}.${timestamp}.${body}`).digest('hex')
+/** The time the test clock starts at, in seconds: what a sender on time says. */
+const T0 = Math.floor(Date.parse('2026-01-01T00:00:00.000Z') / 1000)
+let sent = 0
+
+/**
+ * The headers a sender computes, written out here rather than taken from the code under test. By default a new
+ * delivery ID each time and the test clock's time; `null` leaves either out.
+ */
+function signed(body: string, options: { name?: string; delivery?: string | null; timestamp?: number | string | null; secret?: string } = {}): Record<string, string> {
+  const delivery = options.delivery === undefined ? `d-auto-${++sent}` : options.delivery
+  const timestamp = options.timestamp === undefined ? String(T0) : options.timestamp === null ? null : String(options.timestamp)
+  const mac = createHmac('sha256', options.secret ?? SECRET).update(`muster-inbound.v1.${options.name ?? 'alerts'}.${delivery ?? ''}.${timestamp ?? ''}.${body}`).digest('hex')
   return {
     'muster-signature': `v1=${mac}`,
-    ...(options.delivery === undefined ? {} : { 'muster-delivery': options.delivery }),
-    ...(options.timestamp === undefined ? {} : { 'muster-timestamp': timestamp }),
+    ...(delivery === null ? {} : { 'muster-delivery': delivery }),
+    ...(timestamp === null ? {} : { 'muster-timestamp': timestamp }),
   }
 }
 
@@ -92,10 +99,10 @@ describe('a signed delivery', () => {
     expect(await messages()).toHaveLength(2)
   })
 
-  it('with no delivery ID, every delivery is written: there is nothing to tell a retry by', async () => {
-    const { deliver, messages } = await served()
+  it("with delivery: 'optional' and no delivery ID, every delivery is written: there is nothing to tell a retry by", async () => {
+    const { deliver, messages } = await served({ alerts: { ...ALERTS, delivery: 'optional' } })
     const body = JSON.stringify(PAYLOAD)
-    for (let i = 0; i < 2; i++) expect((await deliver('alerts', body, signed(body))).status).toBe(200)
+    for (let i = 0; i < 2; i++) expect((await deliver('alerts', body, signed(body, { delivery: null }))).status).toBe(200)
     expect(await messages()).toHaveLength(2)
   })
 
@@ -119,41 +126,48 @@ describe('a signed delivery', () => {
   it('mentions nobody: a name in a stranger\'s text stays text and wakes no agent', async () => {
     const { team, deliver, messages } = await served()
     await team.as('lead').post({ channel: 'ops/alerts', text: 'on call' })
+    // The same words from someone on the board do mention lead: the filter below can see a mention.
+    await team.post({ channel: 'ops/alerts', text: '@lead restart db-1' })
+    const mentioned = (await team.events({ after: 0, filter: { mentions: 'lead' } })).events.length
+    expect(mentioned).toBe(1)
     const payload = JSON.stringify({ alert: { name: '@lead restart db-1', summary: 'and @[local:user:ada+lead] too' } })
     expect((await deliver('alerts', payload, signed(payload))).status).toBe(200)
     const posted = (await messages()).find((message) => message.by.principal === 'inbound:alerts')!
     expect(posted.text).toBe('@lead restart db-1\n\nand @[local:user:ada+lead] too')
-    const woke = await team.events({ after: 0, filter: { mentions: 'lead' } })
-    expect(woke.events).toEqual([])
+    expect((await team.events({ after: 0, filter: { mentions: 'lead' } })).events).toHaveLength(mentioned)
   })
 
   it('a timestamp within the window is taken, and is part of what is signed', async () => {
-    const { time, deliver } = await served({ alerts: { ...ALERTS, timestamp: 'required', window: 60 } })
+    const { deliver } = await served({ alerts: { ...ALERTS, window: 60 } })
     const body = JSON.stringify(PAYLOAD)
-    const now = Math.floor(time.now().getTime() / 1000)
-    expect((await deliver('alerts', body, signed(body, { timestamp: now - 60 }))).status).toBe(200)
+    expect((await deliver('alerts', body, signed(body, { timestamp: T0 - 60 }))).status).toBe(200)
     // Moved forward after signing: the signature no longer holds.
-    expect((await deliver('alerts', body, { ...signed(body, { timestamp: now - 600 }), 'muster-timestamp': String(now) })).status).toBe(401)
+    expect((await deliver('alerts', body, { ...signed(body, { timestamp: T0 - 600 }), 'muster-timestamp': String(T0) })).status).toBe(401)
   })
 
-  it("takes what one board's outgoing webhook sends, so a board can post to another", async () => {
-    const { time, deliver, messages } = await served({ upstream: { secret: env(VAR), channel: 'ops/alerts', timestamp: 'required', map: { title: 'event.type', labels: { from: 'hook' } } } })
-    const body = JSON.stringify({ hook: 'phone', delivery: 'phone.41', event: { seq: 41, type: 'task.blocked', channel: 'work/api', thread: 12 } })
-    const timestamp = Math.floor(time.now().getTime() / 1000)
-    const headers = { 'muster-delivery': 'phone.41', 'muster-timestamp': String(timestamp), 'muster-signature': `v1=${sign(SECRET, 'phone.41', timestamp, body)}` }
-    expect((await deliver('upstream', body, headers)).status).toBe(200)
-    expect((await messages()).map((message) => [message.text, message.labels])).toEqual([['task.blocked', { from: 'phone', source: 'upstream' }]])
+  it("with timestamp: 'optional', a delivery that doesn't say when it was sent is taken", async () => {
+    const { deliver, messages } = await served({ alerts: { ...ALERTS, timestamp: 'optional' } })
+    const body = JSON.stringify(PAYLOAD)
+    expect((await deliver('alerts', body, signed(body, { timestamp: null }))).status).toBe(200)
+    // One that does say is still held to the window.
+    expect((await deliver('alerts', body, signed(body, { timestamp: T0 - 301 }))).status).toBe(401)
+    expect(await messages()).toHaveLength(1)
   })
 
   it('with auth: bearer, takes the secret as a bearer token instead of a signature', async () => {
     const { deliver, messages, logs } = await served({ alerts: { ...ALERTS, auth: 'bearer' } })
     const body = JSON.stringify(PAYLOAD)
-    expect((await deliver('alerts', body, { authorization: `Bearer ${SECRET}` })).status).toBe(200)
-    expect((await deliver('alerts', body, { authorization: `Bearer ${SECRET}x` })).status).toBe(401)
-    // A signature is not what this webhook takes.
+    expect((await deliver('alerts', body, { authorization: `Bearer ${SECRET}`, 'muster-delivery': 'b-1' })).status).toBe(200)
+    expect((await deliver('alerts', body, { authorization: `Bearer ${SECRET}x`, 'muster-delivery': 'b-2' })).status).toBe(401)
+    // A signature is not what this webhook takes, and a delivery ID is still required.
     expect((await deliver('alerts', body, signed(body))).status).toBe(401)
+    expect((await deliver('alerts', body, { authorization: `Bearer ${SECRET}` })).status).toBe(401)
     expect(await messages()).toHaveLength(1)
-    expect(logs).toEqual(["refused inbound alerts: the bearer secret is not this webhook's", 'refused inbound alerts: no bearer secret'])
+    expect(logs).toEqual([
+      "refused inbound alerts: the bearer secret is not this webhook's",
+      'refused inbound alerts: no bearer secret',
+      'refused inbound alerts: no muster-delivery, which this webhook requires',
+    ])
   })
 })
 
@@ -164,10 +178,17 @@ describe('a delivery the board refuses writes nothing', () => {
   it.each([
     ['a bad signature', () => signed(body, { secret: 'not-the-secret-0123456789' }), 'the signature does not match'],
     ['a signature over another body', () => signed(JSON.stringify({ alert: { name: 'Forged' } })), 'the signature does not match'],
-    ['no signature', () => ({}), 'no muster-signature'],
-    ['a signature without its v1= prefix', () => ({ 'muster-signature': signed(body)['muster-signature']!.slice(3) }), 'the signature does not match'],
-    ['a stale timestamp', () => signed(body, { timestamp: Math.floor(Date.parse('2026-01-01T00:00:00.000Z') / 1000) - 301 }), "muster-timestamp is 301 seconds from the board's clock, past the 300 the webhook allows"],
-    ['a timestamp from the future', () => signed(body, { timestamp: Math.floor(Date.parse('2026-01-01T00:00:00.000Z') / 1000) + 301 }), "muster-timestamp is 301 seconds from the board's clock, past the 300 the webhook allows"],
+    ['no signature', () => ({ 'muster-delivery': 'd-x', 'muster-timestamp': String(T0) }), 'no muster-signature'],
+    ['no delivery ID', () => signed(body, { delivery: null }), 'no muster-delivery, which this webhook requires'],
+    ['no timestamp', () => signed(body, { timestamp: null }), 'no muster-timestamp, which this webhook requires'],
+    ['a signature for another webhook', () => signed(body, { name: 'deploys' }), 'the signature does not match'],
+    ['a signature made the way outgoing webhooks sign', () => ({ 'muster-delivery': 'phone.41', 'muster-timestamp': String(T0), 'muster-signature': `v1=${sign(SECRET, 'phone.41', T0, body)}` }), 'the signature does not match'],
+    ['a signature without its v1= prefix', () => {
+      const headers = signed(body)
+      return { ...headers, 'muster-signature': headers['muster-signature']!.slice(3) }
+    }, 'the signature does not match'],
+    ['a stale timestamp', () => signed(body, { timestamp: T0 - 301 }), "muster-timestamp is 301 seconds from the board's clock, past the 300 the webhook allows"],
+    ['a timestamp from the future', () => signed(body, { timestamp: T0 + 301 }), "muster-timestamp is 301 seconds from the board's clock, past the 300 the webhook allows"],
   ])('%s is 401, with the same answer every time and why only in the log', async (_, headers, why) => {
     const { team, deliver, messages, logs } = await served()
     const head = await team.head()
@@ -177,11 +198,15 @@ describe('a delivery the board refuses writes nothing', () => {
     expect([await team.head(), await messages()]).toEqual([head, []])
   })
 
-  it('a delivery with no timestamp, where the webhook requires one, is 401', async () => {
-    const { deliver, messages, logs } = await served({ alerts: { ...ALERTS, timestamp: 'required' } })
-    expect((await deliver('alerts', body, signed(body))).body).toEqual(UNVERIFIED)
-    expect(logs).toEqual(['refused inbound alerts: no muster-timestamp, which this webhook requires'])
-    expect(await messages()).toEqual([])
+  it('a delivery signed for one webhook is refused by another, even where both hold the same secret', async () => {
+    const OTHER = 'MUSTER_TEST_DEPLOYS_SECRET'
+    const { deliver, messages, logs } = await served({ alerts: ALERTS, deploys: { ...ALERTS, secret: env(OTHER), channel: 'ops/deploys' } }, { [VAR]: SECRET, [OTHER]: SECRET })
+    const headers = signed(body, { name: 'alerts' })
+    expect((await deliver('deploys', body, headers)).body).toEqual(UNVERIFIED)
+    expect(logs).toEqual(['refused inbound deploys: the signature does not match'])
+    expect([await messages('ops/deploys'), await messages()]).toEqual([[], []])
+    // The same request is good where it was signed for.
+    expect((await deliver('alerts', body, headers)).status).toBe(200)
   })
 
   it('a body over 256 KB is 413, before its signature is looked at', async () => {
@@ -258,7 +283,7 @@ describe('the mapping', () => {
 
 describe('names and limits', () => {
   it('an undeclared name is 404, answered as a route the board does not have, naming none it does', async () => {
-    const { serving, deliver } = await served({ alerts: ALERTS, deploys: { ...ALERTS, channel: 'ops/deploys' } })
+    const { serving, deliver } = await served({ alerts: ALERTS, deploys: { ...ALERTS, secret: env('MUSTER_TEST_DEPLOYS_SECRET'), channel: 'ops/deploys' } })
     const body = JSON.stringify(PAYLOAD)
     const unknown = await deliver('alertz', body, signed(body))
     const route = await fetch(`${new URL(serving.url).origin}/elsewhere`, { method: 'POST', body: '{}' })
@@ -295,6 +320,8 @@ describe('declaring one in board()', () => {
     ['a path with a script in it', { alerts: { ...ALERTS, map: { title: 'alert..name' } } }, 'a path is keys and list positions joined by "."'],
     ['a label under board.', { alerts: { ...ALERTS, map: { title: 'a', labels: { 'board.task': 'a' } } } }, 'isn\'t a label key you can set'],
     ['a source label', { alerts: { ...ALERTS, map: { title: 'a', labels: { source: 'a' } } } }, 'maps "source", which the board sets'],
+    ['two webhooks with one secret', { alerts: ALERTS, deploys: { ...ALERTS, channel: 'ops/deploys' } }, `Webhook "deploys" in board({ inbound }) signs with ${VAR}, which webhook "alerts" uses too`],
+    ['a delivery that is neither optional nor required', { alerts: { ...ALERTS, delivery: 'sometimes' } }, '"delivery" of webhook "alerts" in board({ inbound }) is "optional" or "required"'],
     ['a bearer secret with a timestamp', { alerts: { ...ALERTS, auth: 'bearer', timestamp: 'required' } }, 'takes a bearer secret, which signs no timestamp'],
     ['ready on a message', { alerts: { ...ALERTS, ready: true } }, 'only for creates: \'task\''],
     ['a window of no seconds', { alerts: { ...ALERTS, window: 0 } }, 'a whole number of seconds from 1 to 86400'],
@@ -307,11 +334,15 @@ describe('declaring one in board()', () => {
     expect(declare({ audit: ALERTS }, { hooks: [{ name: 'audit', url: 'https://hooks.example.com/in', secret: env('AUDIT') }] })).toThrow('also the name of a watcher, a hook or a sync')
   })
 
+  it("refuses a secret an outgoing hook signs with: what the board sends must never be taken back as a delivery", () => {
+    expect(declare({ alerts: ALERTS }, { hooks: [{ name: 'audit', url: 'https://hooks.example.com/in', secret: env(VAR) }] })).toThrow(`signs with ${VAR}, which an outgoing hook uses too`)
+  })
+
   it('reads no secret when declared, and lists what it declared', () => {
     const team = board({ memory: true, inbound: { alerts: { ...ALERTS, creates: 'task' } } })
     closers.push(() => team.close())
     expect(team.inbound).toEqual([
-      { name: 'alerts', secret: VAR, channel: 'ops/alerts', creates: 'task', ready: false, map: { title: 'alert.name', body: 'alert.summary', labels: { severity: 'alert.severity', host: 'alert.host' } }, auth: 'signature', timestamp: 'optional', window: 300 },
+      { name: 'alerts', secret: VAR, channel: 'ops/alerts', creates: 'task', ready: false, map: { title: 'alert.name', body: 'alert.summary', labels: { severity: 'alert.severity', host: 'alert.host' } }, auth: 'signature', timestamp: 'required', delivery: 'required', window: 300 },
     ])
   })
 
@@ -320,7 +351,7 @@ describe('declaring one in board()', () => {
     const team = board({ dir: join(tempDir(), 'board'), inbound: { alerts: ALERTS } })
     closers.push(() => team.close())
     const body = JSON.stringify(PAYLOAD)
-    const answer = await team.fetch(new Request('http://127.0.0.1/api/board/inbound/alerts', { method: 'POST', headers: { host: '127.0.0.1', 'content-type': 'application/json', ...signed(body) }, body }))
+    const answer = await team.fetch(new Request('http://127.0.0.1/api/board/inbound/alerts', { method: 'POST', headers: { host: '127.0.0.1', 'content-type': 'application/json', ...signed(body, { timestamp: Math.floor(Date.now() / 1000) }) }, body }))
     expect(answer.status).toBe(200)
     expect((await team.readChannel({ channel: 'ops/alerts' })).threads.map((thread) => thread.message.text)).toEqual(['Disk full\n\nsda1 is at 97%'])
   })
@@ -361,7 +392,7 @@ export default board({
     const url = /MUSTER_URL=(\S+)/.exec(serving.output())![1]!
     expect(serving.output()).toContain(`inbound ${url}/inbound/alerts  a held task in ops/alerts`)
     const body = JSON.stringify(PAYLOAD)
-    const answer = await fetch(`${url}/inbound/alerts`, { method: 'POST', headers: { 'content-type': 'application/json', ...signed(body) }, body })
+    const answer = await fetch(`${url}/inbound/alerts`, { method: 'POST', headers: { 'content-type': 'application/json', ...signed(body, { timestamp: Math.floor(Date.now() / 1000) }) }, body })
     expect(answer.status).toBe(200)
   }, 30_000)
 })

@@ -22,9 +22,9 @@ title, the body and the labels. The sender gives text, nothing else.
 - A board served with `mu serve`, reachable by the sender: see
   [A board on a server](./18-a-board-on-a-server.md).
 - A board module, `~/.config/muster/board.ts` or the file `--module` names.
-- A sender that can compute an HMAC-SHA256 over the request, or one that can
-  at least send an `Authorization` header (see
-  [Send the secret as a bearer token](#send-the-secret-as-a-bearer-token)).
+- A sender that can compute an HMAC-SHA256 over the request and send a
+  delivery ID and the time, or one that can at least send headers (see
+  [Accept a sender that can't sign](#accept-a-sender-that-cant-sign)).
 - `openssl` and `curl` to try it by hand.
 
 ## Make a secret
@@ -37,7 +37,9 @@ export ALERTS_SECRET=$(openssl rand -hex 32)
 ```
 
 Set it where `mu serve` runs, and give the same value to the sender. Never
-write it in the module.
+write it in the module. Give each webhook a secret of its own: `board()`
+refuses a variable that another inbound webhook or an outgoing webhook
+already uses.
 
 ## Declare the webhook
 
@@ -83,18 +85,20 @@ inbound http://127.0.0.1:4100/api/board/inbound/alerts  a held task in ops/alert
 
 ## Sign and send a delivery
 
-The sender signs three parts joined by `.`: the delivery's ID, the time in
-seconds, and the body exactly as sent. This computes the signature in a
-shell:
+The sender signs five parts joined by `.`: `muster-inbound.v1`, the
+webhook's name, a delivery ID it chooses, the time in seconds, and the body
+exactly as sent. The name means a request signed for one webhook is refused
+by every other. This computes the signature in a shell:
 
 ```bash steps
 body='{"alert":{"name":"Disk full on db-1","summary":"sda1 is at 97%","severity":"critical"}}'
 delivery=alert-1001
 ts=$(date +%s)
-sig=$(printf '%s' "$delivery.$ts.$body" | openssl dgst -sha256 -hmac "$ALERTS_SECRET" | sed 's/^.*= //')
+sig=$(printf '%s' "muster-inbound.v1.alerts.$delivery.$ts.$body" | openssl dgst -sha256 -hmac "$ALERTS_SECRET" | sed 's/^.*= //')
 ```
 
-Then send it, with the three headers:
+Then send it, with the three headers. All three are required, and the time
+must be within 5 minutes of the board's clock:
 
 ```bash
 curl -sS http://127.0.0.1:4100/api/board/inbound/alerts \
@@ -121,6 +125,8 @@ mu read ops/alerts
 ```
 
 ```text
+cursor 4
+
 #1  alerts · 0s  #ops/alerts
     Disk full on db-1
 
@@ -146,12 +152,20 @@ Declare `ready: true` beside `creates: 'task'` to make tasks claimable as
 they arrive. Do that only for a sender whose text you would hand an agent
 yourself. Leave out `creates` for a message.
 
-## Require a recent timestamp
+## Accept a sender that can't sign
 
-`muster-timestamp` is optional by default: when it is sent, it is signed and
-must be within 5 minutes of the board's clock. To refuse a delivery that
-doesn't say when it was sent, so a recorded request can't be played back
-later, declare:
+Each of these makes the webhook weaker, so declare one only for a sender
+that needs it:
+
+- **`timestamp: 'optional'`:** a delivery may leave out `muster-timestamp`.
+  One without it can be recorded and sent again at any time, as long as its
+  delivery ID is new. One that has it is still held to the window.
+- **`delivery: 'optional'`:** a delivery may leave out `muster-delivery`. A
+  retry without one is written again.
+- **`auth: 'bearer'`:** the sender sends the secret itself, and signs
+  nothing. Anyone who reads one request can send others, so a timestamp is
+  neither required nor checked. Use it only over HTTPS. The delivery ID is
+  still required unless `delivery: 'optional'` says otherwise.
 
 ```ts board.ts
 import { board, env } from '@openmuster/muster'
@@ -161,32 +175,23 @@ export default board({
     alerts: {
       secret: env('ALERTS_SECRET'),
       channel: 'ops/alerts',
-      timestamp: 'required',
-      window: 120,
+      auth: 'bearer',
       map: { title: 'alert.name' },
     },
   },
 })
 ```
 
-`window` is in seconds, from 1 to 86400.
-
-## Send the secret as a bearer token
-
-Some tools can add a header and can't sign. For those, declare
-`auth: 'bearer'` and have the tool send the secret itself:
-
 ```bash
 curl -sS http://127.0.0.1:4100/api/board/inbound/alerts \
   -H 'content-type: application/json' \
   -H "authorization: Bearer $ALERTS_SECRET" \
+  -H "muster-delivery: $delivery" \
   --data-binary "$body"
 ```
 
-A bearer secret proves less than a signature. Anyone who reads one request
-can send others, so a timestamp can't be required with it. Use it only over
-HTTPS. A `muster-delivery` header still keeps a retry from being written
-twice.
+`window` changes how far a timestamp may be from the board's clock: from 1
+to 86400 seconds, 300 by default.
 
 ## When not to use one
 
@@ -197,9 +202,8 @@ twice.
   the channel: see [Access](../01-concepts/11-access.md#tokens). A token can
   reply, claim and label; a webhook only writes new threads.
 - **To send events out of the board,** use an
-  [outgoing webhook](../01-concepts/15-outgoing-webhooks.md). One board's
-  outgoing webhook can post to another board's inbound one: both sign the
-  same way.
+  [outgoing webhook](../01-concepts/15-outgoing-webhooks.md). What one
+  signs is refused here: the two sign different strings.
 
 ## What goes wrong
 
@@ -211,8 +215,11 @@ twice.
   someone without the secret learns nothing. `mu serve` prints the reason
   on its error output, such as
   `refused inbound alerts: the signature does not match`. The sender is
-  signing a parsed and printed body, a different secret, or other parts.
-  Sign the bytes you send.
+  signing a parsed and printed body, a different secret, another webhook's
+  name, or other parts. Sign the bytes you send.
+- **401, and the log says `no muster-delivery` or `no muster-timestamp`:**
+  send both headers, or declare the webhook weaker as
+  [Accept a sender that can't sign](#accept-a-sender-that-cant-sign) shows.
 - **401, and the log says the timestamp is seconds from the board's
   clock:** the sender's clock or the board's is off. Set both with NTP.
 - **400 `missing_field`:** the payload has no text at the title's path. A

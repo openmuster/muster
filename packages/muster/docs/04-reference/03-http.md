@@ -266,7 +266,7 @@ and writes a message or makes a task in one channel. See
 
 | Key | Meaning |
 | --- | --- |
-| `secret` | `env('NAME')`: the variable whose value is the shared secret, 16 characters or more. Read when `mu serve` starts, or on the first delivery under `team.fetch` |
+| `secret` | `env('NAME')`: the variable whose value is the shared secret, 16 characters or more. Read when `mu serve` starts, or on the first delivery under `team.fetch`. No other inbound or outgoing webhook in the module may name the same variable |
 | `channel` | The one channel it writes in, by its full name |
 | `creates` | `'message'` (the default) or `'task'` |
 | `ready` | With `creates: 'task'`: `true` makes each task claimable at once. Left out, a task is held with the kind `inbound` until someone unblocks it |
@@ -274,7 +274,8 @@ and writes a message or makes a task in one channel. See
 | `map.body` | The path to the body, written after the title and a blank line |
 | `map.labels` | Label keys to paths: `{ severity: 'alert.severity' }`. Not `source`, and not under `board.` |
 | `auth` | `'signature'` (the default) or `'bearer'` |
-| `timestamp` | `'optional'` (the default) or `'required'`. Only with `auth: 'signature'` |
+| `timestamp` | `'required'` (the default) or `'optional'`, which is weaker: a delivery without a time can be sent again at any time. Only with `auth: 'signature'` |
+| `delivery` | `'required'` (the default) or `'optional'`, which is weaker: a retry without an ID is written again |
 | `window` | How many seconds a timestamp may be from the board's clock: 1 to 86400, default 300. Only with `auth: 'signature'` |
 
 A name is lowercase letters, numbers, `.`, `_` and `-`, and no watcher,
@@ -289,13 +290,15 @@ The headers it reads:
 
 | Header | Value |
 | --- | --- |
-| `muster-signature` | `v1=` and an HMAC-SHA256, in lowercase hex, of `<delivery>.<timestamp>.<body>` under the secret. A part that isn't sent is empty: `..<body>` with neither |
-| `muster-timestamp` | When it was sent, in seconds since 1970. Optional unless the webhook requires it; when sent, it is signed and checked against `window` |
-| `muster-delivery` | The delivery's ID, any text. A second delivery with an ID already written is answered with the first one's ID and writes nothing, whatever its body |
+| `muster-signature` | `v1=` and an HMAC-SHA256, in lowercase hex, of `muster-inbound.v1.<name>.<delivery>.<timestamp>.<body>` under the secret, where `<name>` is the webhook's and `<body>` the exact bytes sent. An ID or time a webhook lets a sender leave out is empty there |
+| `muster-timestamp` | When it was sent, in seconds since 1970. Required unless the webhook says `timestamp: 'optional'`; when sent, it is signed and checked against `window` |
+| `muster-delivery` | The delivery's ID, any text. Required unless the webhook says `delivery: 'optional'`. A second delivery with an ID already written is answered with the first one's ID and writes nothing, whatever its body |
 | `authorization` | `Bearer <secret>`, with `auth: 'bearer'` instead of a signature |
 
-This is how muster's [outgoing webhooks](../01-concepts/15-outgoing-webhooks.md#what-a-delivery-carries)
-sign, so one board's outgoing webhook can post to another's inbound one.
+The string starts with what it is for and the webhook's name, so a request
+signed for one webhook is refused by another that holds the same secret, and
+what an [outgoing webhook](../01-concepts/15-outgoing-webhooks.md#what-a-delivery-carries)
+signs is refused by every inbound one.
 
 What it writes is by `inbound:<name>`, a principal no token, sign-in or
 sync can have, held to posting in its channel. It has the label
@@ -306,7 +309,7 @@ sync can have, held to posting in its channel. It has the label
 | --- | --- |
 | 200 | Written, or written before under this delivery ID: `{ "ok": { "id": <message> } }` |
 | 400 | `invalid_json`; `missing_field`, the payload has no text at the title's path; or `invalid_label`, a mapped value over 256 characters or with a line break |
-| 401 | `unauthorized`: no signature, a signature that doesn't match, or a timestamp outside the window. The answer is the same for each; `mu serve` prints which on its error output |
+| 401 | `unauthorized`: no signature, a signature that doesn't match, a delivery ID or a time missing where required, or a time outside the window. The answer is the same for each; `mu serve` prints which on its error output |
 | 404 | `not_found`, the same answer as for any route the board doesn't have |
 | 409 | `text_too_long`: the title and body come to more than 10,000 characters |
 | 413 | `body_too_large`: a delivery is at most 256 KB |

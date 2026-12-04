@@ -410,10 +410,13 @@ Specified as they are built: see `docs/`. Their rules in brief:
   `/api/board/inbound/<name>`. The module fixes the channel, a message or a
   task, and paths into the payload for the title, the body and label values;
   a payload gives text only. A delivery proves itself with an HMAC-SHA256 of
-  `<delivery>.<timestamp>.<body>` under a secret named by `env()` (the scheme
-  outgoing webhooks sign with), compared in constant time, or with the secret
-  as a bearer token where the module says so. A timestamp, when sent or
-  required, is signed and held to a window. A body is capped at 256 KB before
+  `muster-inbound.v1.<name>.<delivery>.<timestamp>.<body>` under a secret
+  named by `env()`, compared in constant time, or with the secret as a bearer
+  token where the module says so. The name and purpose in the string keep a
+  request signed for one webhook, or by an outgoing one, from passing at
+  another, and `board()` refuses a secret variable two of them share. The
+  delivery ID and a timestamp held to a window are required unless the
+  module opts out per webhook. A body is capped at 256 KB before
   the check, and every refusal before it is verified reads the same. A
   delivery ID is an idempotency key under the webhook's principal,
   `inbound:<name>`, so a retry writes nothing. What it writes is labelled

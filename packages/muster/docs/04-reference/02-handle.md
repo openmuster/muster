@@ -205,6 +205,12 @@ both: declare every watcher on one handle.
 the same way, each secret named with `env('NAME')`: `start()` reads the
 secrets and sends them, under one lease, `hooks`.
 
+`board({ inbound })` declares
+[inbound webhooks](./03-http.md#inbound-webhooks) by name, each secret named
+with `env('NAME')`. Nothing reads them on `start()`: `mu serve` and
+`team.fetch` take their deliveries. `team.inbound` lists what a handle
+declares, each secret by its variable's name.
+
 A watcher starts from now: the first time it runs, it takes the board's head
 as its place, and what was posted before wakes nothing. Its place is the
 cursor `watch:<name>`. Each watcher is held by one host at a time, through
@@ -324,7 +330,7 @@ writes a test makes, so the watchers have their place.
 `team.fetch(request)` takes a web `Request` and returns a promise of a
 `Response`: what `mu serve` serves for this board, from the same code. That
 covers the routes in [the HTTP reference](./03-http.md), the live feed,
-`health`, and webhooks for the handle's `sync`. Every request needs a token, and the key is the one
+`health`, webhooks for the handle's `sync`, and its inbound webhooks. Every request needs a token, and the key is the one
 `mu serve` uses, so a token from `mu token create` works on both and
 `mu token revoke` stops it on both. That key is kept in muster's config
 folder, so the app must run with the same `HOME` or `MUSTER_CONFIG` as the

@@ -107,11 +107,18 @@ channel, whether it writes a message or a task, and which fields of the
 payload become text and label values. The sender chooses none of these.
 
 - **It proves who sent it before anything is written.** An HMAC-SHA256 over
-  the delivery's ID, its time and its exact body, under a secret named by
-  `env()`, compared in constant time. A body is capped at 256 KB before the
-  check. A refusal says only that the request couldn't be verified; why is
-  in `mu serve`'s error output. Optionally, a timestamp is required and held
-  to a window, so a recorded request can't be played back.
+  `muster-inbound.v1`, the webhook's name, the delivery's ID, its time and
+  its exact body, under a secret named by `env()`, compared in constant
+  time. A body is capped at 256 KB before the check. A refusal says only
+  that the request couldn't be verified; why is in `mu serve`'s error
+  output.
+- **A request can't be played back or moved.** The time is required and held
+  to a window of 5 minutes, and a delivery ID is required and written once.
+  The webhook's name is signed, so a request signed for one webhook fails at
+  another, and what an outgoing webhook signs fails at every inbound one.
+  `board()` refuses one secret variable named by two webhooks. A module can
+  make the time or the ID optional for a sender that can't send them, which
+  is weaker, and says so per webhook.
 - **A bearer secret is weaker.** With `auth: 'bearer'` the sender sends the
   secret itself. Anyone who sees one request can send others, so use it only
   over HTTPS and only for a sender that can't sign.

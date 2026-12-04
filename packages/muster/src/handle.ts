@@ -111,7 +111,7 @@ export function board(options: BoardOptions = {}): Board {
   const declaredHooks: readonly DeclaredHook[] = Object.freeze(hooks.map((hook) => Object.freeze({ ...hook, tail: structuredClone(hook.tail) })))
   // One name is one thing: a source label and an author name the webhook, and must not be mistaken for anything else.
   const inbound: readonly DeclaredInbound[] = Object.freeze(
-    checkInbound(inboundOptions, new Set([...watchers.map((watcher) => watcher.name), ...hooks.map((hook) => hook.name), ...Object.keys(sync)])).map((hook) =>
+    checkInbound(inboundOptions, new Set([...watchers.map((watcher) => watcher.name), ...hooks.map((hook) => hook.name), ...Object.keys(sync)]), new Set(hooks.map((hook) => hook.secret))).map((hook) =>
       Object.freeze({ ...hook, map: Object.freeze({ ...hook.map, labels: Object.freeze({ ...hook.map.labels }) }) }),
     ),
   )
