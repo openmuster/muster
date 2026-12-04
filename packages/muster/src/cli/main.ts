@@ -2267,7 +2267,7 @@ async function cloudTask(run: Run, parsed: Parsed, where: string, agent: (typeof
     agent: { ...agent, command: () => ({ bin: 'mu', args: inner }) },
     prompt: '',
     // A claim made for it here is the one it takes there: the claim's token, for this task alone.
-    env: { MUSTER_AGENT_ENV: passed.join(','), ...(held.claimToken ? { MUSTER_CLAIM_TOKEN: held.claimToken } : {}) },
+    env: { MUSTER_AGENT_ENV: passed.join(','), MUSTER_RUNNER: runner.name, ...(held.claimToken ? { MUSTER_CLAIM_TOKEN: held.claimToken } : {}) },
     board: { url, token },
     ...(modelKey ? { model: { key: modelKey } } : {}),
     ...(repo ? { repo, install: !on(parsed.flags, 'no-install') } : {}),
