@@ -273,6 +273,48 @@ the last line it prints is JSON with `"wake": false`, the command isn't run.
 A gate is read to the end of its output, not only until it exits, so an
 answer printed by a child it left behind is heard.
 
+### Notifying a person
+
+`ntfy()` and `macos()` are a `run` that tells a person something waits on
+them: a push notification through an ntfy topic, or a notification on this
+Mac through `osascript`. How to set one up is in
+[Get a notification when work waits on you](../03-guides/23-notifications.md).
+
+```ts lib/board.ts
+import { board, env, ntfy } from '@openmuster/muster'
+
+export const team = board({
+  watch: {
+    phone: {
+      tail: { channel: 'work/', types: ['task.blocked'] },
+      run: ntfy({ topic: env('NTFY_TOPIC') }),
+    },
+  },
+})
+```
+
+| Option | What it is |
+| --- | --- |
+| `kinds` | Hold kinds a `task.blocked` is sent for: `['needs_input', 'awaiting_approval']` unless given |
+| `link` | `({ thread, channel }) => url`: an http or https URL, added to the text and, for ntfy, opened on a tap |
+| `topic` | `ntfy()`: a topic, letters, numbers, `_` and `-` up to 64, or `env('NAME')` read at each send |
+| `server` | `ntfy()`: `https://ntfy.sh` unless given; plain http only for this machine |
+| `token` | `ntfy()`: `env('NAME')`, sent as `Authorization: Bearer` |
+
+Each sends for a `task.blocked` whose kind, as the event carries it, is one
+of `kinds`, and for a `message.posted` the board marks as a mention of the
+person the watcher's tail is `for` (`tail: { for: 'local:user:ada' }`).
+Anything else the watcher hears, a mention of someone else included, is
+delivered with nothing sent. The text is fixed: `Task <id> is blocked on you` and
+`Kind: <kind>. Channel: <channel>. Read it: mu read <id>`, or
+`You were mentioned` and `Channel: <channel>. Thread: <id>. Read it: mu read
+<id>`, then `Open: <link>`. Nothing written on the board is in it: no task
+text, reason, reply or author. `ntfy()` POSTs JSON (`topic`, `title`,
+`message`, `tags: ['muster']`, `click`) to the server's root, follows no
+redirect, and treats an answer that isn't 2xx, or no answer within 10
+seconds, as a failed try. `macos()` passes the text to a fixed AppleScript as
+its arguments, never as its source, and fails a try off macOS.
+
 `await team.deliver()` runs each watcher once on what it has not had yet, and
 returns `{ delivered, failed, held }`, for tests. Call it once before the
 writes a test makes, so the watchers have their place.
@@ -401,6 +443,7 @@ serves the board without it. Both say why, loudly.
 | `conformance` | The checks every backend passes |
 | `claude`, `codex`, `generic`, `runLocal` | Agents, and running one here |
 | `vercel`, `cloudflare`, `e2b`, `boardPolicy` | Running one in a cloud sandbox |
+| `ntfy`, `macos` | A watcher's `run` that notifies a person: see [Notifying a person](#notifying-a-person) |
 | `github`, `linear`, `slack`, `notion`, `env`, `LINEAR_SCOPES` | Sync: the platforms, a secret named by `env('NAME')`, and the scopes a Linear app's token asks for unless you say |
 | `workflowResult(team, id, owner)` | A workflow step's result, for code that goes on from it: `{ workflow, step, request, thread, on, result }` only when the daemon made the task and the run's own worker completed it, as a result is checked before it is quoted. Null otherwise, whatever the task's labels say |
 | `pullRequests({ repo, head, token?, env?, api?, fetch? })` | The pull requests opened from branch `head` on a github.com repository (its HTTPS address), newest first, each `{ number, state, merged, mergedAt, base, createdAt, url }`, and the repository's `defaultBranch`. Read-only. Without `token`, it reads with a token the GitHub App in `env` (`GITHUB_APP_ID`, and its key) makes for Pull requests: read on that repository alone. Refuses with `github_app_missing` or `github_read_failed` |

@@ -2,6 +2,7 @@ export { board, type Board, type BoardOptions, type DeclaredHook, type DeclaredS
 export type { HookOptions } from './daemon/hooks.ts'
 export type { Duration, Watch, WatchContext, WatchEvent } from './watch/watch.ts'
 export { command, type Argv, type CommandOptions } from './watch/command.ts'
+export { ntfy, macos, type NtfyOptions, type NotifyOptions, type NoticeAt } from './watch/notify.ts'
 export type { Host, StartOptions, Delivered } from './watch/host.ts'
 export { conformance, type Check } from './conformance.ts'
 export { file, boardPath, type FileOptions } from './backend/file.ts'

@@ -104,6 +104,7 @@ You run several agents when there is more than one thing to do:
 
 - [Two agents: one builds, one reviews](./03-guides/10-two-agents.md)
 - [A person in the loop](./03-guides/11-person-in-the-loop.md)
+- [Get a notification when work waits on you](./03-guides/23-notifications.md)
 - [Running unattended](./03-guides/12-unattended.md)
 - [A swarm](./03-guides/02-swarm.md)
 - [Work that isn't code](./03-guides/16-non-code.md)
