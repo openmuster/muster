@@ -1,6 +1,6 @@
 import { execFileSync, spawnSync } from 'node:child_process'
 import { accessSync, closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readFileSync, realpathSync } from 'node:fs'
-import { basename, dirname, join, resolve } from 'node:path'
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 
 export type SandboxSupport = { ok: true; detail: string } | { ok: false; detail: string; fix: string }
 
@@ -121,23 +121,26 @@ export function sandboxPlan(options: { cwd: string; home: string; path: string; 
   const cache = resolve(options.cache)
   const secrets = [...new Set([...SECRET_PATHS.map((path) => join(home, path)), join(resolve(options.config), 'keys')].flatMap(forms))]
 
-  const found = gitOut(['-C', cwd, 'rev-parse', '--absolute-git-dir', '--git-common-dir'], cleanEnv())
-  const gitDirs = found?.map((dir) => resolve(cwd, dir)) ?? []
-  const [gitDir, commonDir] = gitDirs
+  const found = gitOut(['-C', cwd, 'rev-parse', '--absolute-git-dir', '--git-common-dir', '--show-toplevel'], cleanEnv())
+  const [gitDir, commonDir] = (found ?? []).slice(0, 2).map((dir) => resolve(cwd, dir))
+  const top = found?.[2]
   const pointer = join(cwd, '.git')
   const locked: string[] = []
   if (commonDir) for (const name of ['hooks', 'config', 'config.worktree', 'info', 'modules']) locked.push(join(commonDir, name))
   if (gitDir) for (const name of ['hooks', 'config', 'config.worktree', 'commondir', 'gitdir']) locked.push(join(gitDir, name))
   // A worktree's pointer file names its git folder: rewritten, the next git outside the sandbox runs a folder the agent made.
   if (kind(pointer)?.isFile()) locked.push(pointer)
-  // Closed when git can't say where it is: better a repository the agent can't commit to than one it can redirect.
-  if (!found && kind(pointer)) locked.push(pointer)
+  // A `.git` that is not this run's own git folder is one the agent could make, with a config an unsandboxed git would run: when this
+  // isn't a repository, is a folder inside one, or git can't say where it is, the name is closed (better one the agent can't commit to than one it can redirect).
+  if (!found || !top || !forms(cwd).includes(resolve(top))) locked.push(pointer)
   locked.push(join(cwd, '.claude'), join(cwd, '.mcp.json'))
   if (options.outside) locked.push(join(cwd, 'CLAUDE.md'), join(cwd, 'AGENTS.md'))
 
   // A worktree commits into the common folder's objects, refs and logs and its own folder, and nothing else there: the rest holds
   // the other worktrees' pointers and config, which an unsandboxed git would run. A plain repository lists its worktrees there.
-  const shared = commonDir && gitDir && commonDir !== gitDir && !within(commonDir, cwd) ? [join(commonDir, 'objects'), join(commonDir, 'refs'), join(commonDir, 'logs'), gitDir] : []
+  // A git folder outside cwd that is no worktree's (a subfolder of a repository, a submodule, a separate git dir) is its own common folder, and is written whole, with the locks above.
+  const outside = commonDir && gitDir && !within(commonDir, cwd)
+  const shared = !outside ? [] : commonDir !== gitDir ? [join(commonDir, 'objects'), join(commonDir, 'refs'), join(commonDir, 'reftable'), join(commonDir, 'logs'), gitDir] : [commonDir]
   if (commonDir && gitDir === commonDir) locked.push(join(commonDir, 'worktrees'))
   const writable = [...options.writable.map((path) => resolve(path)), cache, ...shared]
 
@@ -149,7 +152,7 @@ export function sandboxPlan(options: { cwd: string; home: string; path: string; 
   // A toolchain on PATH needs its siblings (npm finds its lib beside bin), but only inside a version manager's tree: a bin elsewhere sits beside whatever else its owner keeps.
   const tools = options.path
     .split(':')
-    .filter(Boolean)
+    .filter(isAbsolute)
     .map((dir) => resolve(dir))
     .filter((dir) => dir.startsWith(`${home}/`))
     .map((dir) => {

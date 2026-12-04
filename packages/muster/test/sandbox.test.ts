@@ -1,6 +1,6 @@
 import { execFileSync, spawnSync } from 'node:child_process'
 import { existsSync, linkSync, mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { claude, claudeSettings, codex, generic, runLocal, sandboxPlan, sandboxSupport, type Agent, type SandboxPlan } from '../src/index.ts'
 import { reason, tempDir } from './helpers.ts'
@@ -55,7 +55,7 @@ describe('claudeSettings', () => {
 })
 
 describe('sandboxPlan', () => {
-  it("a worktree's common git folder is writable and its hooks and config are not", () => {
+  it("a worktree writes only what a commit needs of the common git folder, and its hooks and config are locked", () => {
     const dir = realpathSync(tempDir())
     const repo = join(dir, 'repo')
     mkdirSync(repo)
@@ -69,7 +69,7 @@ describe('sandboxPlan', () => {
     // Only what a commit writes: another worktree's pointers and config live in the rest of the common folder.
     expect(plan.writable).not.toContain(join(repo, '.git'))
     expect(plan.writable).not.toContain(realpathSync(join(repo, '.git')))
-    for (const name of ['objects', 'refs', 'logs']) expect(plan.writable).toContain(join(repo, '.git', name))
+    for (const name of ['objects', 'refs', 'reftable', 'logs']) expect(plan.writable).toContain(join(repo, '.git', name))
     expect(plan.writable).toContain(realpathSync(join(repo, '.git/worktrees/wt')))
     for (const name of ['hooks', 'config', 'config.worktree', 'info', 'modules']) expect(plan.locked).toContain(join(repo, '.git', name))
     const mine = realpathSync(join(repo, '.git/worktrees/wt'))
@@ -102,7 +102,46 @@ describe('sandboxPlan', () => {
     const broken = join(dir, 'broken')
     mkdirSync(join(broken, '.git'), { recursive: true })
     expect(sandboxPlan({ ...base, home: join(dir, 'home'), cwd: broken }).locked).toContain(join(broken, '.git'))
-    expect(sandboxPlan({ ...base, home: join(dir, 'home'), cwd: join(dir, 'none') }).locked).not.toContain(join(dir, 'none/.git'))
+    })
+
+  it('a .git the agent could make is locked: where cwd is no repository, or a folder inside one', () => {
+    const dir = realpathSync(tempDir())
+    mkdirSync(join(dir, 'none'))
+    expect(sandboxPlan({ ...base, home: join(dir, 'home'), cwd: join(dir, 'none') }).locked).toContain(join(dir, 'none/.git'))
+    const repo = join(dir, 'repo')
+    mkdirSync(join(repo, 'sub'), { recursive: true })
+    git(repo, 'init', '-q')
+    expect(sandboxPlan({ ...base, home: join(dir, 'home'), cwd: join(repo, 'sub') }).locked).toContain(join(repo, 'sub/.git'))
+    // The run's own is written, with its locks.
+    const own = sandboxPlan({ ...base, home: join(dir, 'home'), cwd: repo })
+    expect(own.locked).not.toContain(join(repo, '.git'))
+  })
+
+  it('a git folder outside cwd that is no worktree\'s is written whole, with its locks: a subfolder, a submodule, a separate git dir', () => {
+    const dir = realpathSync(tempDir())
+    const home = join(dir, 'home')
+    const repo = join(dir, 'repo')
+    mkdirSync(join(repo, 'sub'), { recursive: true })
+    git(repo, 'init', '-q')
+    git(repo, 'commit', '-q', '--allow-empty', '-m', 'x')
+    const lib = join(dir, 'lib')
+    mkdirSync(lib)
+    git(lib, 'init', '-q')
+    git(lib, 'commit', '-q', '--allow-empty', '-m', 'x')
+    execFileSync('git', ['-C', repo, '-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', lib, 'mod'], { stdio: 'pipe', env: { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@e', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@e' } })
+    const detached = join(dir, 'detached')
+    mkdirSync(detached)
+    git(detached, 'init', '-q', '--separate-git-dir', join(dir, 'gitdir'))
+    const layouts: [string, string, string][] = [
+      ['subfolder', join(repo, 'sub'), join(repo, '.git')],
+      ['submodule', join(repo, 'mod'), join(repo, '.git/modules/mod')],
+      ['separate git dir', detached, join(dir, 'gitdir')],
+    ]
+    for (const [name, cwd, folder] of layouts) {
+      const plan = sandboxPlan({ ...base, home, cwd })
+      expect(plan.writable, name).toContain(realpathSync(folder))
+      expect(plan.locked, name).toEqual(expect.arrayContaining([join(realpathSync(folder), 'hooks'), join(realpathSync(folder), 'config')]))
+    }
   })
 
   it('the config folder is never writable, only its claims; keys are a secret', () => {
@@ -164,6 +203,12 @@ describe('sandboxPlan', () => {
     expect(odd.readable).not.toContain('/home/ada/.ssh')
     expect(odd.writable).not.toContain('/home/ada/.aws')
     expect(odd.writable).toContain('/home/ada/board')
+  })
+
+  it('a relative PATH entry opens nothing: it would mean wherever muster was started', () => {
+    // Home is where the test runs, so a relative entry would resolve inside it.
+    const home = dirname(process.cwd())
+    expect(sandboxPlan({ ...base, home, path: '.:..:bin:~/bin:/usr/bin' }).readable).toEqual(sandboxPlan({ ...base, home, path: '/usr/bin' }).readable)
   })
 
   it('a path that does not exist yet is listed as where its folder really is', () => {

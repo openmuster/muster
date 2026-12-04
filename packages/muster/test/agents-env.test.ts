@@ -5,8 +5,9 @@ import { describe, expect, it } from 'vitest'
 // AGENTS.md, "No favourite agent": the core reads no agent-specific environment variables. The one place
 // that may name them is the adapter that says what each agent CLI needs passed through to it.
 const SRC = join(import.meta.dirname, '..', 'src')
-// The sandbox settings are Claude Code's own, so its version floor is named there and exported from the index.
-const ADAPTERS = new Set(['runner/agents.ts', 'runner/sandbox.ts', 'index.ts'])
+const ADAPTERS = new Set(['runner/agents.ts'])
+// A constant that merely starts like a variable's name: the Claude Code version the sandbox settings need, never read from the environment.
+const NOT_VARIABLES = new Set(['CLAUDE_FLOOR'])
 const AGENT_VARIABLE = /\b(?:(?:CLAUDE|ANTHROPIC|CODEX|OPENAI|GEMINI|CURSOR|AIDER|COPILOT)_[A-Z0-9_]+|CLAUDECODE)\b/g
 
 const sources = (dir: string): string[] =>
@@ -25,7 +26,7 @@ describe('no favourite agent', () => {
       readFileSync(path, 'utf8')
         .split('\n')
         .forEach((line, index) => {
-          for (const match of line.matchAll(AGENT_VARIABLE)) found.push(`src/${name}:${index + 1}: ${match[0]}`)
+          for (const match of line.matchAll(AGENT_VARIABLE)) if (!NOT_VARIABLES.has(match[0])) found.push(`src/${name}:${index + 1}: ${match[0]}`)
         })
     }
     expect(found).toEqual([])
