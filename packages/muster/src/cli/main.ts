@@ -26,6 +26,7 @@ import { stopAll as stopMcpTasks } from './mcp-tasks.ts'
 import * as launchd from '../daemon/launchd.ts'
 import { configDir } from './claims.ts'
 import { HELP, helpFor } from './help.ts'
+import { DOCTOR_SPEC, doctor, doctorText } from './doctor.ts'
 import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { conformance } from '../conformance.ts'
@@ -683,6 +684,15 @@ const commands: Record<string, Command> = {
         [...checks.map((check) => `${check.ok ? 'pass' : 'FAIL'}  ${check.name}${check.detail ? `\n      ${check.detail}` : ''}`), '', `${checks.length - failed.length} of ${checks.length} passed`].join('\n'),
       )
       return failed.length ? 1 : 0
+    },
+  },
+
+  doctor: {
+    spec: DOCTOR_SPEC,
+    async run(run, parsed) {
+      const report = await doctor({ team: run.team, flags: parsed.flags, env: run.io.env, service: (module) => (module ? serviceOf(module) : guardOf(parsed.flags, run.io.env)) })
+      print(run, report, () => doctorText(report))
+      return report.checks.every((check) => check.ok) ? 0 : 1
     },
   },
 

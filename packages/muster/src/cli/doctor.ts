@@ -1,0 +1,342 @@
+// `mu doctor`: what on this machine stops muster working, and what to run about it. It reads and never
+// changes anything: a board it would have to open to check is checked by its file first, since opening one
+// makes it its owner's alone. A secret is said by the name of its variable, never by its value.
+import { existsSync, readdirSync, statSync } from 'node:fs'
+import { delimiter, join } from 'node:path'
+import * as guard from '../daemon/guard.ts'
+import * as launchd from '../daemon/launchd.ts'
+import { leftover } from '../config/retired.ts'
+import { Failure } from '../failure.ts'
+import type { Board } from '../handle.ts'
+import { AGENTS } from '../runner/agents.ts'
+import { bare } from '../runner/cloud.ts'
+import { loadOidc, oidcPath } from '../serve/oidc.ts'
+import { isLoopback } from '../serve/server.ts'
+import { keyName } from '../serve/token.ts'
+import { str, type Flags, type Spec } from './args.ts'
+import { configDir } from './claims.ts'
+import { chooseModule, loadBoard, plan, type ModulePath } from './module.ts'
+
+export const DOCTOR_SPEC = { value: ['module'], bool: ['no-module'] } as const satisfies Spec
+
+/** The Node versions muster runs on: package.json's `engines`, which a test keeps this equal to. */
+export const NODE_RANGE = '^22.22.3 || >=24.15'
+
+/** What one check found. `fix` is what to run, and only a check that isn't ok has one. */
+export type Result = { name: string; ok: boolean; detail: string; fix?: string }
+
+/** The board module, once looked for: none, one this mu can't load itself, one that failed, or its board. */
+type Found = { module: null } | { module: ModulePath; elsewhere: true } | { module: ModulePath | null; error: Failure } | { module: ModulePath; team: Board }
+
+export type Context = {
+  /** The board the command line names, not yet opened. */
+  team: Board
+  flags: Flags
+  env: NodeJS.ProcessEnv
+  /** The daemon's service for a board: its name and its restart guard, as `mu daemon` works them out. */
+  service: (module: Board | null) => { name: string; path: string }
+}
+
+type Shared = Context & { who: () => Promise<Awaited<ReturnType<Board['whoami']>>>; found: () => Promise<Found> }
+
+/** A check: adding one is adding an entry to `CHECKS`. */
+type Check = (context: Shared) => Result | Promise<Result>
+
+const ok = (name: string, detail: string): Result => ({ name, ok: true, detail })
+const problem = (name: string, detail: string, fix: string): Result => ({ name, ok: false, detail, fix })
+const message = (error: unknown) => (error instanceof Error ? error.message : String(error))
+const fixOf = (error: unknown, otherwise: string) => (error instanceof Failure ? (error.hint ?? error.next[0] ?? otherwise) : otherwise)
+
+/** Whether a version is in a range written as `^a.b.c || >=a.b`: the forms `engines` uses. */
+function within(version: string, range: string): boolean {
+  const parts = (text: string) => text.split('.').map((part) => Number(part) || 0)
+  const [major = 0, minor = 0, patch = 0] = parts(version)
+  const atLeast = (want: number[]) => {
+    const have = [major, minor, patch]
+    for (let at = 0; at < 3; at++) if (have[at] !== (want[at] ?? 0)) return have[at]! > (want[at] ?? 0)
+    return true
+  }
+  return range.split('||').some((each) => {
+    const term = each.trim()
+    if (term.startsWith('^')) return major === parts(term.slice(1))[0] && atLeast(parts(term.slice(1)))
+    if (term.startsWith('>=')) return atLeast(parts(term.slice(2)))
+    return false
+  })
+}
+
+/** The paths at and under `path` that anyone but their owner may read, write or enter, with their modes. */
+function open(path: string): { path: string; mode: string; dir: boolean }[] {
+  let stat
+  try {
+    stat = statSync(path)
+  } catch {
+    return []
+  }
+  const here = stat.mode & 0o077 ? [{ path, mode: (stat.mode & 0o777).toString(8), dir: stat.isDirectory() }] : []
+  if (!stat.isDirectory()) return here
+  return [...here, ...readdirSync(path).flatMap((name) => open(join(path, name)))]
+}
+
+const modesChecked = process.platform !== 'win32'
+
+/** What a list of loose paths reads as, one sentence: the first few, and how many more. */
+function looseText(found: { path: string; mode: string }[]): string {
+  const shown = found.slice(0, 3).map((each) => `${each.path} is ${each.mode}, open to others`)
+  return found.length > 3 ? `${shown.join('; ')}; and ${found.length - 3} more` : shown.join('; ')
+}
+
+/** A folder of secrets: everything in it its owner's alone. */
+function secretFolder(name: string, folder: string, none: string, some: (count: number) => string): Result {
+  if (!existsSync(folder)) return ok(name, none)
+  if (!modesChecked) return ok(name, `${folder}: file modes aren't checked on Windows`)
+  const loose = open(folder)
+  if (loose.length) return problem(name, looseText(loose), `chmod -R go-rwx ${folder}`)
+  const count = (function files(path: string): number {
+    return readdirSync(path, { withFileTypes: true }).reduce((sum, entry) => sum + (entry.isDirectory() ? files(join(path, entry.name)) : 1), 0)
+  })(folder)
+  return ok(name, count ? `${some(count)} in ${folder}, owner only` : none)
+}
+
+function onPath(bin: string, env: NodeJS.ProcessEnv): string | null {
+  for (const dir of (env.PATH ?? '').split(delimiter)) {
+    if (!dir) continue
+    const path = join(dir, bin)
+    try {
+      if (statSync(path).isFile() && statSync(path).mode & 0o111) return path
+    } catch {
+      // Not here.
+    }
+  }
+  return null
+}
+
+const node: Check = () => {
+  const version = process.versions.node
+  const sqlite = (() => {
+    try {
+      return Boolean(process.getBuiltinModule?.('node:sqlite'))
+    } catch {
+      return false
+    }
+  })()
+  if (!within(version, NODE_RANGE)) return problem('node', `v${version}, and muster runs on Node ${NODE_RANGE}`, 'install Node 24.15 or later, then run mu doctor with it')
+  if (!sqlite) return problem('node', `v${version} has no node:sqlite, which every board is kept in`, 'install Node 24.15 or later, built with SQLite')
+  return ok('node', `v${version}, node:sqlite available`)
+}
+
+const board: Check = async (context) => {
+  const url = str(context.flags, 'url') ?? context.env.MUSTER_URL
+  if (url) {
+    try {
+      await context.team.head()
+      return ok('board', `${bare(url)}, served, and it answers this token`)
+    } catch (error) {
+      return problem('board', `${bare(url)}: ${message(error)}`, fixOf(error, 'check MUSTER_URL and MUSTER_TOKEN'))
+    }
+  }
+  let path: string
+  try {
+    path = (await context.who()).where
+  } catch (error) {
+    return problem('board', message(error), fixOf(error, 'mu help lists the flags that name a board'))
+  }
+  if (!existsSync(path)) return ok('board', `no board yet at ${path}: the first command that writes makes it`)
+  if (modesChecked) {
+    // Opening a board would make its file its owner's alone, so it is looked at before it is opened.
+    const loose = [path, `${path}-wal`, `${path}-shm`, path.replace(/\.db$/, '.files')].flatMap(open)
+    if (loose.length) {
+      const files = loose.filter((each) => !each.dir).map((each) => each.path)
+      const dirs = loose.filter((each) => each.dir).map((each) => each.path)
+      const fix = [...(files.length ? [`chmod 600 ${files.join(' ')}`] : []), ...(dirs.length ? [`chmod -R go-rwx ${dirs.join(' ')}`] : [])].join(' && ')
+      return problem('board', looseText(loose), fix)
+    }
+  }
+  try {
+    await context.team.head()
+  } catch (error) {
+    return problem('board', `${path} doesn't open: ${message(error)}`, fixOf(error, `mu backup <file> from a copy that opens, or move ${path} aside`))
+  }
+  return ok('board', `${path}, owner only`)
+}
+
+const keys: Check = () => secretFolder('keys', join(configDir(), 'keys'), 'no signing key yet: mu serve or mu token create makes one', (count) => `${count} signing ${count === 1 ? 'key' : 'keys'}`)
+
+const claims: Check = () => secretFolder('claims', join(configDir(), 'claims'), 'no claim held', (count) => `${count} ${count === 1 ? 'claim' : 'claims'} kept`)
+
+const profile: Check = async (context) => {
+  const named = str(context.flags, 'as') !== undefined ? '--as' : context.env.MUSTER_PROFILE ? 'MUSTER_PROFILE' : null
+  try {
+    const me = await context.who()
+    return ok('profile', me.profile ? `${me.profile}, from ${named ?? 'the token'}, as ${me.principal}` : `none: you write as ${me.principal}`)
+  } catch {
+    // The board check says why it can't be asked.
+    const as = str(context.flags, 'as') ?? context.env.MUSTER_PROFILE
+    return ok('profile', as ? `${as}, from ${named}` : 'none')
+  }
+}
+
+const serve: Check = async (context) => {
+  if (str(context.flags, 'url') ?? context.env.MUSTER_URL) return ok('serve', 'the board is served by the machine at MUSTER_URL: its settings are there')
+  const env = context.env
+  const where = (await context.who().catch(() => null))?.where
+  const folder = join(configDir(), 'keys')
+  const names = where && existsSync(folder) ? readdirSync(folder).filter((name) => name.startsWith(`${keyName(where)}.`)) : []
+  const key = names.includes(`${where ? keyName(where) : ''}.key`)
+  const retired = names.filter((name) => name.endsWith('.retired')).length
+  const oidc = existsSync(oidcPath())
+  const allowed = (env.MUSTER_ALLOW_HOSTS ?? '').split(',').map((name) => name.trim()).filter(Boolean)
+  const host = env.MUSTER_HOST
+  const port = env.MUSTER_PORT
+  if (!host && !port && !allowed.length && env.MUSTER_ALLOW_JOINS !== '1' && !key && !oidc) return ok('serve', 'not served from this machine: mu serve serves it')
+  if (port !== undefined && !/^[0-9]+$/.test(port)) return problem('serve', `MUSTER_PORT is ${JSON.stringify(port.slice(0, 20))}, not a port`, 'set MUSTER_PORT to a number, such as 4100')
+  if (host && !isLoopback(host) && !allowed.length) return problem('serve', `MUSTER_HOST is ${host}, beyond this machine, and MUSTER_ALLOW_HOSTS names no host: mu serve refuses to start`, 'set MUSTER_ALLOW_HOSTS to the name the board is reached by')
+  let trusts = 0
+  if (oidc) {
+    try {
+      trusts = loadOidc().length
+    } catch (error) {
+      return problem('serve', message(error), fixOf(error, `fix ${oidcPath()}`))
+    }
+  }
+  const parts = [
+    `listens on ${host ?? '127.0.0.1'}:${port ?? 4100}${allowed.length ? ` for ${allowed.join(', ')}` : ''}`,
+    `joins ${env.MUSTER_ALLOW_JOINS === '1' ? 'open' : 'closed'}`,
+    key ? 'signing key kept' : 'no signing key yet',
+    ...(retired ? [`${retired} retired ${retired === 1 ? 'key' : 'keys'}`] : []),
+    ...(oidc ? [`${trusts} OIDC ${trusts === 1 ? 'workload' : 'workloads'}`] : []),
+  ]
+  return ok('serve', parts.join(', '))
+}
+
+const agents: Check = (context) => {
+  const found = Object.keys(AGENTS).map((bin) => ({ bin, path: onPath(bin, context.env) }))
+  if (found.every((each) => each.path === null)) return ok('agents', `none of ${found.map((each) => each.bin).join(', ')} is on PATH: mu run --agent needs one, mu run -- <cmd> none`)
+  return ok('agents', found.map((each) => (each.path ? `${each.bin} at ${each.path}` : `${each.bin} not on PATH`)).join(', '))
+}
+
+const daemon: Check = async (context) => {
+  const found = await context.found()
+  const service = context.service('team' in found ? found.team : null)
+  const { parked } = guard.readGuard(service.path)
+  if (parked) return problem('daemon', `stopped since ${parked.at}: ${parked.why}`, 'mu daemon reset')
+  const retired = leftover()
+  if (retired.length) return problem('daemon', `${retired.map((file) => file.path).join(', ')} ${retired.length === 1 ? 'is' : 'are'} no longer read: mu daemon run and mu serve refuse to start`, 'mu daemon status says what to move into a board module')
+  let installed = false
+  try {
+    installed = typeof process.getuid === 'function' && launchd.loaded(service.name)
+  } catch {
+    // No service manager to ask.
+  }
+  return ok('daemon', installed ? `${launchd.label(service.name)} loaded` : 'not installed: mu daemon run runs it here, mu daemon install at login')
+}
+
+const sync: Check = async (context) => {
+  const found = await context.found()
+  if ('error' in found) return problem('sync', message(found.error), fixOf(found.error, 'mu daemon status says more'))
+  if (found.module === null) return ok('sync', 'no board module: nothing syncs')
+  if ('elsewhere' in found) return ok('sync', `${found.module.path} runs with its project's own muster: run that install's mu doctor`)
+  const reads = [...found.team.sync.flatMap((each) => each.env.map((name) => ({ name, what: `sync ${each.key}` }))), ...found.team.hooks.map((hook) => ({ name: hook.secret, what: `hook ${hook.name}` }))]
+  const missing = reads.filter((each) => !context.env[each.name])
+  if (missing.length) {
+    const names = [...new Set(missing.map((each) => each.name))]
+    return problem(
+      'sync',
+      `${found.module.path} reads ${missing.map((each) => `${each.name} (${each.what})`).join(', ')}, not set here`,
+      `export ${names.map((name) => `${name}=<value>`).join(' ')}, and for the daemon: mu daemon install ${names.map((name) => `--env ${name}`).join(' ')}`,
+    )
+  }
+  const declared = [...found.team.sync.map((each) => `${each.key} (${each.type})`), ...found.team.hooks.map((hook) => `hook ${hook.name}`)]
+  return ok('sync', declared.length ? `${found.module.path}: ${declared.join(', ')}, every secret set` : `${found.module.path} declares no sync or hooks`)
+}
+
+const cloud: Check = (context) => {
+  const env = context.env
+  const set = (name: string) => Boolean(env[name])
+  const wrong: string[] = []
+  const fixes: string[] = []
+  const ready: string[] = []
+  if (set('E2B_API_KEY') || set('MUSTER_E2B_TEMPLATE')) {
+    if (!set('E2B_API_KEY')) {
+      wrong.push('MUSTER_E2B_TEMPLATE is set and E2B_API_KEY is not')
+      fixes.push('set E2B_API_KEY')
+    } else ready.push(set('MUSTER_E2B_TEMPLATE') ? 'e2b' : 'e2b (give --template)')
+  }
+  const vercel = ['VERCEL_TOKEN', 'VERCEL_TEAM_ID', 'VERCEL_PROJECT_ID'].filter(set)
+  if (vercel.length && vercel.length < 3) {
+    wrong.push(`${vercel.join(' and ')} ${vercel.length === 1 ? 'is' : 'are'} set, and the Vercel runner needs VERCEL_TOKEN, VERCEL_TEAM_ID and VERCEL_PROJECT_ID together`)
+    fixes.push('set all three Vercel variables, or none')
+  } else if (vercel.length || set('VERCEL_OIDC_TOKEN')) ready.push('vercel')
+  const cf = ['MUSTER_CF_WORKER', 'MUSTER_CF_SECRET'].filter(set)
+  if (cf.length === 1) {
+    wrong.push(`${cf[0]} is set and ${cf[0] === 'MUSTER_CF_WORKER' ? 'MUSTER_CF_SECRET' : 'MUSTER_CF_WORKER'} is not`)
+    fixes.push('set MUSTER_CF_WORKER and MUSTER_CF_SECRET together')
+  } else if (cf.length === 2) ready.push('cloudflare')
+  if (set('GITHUB_APP_ID') || set('GITHUB_APP_KEY_FILE') || set('GITHUB_APP_PRIVATE_KEY')) {
+    const file = env.GITHUB_APP_KEY_FILE
+    if (!/^[0-9]+$/.test(env.GITHUB_APP_ID ?? '')) {
+      wrong.push("GITHUB_APP_ID isn't the App's numeric ID")
+      fixes.push("set GITHUB_APP_ID to the App ID on the App's settings page")
+    } else if (!file && !set('GITHUB_APP_PRIVATE_KEY')) {
+      wrong.push('the GitHub App has no private key: GITHUB_APP_KEY_FILE is not set')
+      fixes.push("set GITHUB_APP_KEY_FILE to the App's .pem")
+    } else if (file && !existsSync(file)) {
+      wrong.push(`GITHUB_APP_KEY_FILE names ${file}, which isn't there`)
+      fixes.push("set GITHUB_APP_KEY_FILE to the App's .pem")
+    } else if (file && modesChecked && open(file).length) {
+      wrong.push(looseText(open(file)))
+      fixes.push(`chmod 600 ${file}`)
+    } else ready.push('github app')
+  }
+  if ((ready.some((name) => name !== 'github app') || wrong.length) && !set('MUSTER_URL') && !set('MUSTER_SANDBOX_URL')) {
+    wrong.push('a cloud run reaches the board at MUSTER_URL or MUSTER_SANDBOX_URL, and neither is set')
+    fixes.push('serve the board with mu serve behind an https name, and set MUSTER_SANDBOX_URL to it')
+  }
+  if (wrong.length) return problem('cloud', wrong.join('; '), fixes.join('; '))
+  return ok('cloud', ready.length ? `set up: ${ready.join(', ')}` : 'no cloud runner set up: mu run runs agents on this machine')
+}
+
+/** Every check, in the order they are printed. */
+export const CHECKS: Check[] = [node, board, keys, claims, profile, serve, agents, daemon, sync, cloud]
+
+/** Runs every check. A check that throws is a problem it found, said as one. */
+export async function doctor(context: Context): Promise<{ checks: Result[] }> {
+  let who: ReturnType<Shared['who']> | undefined
+  let found: Promise<Found> | undefined
+  const shared: Shared = {
+    ...context,
+    who: () => (who ??= context.team.whoami()),
+    found: () =>
+      (found ??= (async (): Promise<Found> => {
+        let module: ModulePath | null = null
+        try {
+          module = chooseModule(context.flags, context.env).module
+          if (!module) return { module: null }
+          if (existsSync(module.path) && plan(module.path, context.env).kind === 'reexec') return { module, elsewhere: true }
+          return { module, team: await loadBoard(module) }
+        } catch (error) {
+          return { module, error: error instanceof Failure ? error : new Failure('module_failed', message(error)) }
+        }
+      })()),
+  }
+  const checks: Result[] = []
+  try {
+    for (const [at, check] of CHECKS.entries()) {
+      try {
+        checks.push(await check(shared))
+      } catch (error) {
+        checks.push(problem(check.name || `check ${at + 1}`, message(error), fixOf(error, 'mu help')))
+      }
+    }
+  } finally {
+    const loaded = found ? await found : null
+    if (loaded && 'team' in loaded) loaded.team.close()
+  }
+  return { checks }
+}
+
+/** A line per check, then how many problems there are. */
+export function doctorText(report: { checks: Result[] }): string {
+  const lines = report.checks.map((check) => `${(check.ok ? 'ok' : 'problem').padEnd(9)}${check.name.padEnd(9)}${check.detail}${check.fix ? `  fix: ${check.fix}` : ''}`)
+  const problems = report.checks.filter((check) => !check.ok).length
+  return [...lines, '', problems ? `${problems} ${problems === 1 ? 'problem' : 'problems'}` : 'every check is ok'].join('\n')
+}

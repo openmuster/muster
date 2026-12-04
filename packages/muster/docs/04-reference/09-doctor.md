@@ -1,0 +1,92 @@
+---
+title: mu doctor
+description: What mu doctor checks on your machine, what each line means, and what it prints with --json. For anyone whose board, daemon, server or runners don't behave, and for scripts that check a machine before they use it.
+---
+
+## Run it
+
+```bash
+mu doctor
+mu doctor --json
+mu doctor --module ./board.ts
+```
+
+`mu doctor` checks the setup this machine gives muster and prints one line
+per check: `ok` or `problem`, the check's name, and what it found. A problem
+ends with `fix:` and what to run. It exits 0 when every check is ok and 1
+when any is a problem.
+
+```text
+ok       node     v24.15.0, node:sqlite available
+ok       board    /Users/ada/.muster/main.db, owner only
+problem  keys     /Users/ada/.config/muster/keys/3f2a9c1b7d4e8a60.key is 644, open to others  fix: chmod -R go-rwx /Users/ada/.config/muster/keys
+ok       claims   no claim held
+ok       profile  none: you write as local:user:ada
+ok       serve    not served from this machine: mu serve serves it
+ok       agents   claude at /opt/homebrew/bin/claude, codex not on PATH
+ok       daemon   not installed: mu daemon run runs it here, mu daemon install at login
+ok       sync     no board module: nothing syncs
+ok       cloud    no cloud runner set up: mu run runs agents on this machine
+
+1 problem
+```
+
+It changes nothing. Opening a board makes its file readable by you alone, so
+`mu doctor` reads the board's file mode before it opens it, and opens it only
+when the mode is right. It never makes a signing key, a claim or a service.
+
+It names a secret by its variable and never prints its value: not a token,
+a key, a password in a URL, or what a key file holds. It asks nothing over
+the network but the board itself, when `MUSTER_URL` names a served one.
+
+The [MCP](../03-guides/17-mcp.md) tool doesn't run it: what it reads is this
+machine's, not the board's.
+
+## What it checks
+
+| Check | Ok when | A problem when |
+| --- | --- | --- |
+| `node` | Node is one muster supports, `^22.22.3 \|\| >=24.15`, with `node:sqlite` | Node is older, or has no `node:sqlite` |
+| `board` | The board's file and its `-wal`, `-shm` and `.files` are yours alone and it opens; there is no board yet; or the served board answers your token | Anyone else may read or write any of them, the file doesn't open, or the served board refuses |
+| `keys` | Everything in `keys/` in the config folder is yours alone, or there is no key yet | Anyone else may read or write a file or folder there |
+| `claims` | Everything in `claims/` is yours alone, or there is no claim | The same, for `claims/` |
+| `profile` | Always: the [profile](../01-concepts/06-actors.md) you write as, and where it came from | Never |
+| `serve` | `mu serve` would start with `MUSTER_HOST`, `MUSTER_PORT`, `MUSTER_ALLOW_HOSTS` and `oidc.json` as they are, or none of them is set | `MUSTER_HOST` is beyond this machine with no `MUSTER_ALLOW_HOSTS`, `MUSTER_PORT` isn't a number, or `oidc.json` doesn't load |
+| `agents` | Always: which agent CLIs `mu run --agent` can start are on `PATH` | Never |
+| `daemon` | The daemon hasn't stopped restarting, and no file from before board modules is left | Its restart guard stopped it, or `watchers.json`, `sync.json` or `hooks.json` is still in the config folder |
+| `sync` | Every variable the [board module](../01-concepts/17-board-module.md)'s sync and outgoing webhooks name with `env()` is set, or there is no module | One isn't set, or the module doesn't load |
+| `cloud` | Each cloud runner and the GitHub App is set up whole, or not at all | One is set up halfway, the App's key file is open to others, or a runner is set up and the board has no URL a sandbox reaches |
+
+The file checks are the files on [Files muster keeps](./08-files.md). File
+modes aren't checked on Windows.
+
+`agents` says whether each CLI is on `PATH`, not whether it is signed in:
+that can't be told without asking its vendor. `mu doctor` reads variables
+from the shell it runs in. An installed daemon reads the ones
+`mu daemon install --env` gave it, so a `sync` check that passes here can
+still fail there.
+
+The module is the one `mu daemon` would run: `--module`, `MUSTER_MODULE`,
+or `~/.config/muster/board.ts` when no board is named. `--no-module` leaves
+it out. A module whose project has a muster install of its own is checked by
+that install's `mu doctor`.
+
+## JSON
+
+`--json` prints one document, with the checks in the order above:
+
+```json
+{
+  "checks": [
+    { "name": "node", "ok": true, "detail": "v24.15.0, node:sqlite available" },
+    { "name": "keys", "ok": false, "detail": "/Users/ada/.config/muster/keys/3f2a9c1b7d4e8a60.key is 644, open to others", "fix": "chmod -R go-rwx /Users/ada/.config/muster/keys" }
+  ]
+}
+```
+
+Branch on `name` and `ok`. `detail` and `fix` are for people and may change.
+Only a check that isn't ok has a `fix`.
+
+A command line `mu doctor` can't run at all, such as a `MUSTER_URL` with no
+`MUSTER_TOKEN`, is an error like any other command's: see
+[Errors](./05-errors.md).

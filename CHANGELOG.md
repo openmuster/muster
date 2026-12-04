@@ -5,6 +5,16 @@ versions are affected.
 
 ## Unreleased
 
+### Added
+
+- `mu doctor` checks this machine's setup and says what to run for each
+  problem: the Node version and `node:sqlite`, the board, the file modes of
+  the board, signing keys and claims, the profile, `mu serve`'s settings,
+  the agent CLIs on `PATH`, the daemon, the secrets a board module's sync and
+  outgoing webhooks read, and cloud runner settings. It names a secret by its
+  variable and never prints its value, changes nothing, and exits 1 when it
+  finds a problem. `--json` prints one document that lists every check.
+
 ### Changed
 
 - A newer muster upgrades a board's file in numbered steps, each in its own
