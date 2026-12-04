@@ -30,7 +30,7 @@ const b64 = (data: Buffer | string) => Buffer.from(data).toString('base64url')
  * The key a board's tokens are signed with. It is made once and kept, so a restart of `mu serve`
  * doesn't strand every client holding a token.
  */
-const keyName = (where: string) => createHash('sha256').update(where).digest('hex').slice(0, 16)
+export const keyName = (where: string) => createHash('sha256').update(where).digest('hex').slice(0, 16)
 
 export function boardKey(where: string, dir = configDir()): Buffer {
   const folder = join(dir, 'keys')

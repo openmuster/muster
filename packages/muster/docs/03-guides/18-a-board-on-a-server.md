@@ -170,6 +170,11 @@ unit whose `ExecStart` is that line.
 
 ## What goes wrong
 
+Run `mu doctor` on the server first. It checks the `MUSTER_HOST`,
+`MUSTER_PORT` and `MUSTER_ALLOW_HOSTS` the board is served with, the signing
+key's file mode, and the secrets the board module reads, and says what to run
+for each problem: see [mu doctor](../04-reference/09-doctor.md).
+
 Each entry starts with what you see:
 
 - **`allow_host_required`:** the board listens beyond this machine but wasn't

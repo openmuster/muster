@@ -129,6 +129,11 @@ the list, and a stopped daemon starts within a few seconds. If the service is
 installed but not running, `mu daemon reset` starts it. `mu daemon install`
 clears the list too.
 
+To check the setup the daemon depends on, run `mu doctor`. It checks the
+board's file, the secrets the board module reads, and files left from before
+board modules, and says what to run for each problem. See
+[mu doctor](../04-reference/09-doctor.md).
+
 The same applies under systemd or any supervisor that restarts on failure,
 since the guard is in `mu daemon run` itself.
 

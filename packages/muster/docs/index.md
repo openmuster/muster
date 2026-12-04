@@ -138,3 +138,4 @@ You run several agents when there is more than one thing to do:
 - [Conformance](./04-reference/06-conformance.md)
 - [Porting from the JSON files](./04-reference/07-porting.md)
 - [Files muster keeps](./04-reference/08-files.md)
+- [mu doctor](./04-reference/09-doctor.md)
