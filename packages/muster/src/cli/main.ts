@@ -25,7 +25,7 @@ import { answer as answerMcp, headerProblem as mcpHeaders } from './mcp.ts'
 import { stopAll as stopMcpTasks } from './mcp-tasks.ts'
 import * as launchd from '../daemon/launchd.ts'
 import { configDir } from './claims.ts'
-import { HELP, helpFor } from './help.ts'
+import { HELP, helpFor, startHelp } from './help.ts'
 import { PLAIN, painter, type Paint } from './colour.ts'
 import { DOCTOR_SPEC, doctor, doctorText } from './doctor.ts'
 import { mkdtempSync } from 'node:fs'
@@ -2516,8 +2516,9 @@ export async function main(argv: readonly string[], given: Io): Promise<number> 
     ? { ...given, out: (text) => given.out(colour.finish(shown(text))), err: (text) => given.err(colour.strip(shown(text))), paint: colour.paint }
     : { ...given, out: (text) => given.out(shown(text)), err: (text) => given.err(shown(text)) }
   const name = argv[0]
+  // A bare `mu`, `mu --help` and `mu help` print where to start; with --all, every command.
   if (name === undefined || name === '--help') {
-    io.out(HELP)
+    io.out(own.includes('--all') ? HELP : startHelp())
     return 0
   }
   if (name === '--version' || name === 'version') {
@@ -2527,12 +2528,12 @@ export async function main(argv: readonly string[], given: Io): Promise<number> 
   // `mu help <command>` and `mu <command> --help` print the one page there is, for a command there is.
   const asked = name === 'help' ? argv[1] : name
   if (asked === undefined || (name === 'help' && (asked.startsWith('--') || asked === 'help'))) {
-    io.out(HELP)
+    io.out(own.includes('--all') ? HELP : startHelp())
     return 0
   }
   if (asked !== 'mcp' && !Object.hasOwn(commands, asked)) {
     const meant = meantCommand(asked, Object.keys(commands))
-    return fail(io, json, meant ? new Failure('unknown_command', `Unknown command "${asked}".`, { exit: 2, hint: `Did you mean mu ${meant}?`, next: ['mu help'] }) : misuse('unknown_command', `Unknown command "${asked}".`, 'mu help lists the commands.'))
+    return fail(io, json, meant ? new Failure('unknown_command', `Unknown command "${asked}".`, { exit: 2, hint: `Did you mean mu ${meant}?`, next: ['mu help --all'] }) : misuse('unknown_command', `Unknown command "${asked}".`, 'mu help --all lists the commands.'))
   }
   if (name === 'help' || own.includes('--help')) {
     // A command's own part of the help, cut from the whole; the whole when it has none.
