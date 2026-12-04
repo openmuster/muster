@@ -1,6 +1,7 @@
 // Makes the board that upgrade.test.ts opens. Run it with a RELEASED muster, never the checkout:
 //   node test/fixtures/make-board.mjs <path to that release's dist/index.js> <out dir>
-// It is not run by the tests. The files it wrote for 0.1.1 are committed in fixtures/v0.1.1.
+// It is not run by the tests. The files it wrote for 0.1.1 are committed in fixtures/v0.1.1, and the
+// board 0.3.1-alpha.7 wrote (store version 10, for migrations.test.ts) in fixtures/v0.3.1-alpha.7.
 import { mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'

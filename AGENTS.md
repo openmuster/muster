@@ -168,6 +168,7 @@ restating it, and name that in the table. A new rule gets a row.
 | No favourite agent | The core reads no agent-specific environment variables and assumes no particular terminal or vendor | `test/agents-env.test.ts` (variables); the terminal and vendor part is judgment |
 | Erasable TypeScript | No enums, namespaces or parameter properties, so tests can run the CLI from source | `erasableSyntaxOnly` in `tsconfig.base.json`, through `pnpm typecheck` |
 | The CLI is a product | Plain text in columns, a line per fact, errors as data, exit codes 0, 1, 2, 130 and 143. `--json` prints exactly one document | `test/cli.test.ts` (exit codes, one `--json` document); the layout is judgment |
+| Tables change by migration | A change to a board's tables is a new numbered step at the end of `MIGRATIONS` in `src/store/schema.ts`, never an edit to a released step. A new board and an upgraded one end with the same schema | Partly: `test/migrations.test.ts` (every released shape upgrades to a new board's schema); editing a released step is judgment |
 | The layers point one way | See Structure: the CLI calls the handle, the policy layer sits on the store | `no-restricted-imports` in `.oxlintrc.json`, through `pnpm lint` |
 
 ## Credit

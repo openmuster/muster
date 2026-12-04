@@ -149,8 +149,10 @@ docker run -d --name board --restart unless-stopped \
   -e MUSTER_ALLOW_HOSTS=board.example.com muster
 ```
 
-A newer muster upgrades the board's file when it opens it. An older muster
-can't open that file afterwards, so the backup is how you go back.
+A newer muster upgrades the board's file when it opens it, in numbered
+steps, each in its own transaction. An upgrade that fails leaves the file at
+the last step that finished, and opening it again runs the rest. An older
+muster can't open that file afterwards, so the backup is how you go back.
 
 ## Run it without a container
 

@@ -3,6 +3,16 @@
 What changed for people who use muster, newest first. Security fixes say which
 versions are affected.
 
+## Unreleased
+
+### Changed
+
+- A newer muster upgrades a board's file in numbered steps, each in its own
+  transaction. An upgrade that fails leaves the board at the last step that
+  finished, and opening it again runs the rest. The tables are the same as
+  before: a board made by any earlier release ends with the same schema as a
+  new one.
+
 ## 0.3.1-alpha.7
 
 ### Security
