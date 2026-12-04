@@ -27,6 +27,7 @@ import { stopAll as stopMcpTasks } from './mcp-tasks.ts'
 import * as launchd from '../daemon/launchd.ts'
 import { configDir } from './claims.ts'
 import { HELP, helpFor, startHelp } from './help.ts'
+import { SHELLS, completion, type Shell } from './completion.ts'
 import { PLAIN, painter, type Paint } from './colour.ts'
 import { DOCTOR_SPEC, doctor, doctorText } from './doctor.ts'
 import { mkdtempSync } from 'node:fs'
@@ -338,7 +339,15 @@ const filterOf = (parsed: Parsed, channelAt: number): Filter => {
 
 const FEED: Spec = { value: ['re', 'by', 'mentions', 'text', 'for', 'after', 'timeout', 'last'], many: ['label', 'type', 'kind'], bool: ['root'] }
 
-type Command = { spec: Spec; run: (run: Run, parsed: Parsed) => Promise<number | void> }
+/** A command, and how it is run. One with `board: false` reads nothing of a board's, and runs with none opened. */
+type Command = { spec: Spec; board?: false; run: (run: Run, parsed: Parsed) => Promise<number | void> }
+
+/** The board a command that opens none is given: it has no reason to touch it. */
+const NO_BOARD = new Proxy({} as Board, {
+  get(_, key) {
+    throw new Error(`This command opens no board, and read its ${String(key)}.`)
+  },
+})
 
 const WRITE: Spec = { value: ['file', 'idempotency-key', 'after', 'if-revision'], many: ['label', 'attach'], bool: ['no-sync'] }
 
@@ -729,6 +738,21 @@ const commands: Record<string, Command> = {
           `held by     ${done.held.by}`,
         ].join('\n'),
       )
+    },
+  },
+
+  completion: {
+    spec: {},
+    board: false,
+    async run(run, parsed) {
+      const shell = parsed.positionals[0]
+      if (shell === undefined) throw misuse('missing_shell', 'Name a shell: mu completion zsh, bash or fish.')
+      if (!(SHELLS as readonly string[]).includes(shell)) {
+        const meant = SHELLS.find((known) => distance(shell.toLowerCase(), known) <= 2)
+        throw misuse('unknown_shell', `mu completion has no script for "${shell}".`, meant ? `Did you mean mu completion ${meant}?` : 'One of: zsh, bash, fish.')
+      }
+      const script = completion(shell as Shell)
+      print(run, { shell, script }, () => script)
     },
   },
 
@@ -2686,6 +2710,11 @@ async function reach(run: Run): Promise<Awaited<ReturnType<Board['whoami']>> | n
 async function dispatch(name: string, command: (typeof commands)[string], parsed: Parsed, io: Io, json: boolean): Promise<number> {
   let team: Board | null = null
   try {
+    // Nothing of a board's is read, so none is opened: it works where none is set up, or with a URL and no token.
+    if (command.board === false) {
+      const code = await command.run({ team: NO_BOARD, json, io, now: () => Date.now(), paint: io.paint ?? PLAIN }, parsed)
+      return typeof code === 'number' ? code : 0
+    }
     const as = str(parsed.flags, 'as') ?? (io.env.MUSTER_PROFILE || undefined)
     const dir = str(parsed.flags, 'dir') ?? io.env.MUSTER_DIR
     const boardName = str(parsed.flags, 'board') ?? io.env.MUSTER_BOARD
