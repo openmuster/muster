@@ -155,6 +155,8 @@ housekeeping
                                  check this machine's setup, and say what
                                  to run for each problem; it changes nothing
   skills path | skills install --to <dir>
+  completion zsh|bash|fish       a script that completes mu's commands and
+                                 flags in that shell
 
 agents without a shell
   mcp                            the board as one MCP tool, on stdin/stdout
@@ -208,6 +210,23 @@ read
 global: [--as <profile>] [--board <name>] [--dir <path>] [--url <board url>] [--json]
 mu help --all lists every command.
 ```
+
+## Shell completion
+
+`mu completion zsh`, `mu completion bash` and `mu completion fish` print a
+script that completes `mu` and `muster`: the commands, then a command's
+forms (`tasks claim`, `daemon uninstall`), and its flags once you type a
+dash. The script is made from the help above, so it offers what the help
+lists and nothing else. It opens no board. Where each shell reads it:
+
+| Shell | Where the script goes |
+| --- | --- |
+| zsh | A file named `_mu` in a folder on `$fpath`, read by `compinit` |
+| bash | `~/.local/share/bash-completion/completions/mu`, or sourced from `~/.bashrc` |
+| fish | `~/.config/fish/completions/mu.fish` |
+
+A shell it has no script for is refused with `unknown_shell`, and the hint
+names the one you likely meant.
 
 ## Output
 
