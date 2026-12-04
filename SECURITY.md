@@ -46,16 +46,19 @@ run ended to your Worker's logs, and nothing the run printed unless you ask.
 
 `mu serve` answers three routes with no token: asking to join, picking up
 the answer, and a workload trading its platform's token for a board token.
-Each address gets an allowance on each, kept in memory, and a request past
-it is refused with 429 and `Retry-After`. The address is the connection's:
-`X-Forwarded-For` is not read, so behind a proxy all clients share one
-allowance, and a stranger who uses it up holds back your own joins and
-sign-ins until it refills. Limit each client at the proxy. See
-[the limits](./packages/muster/docs/04-reference/03-http.md#limits-on-the-routes-with-no-token).
+Each address gets an allowance of refusals on each, kept in memory: past it,
+a request the board would refuse gets 429 and `Retry-After` instead of its
+reason. A request the board answers never counts, and is answered whatever
+is left, so a stranger who uses the allowance up can't keep out a good one.
+See [the limits](./packages/muster/docs/04-reference/03-http.md#limits-on-the-routes-with-no-token).
+
+The address is the connection's. muster has no setting to trust
+`X-Forwarded-For`, so behind a proxy all clients share one allowance. Limit
+each client at the proxy as well.
 
 Webhooks and `GET health` have no limit. A platform sends from addresses it
-shares, and a health check from the proxy's: a stranger who used up a shared
-allowance could make the board drop deliveries or look down.
+shares, and a health check from the proxy's, so a limit there would let a
+stranger make the board drop deliveries or look down.
 
 ## What a sandbox provider holds
 

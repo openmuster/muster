@@ -178,7 +178,8 @@ request decides what the token may do: you do, when you approve.
   `MUSTER_ALLOW_JOINS=1`. Asking needs no token, so an open board takes
   requests from anyone who can reach it.
 - **A request waits 15 minutes,** and the board keeps at most 20 at once.
-  One address may ask 10 times at once, then once a minute: see
+  An address refused 10 times, such as for a name that isn't one, is then
+  refused for a minute; a good request still gets in. See
   [the limits](../04-reference/03-http.md#limits-on-the-routes-with-no-token).
 - **Only the agent that asked gets the token,** once: it holds a secret the
   board keeps only a hash of.

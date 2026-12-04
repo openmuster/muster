@@ -8,43 +8,64 @@ import { clock } from './helpers.ts'
 
 const OIDC = [{ name: 'ci', issuer: 'https://issuer.example', audience: 'https://board.example', sub: 'repo:acme/api:ref:refs/heads/main', as: 'ci', can: { 'ci/': ['read' as const] }, ttl: 900 }]
 
-/** What each route that takes no token is sent, and the reason it is refused with while under its limit, if any. */
-const ROUTES = {
-  joinAsk: { args: [{ profile: 'fixer' }] },
+/** What each route that takes no token is refused for. */
+const REFUSED = {
+  joinAsk: { args: [{ profile: 'Not A Name!' }] },
   joinPoll: { args: [{ code: 'K7Q4-M2XD', secret: 'guessed' }] },
   tokenExchange: { args: [{ token: 'not-a-token' }] },
 } as const
 
-describe('the routes that take no token have a limit for each address', () => {
-  for (const [route, body] of Object.entries(ROUTES) as [keyof typeof ROUTES, object][]) {
-    it(`${route}: past its limit is 429 with Retry-After, and goes again once that has passed`, async () => {
-      const time = clock()
-      const backend = file({ memory: true, principal: 'local:user:ada', now: time.now })
-      const serving = await listen({ backend, key: randomBytes(32), now: () => time.now().getTime(), allowJoins: true, oidc: OIDC })
-      const send = () => fetch(`${serving.url}/${route}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
+async function served() {
+  const time = clock()
+  const backend = file({ memory: true, principal: 'local:user:ada', now: time.now })
+  const serving = await listen({ backend, key: randomBytes(32), now: () => time.now().getTime(), allowJoins: true, oidc: OIDC })
+  const send = (route: string, body: object) => fetch(`${serving.url}/${route}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
+  return { time, serving, send }
+}
+
+describe('the routes that take no token limit how often one address is refused', () => {
+  for (const [route, body] of Object.entries(REFUSED) as [keyof typeof REFUSED, object][]) {
+    it(`${route}: a refusal past the allowance is 429 with Retry-After, and is answered again once that has passed`, async () => {
+      const { time, serving, send } = await served()
       const { burst, every } = LIMITS[route]
-      for (let i = 0; i < burst; i++) expect((await send()).status).not.toBe(429)
-      const refused = await send()
+      const answered = (await send(route, body)).status
+      expect(answered).not.toBe(429)
+      for (let i = 1; i < burst; i++) expect((await send(route, body)).status).toBe(answered)
+      const refused = await send(route, body)
       const wait = Math.ceil(every / 1000)
       expect([refused.status, refused.headers.get('retry-after')]).toEqual([429, String(wait)])
       expect(await refused.json()).toEqual({ error: { reason: 'rate_limited', message: expect.any(String), hint: expect.any(String), data: { retryAfter: wait } }, exit: 1 })
-      // Not a second sooner, then one more.
+      // Not a millisecond sooner, then one more.
       time.advance(every - 1)
-      expect((await send()).status).toBe(429)
+      expect((await send(route, body)).status).toBe(429)
       time.advance(1)
-      expect((await send()).status).not.toBe(429)
-      expect((await send()).status).toBe(429)
+      expect((await send(route, body)).status).toBe(answered)
+      expect((await send(route, body)).status).toBe(429)
       await serving.close()
     })
   }
 
-  /** The handler `mu serve` runs, answering a request from `address`, as a socket would say it. */
+  it('an address that used up its refusals still asks to join, and picks up the answer, with a good request', async () => {
+    const { serving, send } = await served()
+    for (let i = 0; i <= LIMITS.joinAsk.burst; i++) await send('joinAsk', REFUSED.joinAsk)
+    expect((await send('joinAsk', REFUSED.joinAsk)).status).toBe(429)
+    const asked = await send('joinAsk', { args: [{ profile: 'fixer' }] })
+    expect(asked.status).toBe(200)
+    const { code, secret } = (await asked.json()).ok
+    for (let i = 0; i <= LIMITS.joinPoll.burst; i++) await send('joinPoll', REFUSED.joinPoll)
+    expect((await send('joinPoll', REFUSED.joinPoll)).status).toBe(429)
+    const polled = await send('joinPoll', { args: [{ code, secret }] })
+    expect([polled.status, (await polled.json()).ok]).toEqual([200, { state: 'pending' }])
+    await serving.close()
+  })
+
+  /** The handler `mu serve` runs, answering a request to join from `address`, as a socket would say it. */
   function handlerFrom() {
     const time = clock()
     const backend = file({ memory: true, principal: 'local:user:ada', now: time.now })
     const handle = createHandler({ backend, key: randomBytes(32), now: () => time.now().getTime(), allowJoins: true })
-    return async (address: string | undefined) => {
-      const text = JSON.stringify(ROUTES.joinAsk)
+    return async (address: string | undefined, profile = 'Not A Name!') => {
+      const text = JSON.stringify({ args: [{ profile }] })
       const req = {
         method: 'POST',
         url: '/api/board/joinAsk',
@@ -61,26 +82,26 @@ describe('the routes that take no token have a limit for each address', () => {
     }
   }
 
-  it('another address has a limit of its own', async () => {
+  it('another address has an allowance of its own', async () => {
     const from = handlerFrom()
-    for (let i = 0; i < LIMITS.joinAsk.burst; i++) expect(await from('203.0.113.7')).toBe(200)
+    for (let i = 0; i < LIMITS.joinAsk.burst; i++) expect(await from('203.0.113.7')).toBe(400)
     expect(await from('203.0.113.7')).toBe(429)
     // The same address written as IPv6 is the same client.
     expect(await from('::ffff:203.0.113.7')).toBe(429)
-    expect(await from('203.0.113.8')).toBe(200)
+    expect(await from('203.0.113.8')).toBe(400)
+    expect(await from('203.0.113.7', 'fixer')).toBe(200)
   })
 
   it('IPv6 is limited by /64, since one machine is given at least that many addresses', async () => {
     const from = handlerFrom()
-    for (let i = 0; i < LIMITS.joinAsk.burst; i++) expect(await from(`2001:db8:1:2::${i + 1}`)).toBe(200)
+    for (let i = 0; i < LIMITS.joinAsk.burst; i++) expect(await from(`2001:db8:1:2::${i + 1}`)).toBe(400)
     expect(await from('2001:db8:1:2:ffff:ffff:ffff:ffff')).toBe(429)
-    expect(await from('2001:db8:1:3::1')).toBe(200)
+    expect(await from('2001:db8:1:3::1')).toBe(400)
   })
 
   it('a request with no address, as team.fetch hands it, is not limited', async () => {
     const from = handlerFrom()
-    // joinAsk itself is refused at 20 waiting, so ask fewer than that.
-    for (let i = 0; i < LIMITS.joinAsk.burst + 5; i++) expect(await from(undefined)).toBe(200)
+    for (let i = 0; i < LIMITS.joinAsk.burst * 3; i++) expect(await from(undefined)).toBe(400)
   })
 })
 

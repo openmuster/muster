@@ -24,14 +24,16 @@ versions are affected.
   new one.
 ### Added
 
-- `mu serve` limits how fast one address may ask to join (`joinAsk`), pick
-  up the answer (`joinPoll`) and sign in as a workload (`tokenExchange`),
-  the routes anyone who reaches the board can call. Past its allowance a
-  request gets 429 `rate_limited`, with `Retry-After` and
-  `data.retryAfter` in seconds. The address is the connection's, so behind
-  a proxy all clients share one allowance: limit each client at the proxy
-  too. Webhooks, `health` and routes that take a token have no limit. See
-  "Limits on the routes with no token" in the HTTP reference.
+- `mu serve` limits the refusals one address may get when it asks to
+  join (`joinAsk`), picks up the answer (`joinPoll`) or signs in as a
+  workload (`tokenExchange`), the routes anyone who reaches the board can
+  call. Past its allowance, a request the board would refuse gets 429
+  `rate_limited`, with `Retry-After` and `data.retryAfter` in seconds. A
+  good request is never counted and always answered, so a stranger can't
+  use the allowance up to keep you out. The address is the connection's, so
+  behind a proxy all clients share one allowance: limit each client at the
+  proxy too. Webhooks, `health` and routes that take a token have no limit.
+  See "Limits on the routes with no token" in the HTTP reference.
 
 ## 0.3.1-alpha.7
 

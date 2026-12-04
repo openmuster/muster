@@ -72,27 +72,36 @@ most 16 KB, and a token is taken once. See
 ## Limits on the routes with no token
 
 Anyone who reaches the board can call `joinAsk`, `joinPoll` and
-`tokenExchange`, so each address the board sees gets an allowance on each
-route. A request past it is refused before its body is read:
+`tokenExchange`, so each address the board sees gets an allowance of
+refusals on each route. Only a refused request counts against it: a name
+that isn't one, a code or secret that doesn't match, a token the board
+doesn't take. A request the board answers counts for nothing, and is
+answered even when the allowance is used up.
 
-| Route | At once | Then one more every |
+| Route | Refusals at once | Then one more every |
 | --- | --- | --- |
 | `joinAsk` | 10 | 60 seconds |
-| `joinPoll` | 60 | 50 milliseconds |
-| `tokenExchange` | 60 | 500 milliseconds |
+| `joinPoll` | 20 | 3 seconds |
+| `tokenExchange` | 20 | 3 seconds |
+
+Past the allowance, a request the board would refuse gets this instead of
+its reason, so guessing learns nothing until the allowance comes back:
 
 ```text
 429 Retry-After: 60
-{ "error": { "reason": "rate_limited", "message": "Too many requests to joinAsk from this address.", "hint": "Try again in 60 seconds.", "data": { "retryAfter": 60 } }, "exit": 1 }
+{ "error": { "reason": "rate_limited", "message": "Too many refused requests to joinAsk from this address.", "hint": "Try again in 60 seconds.", "data": { "retryAfter": 60 } }, "exit": 1 }
 ```
+
+A body is read, up to its cap, before anything else is done with it. A
+refusal that says nothing against the caller doesn't count:
+`too_many_joins`, `too_many_tokens` and `issuer_unreachable`.
 
 The address is the one the connection came from. An IPv6 address counts by
 its first 64 bits, and an IPv4 address written as IPv6 counts as the IPv4
 one. `X-Forwarded-For` is not read, so behind a proxy every client shares
-the proxy's address and one allowance: limit each client at the proxy.
-Allowances are kept in memory, and a restart gives every address its full
-allowance again. `team.fetch` hands the board no address, and limits
-nothing: the web server in front of it does.
+the proxy's address and one allowance. Allowances are kept in memory, and a
+restart gives every address its full allowance again. `team.fetch` hands
+the board no address, and limits nothing.
 
 Routes that take a token, a webhook, and `GET health` have no limit.
 
@@ -180,7 +189,7 @@ which is read before anything can say who sent it, is at most 1 MB.
 | 403 | The token may not do that there, or the request came for another host name |
 | 404 | No such message, channel or route. A channel a token can't read is this too |
 | 409 | The board refused: a conflict, a lost claim, a limit |
-| 429 | One address called a route with no token faster than it may: wait as long as `Retry-After` says |
+| 429 | One address used up its allowance of refusals on a route with no token: wait as long as `Retry-After` says |
 | 500 | Something broke |
 
 Branch on `reason`, never on the message. See [Errors](./05-errors.md).

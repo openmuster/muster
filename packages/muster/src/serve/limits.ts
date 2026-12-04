@@ -1,18 +1,18 @@
 /**
- * How fast one client may call the routes that take no token. Anyone who can reach the board can call them, so
- * each address gets an allowance: `burst` requests at once, and one more every `every` milliseconds. Kept in
- * memory: a restart gives every address its full allowance again.
+ * How often one client may be refused on the routes that take no token. Anyone who can reach the board can call
+ * them, so each address gets an allowance of refusals: `burst` at once, and one more every `every` milliseconds.
+ * A request that is answered doesn't count, so a client that used its allowance up still gets in with a good one.
+ * Kept in memory: a restart gives every address its full allowance again.
  */
 export type Limit = { burst: number; every: number }
 
 export const LIMITS = {
-  // `JOINS_MAX` caps what waits in all. One address asks 10 at once, then one a minute.
+  // A request to join is refused for a name or note that isn't one: a client gets it right in a few tries.
   joinAsk: { burst: 10, every: 60_000 },
-  // `mu join` asks every 2 seconds for up to 15 minutes. Behind a proxy all of them share one address, and 20
-  // waiting at once ask 10 times a second: this is twice that.
-  joinPoll: { burst: 60, every: 50 },
-  // A job signs in once. One workload holds 50 board tokens at most, so a matrix that big signs in at once.
-  tokenExchange: { burst: 60, every: 500 },
+  // A pickup is refused for a code or secret that isn't one. The agent that asked holds both, and is never refused.
+  joinPoll: { burst: 20, every: 3_000 },
+  // A platform's token is refused when it isn't one this board takes. A job's own is taken.
+  tokenExchange: { burst: 20, every: 3_000 },
 } as const satisfies Record<string, Limit>
 
 export type LimitedRoute = keyof typeof LIMITS
@@ -53,7 +53,7 @@ export function limiter(options: { now: () => number; max?: number }) {
   let swept = options.now()
   const fill = (bucket: Bucket, at: number) => Math.min(LIMITS[bucket.route].burst, bucket.left + Math.max(0, at - bucket.at) / LIMITS[bucket.route].every)
   return {
-    /** Takes one request from `client`'s allowance on `route`: 0 when it may go ahead, or the milliseconds until it may. */
+    /** Takes one from `client`'s allowance on `route`: 0 when there was one, or the milliseconds until there is. */
     take(route: LimitedRoute, client: string): number {
       const at = options.now()
       if (at - swept >= SWEEP || at < swept) {
