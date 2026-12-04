@@ -6,6 +6,7 @@ import { execFileSync } from 'node:child_process'
 import { chmodSync, existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { Failure } from '../src/failure.ts'
+import { keepSecret } from '../src/config/redact.ts'
 import { BUNDLE, BUNDLE_MAX, commentOnPullRequest, gitRules, githubRepo, openPullRequest, pushBundle } from '../src/runner/github.ts'
 import { DESCRIPTION_MAX, pullDescription } from '../src/daemon/steps.ts'
 import { tempDir } from './helpers.ts'
@@ -275,13 +276,16 @@ describe('GitHub in a sandbox', () => {
       writeFileSync(hook, `#!/bin/sh\ncat >/dev/null\nprintf '%s\\n' ${words} >&2\nexit 1\n`)
       chmodSync(hook, 0o755)
     }
-    refuse(`'error: GH013: Repository rule violations found for refs/heads/mu/task-12.' '- Commits must have verified signatures.' 'key ghp_secret'`)
+    // Another secret this process read, such as a sync token named with env(), is cut out too.
+    keepSecret('another-known-secret')
+    refuse(`'error: GH013: Repository rule violations found for refs/heads/mu/task-12.' '- Commits must have verified signatures.' 'key ghp_secret' 'also another-known-secret'`)
     const ruled = (await pushBundle({ repo, token: 'ghp_secret', bundle, base, branch: 'mu/task-12', expect: null, remote }).catch((error) => error)) as Failure
     expect(ruled.reason).toBe('push_failed')
     expect(ruled.message).toContain('GH013: Repository rule violations found for refs/heads/mu/task-12.')
     expect(ruled.message).toContain('Commits must have verified signatures.')
     expect(ruled.message).toContain('pre-receive hook declined')
     expect(ruled.message).not.toContain('ghp_secret')
+    expect(ruled.message).toContain('also [REDACTED]')
     expect(ruled.hint).toBeUndefined()
     refuse(`'Permission to acme/web.git denied to muster[bot].'`)
     const denied = (await pushBundle({ repo, token: 'ghp_secret', bundle, base, branch: 'mu/task-12', expect: null, remote }).catch((error) => error)) as Failure

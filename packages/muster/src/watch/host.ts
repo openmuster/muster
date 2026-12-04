@@ -1,4 +1,5 @@
 import { Failure } from '../failure.ts'
+import { redact } from '../config/redact.ts'
 import type { FeedEvent } from '../core/reads.ts'
 import type { Board } from '../handle.ts'
 import { DELIVERY_ATTEMPTS, RETRY_MOST, type Fence } from '../core/deliveries.ts'
@@ -348,7 +349,7 @@ async function giveUp(me: Board, store: ReturnType<typeof deliveriesOf>, watcher
   if (!(await store.finish({ watcher: watcher.name, seqs: [], fence })).held) return null
   const seqs = [...unit.seqs]
   if (unit.key.thread !== null) {
-    const text = `watcher "${watcher.name}" couldn't deliver a wake-up after ${DELIVERY_ATTEMPTS} tries (${why}).`
+    const text = redact(`watcher "${watcher.name}" couldn't deliver a wake-up after ${DELIVERY_ATTEMPTS} tries (${why}).`)
     const note = await me.reply({ to: unit.key.thread, text, noSync: true, idempotencyKey: `watch:${watcher.name}:${unit.key.seq}:gave-up`, idempotencyMatch: 'shape' }).catch(() => null)
     if (note) seqs.push(note.id)
   }
@@ -494,7 +495,9 @@ export function start(team: Board, watchers: Watcher[], states: Map<string, Watc
   }
   // Read now, not when the module was imported: a secret that is unset or short stops the host here, named.
   const armed = hooks.length > 0 ? armHooks([...hooks], process.env, IN_CODE) : []
-  const log = options.log ?? ((line: string) => process.stderr.write(`muster: ${line}\n`))
+  // What the host says of a failure can quote a secret it read: the daemon's log file keeps every line.
+  const said = options.log ?? ((line: string) => process.stderr.write(`muster: ${line}\n`))
+  const log = (line: string) => said(redact(line))
   const controller = new AbortController()
   const stopNow = () => {
     controller.abort()

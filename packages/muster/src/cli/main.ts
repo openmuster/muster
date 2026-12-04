@@ -13,6 +13,7 @@ import { cursor, duration, GLOBAL, id, list, on, pairs, parse, str, type Flags, 
 import { dropClaim, heldClaim, keepClaim, type Holder } from './claims.ts'
 import { eventLine, messageLines, reportText, span, taskRow, taskState, jsonText, terminalText, threadLines, who } from './format.ts'
 import { FAILING_PAUSE, clashWithWorkflows, daemonWorkflows, runDaemon } from '../daemon/daemon.ts'
+import { keepSecret } from '../config/redact.ts'
 import { leftover, refuseRetired } from '../config/retired.ts'
 import { DAEMON_SPEC, SERVE_SPEC, chooseModule, defaultModule, endLaunch, invokedAs, launchGuard, loadBoard, loadsModule, refusal, self as thisCopy, type ModulePath } from './module.ts'
 import { boardPath } from '../backend/file.ts'
@@ -2209,6 +2210,8 @@ async function cloudTask(run: Run, parsed: Parsed, where: string, agent: (typeof
     token = minted.token
     made = minted.record.id
   }
+  // The agent holds it, and what this process writes about the run must not repeat it.
+  keepSecret(token)
   // The model's key is read here and added to the sandbox's requests on the way out: it never enters the sandbox.
   // A secret of yours at E2B, named, is the model's key there: none is read here, and none passes through this machine.
   const storedKey = where === 'e2b' && Boolean(env.MUSTER_E2B_MODEL_SECRET)

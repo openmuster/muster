@@ -1,5 +1,6 @@
 import { createHash, createHmac } from 'node:crypto'
 import { isEnv, nameOf, type Env } from '../config/env.ts'
+import { keepSecret } from '../config/redact.ts'
 import { misuse } from '../failure.ts'
 import type { FileStore } from '../store/files.ts'
 
@@ -86,6 +87,7 @@ export function s3Files(options: S3Options): FileStore {
     if (!isEnv(secret)) return secret
     const value = process.env[nameOf(secret)]
     if (!value) throw new Error(`${nameOf(secret)} ${value === undefined ? "isn't set" : 'is empty'}, and the S3 store's ${field} names it`)
+    keepSecret(value)
     return value
   }
   const doFetch = options.fetch ?? fetch

@@ -1,4 +1,5 @@
 import { Failure } from '../failure.ts'
+import { keepSecret } from '../config/redact.ts'
 import type { Caller } from '../model.ts'
 import { ROUTES } from '../serve/server.ts'
 import type { MintRequest, TokenRecord } from '../serve/tokens.ts'
@@ -36,6 +37,8 @@ export function secureUrl(url: string, what: string, insecure?: boolean): void {
 
 /** A board at a URL, answered by a `mu serve`. The token says who you are and what you may do. */
 export function http(options: HttpOptions): Backend {
+  // The token is a secret this process holds: an agent it starts may print it, and its log must not keep it.
+  keepSecret(options.token)
   const doFetch = options.fetch ?? fetch
   let shown = typeof options.url === 'string' ? options.url : '(starting)'
   const base = async () => (shown = (await options.url).replace(/\/$/, ''))
