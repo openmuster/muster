@@ -203,6 +203,7 @@ claimed answers `task_ready`, with the claim to run first.
 | `insecure_url` | A token goes to a board, and a run's credentials to a runner Worker, over https, or plain http to this machine. `MUSTER_INSECURE_HTTP=1` lets your own token cross plain http on a network that is private some other way; a job's token for `mu token exchange` never does |
 | `exchange_closed` | The board's owner named no workload in `oidc.json`, or the board is on this machine and needs no token |
 | `issuer_unreachable` | The board couldn't fetch the keys of a workload's issuer. It asks again after a minute |
+| `rate_limited` | One address asked to join, or signed in as a workload, more often than the board allows. `data.retryAfter` is the seconds to wait. See [the limits](./03-http.md#limits-on-the-routes-with-no-token) |
 | `too_many_joins` | 20 requests to join are waiting already: try again in a few minutes |
 | `unknown_join` | No request is waiting under that code, or the secret doesn't match. A request lasts 15 minutes |
 | `join_answered` | That request was already approved or refused |

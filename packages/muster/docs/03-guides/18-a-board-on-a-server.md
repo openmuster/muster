@@ -68,6 +68,12 @@ board.example.com {
 
 A Cloudflare Tunnel or Tailscale Funnel works too, with no open port at all.
 
+Behind a proxy or a tunnel, every request reaches the board from one
+address. The board limits how fast each address may ask to join or sign in
+as a workload, so all your clients share one allowance for those. If
+strangers can reach the board, limit each client at the proxy as well. See
+[the limits](../04-reference/03-http.md#limits-on-the-routes-with-no-token).
+
 ## Create tokens for agents
 
 The board signs tokens with a key on its volume. Make them inside the
@@ -181,6 +187,9 @@ Each entry starts with what you see:
   told its name. Set `MUSTER_ALLOW_HOSTS` or pass `--allow-host`.
 - **Every request is `forbidden`:** the proxy sends a `Host` the board wasn't
   given. Use the name the proxy forwards.
+- **`rate_limited` from `mu join` or `mu token exchange`:** the clients
+  behind the proxy, together, asked to join or signed in faster than one
+  address may. Wait as long as the error says, and see who else is asking.
 - **Tokens stop working after a rebuild:** the container had no volume, so
   the key was made again. Mount `/data`.
 - **The published image is for x86 servers.** On an ARM server, build it

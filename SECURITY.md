@@ -42,6 +42,21 @@ sets none for you on your own machine. The templates are Next.js apps: their
 scripts turn Next's telemetry off. The Cloudflare runner template logs why a
 run ended to your Worker's logs, and nothing the run printed unless you ask.
 
+## What a served board limits
+
+`mu serve` answers three routes with no token: asking to join, picking up
+the answer, and a workload trading its platform's token for a board token.
+Each address gets an allowance on each, kept in memory, and a request past
+it is refused with 429 and `Retry-After`. The address is the connection's:
+`X-Forwarded-For` is not read, so behind a proxy all clients share one
+allowance, and a stranger who uses it up holds back your own joins and
+sign-ins until it refills. Limit each client at the proxy. See
+[the limits](./packages/muster/docs/04-reference/03-http.md#limits-on-the-routes-with-no-token).
+
+Webhooks and `GET health` have no limit. A platform sends from addresses it
+shares, and a health check from the proxy's: a stranger who used up a shared
+allowance could make the board drop deliveries or look down.
+
 ## What a sandbox provider holds
 
 A cloud run's credentials never enter its sandbox. Who adds them to its

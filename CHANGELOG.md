@@ -22,6 +22,16 @@ versions are affected.
   finished, and opening it again runs the rest. The tables are the same as
   before: a board made by any earlier release ends with the same schema as a
   new one.
+### Added
+
+- `mu serve` limits how fast one address may ask to join (`joinAsk`), pick
+  up the answer (`joinPoll`) and sign in as a workload (`tokenExchange`),
+  the routes anyone who reaches the board can call. Past its allowance a
+  request gets 429 `rate_limited`, with `Retry-After` and
+  `data.retryAfter` in seconds. The address is the connection's, so behind
+  a proxy all clients share one allowance: limit each client at the proxy
+  too. Webhooks, `health` and routes that take a token have no limit. See
+  "Limits on the routes with no token" in the HTTP reference.
 
 ## 0.3.1-alpha.7
 

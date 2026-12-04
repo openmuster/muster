@@ -69,6 +69,33 @@ signature is verified every refusal is the same `unauthorized`. A body is at
 most 16 KB, and a token is taken once. See
 [CI](../03-guides/08-ci.md#sign-in-with-the-jobs-own-token).
 
+## Limits on the routes with no token
+
+Anyone who reaches the board can call `joinAsk`, `joinPoll` and
+`tokenExchange`, so each address the board sees gets an allowance on each
+route. A request past it is refused before its body is read:
+
+| Route | At once | Then one more every |
+| --- | --- | --- |
+| `joinAsk` | 10 | 60 seconds |
+| `joinPoll` | 60 | 50 milliseconds |
+| `tokenExchange` | 60 | 500 milliseconds |
+
+```text
+429 Retry-After: 60
+{ "error": { "reason": "rate_limited", "message": "Too many requests to joinAsk from this address.", "hint": "Try again in 60 seconds.", "data": { "retryAfter": 60 } }, "exit": 1 }
+```
+
+The address is the one the connection came from. An IPv6 address counts by
+its first 64 bits, and an IPv4 address written as IPv6 counts as the IPv4
+one. `X-Forwarded-For` is not read, so behind a proxy every client shares
+the proxy's address and one allowance: limit each client at the proxy.
+Allowances are kept in memory, and a restart gives every address its full
+allowance again. `team.fetch` hands the board no address, and limits
+nothing: the web server in front of it does.
+
+Routes that take a token, a webhook, and `GET health` have no limit.
+
 ## MCP
 
 ```text
@@ -153,6 +180,7 @@ which is read before anything can say who sent it, is at most 1 MB.
 | 403 | The token may not do that there, or the request came for another host name |
 | 404 | No such message, channel or route. A channel a token can't read is this too |
 | 409 | The board refused: a conflict, a lost claim, a limit |
+| 429 | One address called a route with no token faster than it may: wait as long as `Retry-After` says |
 | 500 | Something broke |
 
 Branch on `reason`, never on the message. See [Errors](./05-errors.md).

@@ -8,6 +8,7 @@ import { memoryRegistry, mintToken, PERMISSIONS, type MintRequest, type Registry
 import { verify, type Claims } from './token.ts'
 import { normalCode } from './joins.ts'
 import { ROUTES, SANDBOX_ROUTES } from './routes.ts'
+import { clientOf, limiter, type LimitedRoute } from './limits.ts'
 
 export { ROUTES }
 const ALLOWED = new Set<string>(ROUTES)
@@ -76,11 +77,11 @@ const BODY_MAX = 36 * 1024 * 1024
 const WEBHOOK_MAX = 1024 * 1024
 
 const statusOf = (failure: Failure) =>
-  failure.reason === 'unauthorized' ? 401 : failure.reason === 'forbidden' ? 403 : failure.reason === 'not_found' ? 404 : failure.exit === 2 ? 400 : failure.reason === 'internal' ? 500 : 409
+  failure.reason === 'rate_limited' ? 429 : failure.reason === 'unauthorized' ? 401 : failure.reason === 'forbidden' ? 403 : failure.reason === 'not_found' ? 404 : failure.exit === 2 ? 400 : failure.reason === 'internal' ? 500 : 409
 
-function send(res: ServerResponse, status: number, body: unknown) {
+function send(res: ServerResponse, status: number, body: unknown, headers: Record<string, string> = {}) {
   const text = JSON.stringify(body)
-  res.writeHead(status, { 'content-type': 'application/json', 'content-length': Buffer.byteLength(text), 'cache-control': 'no-store' })
+  res.writeHead(status, { 'content-type': 'application/json', 'content-length': Buffer.byteLength(text), 'cache-control': 'no-store', ...headers })
   res.end(text)
 }
 
@@ -147,6 +148,16 @@ export function createHandler(options: ServeOptions) {
     // A token the board's owner stopped is refused like one that ran out.
     if (claims.jti && tokens.revoked(claims.jti)) throw new Failure('unauthorized', 'That token was revoked.', { hint: 'Get a new one from whoever runs the board.' })
     return claims
+  }
+  // The routes that take no token are open to anyone who reaches the board: each address gets an allowance on each.
+  const limits = limiter({ now })
+  const limit = (req: IncomingMessage, route: LimitedRoute) => {
+    // A request handed over with no connection of its own, as team.fetch hands one, has no address to go by.
+    const client = clientOf(req.socket?.remoteAddress)
+    const wait = client === null ? 0 : limits.take(route, client)
+    if (wait === 0) return
+    const seconds = Math.max(1, Math.ceil(wait / 1000))
+    throw new Failure('rate_limited', `Too many requests to ${route} from this address.`, { hint: `Try again in ${seconds} second${seconds === 1 ? '' : 's'}.`, data: { retryAfter: seconds } })
   }
   const workloads = options.oidc?.length ? verifier(options.oidc, { now, ...(options.fetch ? { fetch: options.fetch } : {}), ...(options.log ? { log: options.log } : {}) }) : null
   // When each workload's board tokens run out, so one job in a loop can't use up what the board keeps.
@@ -246,6 +257,7 @@ export function createHandler(options: ServeOptions) {
         if (req.method !== 'POST') throw misuse('method_not_allowed', 'Board routes take POST.')
         const store = options.allowJoins ? options.backend.joinStore?.() : undefined
         if (!store) throw new Failure('joins_closed', "This board doesn't take requests to join.", { hint: 'Ask whoever runs it for a token.' })
+        limit(req, route)
         const [request] = ((await bodyOf(req, 4096)) as { args?: unknown[] }).args ?? []
         const given = (request ?? {}) as Record<string, unknown>
         if (route === 'joinAsk') {
@@ -260,6 +272,7 @@ export function createHandler(options: ServeOptions) {
       if (route === 'tokenExchange') {
         if (req.method !== 'POST') throw misuse('method_not_allowed', 'Board routes take POST.')
         if (!workloads) throw new Failure('exchange_closed', "This board takes no workload's token.", { hint: 'Ask whoever runs it for a token, or to name your workload in its oidc.json.' })
+        limit(req, route)
         const [request] = ((await bodyOf(req, 16 * 1024)) as { args?: unknown[] } | null)?.args ?? []
         const { trust, release } = await workloads((request as { token?: unknown } | null)?.token)
         try {
@@ -456,7 +469,8 @@ export function createHandler(options: ServeOptions) {
       if (error instanceof Failure) {
         // Why, where the caller is told only what: for the owner, in the board's output, never in the answer.
         if (error.cause instanceof Error) options.log?.(`error  ${req.method} ${(req.url ?? '').split('?')[0]}: ${error.reason}: ${error.cause.message}`)
-        return send(res, statusOf(error), { error: error.toJSON(), exit: error.exit })
+        const wait = error.reason === 'rate_limited' ? error.data?.retryAfter : undefined
+        return send(res, statusOf(error), { error: error.toJSON(), exit: error.exit }, wait === undefined ? {} : { 'retry-after': String(wait) })
       }
       // Not the board's own answer: a bug, or the machine's (a full disk, a file it can't open). What it says can
       // name paths and users on this machine, so it goes to the owner, in the board's output, and not to the caller.
