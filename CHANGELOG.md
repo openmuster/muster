@@ -15,15 +15,6 @@ versions are affected.
   variable and never prints its value, changes nothing, and exits 1 when it
   finds a problem. `--json` prints one document that lists every check.
 
-### Changed
-
-- A newer muster upgrades a board's file in numbered steps, each in its own
-  transaction. An upgrade that fails leaves the board at the last step that
-  finished, and opening it again runs the rest. The tables are the same as
-  before: a board made by any earlier release ends with the same schema as a
-  new one.
-### Added
-
 - `mu serve` limits what one address may do on the routes anyone who
   reaches the board can call. Asking to join (`joinAsk`) counts every
   request, 5 at once then one every 3 minutes, so one address can't fill
@@ -36,6 +27,14 @@ versions are affected.
   each client at the proxy too. Webhooks, `health` and routes that take a
   token have no limit. See "Limits on the routes with no token" in the HTTP
   reference.
+
+### Changed
+
+- A newer muster upgrades a board's file in numbered steps, each in its own
+  transaction. An upgrade that fails leaves the board at the last step that
+  finished, and opening it again runs the rest. The tables are the same as
+  before: a board made by any earlier release ends with the same schema as a
+  new one.
 
 ## 0.3.1-alpha.7
 
