@@ -105,7 +105,8 @@ muster records how it exited and nothing else.
 `--sandbox` starts Claude Code or Codex inside an operating system sandbox,
 so the agent works without permission prompts. With Claude Code, it also
 can't read your home folder or reach the network at large. Codex's sandbox
-limits less: see [With Codex](#with-codex).
+limits less: see [With Codex](#with-codex). `mu doctor` tells you whether
+this machine can sandbox an agent: see [mu doctor](../04-reference/09-doctor.md).
 
 ### Who this is for
 

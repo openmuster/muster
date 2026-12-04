@@ -1,7 +1,7 @@
-import { chmodSync, existsSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { NODE_RANGE } from '../src/cli/doctor.ts'
+import { NODE_RANGE, sandboxResult } from '../src/cli/doctor.ts'
 import { refusal } from '../src/cli/mcp.ts'
 import { cli, tempDir } from './helpers.ts'
 
@@ -26,7 +26,7 @@ describe('mu doctor', () => {
     expect(ran.stderr).toBe('')
     expect(ran.code).toBe(0)
     const lines = ran.stdout.trimEnd().split('\n')
-    const names = ['node', 'board', 'keys', 'claims', 'profile', 'serve', 'agents', 'daemon', 'sync', 'cloud']
+    const names = ['node', 'board', 'keys', 'claims', 'profile', 'serve', 'agents', 'sandbox', 'daemon', 'sync', 'cloud']
     expect(lines.slice(0, names.length).map((line) => line.split(/\s+/).slice(0, 2))).toEqual(names.map((name) => ['ok', name]))
     expect(lines.at(-1)).toBe('every check is ok')
     expect(ran.stdout).toContain(join(dir, 'board', 'main.db'))
@@ -153,5 +153,47 @@ export default board({ sync: { gh: github({ secret: env('DOCTOR_GH_SECRET'), rep
   it('checks Node against the range package.json supports', () => {
     const pkg = JSON.parse(readFileSync(join(import.meta.dirname, '..', 'package.json'), 'utf8')) as { engines: { node: string } }
     expect(NODE_RANGE).toBe(pkg.engines.node)
+  })
+
+  describe('the sandbox check', () => {
+    /** A folder of stand-in tools that exit 0, put first on PATH, with Node after it and nothing else. */
+    const tools = (dir: string, names: string[]) => {
+      const bin = join(dir, 'tools')
+      mkdirSync(bin, { recursive: true })
+      for (const name of names) {
+        writeFileSync(join(bin, name), '#!/bin/sh\nexit 0\n')
+        chmodSync(join(bin, name), 0o755)
+      }
+      return { PATH: `${bin}:${dirname(process.execPath)}` }
+    }
+
+    it.runIf(process.platform === 'darwin' || process.platform === 'linux')('says this machine can sandbox an agent, after agents', async () => {
+      const dir = tempDir()
+      const env = process.platform === 'linux' ? tools(dir, ['bwrap', 'socat']) : {}
+      const ran = await doctor(dir, [], env)
+      expect(ran.stdout).toMatch(/^ok {7}sandbox {2}\S/m)
+      const { checks } = await checksOf(dir, env)
+      expect(checks.map((check) => check.name).slice(6, 8)).toEqual(['agents', 'sandbox'])
+      expect(named(checks, 'sandbox')).toEqual({ name: 'sandbox', ok: true, detail: expect.any(String) })
+    })
+
+    it.runIf(process.platform === 'linux')("says what to install when it can't, and exits 1", async () => {
+      const dir = tempDir()
+      const env = tools(dir, ['socat'])
+      const ran = await doctor(dir, [], env)
+      expect(ran.code).toBe(1)
+      expect(ran.stdout).toMatch(/^problem {2}sandbox /m)
+      expect(ran.stdout).toContain('sudo apt install bubblewrap socat')
+      expect((await checksOf(dir, env)).code).toBe(1)
+    })
+
+    it('is ok where there is no sandbox at all, since nothing there can fix it', () => {
+      expect(sandboxResult('win32', () => undefined)).toEqual({ name: 'sandbox', ok: true, detail: 'no sandbox for win32: mu run --sandbox runs on macOS, Linux or WSL' })
+    })
+
+    it('is a problem on Linux without bwrap, with the fix', () => {
+      const result = sandboxResult('linux', (bin) => (bin === 'socat' ? '/usr/bin/socat' : undefined))
+      expect(result).toMatchObject({ name: 'sandbox', ok: false, fix: 'Install them: sudo apt install bubblewrap socat' })
+    })
   })
 })

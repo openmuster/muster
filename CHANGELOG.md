@@ -17,6 +17,9 @@ versions are affected.
   all-or-nothing network, and still reads your files. On Linux it
   needs bubblewrap and socat, and on Ubuntu 24.04 and later an AppArmor
   profile for bwrap. Claude Code needs 2.1.336 or later.
+- `mu doctor` has a `sandbox` check: it says whether this machine can run
+  `mu run --sandbox`, and what to install when it can't. A
+  `sandbox_unavailable` for the machine points to it.
 - `--trust-external` keeps `--bypass-permissions` on a task that has text
   from another platform, and leaves out the warning for a command after
   `--`. See

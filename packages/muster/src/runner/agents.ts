@@ -11,8 +11,8 @@ export type Parsed = { sessionId?: string; usage?: Usage; costUsd?: number; term
 /** `safe` passes no flag that widens what the agent may do. `sandboxed` lets it work freely inside an OS sandbox muster configures from a `SandboxPlan`. `bypass` is the agent's own skip-permissions flag, and is always asked for by name. */
 export type PermissionMode = 'safe' | 'sandboxed' | 'bypass'
 
-/** Why an agent can't run sandboxed on this machine: what is missing, the error's message, and what the person can do about it. */
-export type Unsandboxed = { detail: string; message: string; hint: string }
+/** Why an agent can't run sandboxed on this machine: what is missing, the error's message, and what the person can do about it, and a command to run when one checks it (`mu doctor` checks the machine, not the agent's version). */
+export type Unsandboxed = { detail: string; message: string; hint: string; next?: string[] }
 
 /**
  * How to run one agent CLI headlessly and read what it printed. It is code, not config: every agent
@@ -81,7 +81,7 @@ function classifyBy(resume: RegExp) {
 /** Why this machine can't sandbox Claude Code, or the installed one is older than the first that can: nothing when it can. */
 function claudeCantSandbox(env: Record<string, string>): Unsandboxed | undefined {
   const support = sandboxSupport()
-  if (!support.ok) return { detail: support.detail, message: `This machine can't sandbox Claude Code: ${support.detail}.`, hint: support.fix }
+  if (!support.ok) return { detail: support.detail, message: `This machine can't sandbox Claude Code: ${support.detail}.`, hint: support.fix, next: ['mu doctor'] }
   const found = spawnSync('claude', ['--version'], { env, encoding: 'utf8', timeout: 10_000, stdio: ['ignore', 'pipe', 'ignore'] })
   const seen = /(\d+)\.(\d+)\.(\d+)/.exec(found.stdout ?? '')
   const parts = seen ? seen.slice(1).map(Number) : undefined

@@ -448,6 +448,7 @@ describe('mu run --sandbox', () => {
     await cli(dir, ['tasks', 'create', 'work', 't'])
     const run = await cli(dir, ['run', '1', '--agent', 'claude', '--cwd', repoOf(dir), '--sandbox', '--json'], { env })
     expect([run.code, JSON.parse(run.stderr).error.reason]).toEqual([1, 'sandbox_unavailable'])
+    expect(JSON.parse(run.stderr).error.next).toEqual(['mu doctor'])
     expect(await states(dir)).toEqual(['ready'])
     expect(existsSync(join(dir, 'called'))).toBe(false)
   }, 30_000)
@@ -766,6 +767,7 @@ describe('mu run --sandbox', () => {
     const error = JSON.parse(run.stderr).error
     expect([run.code, error.reason]).toEqual([1, 'sandbox_unavailable'])
     expect(error.message).toContain('2.1.336')
+    expect(error.next).toBeUndefined()
     expect(await states(dir)).toEqual(['ready'])
     expect(existsSync(join(dir, 'claude.args'))).toBe(false)
   }, 30_000)

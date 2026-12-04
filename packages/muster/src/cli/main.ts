@@ -1834,7 +1834,7 @@ async function runAgent(run: Run, parsed: Parsed, onKind?: (kind: string) => voi
     // The board's own host first: a sandboxed `mu` must reach it.
     const ready = sandboxed ? sandboxFor(run, agent, cwd, writable, [...boardHost(run.io.env.MUSTER_URL), ...allowHost], caches) : undefined
     if (ready && 'secret' in ready) throw misuse('sandbox_cwd_has_secrets', `--sandbox can't open a working folder that holds your secrets (${ready.secret}).`, "Run it in the repository's folder: --cwd <repo>.")
-    if (ready && 'detail' in ready) throw new Failure('sandbox_unavailable', ready.message, { hint: ready.hint })
+    if (ready && 'detail' in ready) throw new Failure('sandbox_unavailable', ready.message, { hint: ready.hint, next: ready.next })
     return await runClaimed(run, parsed, agent, me, cwd, writable, ready?.plan, caches, onKind, onCost)
   } finally {
     for (const cache of caches) rmSync(cache, { recursive: true, force: true })

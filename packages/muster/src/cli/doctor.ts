@@ -10,6 +10,7 @@ import { Failure } from '../failure.ts'
 import type { Board } from '../handle.ts'
 import { AGENTS } from '../runner/agents.ts'
 import { bare } from '../runner/cloud.ts'
+import { sandboxSupport } from '../runner/sandbox.ts'
 import { loadOidc, oidcPath } from '../serve/oidc.ts'
 import { isLoopback } from '../serve/server.ts'
 import { keyName } from '../serve/token.ts'
@@ -214,6 +215,15 @@ const agents: Check = (context) => {
   return ok('agents', found.map((each) => (each.path ? `${each.bin} at ${each.path}` : `${each.bin} not on PATH`)).join(', '))
 }
 
+/** What `sandboxSupport` finds on a platform, as a check. A platform with no sandbox at all is ok: there is nothing to fix there. */
+export function sandboxResult(platform: NodeJS.Platform, find: (bin: string) => string | undefined): Result {
+  if (platform !== 'darwin' && platform !== 'linux') return ok('sandbox', `no sandbox for ${platform}: mu run --sandbox runs on macOS, Linux or WSL`)
+  const found = sandboxSupport({ platform, find })
+  return found.ok ? ok('sandbox', found.detail) : problem('sandbox', found.detail, found.fix ?? 'mu run --sandbox runs on macOS, Linux or WSL')
+}
+
+const sandbox: Check = (context) => sandboxResult(process.platform, (bin) => onPath(bin, context.env) ?? undefined)
+
 const daemon: Check = async (context) => {
   const found = await context.found()
   const service = context.service('team' in found ? found.team : null)
@@ -296,7 +306,7 @@ const cloud: Check = (context) => {
 }
 
 /** Every check, in the order they are printed. */
-export const CHECKS: Check[] = [node, board, keys, claims, profile, serve, agents, daemon, sync, cloud]
+export const CHECKS: Check[] = [node, board, keys, claims, profile, serve, agents, sandbox, daemon, sync, cloud]
 
 /** Runs every check. A check that throws is a problem it found, said as one. */
 export async function doctor(context: Context): Promise<{ checks: Result[] }> {
