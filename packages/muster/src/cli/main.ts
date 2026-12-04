@@ -10,7 +10,7 @@ import { ROOT, board, type Board } from '../handle.ts'
 import type { Host } from '../watch/host.ts'
 import { processStart } from '../process.ts'
 import { cursor, duration, GLOBAL, id, list, on, pairs, parse, str, type Flags, type Parsed, type Spec } from './args.ts'
-import { dropClaim, heldClaim, keepClaim, type Holder } from './claims.ts'
+import { claimFolder, dropClaim, heldClaim, keepClaim, type Holder } from './claims.ts'
 import { eventLine, messageLines, reportText, span, taskRow, taskState, jsonText, terminalText, threadLines, who } from './format.ts'
 import { FAILING_PAUSE, clashWithWorkflows, daemonWorkflows, runDaemon } from '../daemon/daemon.ts'
 import { leftover, refuseRetired } from '../config/retired.ts'
@@ -1782,8 +1782,8 @@ async function runAgent(run: Run, parsed: Parsed, onKind?: (kind: string) => voi
   const me = await run.team.whoami()
   const cwd = resolvePath(str(parsed.flags, 'cwd') ?? process.cwd())
   // A sandboxed agent settles its task with its own claim, which `mu` keeps in the config folder for any board, and on a board that is a file by writing the board's folder too:
-  // those must be in reach, and nothing else of the config folder (board.ts, workflows.json, keys/).
-  const writable = me.mode === 'file' ? [resolvePath(me.where, '..'), join(configDir(), 'claims')] : [join(configDir(), 'claims')]
+  // those must be in reach, and nothing else of the config folder (board.ts, workflows.json, keys/, the claims kept for other boards and principals).
+  const writable = me.mode === 'file' ? [resolvePath(me.where, '..'), claimFolder(me)] : [claimFolder(me)]
   for (const folder of writable ?? []) mkdirSync(folder, { recursive: true, mode: 0o700 })
   if (sandboxed) {
     if (on(parsed.flags, 'bypass-permissions')) throw misuse('sandbox_and_bypass', '--sandbox and --bypass-permissions ask for opposite things.')

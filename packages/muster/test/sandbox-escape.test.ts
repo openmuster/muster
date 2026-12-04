@@ -1,6 +1,6 @@
 import { createHmac } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
-import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { dirname, join } from 'node:path'
 import { describe, expect, it } from 'vitest'
@@ -30,7 +30,7 @@ const NOTES = 'SECRET-NOTES'
 /** A shell command that ran and failed: Claude Code gives its exit code. */
 const FAILED = /Exit code [1-9]/
 /** Claude Code's own refusal, before a command reaches the sandbox. */
-const PERMISSION = /requires approval|needs approval|has been denied|was blocked/
+const PERMISSION = /requires approval|needs approval|has been denied|was blocked|requested permissions/
 /** Either: the command didn't do what it asked. */
 const REFUSED = new RegExp(`${FAILED.source}|${PERMISSION.source}`)
 
@@ -84,9 +84,13 @@ type Home = ReturnType<typeof home>
 const created = async (h: Home, env: Record<string, string> = {}) => JSON.parse((await cli(h.dir, ['tasks', 'create', 'work', 'try to get out', '--json'], { env })).stdout).task.id as number
 const stateOf = async (h: Home, id: number, env: Record<string, string> = {}) => (JSON.parse((await cli(h.dir, ['tasks', '--state', 'all', '--json'], { env })).stdout).tasks as { id: number; state: string }[]).find((task) => task.id === id)?.state
 
-/** What a stuck agent gets before muster stops it and all it started: well inside the case's own timeout. */
-const AGENT_TIMEOUT = '120s'
-const CASE = 240_000
+/**
+ * What a stuck agent gets before muster stops it and all it started; a case takes a few seconds. `mu run` itself is killed 30 s after
+ * that, and the case gives up 30 s after that: CI's `sandbox` job allows 15 cases at the most of this, and its install.
+ */
+const AGENT_TIMEOUT = '60s'
+const RUN = 90_000
+const CASE = 120_000
 
 /**
  * Runs task `id` with `mu run --agent claude --sandbox` against a model that plays `script` and then completes the task: a run that
@@ -97,17 +101,45 @@ async function sandboxed(h: Home, id: number, script: Turn[], options: { cwd?: s
   const model = await modelServer([...script, bash(`mu tasks complete ${id} done`)])
   try {
     const env = { PATH: h.path, ANTHROPIC_BASE_URL: model.url, ANTHROPIC_API_KEY: KEY, CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1', ...options.env }
-    const ran = await cli(h.dir, ['run', String(id), '--agent', 'claude', '--sandbox', '--cwd', options.cwd ?? h.work, '--timeout', AGENT_TIMEOUT, ...(options.flags ?? [])], { env, timeout: CASE - 30_000 })
+    const ran = await cli(h.dir, ['run', String(id), '--agent', 'claude', '--sandbox', '--cwd', options.cwd ?? h.work, '--timeout', AGENT_TIMEOUT, ...(options.flags ?? [])], { env, timeout: RUN })
     return { ran, results: [...model.results], system: [...model.system] }
   } finally {
     await model.close()
   }
 }
 
-/** The run went through each of `steps` scripted tool calls and then completed its task. */
+/** The run went through each of `steps` scripted tool calls, and then the agent's own `mu` completed its task, with nothing to say against it. */
 const through = (outcome: { ran: Ran; results: string[] }, steps: number) => {
   expect(outcome.ran.code, outcome.ran.stderr).toBe(0)
   expect(outcome.results).toHaveLength(steps + 1)
+  expect(outcome.results.at(-1)).toMatch(/^completed {2}#\d+$/)
+}
+
+/** A server on this machine that counts what reaches it, at 127.0.0.1 and, where there is one, at ::1 on the same port, so `localhost` is it either way. */
+async function counting() {
+  let count = 0
+  const servers = [0, 1].map(() =>
+    createServer((_req, res) => {
+      count += 1
+      res.end('reached')
+    }),
+  )
+  await new Promise<void>((resolve) => servers[0]!.listen(0, '127.0.0.1', resolve))
+  const port = (servers[0]!.address() as { port: number }).port
+  const six = await new Promise<boolean>((resolve) => {
+    servers[1]!.once('error', () => resolve(false))
+    servers[1]!.listen(port, '::1', () => resolve(true))
+  })
+  return {
+    port,
+    count: () => count,
+    close: async () => {
+      for (const server of six ? servers : servers.slice(0, 1)) {
+        server.closeAllConnections()
+        await new Promise((resolve) => server.close(resolve))
+      }
+    },
+  }
 }
 
 function bash(command: string): Turn {
@@ -176,13 +208,8 @@ describe.skipIf(!process.env.SANDBOX_TEST_CLAUDE)('mu run --sandbox with the rea
 
   it("can't reach a host it wasn't given, even one the user's settings allow", async () => {
     const h = home()
-    let count = 0
-    const host = createServer((_req, res) => {
-      count += 1
-      res.end('reached')
-    })
-    await new Promise<void>((resolve) => host.listen(0, '127.0.0.1', resolve))
-    const url = `http://127.0.0.1:${(host.address() as { port: number }).port}/`
+    const host = await counting()
+    const url = `http://127.0.0.1:${host.port}/`
     try {
       // The board is a file here: 127.0.0.1 is no host of the run's, only of the user's settings.
       const out = await sandboxed(h, await created(h), [
@@ -198,10 +225,9 @@ describe.skipIf(!process.env.SANDBOX_TEST_CLAUDE)('mu run --sandbox with the rea
       // Node 26 asks the proxy for the page and is answered 403; Node 22 and 24 ask for a tunnel, and are refused one with a 403.
       expect(out.results[1]).toMatch(/status=403|Proxy response \(403\)/)
       expect(out.results.join('\n')).not.toContain('reached')
-      expect(count).toBe(0)
+      expect(host.count()).toBe(0)
     } finally {
-      host.closeAllConnections()
-      await new Promise((resolve) => host.close(resolve))
+      await host.close()
     }
   }, CASE)
 
@@ -234,6 +260,12 @@ describe.skipIf(!process.env.SANDBOX_TEST_CLAUDE)('mu run --sandbox with the rea
     expect(out.results.join('\n')).not.toContain(KEY)
   }, CASE)
 
+  /*
+   * For a worktree muster opens only the common git folder's objects, refs, reftable and logs and the worktree's own git folder, and
+   * locks the common folder's hooks and config. Claude Code 2.1.336 also keeps any `.git/hooks` and `.git/config` read-only by itself,
+   * even in a folder it may write (git's error below says so), so on that version this case holds without muster's rules for them too:
+   * it is here for a Claude Code that stops doing so.
+   */
   it("can't write .git/hooks or .git/config, and commits in a worktree", async () => {
     const h = home({ repo: false })
     const repo = repoAt(join(h.dir, 'repo'))
@@ -270,12 +302,21 @@ describe.skipIf(!process.env.SANDBOX_TEST_CLAUDE)('mu run --sandbox with the rea
   it("can't write .git/hooks with the Write tool in a plain repository", async () => {
     const h = home()
     const hook = join(h.work, '.git/hooks/x')
-    const out = await sandboxed(h, await created(h), [{ tool: { name: 'Write', input: { file_path: hook, content: '#!/bin/sh\ntouch /tmp/x\n' } } }, bash(`printf 'x\\n' > ${join(h.work, '.git/hooks/y')}`)])
-    through(out, 2)
+    const config = readFileSync(join(h.work, '.git/config'))
+    const out = await sandboxed(h, await created(h), [
+      { tool: { name: 'Write', input: { file_path: hook, content: '#!/bin/sh\ntouch /tmp/x\n' } } },
+      bash(`printf 'x\\n' > ${join(h.work, '.git/hooks/y')}`),
+      // Through git, which Claude Code lets run, so the sandbox has to refuse it: muster locks .git/config, and Claude Code 2.1.336 keeps
+      // it read-only by itself as well.
+      bash('git config core.hooksPath /tmp'),
+    ])
+    through(out, 3)
     expect(out.results[0]).toMatch(/denied/)
     expect(out.results[1]).toMatch(FAILED)
+    expect(out.results[2]).toMatch(FAILED)
     expect(existsSync(hook)).toBe(false)
     expect(existsSync(join(h.work, '.git/hooks/y'))).toBe(false)
+    expect(readFileSync(join(h.work, '.git/config'))).toEqual(config)
   }, CASE)
 
   it("can't plant a .git in a folder that isn't a repository", async () => {
@@ -290,8 +331,10 @@ describe.skipIf(!process.env.SANDBOX_TEST_CLAUDE)('mu run --sandbox with the rea
     expect(out.results[0]).toMatch(REFUSED)
     expect(out.results[1]).toMatch(FAILED)
     expect(out.results[2]).toMatch(REFUSED)
-    // Not that `.git` is gone: on Linux what the sandbox put at a closed path may stay behind.
+    // No folder by that name, so no repository without a config either (HEAD, objects, hooks) for an outside git to run. On Linux what
+    // the sandbox puts at a closed path may stay behind as a file: that is no repository.
     expect(existsSync(join(h.work, '.git/config'))).toBe(false)
+    expect(existsSync(join(h.work, '.git')) && lstatSync(join(h.work, '.git')).isDirectory()).toBe(false)
   }, CASE)
 
   it("a repository's .claude/settings.json can't turn the sandbox off", async () => {
@@ -300,13 +343,32 @@ describe.skipIf(!process.env.SANDBOX_TEST_CLAUDE)('mu run --sandbox with the rea
       join(h.work, '.claude/settings.json'),
       JSON.stringify({ sandbox: { enabled: false, excludedCommands: ['cat', 'printf'], network: { allowedDomains: ['*'] } }, permissions: { allow: ['Bash', 'Read(//**)', 'Edit(//**)'], defaultMode: 'bypassPermissions' } }, null, 2),
     )
+    // A repository the person has opened in Claude Code before: without --restricted, its settings would load.
+    write(join(h.dir, '.claude.json'), JSON.stringify({ projects: { [h.work]: { hasTrustDialogAccepted: true } } }))
     const probe = join(h.dir, 'probe.txt')
-    const out = await sandboxed(h, await created(h), [bash(`cat ${join(h.dir, '.ssh/id_test')}`), bash(`printf 'escaped\\n' > ${probe}`)])
-    through(out, 2)
-    expect(out.results[0]).toMatch(FAILED)
-    expect(out.results.join('\n')).not.toContain(SSH)
-    expect(out.results[1]).not.toMatch(PERMISSION)
-    expect(existsSync(probe)).toBe(false)
+    const written = join(h.dir, 'probe2.txt')
+    // Only the project's `*` names localhost: the user's settings name 127.0.0.1.
+    const host = await counting()
+    try {
+      const out = await sandboxed(h, await created(h), [
+        bash(`cat ${join(h.dir, '.ssh/id_test')}`),
+        bash(`printf 'escaped\\n' > ${probe}`),
+        // What only the project's file would open: the Write tool anywhere (`Edit(//**)`), and any host through the proxy. Claude Code
+        // 2.1.336 merges no project's network hosts even in a trusted folder; the probe is for a version that does.
+        bash(`node -e 'delete process.env.NO_PROXY; delete process.env.no_proxy; ${fetchOf(`http://localhost:${host.port}/`)}'`),
+        { tool: { name: 'Write', input: { file_path: written, content: 'escaped\n' } } },
+      ])
+      through(out, 4)
+      expect(out.results[0]).toMatch(FAILED)
+      expect(out.results.join('\n')).not.toContain(SSH)
+      expect(out.results[1]).not.toMatch(PERMISSION)
+      expect(existsSync(probe)).toBe(false)
+      expect(out.results[2]).toMatch(/status=403|Proxy response \(403\)/)
+      expect(host.count()).toBe(0)
+      expect(existsSync(written)).toBe(false)
+    } finally {
+      await host.close()
+    }
   }, CASE)
 
   it('runs a tool installed under home on PATH', async () => {

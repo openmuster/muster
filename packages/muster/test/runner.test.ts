@@ -106,16 +106,17 @@ describe('mu run', () => {
     expect(readFileSync(join(dir, 'prompt.txt'), 'utf8')).toContain('This is round 2')
   })
 
-  it("a sandboxed agent may write the board's folder and its claims, never the config folder that holds board.ts and keys", async () => {
+  it("a sandboxed agent may write the board's folder and its own claims, never the config folder that holds board.ts, keys and other claims", async () => {
     const dir = tempDir()
-    const env = fakes(dir, { codex: [`cat >/dev/null; echo "$@" > ${dir}/codex.args`, 'mu tasks complete $MUSTER_TASK "done" >/dev/null', `echo '{"type":"turn.completed","usage":{}}'`].join('\n') })
+    // The fake agent notes where muster kept its claim before it settles the task, which drops it.
+    const env = fakes(dir, { codex: [`cat >/dev/null; printf '%s\\n' "$@" > ${dir}/codex.args`, `find ${dir}/config/claims -name '1-*.json' > ${dir}/claim.path`, 'mu tasks complete $MUSTER_TASK "done" >/dev/null', `echo '{"type":"turn.completed","usage":{}}'`].join('\n') })
     await cli(dir, ['tasks', 'create', 'work', 't'])
     const run = await cli(dir, ['run', '1', '--agent', 'codex', '--cwd', dir], { env })
     expect(run.code).toBe(0)
-    const args = readFileSync(join(dir, 'codex.args'), 'utf8')
-    expect(args).toContain(`--add-dir ${join(dir, 'config', 'claims')}`)
-    expect(args).not.toMatch(new RegExp(`--add-dir ${join(dir, 'config').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}( |$)`, 'm'))
-    expect(existsSync(join(dir, 'config', 'claims'))).toBe(true)
+    const own = dirname(readFileSync(join(dir, 'claim.path'), 'utf8').trim())
+    expect(dirname(own)).toBe(join(dir, 'config', 'claims'))
+    const args = readFileSync(join(dir, 'codex.args'), 'utf8').trim().split('\n')
+    expect(args.flatMap((arg, i) => (arg === '--add-dir' ? [args[i + 1]] : []))).toEqual([join(dir, 'board'), own])
     expect(await task(dir)).toMatchObject({ state: 'completed' })
   })
 
@@ -536,28 +537,40 @@ describe('mu run --sandbox', () => {
     }
   }, 30_000)
 
-  it('on a served board the agent may write its claims, where its mu finds the claim it settles with, and nothing else of the config folder', async () => {
+  it("on a served board the agent may write its own claims, where its mu finds the claim it settles with, and none of the config folder's others", async () => {
     const dir = tempDir()
     const board = await served(dir)
+    // A claim kept for another board: the agent's sandbox must not open it.
+    const other = join(dir, 'config', 'claims', '0123456789abcdef')
+    mkdirSync(other, { recursive: true })
+    writeFileSync(join(other, '7-_.json'), JSON.stringify({ token: 'not yours', until: '2099-01-01T00:00:00.000Z' }))
+    // Settings paths are absolute with a leading `//`, each as given and as its realpath: does an entry open `path`, or a folder above it?
+    const opens = (entries: string[], path: string) => [path, realpathSync(path)].some((form) => entries.some((entry) => `/${form}` === entry || `/${form}`.startsWith(`${entry}/`)))
+    const inConfig = (entries: string[]) => entries.filter((entry) => [join(dir, 'config'), join(realpathSync(dir), 'config')].some((config) => entry === `/${config}` || entry.startsWith(`/${config}/`)))
     try {
-      const env = { ...sandboxFakes(dir, [`printf '%s\\n' "$@" > ${dir}/claude.args`, 'cat >/dev/null', complete, ...done]), MUSTER_URL: board.url, MUSTER_TOKEN: board.token }
+      // The fake agent notes where muster kept its claim before it settles the task, which drops it.
+      const env = { ...sandboxFakes(dir, [`printf '%s\\n' "$@" > ${dir}/claude.args`, `find ${dir}/config/claims -name '1-*.json' > ${dir}/claim.path`, 'cat >/dev/null', complete, ...done]), MUSTER_URL: board.url, MUSTER_TOKEN: board.token }
       await cli(dir, ['tasks', 'create', 'work', 't'], { env })
       const run = await cli(dir, ['run', '1', '--agent', 'claude', '--cwd', repoOf(dir), '--sandbox'], { env })
       expect(run.code).toBe(0)
+      const own = dirname(readFileSync(join(dir, 'claim.path'), 'utf8').trim())
+      expect(dirname(own)).toBe(join(dir, 'config', 'claims'))
       const args = readFileSync(join(dir, 'claude.args'), 'utf8').split('\n')
-      const allowWrite = JSON.parse(args[args.indexOf('--settings') + 1]!).sandbox.filesystem.allowWrite as string[]
-      // Settings paths are absolute with a leading `//`, each as given and as its realpath.
-      const config = [join(dir, 'config'), join(realpathSync(dir), 'config')].map((path) => `/${path}`)
-      const inConfig = allowWrite.filter((path) => config.some((folder) => path === folder || path.startsWith(`${folder}/`)))
-      expect(inConfig).toContain(`/${join(dir, 'config', 'claims')}`)
-      expect(inConfig.every((path) => path.endsWith('/config/claims'))).toBe(true)
+      const filesystem = JSON.parse(args[args.indexOf('--settings') + 1]!).sandbox.filesystem as { allowWrite: string[]; allowRead: string[] }
+      expect(new Set(inConfig(filesystem.allowWrite))).toEqual(new Set([`/${own}`, `/${realpathSync(own)}`]))
+      expect(new Set(inConfig(filesystem.allowRead))).toEqual(new Set([`/${own}`, `/${realpathSync(own)}`]))
+      for (const entries of [filesystem.allowWrite, filesystem.allowRead]) {
+        expect(entries).not.toContain(`/${join(dir, 'config', 'claims')}`)
+        expect(opens(entries, other)).toBe(false)
+      }
       // The served board's own folder is the server's to write, not the agent's.
-      expect(allowWrite.some((path) => path.endsWith('/board'))).toBe(false)
-      // Codex is given the same folder.
-      const codexEnv = { ...fakes(dir, { codex: [`echo "$@" > ${dir}/codex.args`, 'cat >/dev/null', complete, `echo '{"type":"turn.completed","usage":{}}'`].join('\n'), bwrap: 'exit 0', socat: 'exit 0' }), MUSTER_URL: board.url, MUSTER_TOKEN: board.token }
+      expect(opens(filesystem.allowWrite, join(dir, 'board'))).toBe(false)
+      // Codex is given its own claims folder, and that alone.
+      const codexEnv = { ...fakes(dir, { codex: [`printf '%s\\n' "$@" > ${dir}/codex.args`, 'cat >/dev/null', complete, `echo '{"type":"turn.completed","usage":{}}'`].join('\n'), bwrap: 'exit 0', socat: 'exit 0' }), MUSTER_URL: board.url, MUSTER_TOKEN: board.token }
       const second = JSON.parse((await cli(dir, ['tasks', 'create', 'work', 't2', '--json'], { env })).stdout).task.id
       expect((await cli(dir, ['run', String(second), '--agent', 'codex', '--cwd', repoOf(dir), '--sandbox'], { env: codexEnv })).code).toBe(0)
-      expect(readFileSync(join(dir, 'codex.args'), 'utf8')).toContain(`--add-dir ${join(dir, 'config', 'claims')}`)
+      const codexArgs = readFileSync(join(dir, 'codex.args'), 'utf8').trim().split('\n')
+      expect(codexArgs.flatMap((arg, i) => (arg === '--add-dir' ? [codexArgs[i + 1]] : []))).toEqual([own])
     } finally {
       await board.stop()
     }
