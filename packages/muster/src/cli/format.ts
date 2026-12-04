@@ -2,6 +2,7 @@ import type { FeedEvent, ThreadSummary } from '../core/reads.ts'
 import type { Report, ReportRow } from '../core/report.ts'
 import type { Task, TaskListing } from '../core/tasks.ts'
 import type { By, Message } from '../model.ts'
+import { PLAIN, type Paint } from './colour.ts'
 
 /** How long ago, or how long until, in a word: `11s`, `5m`, `3h`, `2d`. */
 export function span(ms: number): string {
@@ -28,6 +29,9 @@ const firstLine = (text: string, width: number) => {
   return line.length > width ? line.slice(0, width - 1) + '…' : line
 }
 
+/** Painted text padded to a width by its unpainted length, so a column stays where it was. */
+const padded = (painted: string, text: string, width: number) => painted + ' '.repeat(Math.max(0, width - text.length))
+
 const indent = (text: string, by = 4) => text.split('\n').map((line) => ' '.repeat(by) + line).join('\n')
 
 const labelsOf = (labels: Record<string, string>) =>
@@ -41,8 +45,8 @@ const reactionsOf = (message: Message) =>
     .map(([emoji, actors]) => `:${emoji}: ${actors.length}`)
     .join('  ')
 
-export function messageLines(message: Message, now: number, options: { channel?: boolean } = {}): string {
-  const head = [`#${message.id}`, `${who(message.by)} · ${span(now - Date.parse(message.at))}`]
+export function messageLines(message: Message, now: number, options: { channel?: boolean } = {}, paint: Paint = PLAIN): string {
+  const head = [paint.dim(`#${message.id}`), `${who(message.by)} · ${paint.dim(span(now - Date.parse(message.at)))}`]
   if (options.channel) head.push(`#${message.channel}`)
   if (message.editedAt && !message.deleted) head.push('edited')
   const lines = [head.join('  ')]
@@ -55,41 +59,42 @@ export function messageLines(message: Message, now: number, options: { channel?:
   return lines.join('\n')
 }
 
-export function taskState(task: Task, now: number): string {
-  if (task.state === 'claimed' && task.claim) return `claimed  ${who(task.claim.by)} · ${clock(Date.parse(task.claim.until) - now)} left`
-  if (task.state === 'waiting') return `waiting  needs ${task.needs.map((id) => `#${id}`).join(' ')}`
-  if (task.state === 'blocked' && task.hold) return `blocked  ${task.hold.kind}${task.hold.reason ? `: ${firstLine(task.hold.reason, 60)}` : ''}`
-  if (task.state === 'completed') return `completed${task.result ? `  ${firstLine(task.result, 60)}` : ''}`
-  if (task.state === 'failed') return `failed${task.reason ? `  ${firstLine(task.reason, 60)}` : ''}`
-  return task.state
+export function taskState(task: Task, now: number, paint: Paint = PLAIN): string {
+  const state = paint.state(task.state)
+  if (task.state === 'claimed' && task.claim) return `${state}  ${who(task.claim.by)} · ${paint.dim(clock(Date.parse(task.claim.until) - now))} left`
+  if (task.state === 'waiting') return `${state}  needs ${task.needs.map((id) => paint.dim(`#${id}`)).join(' ')}`
+  if (task.state === 'blocked' && task.hold) return `${state}  ${task.hold.kind}${task.hold.reason ? `: ${firstLine(task.hold.reason, 60)}` : ''}`
+  if (task.state === 'completed') return `${state}${task.result ? `  ${firstLine(task.result, 60)}` : ''}`
+  if (task.state === 'failed') return `${state}${task.reason ? `  ${firstLine(task.reason, 60)}` : ''}`
+  return state
 }
 
-export function threadLines(thread: ThreadSummary, now: number): string {
-  const lines = [messageLines(thread.message, now, { channel: true })]
-  if (thread.task) lines.push(indent(taskState(thread.task, now)))
+export function threadLines(thread: ThreadSummary, now: number, paint: Paint = PLAIN): string {
+  const lines = [messageLines(thread.message, now, { channel: true }, paint)]
+  if (thread.task) lines.push(indent(taskState(thread.task, now, paint)))
   if (thread.replies > 0 && thread.last) {
-    lines.push(indent(`${thread.replies} ${thread.replies === 1 ? 'reply' : 'replies'}, last by ${who(thread.last.by)} · ${span(now - Date.parse(thread.last.at))}`))
+    lines.push(indent(`${thread.replies} ${thread.replies === 1 ? 'reply' : 'replies'}, last by ${who(thread.last.by)} · ${paint.dim(span(now - Date.parse(thread.last.at)))}`))
   }
   return lines.join('\n')
 }
 
-export function taskRow(task: TaskListing, now: number): string {
+export function taskRow(task: TaskListing, now: number, paint: Paint = PLAIN): string {
   const labels = Object.entries(task.labels)
     .map(([key, value]) => `${key}=${value}`)
     .join(' ')
-  const parts = [`#${task.id}`.padEnd(6), task.state.padEnd(9), firstLine(task.text, 44)]
+  const parts = [padded(paint.dim(`#${task.id}`), `#${task.id}`, 6), padded(paint.state(task.state), task.state, 9), firstLine(task.text, 44)]
   if (labels) parts.push(labels)
-  if (task.state === 'claimed' && task.claim) parts.push(`${who(task.claim.by)} · ${clock(Date.parse(task.claim.until) - now)} left`)
-  if (task.state === 'waiting') parts.push(`needs ${task.needs.map((id) => `#${id}`).join(' ')}`)
+  if (task.state === 'claimed' && task.claim) parts.push(`${who(task.claim.by)} · ${paint.dim(clock(Date.parse(task.claim.until) - now))} left`)
+  if (task.state === 'waiting') parts.push(`needs ${task.needs.map((id) => paint.dim(`#${id}`)).join(' ')}`)
   if (task.state === 'blocked' && task.hold) parts.push(task.hold.kind)
   if (task.for) parts.push(`for ${task.for}`)
   parts.push(`#${task.channel}`)
   return parts.join('  ')
 }
 
-export function eventLine(event: FeedEvent, now: number): string {
+export function eventLine(event: FeedEvent, now: number, paint: Paint = PLAIN): string {
   const where = event.thread !== null ? `#${event.thread}` : (event.channel ?? '')
-  const head = `${String(event.seq).padEnd(6)}  ${event.type.padEnd(16)}  ${where.padEnd(6)}  ${who(event.by)} · ${span(now - Date.parse(event.at))}`
+  const head = `${padded(paint.dim(String(event.seq)), String(event.seq), 6)}  ${event.type.padEnd(16)}  ${where.padEnd(6)}  ${who(event.by)} · ${paint.dim(span(now - Date.parse(event.at)))}`
   const data = event.data as Record<string, any>
   let detail = ''
   if (event.type === 'message.posted' || event.type === 'message.edited') detail = firstLine(String(data.text ?? ''), 70)

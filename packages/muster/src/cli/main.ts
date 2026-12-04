@@ -26,6 +26,7 @@ import { stopAll as stopMcpTasks } from './mcp-tasks.ts'
 import * as launchd from '../daemon/launchd.ts'
 import { configDir } from './claims.ts'
 import { HELP, helpFor } from './help.ts'
+import { PLAIN, painter, type Paint } from './colour.ts'
 import { DOCTOR_SPEC, doctor, doctorText } from './doctor.ts'
 import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -58,6 +59,10 @@ export type Io = {
   env: NodeJS.ProcessEnv
   /** Whether what is printed goes to a terminal, and so to a person and not a file. */
   tty?: boolean
+  /** Whether stdout is coloured (`colourWanted`): bin.ts decides it, and nothing else sets it, so MCP output is plain. */
+  colour?: boolean
+  /** How `main` colours this command's lines; plain unless `colour` is set and the output isn't `--json`. */
+  paint?: Paint
   /** Aborts when the process is told to stop, with the signal that said so. */
   stop: AbortSignal
 }
@@ -68,7 +73,7 @@ export type Io = {
  */
 type Module = ModulePath & { error?: Failure }
 
-type Run = { team: Board; json: boolean; io: Io; now: () => number; module?: Module }
+type Run = { team: Board; json: boolean; io: Io; now: () => number; paint: Paint; module?: Module }
 
 /** A module that didn't load, said so nobody misses it: in a log, it is the line that explains the rest. */
 function sayModuleFailed(io: Io, module: Module) {
@@ -398,9 +403,9 @@ const commands: Record<string, Command> = {
         const thread = await run.team.readThread({ id: id(target), ...(after ? { after: id(after) } : {}), ...(labels.length ? { labels } : {}) })
         return print(run, thread, () => {
           const now = run.now()
-          const lines = [messageLines(thread.message, now, { channel: true })]
-          if (thread.task) lines.push('    ' + taskState(thread.task, now))
-          for (const reply of thread.replies) lines.push('', messageLines(reply, now))
+          const lines = [messageLines(thread.message, now, { channel: true }, run.paint)]
+          if (thread.task) lines.push('    ' + taskState(thread.task, now, run.paint))
+          for (const reply of thread.replies) lines.push('', messageLines(reply, now, {}, run.paint))
           return lines.join('\n')
         })
       }
@@ -424,7 +429,7 @@ const commands: Record<string, Command> = {
         const now = run.now()
         const lines = [`cursor ${page.cursor}`]
         if (page.threads.length === 0) lines.push('', after !== undefined || stored !== null ? 'nothing new' : 'no threads')
-        for (const thread of page.threads) lines.push('', threadLines(thread, now))
+        for (const thread of page.threads) lines.push('', threadLines(thread, now, run.paint))
         if (page.older !== null) lines.push('', `(older not shown: mu read ${target} --before ${page.older})`)
         return lines.join('\n')
       })
@@ -733,7 +738,7 @@ const commands: Record<string, Command> = {
       const channel = str(parsed.flags, 'in')
       const limit = str(parsed.flags, 'limit')
       const found = await run.team.search({ text, ...(channel !== undefined ? { channel } : {}), ...(limit !== undefined ? { limit: Number(limit) } : {}) })
-      print(run, found, () => (found.messages.length === 0 ? 'nothing found' : found.messages.map((message) => messageLines(message, run.now(), { channel: true })).join('\n\n')))
+      print(run, found, () => (found.messages.length === 0 ? 'nothing found' : found.messages.map((message) => messageLines(message, run.now(), { channel: true }, run.paint)).join('\n\n')))
     },
   },
 
@@ -765,7 +770,7 @@ const commands: Record<string, Command> = {
         const event = page.events[0]
         if (event) {
           const next = `mu wait ${parsed.positionals[0] ?? ''} --after ${page.cursor}`.replace(/\s+/g, ' ')
-          print(run, { event, cursor: page.cursor, next }, () => `${eventLine(event, run.now())}\n\nnext: ${next}`)
+          print(run, { event, cursor: page.cursor, next }, () => `${eventLine(event, run.now(), run.paint)}\n\nnext: ${next}`)
           return 0
         }
         if (run.io.stop.aborted) return stopCode(run.io.stop)
@@ -788,7 +793,7 @@ const commands: Record<string, Command> = {
       if (last !== undefined && given === undefined) {
         const count = Math.min(Number(last), 100)
         const all = await run.team.events({ after: 0, filter, limit: 1000 })
-        for (const event of all.events.slice(-count)) run.io.out(run.json ? JSON.stringify(event) : eventLine(event, run.now()))
+        for (const event of all.events.slice(-count)) run.io.out(run.json ? JSON.stringify(event) : eventLine(event, run.now(), run.paint))
       }
       // Once following, an outage is waited out for as long as the tail runs.
       const outage = outages(run)
@@ -807,7 +812,7 @@ const commands: Record<string, Command> = {
           continue
         }
         after = page.cursor
-        for (const event of page.events) run.io.out(run.json ? JSON.stringify(event) : eventLine(event, run.now()))
+        for (const event of page.events) run.io.out(run.json ? JSON.stringify(event) : eventLine(event, run.now(), run.paint))
         pause = page.events.length ? 100 : Math.min(pause * 2, 1000)
         await sleep(pause, run.io.stop)
       }
@@ -1407,7 +1412,7 @@ const lease = (flags: Flags) => {
   return value === undefined ? {} : { lease: duration(value, 'lease') }
 }
 
-const outcomeLine = (word: string, task: Task, now: number) => `${word}  #${task.id}  ${taskState(task, now)}`
+const outcomeLine = (run: Run, word: string, task: Task, now: number) => `${word}  ${run.paint.dim(`#${task.id}`)}  ${taskState(task, now, run.paint)}`
 
 /**
  * A claim token the caller chose, from the environment and never from a flag, where any user on the
@@ -1491,7 +1496,7 @@ async function tasks(run: Run, parsed: Parsed): Promise<number | void> {
       ...(on(parsed.flags, 'latest') ? { latest: true } : {}),
     })
     return print(run, { tasks: found.tasks }, () =>
-      found.tasks.length === 0 ? `no ${state && state !== 'all' ? state + ' ' : state === 'all' ? '' : 'open '}tasks` : found.tasks.map((task) => taskRow(task, now())).join('\n') + (found.more ? (on(parsed.flags, 'latest') ? '\n(the last active: others not shown)' : '\n(more not shown: narrow with --state or --label, or see --latest)') : ''),
+      found.tasks.length === 0 ? `no ${state && state !== 'all' ? state + ' ' : state === 'all' ? '' : 'open '}tasks` : found.tasks.map((task) => taskRow(task, now(), run.paint)).join('\n') + (found.more ? (on(parsed.flags, 'latest') ? '\n(the last active: others not shown)' : '\n(more not shown: narrow with --state or --label, or see --latest)') : ''),
     )
   }
 
@@ -1553,11 +1558,11 @@ async function tasks(run: Run, parsed: Parsed): Promise<number | void> {
         : await run.team.taskCreate({ channel: target, text: textOf({ ...parsed, flags: { ...parsed.flags, file: false } }, 2, run.io), ...(Object.keys(labels).length ? { labels } : {}), ...(on(parsed.flags, 'no-sync') ? { noSync: true } : {}), ...(await attach(run, list(parsed.flags, 'attach'))), ...common })
       if (made.token) keep(run, me, made.task.id, { token: made.token, until: made.task.claim!.until })
       const { token: _token, ...document } = made
-      return print(run, { ...document, outcome: 'created' }, () => outcomeLine('created', made.task, now()))
+      return print(run, { ...document, outcome: 'created' }, () => outcomeLine(run, 'created', made.task, now()))
     }
     case 'claim': {
       const claimed = await claimWith(run, parsed, target, me, undefined)
-      return print(run, { task: claimed.task, outcome: 'claimed' }, () => `#${claimed.task.id}  yours for ${span(Date.parse(claimed.task.claim!.until) - now())}  #${claimed.task.channel}`)
+      return print(run, { task: claimed.task, outcome: 'claimed' }, () => `${run.paint.dim(`#${claimed.task.id}`)}  yours for ${run.paint.dim(span(Date.parse(claimed.task.claim!.until) - now()))}  #${claimed.task.channel}`)
     }
     case 'renew': {
       const task = id(target, 'a task')
@@ -1569,14 +1574,14 @@ async function tasks(run: Run, parsed: Parsed): Promise<number | void> {
       const task = id(target, 'a task')
       const released = await run.team.taskRelease(held(task))
       dropClaim(me, task)
-      return print(run, { ...released, outcome: 'released' }, () => outcomeLine('released', released.task, now()))
+      return print(run, { ...released, outcome: 'released' }, () => outcomeLine(run, 'released', released.task, now()))
     }
     case 'complete': {
       const task = id(target, 'a task')
       const result = parsed.positionals[2] ?? str(parsed.flags, 'result')
       const done = await run.team.taskComplete({ ...held(task), ...(result !== undefined ? { result } : {}) })
       dropClaim(me, task)
-      return print(run, { ...done, outcome: 'completed' }, () => [`completed  #${task}`, ...done.readied.map((next) => `ready      #${next}`)].join('\n'))
+      return print(run, { ...done, outcome: 'completed' }, () => [`${run.paint.state('completed')}  ${run.paint.dim(`#${task}`)}`, ...done.readied.map((next) => `${run.paint.state('ready')}      ${run.paint.dim(`#${next}`)}`)].join('\n'))
     }
     case 'fail': {
       const task = id(target, 'a task')
@@ -1584,7 +1589,7 @@ async function tasks(run: Run, parsed: Parsed): Promise<number | void> {
       if (reason === undefined) throw misuse('missing_reason', 'Say why: mu tasks fail 812 "the endpoint was removed".')
       const failed = await run.team.taskFail({ ...held(task), reason, ...(on(parsed.flags, 'no-count') ? { counts: false } : {}) })
       dropClaim(me, task)
-      return print(run, { ...failed, outcome: 'failed' }, () => `failed  #${task}`)
+      return print(run, { ...failed, outcome: 'failed' }, () => `${run.paint.state('failed')}  ${run.paint.dim(`#${task}`)}`)
     }
     case 'block': {
       const task = id(target, 'a task')
@@ -1592,15 +1597,15 @@ async function tasks(run: Run, parsed: Parsed): Promise<number | void> {
       const kind = str(parsed.flags, 'kind')
       const blocked = await run.team.taskBlock({ ...held(task), ...(reason !== undefined ? { reason } : {}), ...(kind !== undefined ? { kind } : {}) })
       dropClaim(me, task)
-      return print(run, { ...blocked, outcome: 'blocked' }, () => outcomeLine('blocked', blocked.task, now()))
+      return print(run, { ...blocked, outcome: 'blocked' }, () => outcomeLine(run, 'blocked', blocked.task, now()))
     }
     case 'unblock': {
       const done = await run.team.taskUnblock({ id: id(target, 'a task') })
-      return print(run, { task: done.task, outcome: done.changed ? 'unblocked' : 'unchanged' }, () => outcomeLine(done.changed ? 'unblocked' : 'unchanged', done.task, now()))
+      return print(run, { task: done.task, outcome: done.changed ? 'unblocked' : 'unchanged' }, () => outcomeLine(run, done.changed ? 'unblocked' : 'unchanged', done.task, now()))
     }
     case 'reopen': {
       const done = await run.team.taskReopen({ id: id(target, 'a task'), ...(on(parsed.flags, 'round') ? { round: true } : {}) })
-      return print(run, { task: done.task, outcome: done.changed ? 'reopened' : 'unchanged' }, () => outcomeLine(done.changed ? 'reopened' : 'unchanged', done.task, now()))
+      return print(run, { task: done.task, outcome: done.changed ? 'reopened' : 'unchanged' }, () => outcomeLine(run, done.changed ? 'reopened' : 'unchanged', done.task, now()))
     }
     case 'cancel': {
       const done = await run.team.taskCancel({ id: id(target, 'a task') })
@@ -1616,7 +1621,7 @@ async function tasks(run: Run, parsed: Parsed): Promise<number | void> {
       const needs = on(parsed.flags, 'none') ? [] : parsed.positionals.slice(2).map((need) => id(need, 'a task'))
       if (needs.length === 0 && !on(parsed.flags, 'none')) throw misuse('invalid_needs', 'Name what it waits for, or --none.')
       const done = await run.team.taskNeeds({ id: id(target, 'a task'), needs })
-      return print(run, { ...done, outcome: 'set' }, () => outcomeLine('set', done.task, now()))
+      return print(run, { ...done, outcome: 'set' }, () => outcomeLine(run, 'set', done.task, now()))
     }
     case 'run':
       return runTask(run, parsed, target, me)
@@ -2505,7 +2510,11 @@ export async function main(argv: readonly string[], given: Io): Promise<number> 
   // What a person reads can't drive their terminal. What a program reads (--json) parses to what the board said:
   // a control JSON leaves raw (C1, DEL) is written as its escape, which is the same string once parsed.
   const shown = json ? jsonText : terminalText
-  const io: Io = { ...given, out: (text) => given.out(shown(text)), err: (text) => given.err(shown(text)) }
+  // Colour goes on after that, so nothing a board says can colour itself (colour.ts).
+  const colour = given.colour === true && !json ? painter() : null
+  const io: Io = colour
+    ? { ...given, out: (text) => given.out(colour.finish(shown(text))), err: (text) => given.err(colour.strip(shown(text))), paint: colour.paint }
+    : { ...given, out: (text) => given.out(shown(text)), err: (text) => given.err(shown(text)) }
   const name = argv[0]
   if (name === undefined || name === '--help') {
     io.out(HELP)
@@ -2721,7 +2730,7 @@ async function dispatch(name: string, command: (typeof commands)[string], parsed
       team = openBoard({ url, token: io.env.MUSTER_TOKEN, insecure, dir, name: boardName, as })
     }
     const go = async () => {
-      const code = await command.run({ team: team!, json: on(parsed.flags, 'json'), io, now: () => Date.now(), ...(module ? { module } : {}) }, parsed)
+      const code = await command.run({ team: team!, json: on(parsed.flags, 'json'), io, now: () => Date.now(), paint: io.paint ?? PLAIN, ...(module ? { module } : {}) }, parsed)
       return typeof code === 'number' ? code : 0
     }
     // A daemon on a module is counted under the board the module opened.
