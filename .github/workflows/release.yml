@@ -2,9 +2,10 @@ name: release
 
 # A release is a tarball on GitHub, published to npm as @openmuster/muster. Pushing a tag vX.Y.Z whose
 # number is the package's version checks the tree, packs packages/muster, and attaches the tarball
-# twice (under its version, and as muster.tgz so releases/latest/download/muster.tgz works) with
-# their checksums. muster is still alpha, so every release is "latest", an alpha or beta
-# (0.3.1-alpha.1) included: that is the one the install line and releases/latest give.
+# twice (under its version, and as muster.tgz so releases/latest/download/muster.tgz works) with an
+# SBOM of what it was built from and the checksums of all three, and signs build provenance for each
+# file and for the container image. muster is still alpha, so every release is "latest", an alpha or
+# beta (0.3.1-alpha.1) included: that is the one the install line and releases/latest give.
 #
 # The GitHub release and the container image become "latest" only once npm has the same version, so
 # none of them disagree: a run that fails leaves the previous release latest everywhere. Every job can be run again: the npm
@@ -16,6 +17,8 @@ on:
 # Nothing here can write unless its job says so, and each job that can is given only what it publishes.
 # Actions are pinned to a commit, and a checkout doesn't leave the job's token in the clone: the install,
 # the build and the tests run code from every dependency, and none of it should be able to reach a release.
+# For the same reason an OIDC token (which npm and the attestations trust) is only ever held by a job that
+# runs no install and no build.
 permissions:
   contents: read
 
@@ -25,6 +28,9 @@ jobs:
     timeout-minutes: 20
     permissions:
       contents: write
+    outputs:
+      # The SHA-256 of each file this run packed and attached, set only when this run made the release.
+      subjects: ${{ steps.release.outputs.subjects }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -44,20 +50,27 @@ jobs:
           echo "VERSION=$version" >> "$GITHUB_ENV"
       - run: pnpm install --frozen-lockfile
       - run: pnpm check
-      - name: Pack, install the tarball, run it, and write checksums
+      - name: Pack, install the tarball, run it, and write its SBOM and checksums
         run: node scripts/release.mjs pack out
       - name: Release notes from the changelog
         run: node scripts/release.mjs notes "$VERSION" > notes.md
       - name: Release
+        id: release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           # Run again, the release is already there, and its files stay as they are: npm may have the tarball
-          # it carries, and a tarball packed again need not be the same bytes.
+          # it carries, and a tarball packed again need not be the same bytes. This run didn't build them, so
+          # it names nothing for the provenance job to sign.
           if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
-            echo "release $GITHUB_REF_NAME is there already: its files are left as they are"
+            echo "release $GITHUB_REF_NAME is there already: its files are left as they are, and not attested by this run"
           else
-            gh release create "$GITHUB_REF_NAME" out/muster-"$VERSION".tgz out/muster.tgz out/SHA256SUMS --title "$GITHUB_REF_NAME" --notes-file notes.md --verify-tag --latest=false
+            gh release create "$GITHUB_REF_NAME" out/muster-"$VERSION".tgz out/muster.tgz out/muster-"$VERSION".spdx.json out/SHA256SUMS --title "$GITHUB_REF_NAME" --notes-file notes.md --verify-tag --latest=false
+            {
+              echo 'subjects<<END_OF_SUBJECTS'
+              (cd out && sha256sum muster-"$VERSION".tgz muster.tgz muster-"$VERSION".spdx.json SHA256SUMS)
+              echo 'END_OF_SUBJECTS'
+            } >> "$GITHUB_OUTPUT"
           fi
 
   # The same tarball on npm, as @openmuster/muster. The job holds no npm token: npm trusts this workflow
@@ -104,10 +117,43 @@ jobs:
           echo "npm's latest is $(npm view @openmuster/muster dist-tags.latest), not $VERSION. An owner runs: npm dist-tag add @openmuster/muster@$VERSION latest" >&2
           exit 1
 
-  # Only now is the GitHub release "latest": npm has the same version, so the install line, releases/latest
-  # and the runners that install from either all give one release.
+  # Signed build provenance for every file the release job packed, so anyone can check that this workflow, at
+  # this tag, made them: `gh attestation verify <file> --repo openmuster/muster`. What is signed is the digests
+  # the release job computed from its own pack in this run, never files read back from the release, and only
+  # when this run made the release: a release that was there already holds files this run didn't build. The
+  # release must still hold exactly those bytes, or nothing is signed. A job of its own, as npm's is: the job
+  # that holds an OIDC token runs no install.
+  provenance:
+    needs: release
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - name: The digests this run packed, and the release still holds them
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SUBJECTS: ${{ needs.release.outputs.subjects }}
+        run: |
+          if [ -z "$SUBJECTS" ]; then
+            echo "release $GITHUB_REF_NAME was not made by this run, so its files are not attested. If npm doesn't have it yet, delete the release and run again; otherwise an owner marks it latest by hand." >&2
+            exit 1
+          fi
+          printf '%s\n' "$SUBJECTS" > subjects.txt
+          version=${GITHUB_REF_NAME#v}
+          gh release download "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --dir release \
+            --pattern "muster-$version.tgz" --pattern muster.tgz --pattern "muster-$version.spdx.json" --pattern SHA256SUMS
+          cd release && sha256sum --check --strict ../subjects.txt
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-checksums: subjects.txt
+
+  # Only now is the GitHub release "latest": npm has the same version, and every file is attested, so the
+  # install line, releases/latest and the runners that install from either all give one release.
   latest:
-    needs: npm
+    needs: [npm, provenance]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -127,11 +173,15 @@ jobs:
     permissions:
       contents: read
       packages: write
+    outputs:
+      name: ${{ steps.push.outputs.name }}
+      digest: ${{ steps.push.outputs.digest }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Build and push
+        id: push
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -141,4 +191,39 @@ jobs:
           docker build --label org.opencontainers.image.source="https://github.com/$GITHUB_REPOSITORY" --label org.opencontainers.image.version="$version" $tags .
           # Signed in only once the image is built: the build runs the install, and needs no registry of ours.
           echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-          docker push --all-tags "$image"
+          # The digest is the one this push reports, not one looked up afterwards: that is what gets attested.
+          docker push "$image:$version" | tee push.log
+          digest=$(grep -oE 'digest: sha256:[0-9a-f]{64}' push.log | tail -n 1 | cut -d' ' -f2)
+          if [ -z "$digest" ]; then
+            echo "the push of $image:$version reported no digest" >&2
+            exit 1
+          fi
+          docker push "$image:latest"
+          echo "name=$image" >> "$GITHUB_OUTPUT"
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+
+  # Signed build provenance for the image, stored beside it in the registry: `gh attestation verify
+  # oci://ghcr.io/openmuster/muster:<version> --repo openmuster/muster`. It signs the digest the image job's
+  # push reported in this run. A job of its own, so the build above, which runs the install, never shares a
+  # job with an OIDC token.
+  image-provenance:
+    needs: image
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    steps:
+      - name: Sign in to the registry
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ needs.image.outputs.name }}
+          subject-digest: ${{ needs.image.outputs.digest }}
+          push-to-registry: true
+          # A storage record would need the artifact-metadata permission too, for a page the attestation doesn't need.
+          create-storage-record: false

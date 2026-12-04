@@ -53,7 +53,9 @@ In that command:
   without a token, and says only the version.
 
 Each release also comes as an image, `ghcr.io/openmuster/muster:<version>`,
-so you can pull it in place of building it.
+so you can pull it in place of building it. Its build provenance is signed:
+[Check a release](https://github.com/openmuster/muster/blob/main/SECURITY.md#check-a-release)
+shows how to verify it.
 
 ## Put HTTPS in front
 
