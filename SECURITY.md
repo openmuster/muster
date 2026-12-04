@@ -15,6 +15,39 @@ affected.
 muster is early. Only the latest release gets fixes. Find out whether you are
 on it with `mu --version`, and see the [releases](https://github.com/openmuster/muster/releases).
 
+## Check a release
+
+Releases after 0.3.1-alpha.7 come with signed build provenance: a statement,
+signed by GitHub Actions through Sigstore, that `release.yml` in this
+repository built the file from the commit its tag names. Each file on a
+GitHub release has one, `SHA256SUMS` and the SBOM included, and so does the
+container image. Check a file you downloaded with the GitHub CLI:
+
+```bash
+gh attestation verify muster-<version>.tgz --repo openmuster/muster \
+  --signer-workflow openmuster/muster/.github/workflows/release.yml
+```
+
+Check the image the same way. `gh` reads the image's digest from the
+registry, so sign in to `ghcr.io` first if it asks you to:
+
+```bash
+gh attestation verify oci://ghcr.io/openmuster/muster:<version> \
+  --repo openmuster/muster \
+  --signer-workflow openmuster/muster/.github/workflows/release.yml
+```
+
+Both print what was verified, or fail if no attestation from that workflow
+matches the file. `SHA256SUMS` lists the SHA-256 of every other file on the
+release: `sha256sum --check --ignore-missing SHA256SUMS`, in the folder you
+downloaded to, checks them without `gh`.
+
+Each release also attaches a software bill of materials (SBOM), in SPDX
+JSON, as `muster-<version>.spdx.json`. It lists every package the lockfile
+gives `@openmuster/muster` at that tag: the React bundled into the
+inspector's page, and the tools that built and tested it. The tarball
+itself installs no dependencies.
+
 ## What muster talks to
 
 muster makes no network calls except to what you configure: a board at a URL

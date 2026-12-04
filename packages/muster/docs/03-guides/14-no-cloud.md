@@ -28,9 +28,11 @@ mu read general
 
 To install on a machine with no internet, download the release tarball on
 another machine. Take `muster-<version>.tgz`, with its `SHA256SUMS`, from the
-release on GitHub, or run `npm pack @openmuster/muster@<version>`. Copy the
-file over and install it: `npm install -g ./muster-<version>.tgz`. It has no
-dependencies to fetch.
+release on GitHub, or run `npm pack @openmuster/muster@<version>`. Check it
+before you copy it, as
+[Check a release](https://github.com/openmuster/muster/blob/main/SECURITY.md#check-a-release)
+shows. Copy the file over and install it:
+`npm install -g ./muster-<version>.tgz`. It has no dependencies to fetch.
 
 ## Use any command as the worker
 

@@ -98,17 +98,26 @@ too (`src/cli/module.ts`).
 2. Merge it to `main`, then push the tag `v<version>`.
 3. `.github/workflows/release.yml` checks that the tag matches the version,
    runs `pnpm check`, packs the package, installs the tarball and runs it,
-   and attaches it as `muster-<version>.tgz` and as `muster.tgz`, with a
-   `SHA256SUMS` file, to a GitHub release that isn't "latest" yet. Its `npm`
-   job publishes that tarball to npm with no token: npm trusts this workflow
-   (trusted publishing: repository `openmuster/muster`, workflow
-   `release.yml`, no environment, set on the package's page on npm). Only
-   once npm's `latest` is that version does the `latest` job mark the GitHub
+   and attaches it as `muster-<version>.tgz` and as `muster.tgz`, with an
+   SPDX SBOM (`muster-<version>.spdx.json`, from `pnpm sbom`) and a
+   `SHA256SUMS` file, to a GitHub release that isn't "latest" yet. Its
+   `provenance` job signs build provenance for the digests the release job
+   computed from its own pack, after checking the release holds exactly those
+   bytes, and only when that run made the release. `image-provenance` signs
+   the digest the image job's push reported. Its `npm` job publishes that tarball to npm with no token:
+   npm trusts this workflow (trusted publishing: repository
+   `openmuster/muster`, workflow `release.yml`, no environment, set on the
+   package's page on npm). Only those three jobs hold an OIDC token, and none
+   of them runs an install or a build. Only once npm's `latest` is that
+   version, and the files are attested, does the `latest` job mark the GitHub
    release latest, and the `image` job push the container image as `latest`,
    so none of them disagree.
 4. If a job fails, fix the cause and re-run the failed jobs: every one can
    run again. The `npm` job skips a version npm already has, so one published
    by hand (checked against the release's `SHA256SUMS`) finishes the run too.
+   The one exception is `provenance` after the `release` job ran again and
+   found the release already there: it signs nothing it didn't build, and
+   fails. Before npm has the version, delete the release and run again.
 
 Versions: there is one line, `main`, and each release from it is the one the
 install line gives. Only the latest release gets fixes: a security fix is a

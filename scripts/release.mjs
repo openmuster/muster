@@ -1,5 +1,5 @@
 // What a release does, in one place, so a pull request can run it without publishing.
-//   node scripts/release.mjs pack <dir>      pack the package, install the tarball, run it, write checksums
+//   node scripts/release.mjs pack <dir>      pack the package, install the tarball, run it, write its SBOM and checksums
 //   node scripts/release.mjs notes <version> print that version's section of CHANGELOG.md
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
@@ -37,7 +37,15 @@ if (command === 'pack') {
   const printed = execFileSync(mu, ['--version'], { encoding: 'utf8' }).trim()
   if (printed !== version) throw new Error(`the packed CLI says ${printed}, not ${version}`)
   execFileSync(mu, ['post', 'general', `packed ${version}`], { env: { ...process.env, MUSTER_DIR: join(prefix, 'board') }, stdio: 'inherit' })
-  const sums = ['muster.tgz', `muster-${version}.tgz`].map((name) => `${createHash('sha256').update(readFileSync(join(out, name))).digest('hex')}  ${name}`)
+  // What the tarball was built from, as SPDX: every package the lockfile gives the package, the React bundled into the
+  // inspector's page and the build's own tools among them. The tarball itself installs no dependencies.
+  const sbom = `muster-${version}.spdx.json`
+  execFileSync('pnpm', ['--filter', '@openmuster/muster', 'sbom', '--sbom-format', 'spdx', '--lockfile-only', '--out', join(out, sbom)], { cwd: root, stdio: 'inherit' })
+  const described = JSON.parse(readFileSync(join(out, sbom), 'utf8')).packages?.find((pkg) => pkg.SPDXID === 'SPDXRef-RootPackage')
+  if (described?.name !== '@openmuster/muster' || described.versionInfo !== version) {
+    throw new Error(`the SBOM describes ${described?.name}@${described?.versionInfo}, not @openmuster/muster@${version}`)
+  }
+  const sums = ['muster.tgz', `muster-${version}.tgz`, sbom].map((name) => `${createHash('sha256').update(readFileSync(join(out, name))).digest('hex')}  ${name}`)
   writeFileSync(join(out, 'SHA256SUMS'), `${sums.join('\n')}\n`)
   console.log(sums.join('\n'))
 } else if (command === 'notes') {
