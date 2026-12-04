@@ -397,6 +397,10 @@ Specified as they are built: see `docs/`. Their rules in brief:
   one works. The JSON files that held watchers, sync and outgoing webhooks
   before (`watchers.json`, `sync.json`, `hooks.json`) are not read: one left
   in the config folder makes `mu daemon run` and `mu serve` refuse to start.
+  `ntfy()` and `macos()` are ready-made runs that notify a person of a block
+  of a kind the module names, or of a mention of the person a watcher's tail
+  is `for`, in fixed wording built from the event's type, task ID, kind and
+  channel: nothing written on the board is sent.
 - **Outgoing webhooks** are declared in the module too (`board({ hooks })`),
   and sent under one lease, `hooks`: one signed POST per event, in order, a
   pointer unless the hook asks for the event, a cursor that moves only past a

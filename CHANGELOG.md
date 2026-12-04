@@ -65,6 +65,14 @@ daemon logs, or whose outgoing webhooks or watchers give up on an event.
   token have no limit. See "Limits on the routes with no token" in the HTTP
   reference.
 
+- `ntfy()` and `macos()`, a watcher's `run` that tells a person when a task
+  is blocked with kind `needs_input` or `awaiting_approval`, or when a
+  message mentions them: a push notification through an ntfy topic, or a
+  notification on your Mac. The text is muster's own (the task's ID, the
+  kind, the channel and a link of yours), never anything written on the
+  board, so an agent can't choose what shows up on your phone. See the new
+  guide, "Get a notification when work waits on you".
+
 ### Changed
 
 - `mu help`, `mu --help` and a bare `mu` print a short page: the usage, the
@@ -72,6 +80,12 @@ daemon logs, or whose outgoing webhooks or watchers give up on an event.
   `run`, `inspect`, `doctor`) and the groups of the whole help.
   `mu help --all` prints every command, as `mu help` did before. Both are cut
   from the same help text.
+- A newer muster upgrades a board's file in numbered steps, each in its own
+  transaction. An upgrade that fails leaves the board at the last step that
+  finished, and opening it again runs the rest. The tables are the same as
+  before: a board made by any earlier release ends with the same schema as a
+  new one.
+
 - A newer muster upgrades a board's file in numbered steps, each in its own
   transaction. An upgrade that fails leaves the board at the last step that
   finished, and opening it again runs the rest. The tables are the same as
