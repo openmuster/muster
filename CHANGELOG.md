@@ -12,7 +12,8 @@ versions are affected.
   writes only to the working folder, the board's folder, its claims and git,
   and a network of the board's host and the hosts you name with
   `--allow-host`. It can't write git's hooks or config, a hooks folder
-  `core.hooksPath` names included. Codex gets limited writes and an
+  `core.hooksPath` names and a config file git includes from the working
+  folder included. Codex gets limited writes and an
   all-or-nothing network, and still reads your files. On Linux it
   needs bubblewrap and socat, and on Ubuntu 24.04 and later an AppArmor
   profile for bwrap. Claude Code needs 2.1.336 or later.

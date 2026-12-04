@@ -181,29 +181,35 @@ With Claude Code, the sandbox holds the agent to this:
 | --- | --- |
 | Reads and writes | Its working folder (`--cwd`) |
 | Writes | The board's folder when the board is a file, its own claims, and, in a git worktree, the repository's shared objects and refs |
-| Reads | Your tools on `PATH`, with the install folder of each one a version manager keeps, muster's own package, git's global files, and nothing else under your home folder |
-| Never reads | `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.netrc`, `~/.npmrc`, `~/.docker/config.json`, `~/.config/gh`, `~/.kube`, `~/.claude/.credentials.json`, git and cargo credentials, and muster's `keys/` folder |
+| Reads | Your tools on `PATH`, with the install folder of each one a version manager keeps, muster's own package, git's global files, and nothing else under your home folder. A `PATH` folder inside a folder the agent writes opens nothing beyond itself |
+| Never reads | `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.netrc`, `~/.npmrc`, `~/.docker/config.json`, `~/.config/gh`, `~/.kube`, `~/.claude/.credentials.json`, git and cargo credentials, muster's `keys/` folder, and the `etc/npmrc` of each install folder it reads |
 | Reaches | The board's host, if the board is served, and the hosts you name with `--allow-host` |
 | Sees | An empty model key in the commands it runs |
 
 The agent reaches only the claim folder for this board and principal, and
-none of the claims kept for other boards or principals. In a worktree it
-writes all of the repository's `refs/`, so it can move any branch or tag,
-`main` included.
+none of the claims kept for other boards or principals. It can move any
+branch or tag, `main` included. In a worktree it writes all of the
+repository's `refs/`. In a plain repository it writes `.git/refs`, `HEAD`
+and `packed-refs`, because they sit in the working folder.
 
 With Claude Code, the agent can't write git's hooks or config:
 
 - `.git/hooks` and git's config files
+- a config file that git's config includes from the working folder
 - the hooks folder that `core.hooksPath` names, such as husky's `.husky`,
   and the top folder in the working folder that holds it
 
+That top folder is locked whole. With `core.hooksPath=.github/hooks`, the
+agent can't write anything in `.github`, your workflows included.
+
 A hook that runs files or config from the working folder still runs what
 the agent wrote there. Hook runners such as lint-staged, lefthook and the
-pre-commit framework read their config from it, and a hook that runs your
-tests runs the agent's. Review the diff before you commit or push, or use
+pre-commit framework read their config from it. A hook that runs your tests
+runs the agent's. Review the diff before you commit or push, or use
 `git commit --no-verify` and `git push --no-verify`. Those skip the
-`pre-commit`, `commit-msg` and `pre-push` hooks, not `post-commit`,
-`post-checkout` or `post-merge`: where a runner such as lefthook runs
+`pre-commit`, `commit-msg` and `pre-push` hooks. They don't skip
+`prepare-commit-msg`, `reference-transaction`, `post-commit`,
+`post-checkout` or `post-merge`. Where a runner such as lefthook runs
 those, review the diff before you run git in the folder.
 
 ### With Codex
@@ -252,8 +258,8 @@ The lines mean:
 - **The fourth line:** appears for Claude Code, once for each folder named
   `shims` on `PATH` under your home folder: asdf's, pyenv's, rbenv's,
   nodenv's, or mise's in shims mode. A shim runs its tool through the
-  version manager's own files under your home folder, which the sandbox
-  closes, so the tool may not run. See [What goes wrong](#what-goes-wrong).
+  version manager's own files under your home folder. The sandbox closes
+  those, so the tool may not run. See [What goes wrong](#what-goes-wrong).
 
 A machine that can't sandbox stops the run with `sandbox_unavailable`. The
 message says why, and the hint says what to do:
@@ -360,15 +366,20 @@ Expect these:
   ref fail inside the sandbox. Do those from your own shell.
 - **Check for repositories the agent made before you open the folder.**
   Only the working folder's own `.git` is locked. A `.git` the agent made in
-  a subfolder, as a folder or as a file that points elsewhere, is a
-  repository, and your git runs its hooks and config there. A git-aware
-  shell prompt or editor runs git as soon as you open that subfolder. Run
-  this first, and look into each one it lists that you don't recognise. It
-  lists a submodule's or a vendored repository's too:
+  a subfolder is a repository, as a folder or as a file that points
+  elsewhere. Your git runs its hooks and config there. A git-aware shell
+  prompt or editor runs git as soon as you open that subfolder. Run this
+  first, and look into each one it lists that you don't recognise. It lists
+  a submodule's or a vendored repository's too:
 
   ```bash
   find <dir> -name .git -not -path '<dir>/.git'
   ```
+
+  A repository needs no `.git` name, and `find` misses one without it: a
+  folder holding `HEAD`, `objects` and `refs` is one too. Run
+  `git config --global safe.bareRepository explicit` once, so git uses
+  such a folder only when you name it with `--git-dir`.
 
 ### When not to use it
 

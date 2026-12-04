@@ -111,9 +111,12 @@ Replace it anyway. Where everything muster keeps lives is on
     credentials, muster's `keys/` folder)
   - every write outside the working folder, the board's folder, the agent's
     own claims and git's shared objects and refs
-  - git's hooks and config: `.git/hooks`, git's config files, and the hooks
-    folder `core.hooksPath` names, such as husky's `.husky`, with the top
-    folder in the working folder that holds it
+  - git's hooks and config: `.git/hooks`, git's config files, a config file
+    git's config includes from the working folder, and the hooks folder
+    `core.hooksPath` names, such as husky's `.husky`, with the top folder in
+    the working folder that holds it
+  - the `etc/npmrc` of each toolchain install folder it reads, where
+    `npm config set --global` keeps a registry token
   - every host you didn't name
 
   What it leaves open:
@@ -124,11 +127,13 @@ Replace it anyway. Where everything muster keeps lives is on
     the pre-commit framework, or a hook that runs your tests. Review the diff
     before you commit or push, or use `git commit --no-verify` and
     `git push --no-verify`. Those skip the `pre-commit`, `commit-msg` and
-    `pre-push` hooks, not `post-commit`, `post-checkout` or `post-merge`:
-    where a runner such as lefthook runs those, review the diff before you
+    `pre-push` hooks. They don't skip `prepare-commit-msg`,
+    `reference-transaction`, `post-commit`, `post-checkout` or `post-merge`.
+    Where a runner such as lefthook runs those, review the diff before you
     run git in the folder.
-  - In a worktree, the agent writes all of the repository's `refs/`, so it
-    can move any branch or tag, `main` included.
+  - The agent can move any branch or tag, `main` included. In a worktree it
+    writes all of the repository's `refs/`. In a plain repository it writes
+    `.git/refs`, `HEAD` and `packed-refs`, which sit in the working folder.
   - What the agent reads, it can send out through sync. It reads the working
     folder, a `.env` file included, and `mu reply` on a task that sync
     mirrors goes to the GitHub issue or Slack thread, whatever hosts are
@@ -142,13 +147,17 @@ Replace it anyway. Where everything muster keeps lives is on
   - A served board's host is open to the agent, and when that host is this
     machine, so is every port on it.
   - A board that is a file is writable by the agent, by design.
-  - A `.git` the agent makes in a subfolder, as a folder or as a file that
-    points elsewhere, is a repository whose hooks and config your git runs
+  - A `.git` the agent makes in a subfolder is a repository, as a folder or
+    as a file that points elsewhere. Your git runs its hooks and config
     there, and a git-aware shell prompt or editor runs git when you open
     that subfolder. Before you open the folder, run
     `find <dir> -name .git -not -path '<dir>/.git'` and look into each one
     it lists that you don't recognise: it lists a submodule's or a vendored
     repository's too.
+  - A repository needs no `.git` name: a folder holding `HEAD`, `objects`
+    and `refs` is one, and `find` misses it. Run
+    `git config --global safe.bareRepository explicit` once, so git uses
+    such a folder only when you name it with `--git-dir`.
 - Text that sync wrote into a task's thread is outside text. `mu run` reads
   the thread once, when it claims the task, and counts the messages and edits
   sync wrote. A `--bypass-permissions` run on such a task runs sandboxed, or
