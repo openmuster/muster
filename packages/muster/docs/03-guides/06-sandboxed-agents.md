@@ -628,6 +628,10 @@ work needs, give it a short `--ttl`, and launch only on code you would run.
 
 ## What goes wrong
 
+`mu doctor` says which runners this machine has set up whole, and names a
+variable one of them is missing, without printing any value: see
+[mu doctor](../04-reference/09-doctor.md).
+
 - **A Cloudflare run's install says `failed (exit 127)`.** The repository
   has a `bun.lock`, and the Cloudflare image has no bun. The agent starts
   without its dependencies: see [On Cloudflare](#on-cloudflare).

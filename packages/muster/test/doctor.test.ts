@@ -1,0 +1,157 @@
+import { chmodSync, existsSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { describe, expect, it } from 'vitest'
+import { NODE_RANGE } from '../src/cli/doctor.ts'
+import { refusal } from '../src/cli/mcp.ts'
+import { cli, tempDir } from './helpers.ts'
+
+type Check = { name: string; ok: boolean; detail: string; fix?: string }
+
+// launchctl is outside muster: a stand-in that finds no service, so the suite reads the same on any machine.
+const QUIET = { MUSTER_LAUNCHCTL: '/usr/bin/false' }
+const doctor = (dir: string, args: string[] = [], env: Record<string, string> = {}) => cli(dir, ['doctor', ...args], { env: { ...QUIET, ...env } })
+const checksOf = async (dir: string, env: Record<string, string> = {}) => {
+  const ran = await doctor(dir, ['--json'], env)
+  return { code: ran.code, checks: (JSON.parse(ran.stdout) as { checks: Check[] }).checks }
+}
+const named = (checks: Check[], name: string) => checks.find((check) => check.name === name)!
+const mode = (path: string) => (statSync(path).mode & 0o777).toString(8)
+
+describe('mu doctor', () => {
+  it('on a new board says every check is ok, a line each, and exits 0', async () => {
+    const dir = tempDir()
+    await cli(dir, ['post', 'dev', 'hello'])
+    await cli(dir, ['token', 'create', '--all'])
+    const ran = await doctor(dir)
+    expect(ran.stderr).toBe('')
+    expect(ran.code).toBe(0)
+    const lines = ran.stdout.trimEnd().split('\n')
+    const names = ['node', 'board', 'keys', 'claims', 'profile', 'serve', 'agents', 'daemon', 'sync', 'cloud']
+    expect(lines.slice(0, names.length).map((line) => line.split(/\s+/).slice(0, 2))).toEqual(names.map((name) => ['ok', name]))
+    expect(lines.at(-1)).toBe('every check is ok')
+    expect(ran.stdout).toContain(join(dir, 'board', 'main.db'))
+
+    const json = await checksOf(dir)
+    expect(json.code).toBe(0)
+    expect(json.checks.map((check) => check.name)).toEqual(names)
+    expect(json.checks.every((check) => check.ok && typeof check.detail === 'string' && check.fix === undefined)).toBe(true)
+  })
+
+  it('reads a machine with no board yet and makes nothing', async () => {
+    const dir = tempDir()
+    const { code, checks } = await checksOf(dir)
+    expect(code).toBe(0)
+    expect(named(checks, 'board').detail).toMatch(/no board yet/)
+    expect(existsSync(join(dir, 'board'))).toBe(false)
+    expect(existsSync(join(dir, 'config'))).toBe(false)
+  })
+
+  it('reports a signing key others can read as a problem, says how to fix it, exits 1, and changes nothing', async () => {
+    const dir = tempDir()
+    await cli(dir, ['token', 'create', '--all'])
+    const keys = join(dir, 'config', 'keys')
+    const key = join(keys, readdirSync(keys)[0]!)
+    chmodSync(key, 0o644)
+    const ran = await doctor(dir)
+    expect(ran.code).toBe(1)
+    expect(ran.stdout).toMatch(new RegExp(`^problem  keys +${key} is 644, open to others`, 'm'))
+    expect(ran.stdout.trimEnd().split('\n').at(-1)).toBe('1 problem')
+    const { code, checks } = await checksOf(dir)
+    expect(code).toBe(1)
+    expect(named(checks, 'keys')).toMatchObject({ ok: false, fix: `chmod -R go-rwx ${keys}` })
+    expect(checks.filter((check) => !check.ok).map((check) => check.name)).toEqual(['keys'])
+    expect(mode(key)).toBe('644')
+  })
+
+  it('reports a board file others can read without opening it, which would change it', async () => {
+    const dir = tempDir()
+    await cli(dir, ['post', 'dev', 'hello'])
+    const path = join(dir, 'board', 'main.db')
+    chmodSync(path, 0o644)
+    const { code, checks } = await checksOf(dir)
+    expect(code).toBe(1)
+    expect(named(checks, 'board')).toMatchObject({ ok: false, fix: `chmod 600 ${path}` })
+    expect(mode(path)).toBe('644')
+  })
+
+  it('reports a claim file others can read', async () => {
+    const dir = tempDir()
+    await cli(dir, ['tasks', 'create', 'dev', 'fix it', '--claim'])
+    const claims = join(dir, 'config', 'claims')
+    const folder = join(claims, readdirSync(claims)[0]!)
+    chmodSync(join(folder, readdirSync(folder)[0]!), 0o640)
+    const { code, checks } = await checksOf(dir)
+    expect(code).toBe(1)
+    expect(named(checks, 'claims')).toMatchObject({ ok: false, fix: `chmod -R go-rwx ${claims}` })
+  })
+
+  it('names a secret a board module reads and that is not set, and a cloud runner set up halfway', async () => {
+    const dir = tempDir()
+    const module = join(dir, 'board.ts')
+    writeFileSync(
+      module,
+      `import { board, env, github } from '@openmuster/muster'
+export default board({
+  sync: { gh: github({ secret: env('DOCTOR_GH_SECRET'), repos: { 'acme/web': 'web' } }) },
+  hooks: [{ name: 'audit', url: 'https://hooks.example.com/in', secret: env('DOCTOR_HOOK_SECRET'), tail: { channel: 'work/' } }],
+})
+`,
+    )
+    const { code, checks } = await checksOf(dir, { MUSTER_MODULE: module, DOCTOR_HOOK_SECRET: 'set', VERCEL_TOKEN: 'set' })
+    expect(code).toBe(1)
+    expect(named(checks, 'sync')).toMatchObject({ ok: false })
+    expect(named(checks, 'sync').detail).toContain('DOCTOR_GH_SECRET')
+    expect(named(checks, 'sync').detail).not.toContain('DOCTOR_HOOK_SECRET')
+    expect(named(checks, 'sync').fix).toContain('mu daemon install --env DOCTOR_GH_SECRET')
+    expect(named(checks, 'cloud')).toMatchObject({ ok: false })
+    expect(named(checks, 'cloud').detail).toMatch(/VERCEL_TEAM_ID/)
+  })
+
+  it('prints no secret it was given, in text or in JSON', async () => {
+    const dir = tempDir()
+    await cli(dir, ['token', 'create', '--all'])
+    const keys = join(dir, 'config', 'keys')
+    const key = readFileSync(join(keys, readdirSync(keys)[0]!), 'utf8').trim()
+    const module = join(dir, 'board.ts')
+    writeFileSync(
+      module,
+      `import { board, env, github } from '@openmuster/muster'
+export default board({ sync: { gh: github({ secret: env('DOCTOR_GH_SECRET'), repos: { 'acme/web': 'web' } }) } })
+`,
+    )
+    const pem = join(dir, 'app.pem')
+    writeFileSync(pem, '-----BEGIN PRIVATE KEY-----\npem_body_secret_value\n-----END PRIVATE KEY-----\n', { mode: 0o600 })
+    const secrets = {
+      MUSTER_MODULE: module,
+      DOCTOR_GH_SECRET: 'gh_sync_secret_value',
+      E2B_API_KEY: 'e2b_secret_value',
+      MUSTER_E2B_TEMPLATE: 'template_value_secret',
+      VERCEL_TOKEN: 'vercel_secret_value',
+      MUSTER_CF_WORKER: 'https://user:cf_password_value@runner.example.com/run?key=cf_query_value',
+      MUSTER_CF_SECRET: 'cf_secret_value',
+      GITHUB_APP_ID: '12345',
+      GITHUB_APP_KEY_FILE: pem,
+      MUSTER_TOKEN: 'board_token_secret_value',
+    }
+    const values = [key, 'pem_body_secret_value', 'cf_password_value', 'cf_query_value', ...Object.entries(secrets).filter(([name]) => !['MUSTER_MODULE', 'GITHUB_APP_ID', 'GITHUB_APP_KEY_FILE', 'MUSTER_CF_WORKER'].includes(name)).map(([, value]) => value)]
+    for (const args of [[], ['--json']]) {
+      const ran = await doctor(dir, args, secrets)
+      const said = ran.stdout + ran.stderr
+      expect(said).toContain('VERCEL_TOKEN')
+      for (const value of values) expect([value, said.includes(value)]).toEqual([value, false])
+    }
+  })
+
+  it('is in the help, and is not a command the MCP tool runs', async () => {
+    const dir = tempDir()
+    const help = await cli(dir, ['help', 'doctor'])
+    expect(help.code).toBe(0)
+    expect(help.stdout).toMatch(/^ {2}doctor /m)
+    expect(refusal(['doctor'])).not.toBeNull()
+  })
+
+  it('checks Node against the range package.json supports', () => {
+    const pkg = JSON.parse(readFileSync(join(import.meta.dirname, '..', 'package.json'), 'utf8')) as { engines: { node: string } }
+    expect(NODE_RANGE).toBe(pkg.engines.node)
+  })
+})

@@ -116,6 +116,9 @@ inspect
 housekeeping
   backup <file>                  a consistent copy of the board
   conformance                    check a board behaves like one (it writes)
+  doctor [--module <file>] [--no-module]
+                                 check this machine's setup, and say what
+                                 to run for each problem; it changes nothing
   skills path | skills install --to <dir>
 
 agents without a shell
