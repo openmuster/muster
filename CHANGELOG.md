@@ -15,6 +15,19 @@ versions are affected.
   variable and never prints its value, changes nothing, and exits 1 when it
   finds a problem. `--json` prints one document that lists every check.
 
+- `mu serve` limits what one address may do on the routes anyone who
+  reaches the board can call. Asking to join (`joinAsk`) counts every
+  request, 5 at once then one every 3 minutes, so one address can't fill
+  the list of 20 waiting. Picking up the answer (`joinPoll`) and signing in
+  as a workload (`tokenExchange`) count only refusals, and a good request is
+  always answered, so a stranger can't use the allowance up to keep you
+  out. Past an allowance the answer is 429 `rate_limited`, with
+  `Retry-After` and `data.retryAfter` in seconds. The address is the
+  connection's, so behind a proxy all clients share one allowance: limit
+  each client at the proxy too. Webhooks, `health` and routes that take a
+  token have no limit. See "Limits on the routes with no token" in the HTTP
+  reference.
+
 ### Changed
 
 - A newer muster upgrades a board's file in numbered steps, each in its own

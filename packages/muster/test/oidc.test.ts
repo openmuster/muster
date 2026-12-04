@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import { afterAll, describe, expect, it } from 'vitest'
 import { board, file, http, listen } from '../src/index.ts'
 import { loadOidc, OIDC_LIVE_MAX, subMatches, subPattern, type Trust } from '../src/serve/oidc.ts'
+import { LIMITS } from '../src/serve/limits.ts'
 import { cli, cliStart, reason, tempDir } from './helpers.ts'
 
 const b64 = (value: unknown) => Buffer.from(typeof value === 'string' ? value : JSON.stringify(value)).toString('base64url')
@@ -129,6 +130,23 @@ describe('a workload signs in with its platform\'s token', () => {
     }
     expect(stranger.hits()).toBe(0)
     expect((await b.owner.backend.tokens.list()).tokens).toEqual([])
+  })
+
+  it("a job's own token is taken from an address that used up its refusals", async () => {
+    const idp = await issuer()
+    const b = await served(idp)
+    for (let i = 0; i < LIMITS.tokenExchange.burst; i++) expect(await reason(b.exchange('not-a-token'))).toBe('unauthorized')
+    expect(await reason(b.exchange('not-a-token'))).toBe('rate_limited')
+    expect((await b.exchange(idp.sign(b.claims()))).trust).toBe('ci-1')
+    expect(await reason(b.exchange('not-a-token'))).toBe('rate_limited')
+  })
+
+  it("an issuer the board can't reach is not counted against the job's address", async () => {
+    const idp = await issuer()
+    const b = await served(idp)
+    idp.setDown(true)
+    for (let i = 0; i <= LIMITS.tokenExchange.burst; i++) expect(await reason(b.exchange(idp.sign(b.claims())))).toBe('issuer_unreachable')
+    expect(await reason(b.exchange('not-a-token'))).toBe('unauthorized')
   })
 
   it('says which claim didn\'t fit once the issuer vouches for the token', async () => {
