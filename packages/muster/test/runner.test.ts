@@ -103,6 +103,19 @@ describe('mu run', () => {
     expect(readFileSync(join(dir, 'prompt.txt'), 'utf8')).toContain('This is round 2')
   })
 
+  it("a sandboxed agent may write the board's folder and its claims, never the config folder that holds board.ts and keys", async () => {
+    const dir = tempDir()
+    const env = fakes(dir, { codex: [`cat >/dev/null; echo "$@" > ${dir}/codex.args`, 'mu tasks complete $MUSTER_TASK "done" >/dev/null', `echo '{"type":"turn.completed","usage":{}}'`].join('\n') })
+    await cli(dir, ['tasks', 'create', 'work', 't'])
+    const run = await cli(dir, ['run', '1', '--agent', 'codex', '--cwd', dir], { env })
+    expect(run.code).toBe(0)
+    const args = readFileSync(join(dir, 'codex.args'), 'utf8')
+    expect(args).toContain(`--add-dir ${join(dir, 'config', 'claims')}`)
+    expect(args).not.toMatch(new RegExp(`--add-dir ${join(dir, 'config').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}( |$)`, 'm'))
+    expect(existsSync(join(dir, 'config', 'claims'))).toBe(true)
+    expect(await task(dir)).toMatchObject({ state: 'completed' })
+  })
+
   it('the agent\'s environment is clean, plus what a runner names for the place it runs in', async () => {
     const dir = tempDir()
     const env = fakes(dir, { claude: [`env > ${dir}/env.txt`, 'mu tasks complete $MUSTER_TASK "done" >/dev/null', `echo '{"type":"result","subtype":"success","is_error":false}'`].join('\n') })
