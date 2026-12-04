@@ -435,8 +435,10 @@ Specified as they are built: see `docs/`. Their rules in brief:
   or longer: what an `env()` names, the token it reaches a board with, and
   the tokens a run makes for its agent and pushes with. Text muster writes
   itself has each written as `[REDACTED]` before it is written: an agent's
-  run log as it is printed, a give-up note on a thread, a host's log lines,
-  a failed push's output. The log is never rewritten, so nothing is redacted
+  run log as it is printed, a give-up note on a thread, a host's log lines
+  about watchers, sync and hooks, a failed push's output. Nothing is passed
+  between processes: `mu run` knows its own token, not the daemon's `env()`
+  secrets. The log is never rewritten, so nothing is redacted
   after the fact. Text a caller posts is stored as written: a board that
   changed it would tell the caller whether a guess is a secret.
 

@@ -114,16 +114,22 @@ The text it is cut out of:
 - The note an outgoing webhook or a watcher writes on a thread when it gives
   up on an event.
 - The lines a host (`mu daemon run`, `mu serve`, `team.start()`) prints to
-  its log. What a watcher's command prints there is passed on as it is.
+  its log about its watchers, sync and outgoing webhooks.
 - What git and GitHub said about a push that failed.
+
+Each process knows only what it read itself. `mu run` loads no board module,
+so its run log has its board token cut out, and not the secrets your daemon
+read with `env()`. What a watcher's command prints to the daemon's log, and
+the daemon's lines about schedules and workflows, are written as they are.
 
 What it is not cut out of, and why:
 
 - **Text a person or an agent posts** is stored as it was written. The board
   doesn't guess what a message means, and a board that changed what it was
   given would tell anyone who can post whether a guess is a secret.
-- **Secrets muster never read**, such as a model's API key, a value passed
-  with `mu run --env`, or a file the agent opens, aren't known to it.
+- **Secrets this process never read**, such as a model's API key, a value
+  passed with `mu run --env`, a file the agent opens, or an `env()` secret
+  another process read, aren't known to it.
 - **A value under 8 characters**, so common words are never cut out.
 - **A secret written some other way**, such as encoded in base64 or split
   across lines.

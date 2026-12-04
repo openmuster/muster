@@ -4,8 +4,9 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { keepSecret, redact, redactor } from '../src/config/redact.ts'
 import { armHooks, checkHooks, HOOK_ATTEMPTS, runHook, type HookState } from '../src/daemon/hooks.ts'
-import { env, file, listen, mint } from '../src/index.ts'
-import { cli, memoryBoard, tempDir } from './helpers.ts'
+import { DELIVERY_ATTEMPTS } from '../src/core/deliveries.ts'
+import { board, env, file, listen, mint } from '../src/index.ts'
+import { cli, clock, memoryBoard, tempDir } from './helpers.ts'
 
 const open: (() => Promise<void>)[] = []
 afterEach(async () => {
@@ -37,6 +38,39 @@ describe('secrets muster knows are written as [REDACTED]', () => {
     const logged = (await team.events({ after: 0, limit: 100 })).events
     expect(JSON.stringify(logged)).not.toContain(secret)
   })
+
+  it("a watcher that gives up says why on the thread, and in the host's log, with a known secret as [REDACTED]", async () => {
+    const secret = `lin-${randomBytes(12).toString('hex')}`
+    keepSecret(secret)
+    const time = clock()
+    const refuse = () => {
+      throw Object.assign(new Error(`the platform refused ${secret}`), { why: `the platform refused ${secret}` })
+    }
+    const team = board({ dir: tempDir(), principal: 'local:user:ada', now: time.now, watch: { lead: { tail: { channel: 'work/' }, run: refuse } } })
+    await team.deliver()
+    const root = await team.post({ channel: 'work/api', text: 'needs a look' })
+    for (let i = 0; i < DELIVERY_ATTEMPTS; i++) {
+      await team.deliver()
+      time.advance(11 * 60_000)
+    }
+    expect((await team.readThread({ id: root.id })).replies.map((reply) => reply.text)).toEqual([`watcher "lead" couldn't deliver a wake-up after ${DELIVERY_ATTEMPTS} tries (the platform refused [REDACTED]).`])
+    team.close()
+    // A host's own lines about the same failure.
+    const lines: string[] = []
+    const stop = new AbortController()
+    const live = board({ dir: tempDir(), principal: 'local:user:ada', watch: { lead: { tail: { channel: 'work/' }, run: refuse } } })
+    const host = live.start({ signal: stop.signal, log: (line) => void lines.push(line) })
+    // A new watcher starts from where the board is once it holds its lease: post until one is seen.
+    for (let i = 0; i < 100 && !lines.some((line) => line.startsWith('failed')); i++) {
+      if (i % 10 === 0) await live.post({ channel: 'work/api', text: 'needs a look' })
+      await new Promise((resolve) => setTimeout(resolve, 50))
+    }
+    stop.abort()
+    await host.done
+    live.close()
+    expect(lines.find((line) => line.startsWith('failed'))).toMatch(/the platform refused \[REDACTED\]$/)
+    expect(lines.join('\n')).not.toContain(secret)
+  }, 30_000)
 
   it("a board token an agent prints is kept in the run's log as [REDACTED]", async () => {
     const dir = tempDir()

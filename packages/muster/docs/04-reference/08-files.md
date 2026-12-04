@@ -29,8 +29,8 @@ muster keeps two folders. Both are readable only by your OS user.
 | `workflows.json` | The workflows the daemon starts | No | No |
 | `oidc.json` | The workloads a served board trusts, and what each gets | No | No |
 | `daemon/` | The daemon's restart guard, per board | No | No |
-| `logs/` | The daemon's logs, one per board | Can hold what commands printed. In the daemon's own lines, the secrets muster knows are written as `[REDACTED]` | No |
-| `runs/` | An agent run's log, kept 30 days | Can hold what the agent printed. The secrets muster knows are written as `[REDACTED]` | No |
+| `logs/` | The daemon's logs, one per board | Can hold what commands printed. In the daemon's lines about watchers, sync and outgoing webhooks, the secrets it read are written as `[REDACTED]` | No |
+| `runs/` | An agent run's log, kept 30 days | Can hold what the agent printed. The board token `mu run` used is written as `[REDACTED]` | No |
 | `e2b-bases.json`, `vercel-bases.json` | The sandbox snapshots this machine made | No | No |
 | `update-check.json` | When `MUSTER_UPDATE_CHECK=1` last asked for the latest version, and the answer | No | No |
 

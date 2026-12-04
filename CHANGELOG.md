@@ -61,8 +61,10 @@ daemon logs, or whose outgoing webhooks or watchers give up on an event.
   module names, the token it reaches a served board with, and the tokens a
   cloud run makes for its agent and pushes with. It is cut out of an agent's
   run log as the agent prints it, the note an outgoing webhook or a watcher
-  writes on a thread when it gives up, a host's own log lines, and what git
-  said about a push that failed. Before, only the push token was cut out of
+  writes on a thread when it gives up, a host's log lines about watchers,
+  sync and outgoing webhooks, and what git said about a push that failed.
+  Each process knows only what it read: `mu run` cuts its own board token out
+  of a run's log, not the secrets the daemon read. Before, only the push token was cut out of
   git's output. Text a person or agent posts is stored as written, and what
   an earlier release wrote stays as it is. See "Secrets in what muster
   writes" in SECURITY.md.
