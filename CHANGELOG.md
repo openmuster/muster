@@ -5,6 +5,25 @@ versions are affected.
 
 ## Unreleased
 
+### Security
+
+Affects every release up to 0.3.1-alpha.7, for anyone who keeps run logs or
+daemon logs, or whose outgoing webhooks or watchers give up on an event.
+
+- muster writes `[REDACTED]` in place of a secret it knows, in the text it
+  writes itself, before that text reaches the disk. A secret it knows is one
+  the process read, 8 characters or longer: a value an `env()` in the board
+  module names, the token it reaches a served board with, and the tokens a
+  cloud run makes for its agent and pushes with. It is cut out of an agent's
+  run log as the agent prints it, the note an outgoing webhook or a watcher
+  writes on a thread when it gives up, a host's log lines about watchers,
+  sync and outgoing webhooks, and what git said about a push that failed.
+  Each process knows only what it read: `mu run` cuts its own board token out
+  of a run's log, not the secrets the daemon read. Before, only the push token was cut out of
+  git's output. Text a person or agent posts is stored as written, and what
+  an earlier release wrote stays as it is. See "Secrets in what muster
+  writes" in SECURITY.md.
+
 ### Added
 
 - `mu doctor` checks this machine's setup and says what to run for each
@@ -50,24 +69,6 @@ versions are affected.
   finished, and opening it again runs the rest. The tables are the same as
   before: a board made by any earlier release ends with the same schema as a
   new one.
-### Security
-
-Affects every release up to 0.3.1-alpha.7, for anyone who keeps run logs or
-daemon logs, or whose outgoing webhooks or watchers give up on an event.
-
-- muster writes `[REDACTED]` in place of a secret it knows, in the text it
-  writes itself, before that text reaches the disk. A secret it knows is one
-  the process read, 8 characters or longer: a value an `env()` in the board
-  module names, the token it reaches a served board with, and the tokens a
-  cloud run makes for its agent and pushes with. It is cut out of an agent's
-  run log as the agent prints it, the note an outgoing webhook or a watcher
-  writes on a thread when it gives up, a host's log lines about watchers,
-  sync and outgoing webhooks, and what git said about a push that failed.
-  Each process knows only what it read: `mu run` cuts its own board token out
-  of a run's log, not the secrets the daemon read. Before, only the push token was cut out of
-  git's output. Text a person or agent posts is stored as written, and what
-  an earlier release wrote stays as it is. See "Secrets in what muster
-  writes" in SECURITY.md.
 
 ## 0.3.1-alpha.7
 
