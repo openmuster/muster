@@ -1,5 +1,6 @@
+import { spawnSync } from 'node:child_process'
 import { Failure } from '../failure.ts'
-import { claudeSettings, type SandboxPlan } from './sandbox.ts'
+import { CLAUDE_FLOOR, claudeSettings, sandboxSupport, shimFolders, type SandboxPlan } from './sandbox.ts'
 
 /** How a run ended, as far as the board cares. */
 export type ExitKind = 'ok' | 'quota' | 'auth' | 'bad_resume' | 'crash' | 'timeout' | 'stopped'
@@ -10,6 +11,9 @@ export type Parsed = { sessionId?: string; usage?: Usage; costUsd?: number; term
 /** `safe` passes no flag that widens what the agent may do. `sandboxed` lets it work freely inside an OS sandbox muster configures from a `SandboxPlan`. `bypass` is the agent's own skip-permissions flag, and is always asked for by name. */
 export type PermissionMode = 'safe' | 'sandboxed' | 'bypass'
 
+/** Why an agent can't run sandboxed on this machine: what is missing, the error's message, and what the person can do about it. */
+export type Unsandboxed = { detail: string; message: string; hint: string }
+
 /**
  * How to run one agent CLI headlessly and read what it printed. It is code, not config: every agent
  * needed its own parsing state and its own error text.
@@ -18,6 +22,10 @@ export type Agent = {
   name: string
   /** Whether `sandboxed` is something this agent can run in. Only an agent whose own flags muster knows how to confine says so. */
   sandboxes?: boolean
+  /** Why this machine, or the copy of the agent installed on it, can't run it sandboxed; nothing when it can. Given the agent's environment. */
+  cantSandbox?(env: Record<string, string>): Unsandboxed | undefined
+  /** Lines for stderr, before the claim, on what this agent's sandbox leaves open or can't follow here: the hosts it may reach, PATH and home. */
+  sandboxNotes?(where: { hosts: string[]; path: string; home: string }): string[]
   /** `full` loads everything the person's own setup has: plugins, skills, connected tools. The default is lean. */
   command(options: { resume?: string; permissionMode: PermissionMode; model?: string; full?: boolean; writable?: string[]; sandbox?: SandboxPlan }): { bin: string; args: string[] }
   /** Environment the agent needs beyond PATH and HOME, by name: its own keys and config folders. */
@@ -70,9 +78,31 @@ function classifyBy(resume: RegExp) {
   }
 }
 
+/** Why this machine can't sandbox Claude Code, or the installed one is older than the first that can: nothing when it can. */
+function claudeCantSandbox(env: Record<string, string>): Unsandboxed | undefined {
+  const support = sandboxSupport()
+  if (!support.ok) return { detail: support.detail, message: `This machine can't sandbox Claude Code: ${support.detail}.`, hint: support.fix }
+  const found = spawnSync('claude', ['--version'], { env, encoding: 'utf8', timeout: 10_000, stdio: ['ignore', 'pipe', 'ignore'] })
+  const seen = /(\d+)\.(\d+)\.(\d+)/.exec(found.stdout ?? '')
+  const parts = seen ? seen.slice(1).map(Number) : undefined
+  const floor = CLAUDE_FLOOR.split('.').map(Number)
+  const at = parts?.findIndex((part, i) => part !== floor[i]) ?? -1
+  if (!parts || (at !== -1 && parts[at]! < floor[at]!)) {
+    return {
+      detail: seen ? `Claude Code ${seen[0]} is older than ${CLAUDE_FLOOR}` : 'claude --version gave no version',
+      message: `Claude Code ${seen ? seen[0] : '(version unreadable)'} can't run sandboxed: muster needs ${CLAUDE_FLOOR} or later, the first with --restricted.`,
+      hint: 'Update it: claude update.',
+    }
+  }
+  return undefined
+}
+
 export const claude: Agent = {
   name: 'claude',
   sandboxes: true,
+  cantSandbox: claudeCantSandbox,
+  // Its sandbox closes home: a shim there runs its tool through files the agent can't read.
+  sandboxNotes: ({ path, home }) => shimFolders(path, home).map((dir) => `note     ${dir} holds shims the sandbox can't follow: tools from it may not run`),
   command({ resume, permissionMode, model, full, sandbox }) {
     const args = ['--print', '--output-format', 'stream-json', '--verbose']
     if (permissionMode === 'sandboxed') {
@@ -128,6 +158,11 @@ export const claude: Agent = {
 export const codex: Agent = {
   name: 'codex',
   sandboxes: true,
+  // Its own sandbox, which muster gives only the writable folders and a network switch.
+  sandboxNotes: ({ hosts }) => [
+    "note     codex's sandbox limits its writes and network, but it reads your files and can't lock files in its folder",
+    ...(hosts.length ? ['network  codex opens its network to every host, not only the ones this run allows'] : []),
+  ],
   command({ resume, permissionMode, model, writable, sandbox }) {
     // Found by running it: outside a Git repository Codex refuses to start without the first flag, and its
     // default sandbox can write nowhere, so it could neither do the work nor reach the board's file.

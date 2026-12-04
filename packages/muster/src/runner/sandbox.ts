@@ -1,6 +1,7 @@
 import { execFileSync, spawnSync } from 'node:child_process'
 import { accessSync, closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readFileSync, realpathSync } from 'node:fs'
-import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { PACKAGE_ROOT } from '../version.ts'
 
 export type SandboxSupport = { ok: true; detail: string } | { ok: false; detail: string; fix: string }
 
@@ -120,6 +121,21 @@ const kind = (path: string) => {
 /** Where a version manager keeps one tool per version: a `bin` in one has siblings (npm's lib) the tool needs. */
 const INSTALL_TREES = ['/mise/installs/', '/.asdf/installs/', '/.nvm/versions/', '/fnm/node-versions/', '/.volta/tools/image/', '/.rbenv/versions/', '/.pyenv/versions/', '/.nodenv/versions/', '/.rustup/toolchains/']
 
+/** A version manager whose `bin` holds shims that run the tools kept in the rest of its folder: that folder is opened whole. It holds toolchains, not secrets. */
+const TOOL_HOMES = ['.volta']
+
+/** Whether `path` lies inside home, as either is given or really is. */
+const underHome = (path: string, home: string) => forms(home).some((one) => path !== one && within(path, one))
+
+/**
+ * The shims folders on PATH under home: a shim runs its tool through the manager's own files and config, which the sandbox closes
+ * (asdf, mise's shims, pyenv, rbenv, nodenv), so tools from it may not run for an agent that can't read home.
+ */
+export function shimFolders(path: string, home: string): string[] {
+  const at = resolve(home)
+  return [...new Set(path.split(':').filter(isAbsolute).map((dir) => resolve(dir)).filter((dir) => basename(dir) === 'shims' && forms(dir).some((one) => underHome(one, at))))]
+}
+
 /** The host of a served board, which a sandboxed `mu` must reach; a board that is a file has none, and an address that isn't one is the board's own error to give. */
 export function boardHost(url: string | undefined): string[] {
   if (!url) return []
@@ -156,6 +172,23 @@ export function sandboxPlan(options: { cwd: string; home: string; path: string; 
   // A `.git` that is not this run's own git folder is one the agent could make, with a config an unsandboxed git would run: when this
   // isn't a repository, is a folder inside one, or git can't say where it is, the name is closed (better one the agent can't commit to than one it can redirect).
   if (!found || !top || !forms(cwd).includes(resolve(top))) locked.push(pointer)
+  // Where git really runs hooks from: `core.hooksPath` can name a folder in the working tree (husky's `.husky`), where a hook the
+  // agent wrote would run outside the sandbox at the next commit or push. git answers relative to the folder it runs in, as that
+  // folder really is, and reads the person's own config for it.
+  const hooksAt = gitOut(['-C', cwd, 'rev-parse', '--git-path', 'hooks'], cleanEnv({ HOME: home }))?.[0]
+  if (hooksAt) {
+    const real = forms(cwd).at(-1)!
+    const hooks = resolve(real, hooksAt)
+    locked.push(hooks)
+    // Inside the working folder and outside its git folder, the top folder under cwd that holds them is locked too: husky v9's
+    // `.husky/_/<hook>` runs `.husky/<hook>`. (The git folder's own hooks are locked above, and the git folder must stay writable.)
+    const inside = relative(real, hooks)
+    const own = [gitDir, commonDir].some((dir) => dir && forms(dir).some((form) => within(hooks, form)))
+    if (!own && inside !== '..' && !inside.startsWith(`..${sep}`) && !isAbsolute(inside)) {
+      const top = inside.split(sep)[0]!
+      locked.push(join(cwd, top), join(real, top), join(cwd, inside))
+    }
+  }
   locked.push(join(cwd, '.claude'), join(cwd, '.mcp.json'))
   if (options.outside) locked.push(join(cwd, 'CLAUDE.md'), join(cwd, 'AGENTS.md'))
 
@@ -173,15 +206,19 @@ export function sandboxPlan(options: { cwd: string; home: string; path: string; 
   const git = [join(home, '.gitconfig'), join(home, '.config/git/config'), join(home, '.config/git/ignore'), join(home, '.config/git/attributes'), ...excludes]
 
   // A toolchain on PATH needs its siblings (npm finds its lib beside bin), but only inside a version manager's tree: a bin elsewhere sits beside whatever else its owner keeps.
+  // Each form of an entry is tested: fnm puts a link per shell on PATH (in home, or in the runtime folder outside it) to the install folder it really is.
+  // Such a link is opened too, as macOS follows only a link it may read, and it opens nothing more than the folder it names. A parent that holds a
+  // secret is dropped below, and the bin itself stays.
   const tools = options.path
     .split(':')
     .filter(isAbsolute)
     .map((dir) => resolve(dir))
-    .filter((dir) => dir.startsWith(`${home}/`))
-    .map((dir) => {
-      const parent = dirname(dir)
-      const opens = basename(dir) === 'bin' && INSTALL_TREES.some((tree) => `${parent}/`.includes(tree)) && !secrets.some((secret) => within(secret, parent))
-      return opens ? parent : dir
+    .flatMap((dir) => {
+      const all = forms(dir)
+      if (!all.some((one) => underHome(one, home))) return []
+      const parents = all.filter((one) => basename(one) === 'bin' && (INSTALL_TREES.some((tree) => `${dirname(one)}/`.includes(tree)) || TOOL_HOMES.includes(basename(dirname(one))))).map(dirname)
+      const links = all.map(dirname).filter((parent) => !parents.includes(parent) && forms(parent).some((one) => parents.includes(one)))
+      return [dir, ...parents, ...links]
     })
 
   return {
@@ -189,7 +226,8 @@ export function sandboxPlan(options: { cwd: string; home: string; path: string; 
     cwd,
     writable: clear(writable, secrets),
     // allowRead beats denyRead, so nothing that is or holds a secret, or sits inside one, may be listed.
-    readable: clear([cwd, ...writable, ...(commonDir ? [commonDir] : []), ...(gitDir ? [gitDir] : []), ...git, ...tools], secrets),
+    // mu's own package too, so the agent runs the same `mu`: a global install under home sits in a folder nothing else here opens.
+    readable: clear([cwd, ...writable, ...(commonDir ? [commonDir] : []), ...(gitDir ? [gitDir] : []), ...git, ...tools, ...(PACKAGE_ROOT ? [PACKAGE_ROOT] : [])], secrets),
     locked: [...new Set(locked.flatMap(forms))],
     secrets,
     hosts: options.hosts ?? [],

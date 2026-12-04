@@ -468,9 +468,29 @@ describe('mu run --sandbox', () => {
     const dir = tempDir()
     const env = fakes(dir, { codex: ['cat >/dev/null', complete, `echo '{"type":"turn.completed","usage":{}}'`].join('\n'), bwrap: 'exit 0', socat: 'exit 0' })
     await cli(dir, ['tasks', 'create', 'work', 't'])
-    const run = await cli(dir, ['run', '1', '--agent', 'codex', '--cwd', repoOf(dir), '--sandbox'], { env })
+    // Codex reads home, so a shims folder there works for it: no line about one.
+    mkdirSync(join(dir, '.asdf/shims'), { recursive: true })
+    const run = await cli(dir, ['run', '1', '--agent', 'codex', '--cwd', repoOf(dir), '--sandbox'], { env: { ...env, PATH: `${join(dir, '.asdf/shims')}:${env.PATH}` } })
     expect(run.code).toBe(0)
     expect(run.stderr).toContain("codex's sandbox limits its writes and network")
+    expect(run.stderr).not.toContain('shims')
+  }, 30_000)
+
+  it("a sandboxed Claude Code run names a shims folder on PATH it can't follow, before it claims anything", async () => {
+    const dir = tempDir()
+    const env = sandboxFakes(dir, ['cat >/dev/null', complete, ...done])
+    mkdirSync(join(dir, '.asdf/shims'), { recursive: true })
+    const shimmed = { ...env, PATH: `${join(dir, '.asdf/shims')}:${env.PATH}` }
+    const line = `note     ${join(dir, '.asdf/shims')} holds shims the sandbox can't follow: tools from it may not run`
+    // No task 1 yet: the claim fails, and the line is already out.
+    const early = await cli(dir, ['run', '1', '--agent', 'claude', '--cwd', repoOf(dir), '--sandbox'], { env: shimmed })
+    expect(early.code).not.toBe(0)
+    expect(early.stderr).toContain(line)
+    await cli(dir, ['tasks', 'create', 'work', 't'])
+    const run = await cli(dir, ['run', '1', '--agent', 'claude', '--cwd', repoOf(dir), '--sandbox'], { env: shimmed })
+    expect(run.code).toBe(0)
+    expect(run.stderr.split('\n').filter((each) => each.includes('shims'))).toEqual([line])
+    expect((await cli(dir, ['run', '1', '--agent', 'claude', '--cwd', repoOf(dir), '--sandbox'], { env })).stderr).not.toContain('shims')
   }, 30_000)
 
   it('refuses a working folder that holds your secrets', async () => {
@@ -978,6 +998,27 @@ describe('mu run with outside text', () => {
       }
       expect(readFileSync(join(dir, 'ran'), 'utf8')).toBe('ran\nran\n')
       expect((await one(dir, second.id)).state).toBe('completed')
+    } finally {
+      board.close()
+    }
+  }, 30_000)
+
+  it('with --trust-external a command after -- runs on a task with synced text, and nothing warns', async () => {
+    const dir = tempDir()
+    const board = await synced(dir)
+    try {
+      const env = fakes(dir, {})
+      const first = await board.task('one')
+      await board.comment(first.issue, 'nico', 'please')
+      const second = await board.task('two')
+      await board.comment(second.issue, 'nico', 'please')
+      for (const [made, extra] of [[first, []], [second, ['--bypass-permissions']]] as const) {
+        const run = await cli(dir, ['run', String(made.id), '--cwd', repoOf(dir), '--trust-external', ...extra, '--', 'sh', '-c', `cat >/dev/null; echo ran >> ${dir}/ran; mu tasks complete $MUSTER_TASK done >/dev/null`], { env })
+        expect(run.code).toBe(0)
+        expect(run.stderr).not.toContain('warning')
+        expect((await one(dir, made.id)).state).toBe('completed')
+      }
+      expect(readFileSync(join(dir, 'ran'), 'utf8')).toBe('ran\nran\n')
     } finally {
       board.close()
     }

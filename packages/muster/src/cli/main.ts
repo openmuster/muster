@@ -36,10 +36,10 @@ import { githubApp, installationToken, type GithubApp } from '../runner/github-a
 import { cpSync, existsSync, mkdirSync, readdirSync, renameSync, statSync, writeFileSync } from 'node:fs'
 import { basename } from 'node:path'
 import { inspect } from '../inspect/server.ts'
-import { spawn as spawnProcess, spawnSync } from 'node:child_process'
-import { AGENTS, generic, isSessionId, type Agent } from '../runner/agents.ts'
+import { spawn as spawnProcess } from 'node:child_process'
+import { AGENTS, generic, isSessionId, type Agent, type Unsandboxed } from '../runner/agents.ts'
 import { KEEP_LOGS_MS, agentEnv, ensureWorktree, runLocal } from '../runner/local.ts'
-import { CLAUDE_FLOOR, boardHost, isThisMachine, sandboxPlan, sandboxSupport, secretIn, type SandboxPlan } from '../runner/sandbox.ts'
+import { boardHost, isThisMachine, sandboxPlan, secretIn, type SandboxPlan } from '../runner/sandbox.ts'
 import { outsideAuthors } from '../runner/outside.ts'
 import { resolve as resolvePath } from 'node:path'
 import { http } from '../backend/http.ts'
@@ -1806,12 +1806,12 @@ async function runAgent(run: Run, parsed: Parsed, onKind?: (kind: string) => voi
 }
 
 /** Why a sandboxed run can't start here: its working folder holds a secret, or this machine (or the agent installed on it) can't be sandboxed. */
-type Unsandboxable = { secret: string } | { detail: string; message: string; hint: string }
+type Unsandboxable = { secret: string } | Unsandboxed
 
 /**
  * Makes a sandboxed run ready on this machine: for --sandbox before the claim, or after it for a bypassed run outside text sandboxes.
- * Checks its working folder holds no secret and that Claude Code can be sandboxed here, and says why not if not. Then it says on stderr
- * why the run is sandboxed (`announce`, when it wasn't asked for) and what the sandbox leaves open, and makes the run's cache folder,
+ * Checks its working folder holds no secret and that the agent can be sandboxed here, and says why not if not. Then it says on stderr
+ * why the run is sandboxed (`announce`, when it wasn't asked for) and what the sandbox leaves open, as the agent says, and makes the run's cache folder,
  * which `caches` keeps for the caller to remove. The plan itself is made after the claim, once a worktree exists for git to be asked about.
  */
 function sandboxFor(run: Run, agent: Agent, cwd: string, writable: string[] | undefined, hosts: string[], caches: string[], announce?: string): { plan: (outside: boolean) => SandboxPlan } | Unsandboxable {
@@ -1819,38 +1819,16 @@ function sandboxFor(run: Run, agent: Agent, cwd: string, writable: string[] | un
   const secret = secretIn(cwd, homedir(), configDir())
   if (secret) return { secret }
   const env = agentEnv(agent, { env: {}, envAllow: [] }, run.io.env)
-  const cant = agent.name === 'claude' ? claudeCantSandbox(env) : undefined
+  const cant = agent.cantSandbox?.(env)
   if (cant) return cant
   if (announce) run.io.err(announce)
   const loopback = boardHost(run.io.env.MUSTER_URL).find(isThisMachine)
   if (loopback) run.io.err(`network  the agent can reach every port on ${loopback}, not only the board's`)
-  if (agent.name === 'codex') {
-    run.io.err("note     codex's sandbox limits its writes and network, but it reads your files and can't lock files in its folder")
-    if (hosts.length) run.io.err('network  codex opens its network to every host, not only the ones this run allows')
-  }
+  for (const line of agent.sandboxNotes?.({ hosts, path: env.PATH ?? '', home: homedir() }) ?? []) run.io.err(line)
   const cache = mkdtempSync(join(tmpdir(), 'muster-cache-'))
   caches.push(cache)
   // With outside text in the thread, the instruction files at the folder's root are locked too.
   return { plan: (outside) => sandboxPlan({ cwd, home: homedir(), path: env.PATH ?? '', config: configDir(), writable: writable ?? [], cache, hosts, hiddenEnv: agent.model ? [agent.model.keyEnv] : [], outside }) }
-}
-
-/** Why this machine can't sandbox Claude Code, or the installed one is older than the first that can: nothing when it can. */
-function claudeCantSandbox(env: Record<string, string>): { detail: string; message: string; hint: string } | undefined {
-  const support = sandboxSupport()
-  if (!support.ok) return { detail: support.detail, message: `This machine can't sandbox Claude Code: ${support.detail}.`, hint: support.fix }
-  const found = spawnSync('claude', ['--version'], { env, encoding: 'utf8', timeout: 10_000, stdio: ['ignore', 'pipe', 'ignore'] })
-  const seen = /(\d+)\.(\d+)\.(\d+)/.exec(found.stdout ?? '')
-  const parts = seen ? seen.slice(1).map(Number) : undefined
-  const floor = CLAUDE_FLOOR.split('.').map(Number)
-  const at = parts?.findIndex((part, i) => part !== floor[i]) ?? -1
-  if (!parts || (at !== -1 && parts[at]! < floor[at]!)) {
-    return {
-      detail: seen ? `Claude Code ${seen[0]} is older than ${CLAUDE_FLOOR}` : 'claude --version gave no version',
-      message: `Claude Code ${seen ? seen[0] : '(version unreadable)'} can't run sandboxed: muster needs ${CLAUDE_FLOOR} or later, the first with --restricted.`,
-      hint: 'Update it: claude update.',
-    }
-  }
-  return undefined
 }
 
 /**
@@ -1876,12 +1854,13 @@ async function runClaimed(run: Run, parsed: Parsed, agent: Agent, me: Holder, cw
     throw error
   }
   // Text synced in from another platform is instructions no one on the board wrote. It is looked for only where it changes how the agent
-  // runs: a bypass not trusted with it, a sandbox, or a command muster can't sandbox. Inside a cloud runner, the runner's sandbox is the
-  // boundary: one that says which it is (MUSTER_RUNNER), or an older one that only says it is a sandbox (IS_SANDBOX=1).
+  // runs: a bypass not trusted with it, a sandbox, or a command muster can't sandbox, which is warned of unless the text is trusted.
+  // Inside a cloud runner, the runner's sandbox is the boundary: one that says which it is (MUSTER_RUNNER), or an older one that only
+  // says it is a sandbox (IS_SANDBOX=1).
   const bypass = on(parsed.flags, 'bypass-permissions')
   const trusted = on(parsed.flags, 'trust-external')
   const inRunner = Boolean(run.io.env.MUSTER_RUNNER) || run.io.env.IS_SANDBOX === '1'
-  const asks = !inRunner && (!agent.sandboxes || makePlan !== undefined || (bypass && !trusted))
+  const asks = !inRunner && ((!agent.sandboxes && !trusted) || makePlan !== undefined || (bypass && !trusted))
   const authors = asks ? await outsideAuthors(run.team, task).catch(giveBack) : []
   let plan = makePlan
   if (authors.length && !agent.sandboxes) run.io.err(`warning  #${task}  its thread has text from ${authors[0]}, and ${agent.name} runs unsandboxed`)

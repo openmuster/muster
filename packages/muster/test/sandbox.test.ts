@@ -156,6 +156,41 @@ describe('sandboxPlan', () => {
     }
   })
 
+  it('the hooks folder git really runs is locked: core.hooksPath in the working folder, through a link, or anywhere else', () => {
+    const dir = realpathSync(tempDir())
+    const home = join(dir, 'home')
+    const repo = join(dir, 'repo')
+    mkdirSync(join(repo, '.husky/_'), { recursive: true })
+    mkdirSync(join(repo, 'sub'))
+    git(repo, 'init', '-q')
+    // husky before v9: git runs `.husky/<hook>`.
+    git(repo, 'config', 'core.hooksPath', '.husky')
+    const husky = sandboxPlan({ ...base, home, cwd: repo })
+    expect(husky.locked).toContain(join(repo, '.husky'))
+    // git's own hooks folder stays locked, and the git folder itself stays the agent's to commit into.
+    expect(husky.locked).toContain(join(repo, '.git/hooks'))
+    expect(husky.locked).not.toContain(join(repo, '.git'))
+    // husky v9: git runs `.husky/_/<hook>`, which runs `.husky/<hook>`, so the folder at the working folder's top that holds them is locked.
+    git(repo, 'config', 'core.hooksPath', '.husky/_')
+    expect(sandboxPlan({ ...base, home, cwd: repo }).locked).toEqual(expect.arrayContaining([join(repo, '.husky/_'), join(repo, '.husky')]))
+    // git answers relative to the folder it runs in as that folder really is: from a subfolder, and from a link to one.
+    expect(sandboxPlan({ ...base, home, cwd: join(repo, 'sub') }).locked).toContain(join(repo, '.husky/_'))
+    symlinkSync(join(repo, 'sub'), join(dir, 'linked'))
+    expect(sandboxPlan({ ...base, home, cwd: join(dir, 'linked') }).locked).toContain(join(repo, '.husky/_'))
+    // A hooks folder that is a link is locked as it is named and as it really is.
+    mkdirSync(join(repo, 'tools/hooks'), { recursive: true })
+    symlinkSync(join(repo, 'tools/hooks'), join(repo, '.githooks'))
+    git(repo, 'config', 'core.hooksPath', '.githooks')
+    expect(sandboxPlan({ ...base, home, cwd: repo }).locked).toEqual(expect.arrayContaining([join(repo, '.githooks'), join(repo, 'tools/hooks')]))
+    // An absolute path, outside the working folder: locked, and nothing at the working folder's top is.
+    const shared = join(dir, 'shared-hooks')
+    mkdirSync(shared)
+    git(repo, 'config', 'core.hooksPath', shared)
+    const absolute = sandboxPlan({ ...base, home, cwd: repo })
+    expect(absolute.locked).toContain(shared)
+    expect(absolute.locked).not.toContain(join(repo, '.husky'))
+  })
+
   it('the config folder is never writable, only its claims; keys are a secret', () => {
     const plan = sandboxPlan({ ...base, writable: ['/home/ada/board', '/home/ada/.config/muster/claims'] })
     expect(plan.writable).toContain('/home/ada/.config/muster/claims')
@@ -200,6 +235,45 @@ describe('sandboxPlan', () => {
     for (const own of ['/home/ada/.local/bin', '/home/ada/.cargo/bin', '/home/ada/.fly/bin']) expect(readable).toContain(own)
     for (const parent of ['/home/ada/.local', '/home/ada/.cargo', '/home/ada/.fly', '/home/ada']) expect(readable).not.toContain(parent)
     expect(readable).not.toContain('/usr/bin')
+  })
+
+  it("a PATH entry that links into a version manager's tree opens the install folder it really is, from inside home or out", () => {
+    const dir = realpathSync(tempDir())
+    const home = join(dir, 'home')
+    // fnm: PATH holds a link per shell to the installation; npm and a global `mu` are `bin/x -> ../lib/...`.
+    const install = join(home, '.local/share/fnm/node-versions/v22.22.3/installation')
+    mkdirSync(join(install, 'bin'), { recursive: true })
+    mkdirSync(join(install, 'lib'))
+    mkdirSync(join(home, '.local/state/fnm_multishells'), { recursive: true })
+    symlinkSync(install, join(home, '.local/state/fnm_multishells/1_2'))
+    // On Linux fnm keeps those links in the runtime folder, outside home.
+    mkdirSync(join(dir, 'run/fnm_multishells'), { recursive: true })
+    symlinkSync(install, join(dir, 'run/fnm_multishells/3_4'))
+    for (const entry of [join(home, '.local/state/fnm_multishells/1_2/bin'), join(dir, 'run/fnm_multishells/3_4/bin')]) {
+      const { readable } = sandboxPlan({ ...base, home, cwd: join(home, 'app'), path: `${entry}:/usr/bin` })
+      expect(readable, entry).toContain(install)
+      // The link too: macOS follows only a link the sandbox lets it read. It names the install folder, and nothing more.
+      expect(readable, entry).toContain(dirname(entry))
+      for (const parent of [join(home, '.local/state/fnm_multishells'), join(home, '.local/state'), home]) expect(readable, entry).not.toContain(parent)
+    }
+    // A bin that is itself a link into a tree opens the install folder, never the folder the link sits in.
+    mkdirSync(join(home, 'tools'))
+    symlinkSync(join(install, 'bin'), join(home, 'tools/bin'))
+    const linkedBin = sandboxPlan({ ...base, home, cwd: join(home, 'app'), path: join(home, 'tools/bin') }).readable
+    expect(linkedBin).toContain(install)
+    expect(linkedBin).not.toContain(join(home, 'tools'))
+  })
+
+  it("volta's bin opens volta's folder, where its shims find the tools; other shims stay closed", () => {
+    const path = ['/home/ada/.volta/bin', '/home/ada/.asdf/shims', '/usr/bin'].join(':')
+    const { readable } = sandboxPlan({ ...base, path })
+    expect(readable).toContain('/home/ada/.volta')
+    expect(readable).toContain('/home/ada/.asdf/shims')
+    for (const parent of ['/home/ada/.asdf', '/home/ada']) expect(readable).not.toContain(parent)
+  })
+
+  it("mu's own package folder is readable, so the agent runs the same mu", () => {
+    expect(sandboxPlan(base).readable).toContain(realpathSync(join(import.meta.dirname, '..')))
   })
 
   it('a path that is not written normally cannot get past the secrets', () => {
@@ -341,6 +415,15 @@ describe('agents sandboxed', () => {
     const last = claude.command({ permissionMode: 'sandboxed', sandbox: withMd }).args
     expect(last.slice(-2)).toEqual(['--append-system-prompt', '# rules'])
     expect(last).not.toContain('--append-system-prompt-file')
+  })
+  it("claude names each shims folder under home on PATH, which its sandbox can't follow; codex, which reads home, names none", () => {
+    const path = ['/home/ada/.asdf/shims', '/home/ada/.local/share/mise/shims', '/opt/tools/shims', '/home/ada/.volta/bin', '/usr/bin'].join(':')
+    expect(claude.sandboxNotes?.({ hosts: [], path, home: '/home/ada' })).toEqual([
+      "note     /home/ada/.asdf/shims holds shims the sandbox can't follow: tools from it may not run",
+      "note     /home/ada/.local/share/mise/shims holds shims the sandbox can't follow: tools from it may not run",
+    ])
+    expect(claude.sandboxNotes?.({ hosts: [], path: '/usr/bin', home: '/home/ada' })).toEqual([])
+    expect(codex.sandboxNotes?.({ hosts: [], path, home: '/home/ada' }).join('\n')).not.toContain('shims')
   })
   it('codex sandboxed is codex safe', () => {
     const sandbox = sandboxPlan(base)

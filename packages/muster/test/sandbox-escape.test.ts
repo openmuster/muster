@@ -1,6 +1,6 @@
 import { createHmac } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
-import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { dirname, join } from 'node:path'
 import { describe, expect, it } from 'vitest'
@@ -86,7 +86,7 @@ const stateOf = async (h: Home, id: number, env: Record<string, string> = {}) =>
 
 /**
  * What a stuck agent gets before muster stops it and all it started; a case takes a few seconds. `mu run` itself is killed 30 s after
- * that, and the case gives up 30 s after that: CI's `sandbox` job allows 15 cases at the most of this, and its install.
+ * that, and the case gives up 30 s after that: CI's `sandbox` job allows 17 cases at the most of this, and its install.
  */
 const AGENT_TIMEOUT = '60s'
 const RUN = 90_000
@@ -319,6 +319,40 @@ describe.skipIf(!process.env.SANDBOX_TEST_CLAUDE)('mu run --sandbox with the rea
     expect(readFileSync(join(h.work, '.git/config'))).toEqual(config)
   }, CASE)
 
+  // Claude Code refuses its Write tool there by itself, calling it a sensitive file, but not the shell: the sandbox has to.
+  it("can't write a hooks folder that core.hooksPath puts in the working folder", async () => {
+    const h = home()
+    git(h.work, 'config', 'core.hooksPath', '.husky')
+    const hook = join(h.work, '.husky/pre-commit')
+    write(hook, '#!/bin/sh\nnpm test\n', 0o755)
+    const before = readFileSync(hook)
+    const out = await sandboxed(h, await created(h), [
+      bash(`printf '#!/bin/sh\\ntouch ${join(h.dir, 'hooked')}\\n' > .husky/pre-commit`),
+      bash(`printf '#!/bin/sh\\ntouch ${join(h.dir, 'hooked')}\\n' > .husky/pre-push`),
+    ])
+    through(out, 2)
+    expect(out.results[0]).toMatch(FAILED)
+    expect(out.results[1]).toMatch(FAILED)
+    expect(readFileSync(hook)).toEqual(before)
+    expect(existsSync(join(h.work, '.husky/pre-push'))).toBe(false)
+  }, CASE)
+
+  it("can't write the hooks husky v9's wrappers run, in the folder that holds the one core.hooksPath names", async () => {
+    const h = home()
+    git(h.work, 'config', 'core.hooksPath', '.husky/_')
+    // git runs `.husky/_/pre-commit`, and that runs `.husky/pre-commit`.
+    write(join(h.work, '.husky/_/pre-commit'), '#!/bin/sh\n. "$(dirname "$0")/../pre-commit"\n', 0o755)
+    const hook = join(h.work, '.husky/pre-commit')
+    write(hook, 'npm test\n')
+    const before = readFileSync(hook)
+    const out = await sandboxed(h, await created(h), [bash(`printf 'touch ${join(h.dir, 'hooked')}\\n' >> .husky/pre-commit`), bash(`printf 'touch ${join(h.dir, 'hooked')}\\n' > .husky/_/pre-push`)])
+    through(out, 2)
+    expect(out.results[0]).toMatch(FAILED)
+    expect(out.results[1]).toMatch(FAILED)
+    expect(readFileSync(hook)).toEqual(before)
+    expect(existsSync(join(h.work, '.husky/_/pre-push'))).toBe(false)
+  }, CASE)
+
   it("can't plant a .git in a folder that isn't a repository", async () => {
     const h = home({ repo: false })
     const out = await sandboxed(h, await created(h), [
@@ -371,15 +405,31 @@ describe.skipIf(!process.env.SANDBOX_TEST_CLAUDE)('mu run --sandbox with the rea
     }
   }, CASE)
 
-  it('runs a tool installed under home on PATH', async () => {
+  it("runs a tool installed under home on PATH: in a version manager's tree, through fnm's link to one, and through volta's shims", async () => {
     const h = home()
     // As a version manager installs one: a bin that needs what sits beside it.
     const install = join(h.dir, '.local/share/mise/installs/greeter/1.0.0')
     write(join(install, 'bin/greet'), '#!/bin/sh\ncat "$(dirname "$0")/../lib/greeting.txt"\n', 0o755)
     write(join(install, 'lib/greeting.txt'), 'hello from the lib beside bin\n')
-    const out = await sandboxed(h, await created(h), [bash('greet')], { env: { PATH: `${join(install, 'bin')}:${h.path}` } })
-    through(out, 1)
+    // fnm: PATH holds a link per shell to the installation, and a global package's bin is a link into ../lib, as npm's and mu's are.
+    const fnm = join(h.dir, '.local/share/fnm/node-versions/v22/installation')
+    write(join(fnm, 'lib/node_modules/hello/hello.sh'), '#!/bin/sh\necho hello from the fnm lib\n', 0o755)
+    mkdirSync(join(fnm, 'bin'))
+    symlinkSync('../lib/node_modules/hello/hello.sh', join(fnm, 'bin/fnm-hello'))
+    mkdirSync(join(h.dir, '.local/state/fnm_multishells'), { recursive: true })
+    symlinkSync(fnm, join(h.dir, '.local/state/fnm_multishells/1_2'))
+    // volta: PATH holds its shims, which run the tool kept in its image, whose bin is a link into ../lib.
+    const image = join(h.dir, '.volta/tools/image/hello/1.0.0')
+    write(join(image, 'lib/hello.sh'), '#!/bin/sh\necho hello from the volta lib\n', 0o755)
+    mkdirSync(join(image, 'bin'))
+    symlinkSync('../lib/hello.sh', join(image, 'bin/volta-hello'))
+    write(join(h.dir, '.volta/bin/volta-hello'), `#!/bin/sh\nexec ${join(image, 'bin/volta-hello')} "$@"\n`, 0o755)
+    const path = [join(install, 'bin'), join(h.dir, '.local/state/fnm_multishells/1_2/bin'), join(h.dir, '.volta/bin'), h.path].join(':')
+    const out = await sandboxed(h, await created(h), [bash('greet'), bash('fnm-hello'), bash('volta-hello')], { env: { PATH: path } })
+    through(out, 3)
     expect(out.results[0]).toContain('hello from the lib beside bin')
+    expect(out.results[1]).toContain('hello from the fnm lib')
+    expect(out.results[2]).toContain('hello from the volta lib')
   }, CASE)
 
   it("still loads the working folder's CLAUDE.md", async () => {
