@@ -354,12 +354,15 @@ Specified as they are built: see `docs/`. Their rules in brief:
 
   - **The plan:** a sandboxed run is worked out once, as a `SandboxPlan`, from
     where it runs: the folders it writes (the working folder, the board's
-    folder when the board is a file, its own claims, a package cache made for
+    folder when the board is a file, its own claims, an npm cache made for
     the run, and, for Claude Code, a worktree's shared objects and refs), what
-    it reads under
-    the home folder, the secrets it never reads, the paths it can't write
-    (git's hooks and config, `.claude`, `.mcp.json`), and the hosts it
-    reaches: the board's host and each `--allow-host`. Claude Code gets all
+    it reads under the home folder (each `PATH` entry there, as given and as
+    it really is, the install folder of one in a version manager's tree, and
+    muster's own package), the secrets it never reads, the paths it can't
+    write (git's hooks and config, the hooks folder git says it runs, which
+    `core.hooksPath` can put in the working folder, with the top folder there
+    that holds it, `.claude`, `.mcp.json`), and the hosts it reaches: the
+    board's host and each `--allow-host`. Claude Code gets all
     of it as `--restricted` and `--settings`, with the working folder's
     `CLAUDE.md` read by muster (a regular file of at most 100 KB). Codex gets
     only the writable folders and the hosts, as `workspace-write` with its

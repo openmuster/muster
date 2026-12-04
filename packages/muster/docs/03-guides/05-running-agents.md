@@ -114,6 +114,12 @@ Slack threads, or a served board with several writers. You want the agent to
 work on this machine, in your repository, and you don't want the text of a
 task to be able to reach your keys.
 
+The sandbox doesn't stop what the agent reads from leaving through the
+board. The agent reads the working folder, a `.env` file included. On a task
+that sync mirrors, `mu reply` sends its text to the GitHub issue or Slack
+thread, and the hosts you allow don't limit that. Keep secrets out of the
+working folder for tasks with [outside text](#text-from-outside).
+
 ### What it needs
 
 You need:
@@ -175,23 +181,36 @@ With Claude Code, the sandbox holds the agent to this:
 | --- | --- |
 | Reads and writes | Its working folder (`--cwd`) |
 | Writes | The board's folder when the board is a file, its own claims, and, in a git worktree, the repository's shared objects and refs |
-| Reads | Your tools on `PATH`, git's global files, and nothing else under your home folder |
+| Reads | Your tools on `PATH`, with the install folder of each one a version manager keeps, muster's own package, git's global files, and nothing else under your home folder |
 | Never reads | `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.netrc`, `~/.npmrc`, `~/.docker/config.json`, `~/.config/gh`, `~/.kube`, `~/.claude/.credentials.json`, git and cargo credentials, and muster's `keys/` folder |
 | Reaches | The board's host, if the board is served, and the hosts you name with `--allow-host` |
 | Sees | An empty model key in the commands it runs |
 
 The agent reaches only the claim folder for this board and principal, and
-none of the claims kept for other boards or principals. With Claude Code, it
-also can't write the working folder's git hooks or config, so nothing it
-leaves there runs the next time you use git.
+none of the claims kept for other boards or principals. In a worktree it
+writes all of the repository's `refs/`, so it can move any branch or tag,
+`main` included.
+
+With Claude Code, the agent can't write git's hooks or config:
+
+- `.git/hooks` and git's config files
+- the hooks folder that `core.hooksPath` names, such as husky's `.husky`,
+  and the top folder in the working folder that holds it
+
+A hook that runs files or config from the working folder still runs what
+the agent wrote there. Hook runners such as lint-staged, lefthook and the
+pre-commit framework read their config from it, and a hook that runs your
+tests runs the agent's. Review the diff before you commit or push, or skip
+the hooks with `git commit --no-verify` and `git push --no-verify`.
 
 ### With Codex
 
 Codex's own sandbox is all that holds it, and muster gives it less to work
 with:
 
-- **Writes:** it limits writes to the working folder, the board's folder and
-  the agent's claims.
+- **Writes:** it limits writes to the working folder, the board's folder,
+  the agent's claims, and the temp folders `$TMPDIR` and `/tmp`, per Codex's
+  own sandbox.
 - **Network:** it is all or nothing. Any allowed host, the board's included,
   opens every host.
 - **Reads:** it reads your files, your home folder and secrets included.
@@ -212,6 +231,7 @@ when they apply:
 network  the agent can reach every port on localhost, not only the board's
 note     codex's sandbox limits its writes and network, but it reads your files and can't lock files in its folder
 network  codex opens its network to every host, not only the ones this run allows
+note     <dir> holds shims the sandbox can't follow: tools from it may not run
 ```
 
 The lines mean:
@@ -226,6 +246,11 @@ The lines mean:
 - **The third line:** appears for Codex when any host is open, the board's
   included. Codex's network switch is all or nothing, so it opens to every
   host.
+- **The fourth line:** appears for Claude Code, once for each folder named
+  `shims` on `PATH` under your home folder: asdf's, pyenv's, rbenv's,
+  nodenv's, or mise's in shims mode. A shim runs its tool through the
+  version manager's own files under your home folder, which the sandbox
+  closes, so the tool may not run. See [What goes wrong](#what-goes-wrong).
 
 A machine that can't sandbox stops the run with `sandbox_unavailable`. The
 message says why, and the hint says what to do:
@@ -258,6 +283,15 @@ These don't count:
 - text a workflow quotes into a task it writes (`{thread.text}`,
   `{on.text}`)
 - label values from a platform
+- text the agent writes on the board, a sandboxed agent's included: it
+  writes as you, so a task it makes with `mu tasks create`, or a reply it
+  posts to another task with `mu reply`, reads as yours
+
+So an agent can pass outside text on as text you wrote. A `--ready` claim
+takes any ready task your principal owns, so the next round of the same
+`mu run --ready --loop --bypass-permissions` worker runs such a task with
+bypass. On a board that is a file, the agent can write every board in the
+board folder (`~/.muster`, or the folder `MUSTER_DIR` names).
 
 **What changes with outside text:**
 
@@ -266,12 +300,12 @@ These don't count:
   `sandboxed #12  its thread has text from gh:user:nico; --trust-external
   runs it as asked`. The network is the board's host alone, and `--full` is
   dropped, because a sandboxed run is lean.
-- **The task is blocked where it can't be sandboxed.** When the machine or
-  the working folder holds secrets, `mu run` blocks the task with the kind
-  `sandbox_unavailable` and says why, for example `blocked  #12  its thread
-  has text from gh:user:nico, and this machine can't sandbox claude:` and
-  the cause. A blocked task can't be claimed. Unblock it with
-  `mu tasks unblock <id>`, then run it with
+- **The task is blocked where it can't be sandboxed.** When the machine
+  can't sandbox it, or the working folder holds secrets, `mu run` blocks the
+  task with the kind `sandbox_unavailable` and says why, for example
+  `blocked  #12  its thread has text from gh:user:nico, and this machine
+  can't sandbox claude:` and the cause. A blocked task can't be claimed.
+  Unblock it with `mu tasks unblock <id>`, then run it with
   `--bypass-permissions --trust-external`, or on a machine that can sandbox
   it.
 - **The instruction files are locked, for Claude Code.** In a sandboxed run
@@ -281,12 +315,12 @@ These don't count:
 - **An agent muster can't sandbox gets a warning.** A command you name after
   `--` runs as it always did, with a line such as
   `warning  #12  its thread has text from gh:user:nico, and sh runs
-  unsandboxed`.
+  unsandboxed`. With `--trust-external` the line is left out.
 
 **`--trust-external` keeps bypass.** It tells `mu run` that you trust the
-text, so a bypass run stays a bypass run. It changes nothing else: a
-`--sandbox` run on a task with outside text still locks the instruction
-files.
+text, so a bypass run stays a bypass run, and a command after `--` runs
+with no warning. It changes nothing else: a `--sandbox` run on a task with
+outside text still locks the instruction files.
 
 **Cloud runners are outside this rule.** A cloud runner's own run keeps
 bypass, because the cloud sandbox is the boundary there. `MUSTER_RUNNER`
@@ -311,8 +345,9 @@ Expect these:
   `sandbox_and_full`.
 - **Commits aren't signed.** The agent can't reach your signing key. Sign
   them yourself when you merge.
-- **Each run gets a fresh package cache.** It is removed when the run ends,
-  so a repeated `npm install` downloads again.
+- **Each run gets a fresh npm cache.** It is removed when the run ends, so
+  a repeated `npm install` downloads again. Only npm's cache is moved into
+  it: see [What goes wrong](#what-goes-wrong) for the others.
 - **On Linux, `git add -A` fails.** Claude Code masks shell startup files in
   the working folder, such as `.bashrc` and `.zshrc`, and git can't stage
   them. Tell the agent, in the brief or the repository's `CLAUDE.md`, to
@@ -320,10 +355,16 @@ Expect these:
 - **In a worktree, the agent can't write the repository's shared
   `packed-refs` or `HEAD`.** `git gc`, `git pack-refs` and deleting a packed
   ref fail inside the sandbox. Do those from your own shell.
-- **Review what the agent wrote before you run it.** Only the working
-  folder's own `.git` is locked. A `.git` folder the agent made in a
-  subfolder is a repository, and your git would use its hooks and config
-  there.
+- **Check for repositories the agent made before you open the folder.**
+  Only the working folder's own `.git` is locked. A `.git` the agent made in
+  a subfolder, as a folder or as a file that points elsewhere, is a
+  repository, and your git runs its hooks and config there. A git-aware
+  shell prompt or editor runs git as soon as you open that subfolder. Run
+  this first, and remove what it finds:
+
+  ```bash
+  find <dir> -name .git -not -path '<dir>/.git'
+  ```
 
 ### When not to use it
 
@@ -344,7 +385,9 @@ Use something else when:
 | `sandbox_unavailable` naming a Claude Code version | Claude Code is older than 2.1.336. Run `claude update` |
 | `sandbox_cwd_has_secrets` | The working folder is your home folder, or holds or sits inside a folder of your secrets. Pass the repository's folder with `--cwd <repo>` |
 | `npm install` can't reach the registry | The registry isn't open. Add `--allow-host registry.npmjs.org` |
-| `git push` fails | Your keys and credentials are closed to the agent. Push from your own shell after the run |
+| `git push` fails | Your keys and credentials are closed to the agent. Push from your own shell after the run, once you have reviewed the diff: a `pre-push` hook can run files the agent changed. `git push --no-verify` skips it |
+| A tool on `PATH` fails with "operation not permitted" | Its folder holds shims, and `mu run` named it in a `note` line. A shim runs its tool through the version manager's files under your home folder, which are closed. Put the tool's own install folder's `bin` on `PATH` for the run, as `mise activate` does |
+| `pnpm install`, `cargo build` or `go build` can't read or write its store | Only npm's cache moves to the run's own folder. pnpm's store, cargo's registry and Go's module cache stay under your home folder, which is closed. Run such a task without `--sandbox`, or in a [cloud sandbox](./06-sandboxed-agents.md) |
 | Codex reaches hosts you didn't name | Codex's network switch is all or nothing: any host opens every host. Use Claude Code where the network limit matters |
 | Codex reads files outside its folder | Codex's sandbox limits its writes and network, not its reads. Use Claude Code where the files must stay closed |
 

@@ -11,12 +11,14 @@ versions are affected.
   sandbox on this machine. Claude Code gets no home folder or secrets,
   writes only to the working folder, the board's folder, its claims and git,
   and a network of the board's host and the hosts you name with
-  `--allow-host`. Codex gets limited writes and an all-or-nothing network,
-  and still reads your files. On Linux it
+  `--allow-host`. It can't write git's hooks or config, a hooks folder
+  `core.hooksPath` names included. Codex gets limited writes and an
+  all-or-nothing network, and still reads your files. On Linux it
   needs bubblewrap and socat, and on Ubuntu 24.04 and later an AppArmor
   profile for bwrap. Claude Code needs 2.1.336 or later.
 - `--trust-external` keeps `--bypass-permissions` on a task that has text
-  from another platform. See
+  from another platform, and leaves out the warning for a command after
+  `--`. See
   [Run an agent in a sandbox on this machine](./packages/muster/docs/03-guides/05-running-agents.md#run-an-agent-in-a-sandbox-on-this-machine).
 
 ### Changed
@@ -34,9 +36,9 @@ run by `mu run`.
 
 - The agent could write the whole config folder, including `board.ts`,
   `workflows.json` and `keys/`, so it could change what the board runs or
-  read and replace its keys. It now writes only the board's folder and
-  `claims/` in the config folder, and `mu run` creates `claims/` before the
-  agent starts.
+  read and replace its keys. It now writes only the board's folder and, in
+  the config folder, the claim folder for this board and principal, which
+  `mu run` creates before the agent starts.
 
 ## 0.3.1-alpha.7
 

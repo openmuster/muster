@@ -111,12 +111,26 @@ Replace it anyway. Where everything muster keeps lives is on
     credentials, muster's `keys/` folder)
   - every write outside the working folder, the board's folder, the agent's
     own claims and git's shared objects and refs
-  - git's hooks and config
+  - git's hooks and config: `.git/hooks`, git's config files, and the hooks
+    folder `core.hooksPath` names, such as husky's `.husky`, with the top
+    folder in the working folder that holds it
   - every host you didn't name
 
   What it leaves open:
   - Claude Code's own file tools run outside the operating system sandbox,
     held by permission rules.
+  - A hook that runs files or config from the working folder runs what the
+    agent wrote there, at your next commit or push: lint-staged, lefthook,
+    the pre-commit framework, or a hook that runs your tests. Review the diff
+    before you commit or push, or use `git commit --no-verify` and
+    `git push --no-verify`.
+  - In a worktree, the agent writes all of the repository's `refs/`, so it
+    can move any branch or tag, `main` included.
+  - What the agent reads, it can send out through sync. It reads the working
+    folder, a `.env` file included, and `mu reply` on a task that sync
+    mirrors goes to the GitHub issue or Slack thread, whatever hosts are
+    allowed. Keep secrets out of the working folder for tasks with outside
+    text.
   - Codex reads your files, and opens its whole network when any host is
     allowed, the board's included. It has no file locks, so it can rewrite
     `AGENTS.md`, `CLAUDE.md` and git's hooks and config in its folder, even
@@ -125,9 +139,12 @@ Replace it anyway. Where everything muster keeps lives is on
   - A served board's host is open to the agent, and when that host is this
     machine, so is every port on it.
   - A board that is a file is writable by the agent, by design.
-  - A `.git` folder the agent makes in a subfolder is a repository whose
-    hooks and config your git would use there: review what it wrote before
-    you run it.
+  - A `.git` the agent makes in a subfolder, as a folder or as a file that
+    points elsewhere, is a repository whose hooks and config your git runs
+    there, and a git-aware shell prompt or editor runs git when you open
+    that subfolder. Before you open the folder, run
+    `find <dir> -name .git -not -path '<dir>/.git'` and remove what it
+    finds.
 - Text that sync wrote into a task's thread is outside text. `mu run` reads
   the thread once, when it claims the task, and counts the messages and edits
   sync wrote. A `--bypass-permissions` run on such a task runs sandboxed, or
@@ -136,12 +153,20 @@ Replace it anyway. Where everything muster keeps lives is on
   after the claim, text a workflow quotes into a task, and label values from
   a platform don't count. This covers a `mu run` you start yourself, and not
   the daemon's local workers, which start without `--bypass-permissions`.
+- Text an agent writes on the board doesn't count either, a sandboxed
+  agent's included. It writes as you, so a task it makes with
+  `mu tasks create`, or a reply it posts to another task, reads as yours.
+  A `--ready` claim takes any ready task your principal owns, so the next
+  round of the same `--ready --loop --bypass-permissions` worker runs such a
+  task with bypass. On a board that is a file, the agent can write every
+  board in the board folder.
 - Three things keep bypass on a task with outside text: `--trust-external`,
   `MUSTER_RUNNER` (a cloud runner's own run), and `IS_SANDBOX=1`. The last
   two skip the whole rule: no thread is read, so no lock and no warning
   either. Dev
   containers set `IS_SANDBOX=1` too, so set it only where the container is
-  the boundary. `--trust-external` only keeps bypass: a `--sandbox` run
-  still locks the instruction files.
+  the boundary. `--trust-external` keeps bypass and leaves out the warning
+  for a command after `--`, and nothing more: a `--sandbox` run still locks
+  the instruction files.
 - A command you name after `--` runs unsandboxed, with a warning when its
-  task has outside text.
+  task has outside text, unless you pass `--trust-external`.
