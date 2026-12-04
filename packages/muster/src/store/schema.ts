@@ -1,12 +1,27 @@
 import { whileBusy, type Db } from './sqlite.ts'
 
 /**
- * The version of the tables below. A file with a newer one is refused; an older one gets the tables it
- * lacks. Every statement is `if not exists`, so the upgrade from any earlier version is to run them all.
+ * One numbered step in the shape of a board's file. `up` takes a file at the version before `version`
+ * to `version`, and runs once, in the same transaction that sets `pragma user_version` to `version`.
+ *
+ * Every statement in a step is `if not exists` (or checks first), so a step also runs safely on a file
+ * that already has what it makes: a board from before version 4, or one a release left at a version
+ * without all of that version's tables.
  */
-export const STORE_VERSION = 10
+export type Migration = { readonly version: number; readonly up: (raw: Db['raw']) => void }
 
-const DDL = `
+/**
+ * The steps from an empty file to the tables this muster uses, in order. A new board runs them all, so a
+ * new board and an upgraded one are made by the same statements. To change the tables, add a step at
+ * the end: never edit one a release has shipped. `test/migrations.test.ts` checks that every older
+ * shape ends with the schema a new board has.
+ */
+export const MIGRATIONS: readonly Migration[] = [
+  {
+    // The tables the first release (0.1.1) shipped. Boards from before it start here too.
+    version: 4,
+    up: (raw) => {
+      raw.exec(`
 create table if not exists events (
   seq integer primary key autoincrement,
   at text not null,
@@ -163,6 +178,56 @@ create table if not exists outbox_attempts (
   primary key (key, seq)
 ) without rowid;
 
+-- Reader bookkeeping. Not a board fact: it is not in the log and a fold doesn't rebuild it.
+create table if not exists cursors (
+  name text not null,
+  profile text not null default '',
+  seq integer not null,
+  primary key (name, profile)
+) without rowid;
+`)
+      // A links table made before version 4 keeps its columns: add the one it lacks.
+      const columns = (raw.prepare('pragma table_info(links)').all() as { name: string }[]).map((column) => column.name)
+      if (!columns.includes('place')) raw.exec('alter table links add column place text')
+    },
+  },
+  {
+    version: 5,
+    up: (raw) =>
+      raw.exec(`
+-- The tokens this board has made: enough to list one and to stop it, never the token itself.
+create table if not exists tokens (
+  id text primary key,
+  profile text,
+  can text,
+  exp integer not null,
+  at integer not null,
+  revoked integer not null default 0
+) without rowid;
+`),
+  },
+  {
+    version: 6,
+    up: (raw) =>
+      raw.exec(`
+-- Requests to join a served board, for minutes: who asked, a hash of the secret only they hold, and
+-- once the owner approves, the token waiting for them to pick it up.
+create table if not exists joins (
+  code text primary key,
+  profile text not null,
+  note text,
+  secret blob not null,
+  at integer not null,
+  expires integer not null,
+  state text not null,
+  token text
+) without rowid;
+`),
+  },
+  {
+    version: 7,
+    up: (raw) =>
+      raw.exec(`
 -- Deliveries waiting on a platform's answer. Until it comes, the board doesn't know the ID of what it
 -- made there, so that thing's own webhook would look new: the platform's imports wait meanwhile.
 create table if not exists sending (
@@ -171,7 +236,13 @@ create table if not exists sending (
   since text not null,
   primary key (key, seq)
 ) without rowid;
-
+`),
+  },
+  {
+    // sync_files came in at version 7 without a new version, so a board at 7 may lack it: it is made here.
+    version: 8,
+    up: (raw) =>
+      raw.exec(`
 -- Bytes of files each sync stored, by UTC day, for its daily allowance. Bookkeeping: not in the log, never
 -- decremented, so deleting a message gives none back.
 create table if not exists sync_files (
@@ -181,6 +252,38 @@ create table if not exists sync_files (
   primary key (key, day)
 ) without rowid;
 
+-- Roles one process at a time holds for this board, such as the ticker: who, since which hand-over
+-- (epoch), and until when (ms). Bookkeeping, like cursors: not in the log, and a fold doesn't rebuild it.
+create table if not exists leases (
+  name text primary key,
+  holder text,
+  epoch integer not null,
+  expires integer not null
+) without rowid;
+`),
+  },
+  {
+    version: 9,
+    up: (raw) =>
+      raw.exec(`
+-- Where each watcher declared in code stands with the events above its cursor: delivered (done), or
+-- tried so many times with the next try due at retry_at (ms). Bookkeeping like cursors: not in the
+-- log, a fold doesn't rebuild it, and rows are deleted once the watcher's cursor passes them.
+create table if not exists deliveries (
+  watcher text not null,
+  seq integer not null,
+  lane text not null,
+  attempts integer not null,
+  retry_at integer not null,
+  done integer not null,
+  primary key (watcher, seq)
+) without rowid;
+`),
+  },
+  {
+    version: 10,
+    up: (raw) =>
+      raw.exec(`
 -- Each progress message as a sync's platform may see it: whether it is open, its words, and when it last
 -- changed (ms). Kept from the log by the sync itself, which leaves out what a caller held to the board
 -- wrote, as deliveries do. Bookkeeping: not in the log.
@@ -211,80 +314,43 @@ create table if not exists sync_working (
   retry_at integer not null,
   primary key (key, thread)
 ) without rowid;
+`),
+  },
+]
 
--- Reader bookkeeping. Not a board fact: it is not in the log and a fold doesn't rebuild it.
-create table if not exists cursors (
-  name text not null,
-  profile text not null default '',
-  seq integer not null,
-  primary key (name, profile)
-) without rowid;
+/** The version of the tables this muster uses: the last step's. A file with a newer one is refused. */
+export const STORE_VERSION = MIGRATIONS[MIGRATIONS.length - 1]!.version
 
--- Roles one process at a time holds for this board, such as the ticker: who, since which hand-over
--- (epoch), and until when (ms). Bookkeeping, like cursors: not in the log, and a fold doesn't rebuild it.
-create table if not exists leases (
-  name text primary key,
-  holder text,
-  epoch integer not null,
-  expires integer not null
-) without rowid;
-
--- Where each watcher declared in code stands with the events above its cursor: delivered (done), or
--- tried so many times with the next try due at retry_at (ms). Bookkeeping like cursors: not in the
--- log, a fold doesn't rebuild it, and rows are deleted once the watcher's cursor passes them.
-create table if not exists deliveries (
-  watcher text not null,
-  seq integer not null,
-  lane text not null,
-  attempts integer not null,
-  retry_at integer not null,
-  done integer not null,
-  primary key (watcher, seq)
-) without rowid;
-
--- The tokens this board has made: enough to list one and to stop it, never the token itself.
-create table if not exists tokens (
-  id text primary key,
-  profile text,
-  can text,
-  exp integer not null,
-  at integer not null,
-  revoked integer not null default 0
-) without rowid;
-
--- Requests to join a served board, for minutes: who asked, a hash of the secret only they hold, and
--- once the owner approves, the token waiting for them to pick it up.
-create table if not exists joins (
-  code text primary key,
-  profile text not null,
-  note text,
-  secret blob not null,
-  at integer not null,
-  expires integer not null,
-  state text not null,
-  token text
-) without rowid;
-`
-
-/** Makes the tables in a new file, and refuses one a newer muster made. */
-export function ensureSchema(db: Db) {
+/**
+ * Runs the steps a file hasn't had, in order, each in its own write transaction, and refuses a file at a
+ * version newer than the last step. A step that fails is rolled back, and the file stays at the step
+ * before it. Another process may be upgrading the same file: each step reads the version again once it
+ * holds the lock, and skips what that process already did.
+ */
+export function migrate(db: Db, steps: readonly Migration[]) {
+  const latest = steps.at(-1)?.version ?? 0
   const read = () => whileBusy(() => (db.raw.prepare('pragma user_version').get() as { user_version: number }).user_version)
-  const version = read()
-  if (version > STORE_VERSION) {
-    throw new Error(`store_too_new:${version}`)
+  const tooNew = (version: number) => new Error(`store_too_new:${version}`)
+  let version = read()
+  if (version > latest) throw tooNew(version)
+  for (const step of steps) {
+    if (step.version <= version) continue
+    whileBusy(() =>
+      db.write(() => {
+        version = read()
+        if (version > latest) throw tooNew(version)
+        if (version >= step.version) return
+        step.up(db.raw)
+        db.raw.exec(`pragma user_version = ${step.version}`)
+        version = step.version
+      }),
+    )
   }
-  if (version === STORE_VERSION) return
-  whileBusy(() =>
-    db.write(() => {
-      // Another process may have made the tables while this one waited for the lock.
-      if (read() === STORE_VERSION) return
-      db.raw.exec(DDL)
-      // A table made by an earlier version keeps its columns: add the ones it lacks.
-      const columns = (db.raw.prepare('pragma table_info(links)').all() as { name: string }[]).map((column) => column.name)
-      if (!columns.includes('place')) db.raw.exec('alter table links add column place text')
-      db.raw.exec(`pragma user_version = ${STORE_VERSION}`)
-    }),
-  )
+}
+
+/** Makes the tables in a new file, upgrades one an older muster made, and refuses one a newer muster made. */
+export function ensureSchema(db: Db) {
+  migrate(db, MIGRATIONS)
 }
 
 /** The tables a fold of the log rebuilds, for the fold test and for repair. */

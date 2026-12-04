@@ -78,6 +78,13 @@ folder beside the file, named like it.
 - **A corrupt file is quarantined, never recreated.** Opening runs a quick
   integrity check on first use per process when the file changed size
   unexpectedly; failure copies the file aside and refuses with `store_corrupt`.
+- **The schema moves in numbered steps.** `pragma user_version` is the store
+  version. Opening a board runs each step above its version, in order, each
+  in its own write transaction that also sets the version. A step that fails
+  is rolled back and leaves the file at the step before it. A new board runs
+  every step, so it has the same tables as an upgraded one. A file at a
+  version newer than the last step is refused with `store_too_new`. Changing
+  the tables means adding a step at the end; a released step is never edited.
 - **SQLite version floor.** muster refuses to start on an embedded SQLite older
   than 3.51.3 (the WAL-reset fix).
 - Only muster's code writes the file.
