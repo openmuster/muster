@@ -139,6 +139,25 @@ not push the rest.
 - **A layer slides or fades.** The thread pane, the drawer and the list of
   keys move by `transform` and `opacity`, which aren't layout shifts.
 
+## What a screen reader hears
+
+The page says in words what it shows by place, ink or glyph:
+
+- **What changes under the view you are in is announced,** politely, by one
+  live region for the board (`role="status"`) that is in the page, empty,
+  from the first paint and drawn nowhere: a task that changes state or is new in the tasks
+  and Activity, a new message in the channel you are reading, and a new
+  reply in the open thread. What came with opening a view, and what this tab
+  wrote, isn't announced. Which change says what is `announcements` in
+  `app/store.ts`.
+- **A list you work through with the keys is a listbox.** The tasks and
+  Activity are each a `listbox` of `option` rows, and the row the keys are on
+  is `aria-selected`. When they are on none, the task whose thread is open
+  is. A copy button says `copied` in its own polite region.
+- **Every box you type in has a name:** the composer's text area says what
+  it writes (`new task`, `message #<channel>`, `reply in #<id>`), and the
+  channel box is `channel`.
+
 ## Nothing a phone needs only on hover
 
 A phone has no pointer to rest on anything, so a tooltip only adds to what

@@ -69,6 +69,11 @@ In tasks and activity, these keys move through the list one row at a time:
 While you type in the composer or the "as" field, every key is text and none
 of these work. A key held with Cmd, Ctrl or Alt is left to the browser.
 
+With a screen reader, the tasks and Activity are lists whose selected row is
+the one the keys are on. The page announces a task that changes state or is
+new, a new message in the channel you are reading, and a new reply in the
+thread you have open. It doesn't announce what you wrote yourself.
+
 On a phone the sidebar is behind the menu button and a thread takes the whole
 screen. On a tablet a thread opens over the list.
 

@@ -516,6 +516,58 @@ describe('the inspector, in a browser', () => {
     expect(await page.locator('.welcome').count()).toBe(0)
   })
 
+  it('tells a screen reader what changes under the open view, marks the row the keys are on as selected, and names every box you type in', async () => {
+    const { page, team, ready, errors } = await open()
+    const live = page.locator('[role="status"][aria-live="polite"]')
+    // There from the first paint, and silent about what the page opened with.
+    expect(await live.count()).toBe(1)
+    await expect.poll(() => rows(page).count()).toBe(2)
+    await page.waitForTimeout(1500)
+    expect(await live.textContent()).toBe('')
+    // A task changing state in the tasks view.
+    await team.as('codex').taskClaim({ id: ready.id })
+    await expect.poll(() => live.textContent(), { timeout: 5000 }).toBe(`#${ready.id} claimed: Follow only same-origin paths`)
+    expect(await shifts(page)).toEqual([])
+    // What you start yourself isn't news to you.
+    await page.getByRole('textbox', { name: 'channel' }).fill('#work/web')
+    await page.getByRole('textbox', { name: 'new task' }).fill('Started here')
+    await page.getByRole('textbox', { name: 'new task' }).press('Enter')
+    await expect.poll(() => rows(page).allTextContents()).toContain('Started here')
+    await page.waitForTimeout(1500)
+    expect(await live.textContent()).toBe(`#${ready.id} claimed: Follow only same-origin paths`)
+    // The keys select a row in a list of options, one at a time.
+    const list = page.getByRole('listbox', { name: 'open tasks' })
+    const selected = () => list.getByRole('option', { selected: true }).allTextContents()
+    expect(await selected()).toEqual([])
+    await page.locator('main header b').click()
+    await page.keyboard.press('j')
+    expect(await list.getByRole('option').count()).toBe(3)
+    expect((await selected()).map((text) => text.includes('Follow only same-origin paths'))).toEqual([true])
+    await page.keyboard.press('j')
+    expect((await selected()).map((text) => text.includes('Add a test for the redirect'))).toEqual([true])
+    // A new message in the channel you are reading, and a reply in the thread you have open.
+    await page.locator('nav a', { hasText: 'general' }).click()
+    await expect.poll(() => page.locator('.rows .thread').count()).toBe(1)
+    await team.as('lead').post({ channel: 'general', text: 'standup in five\nbring numbers' })
+    // A channel you went to after the page opened is kept up to date as one it opened on is.
+    await expect.poll(() => page.locator('.rows .thread').count(), { timeout: 5000 }).toBe(2)
+    await expect.poll(() => live.textContent(), { timeout: 5000 }).toBe('lead via ada in #general: standup in five')
+    // A channel lists its threads by their last message, so a reply would move them: the reply is to a task.
+    await page.locator('nav a', { hasText: 'tasks' }).click()
+    await page.locator('.rows .row', { hasText: 'Follow only same-origin paths' }).click()
+    await page.locator('.pane article').first().waitFor()
+    expect(await page.getByRole('textbox', { name: `reply in #${ready.id}` }).count()).toBe(1)
+    await page.waitForTimeout(1500)
+    await page.evaluate(() => ((window as unknown as { shifts: unknown[] }).shifts.length = 0))
+    await team.as('claude').reply({ to: ready.id, text: 'on it' })
+    await expect.poll(() => live.textContent(), { timeout: 5000 }).toBe(`claude via ada replied in #${ready.id}: on it`)
+    // What it says is drawn nowhere and moves nothing.
+    expect(await live.evaluate((el) => getComputedStyle(el).position)).toBe('absolute')
+    expect(await live.evaluate((el) => el.getBoundingClientRect().width)).toBeLessThanOrEqual(1)
+    expect(await shifts(page)).toEqual([])
+    expect(errors).toEqual([])
+  })
+
   it('keeps nothing a phone needs in a tooltip: what a title says is shown whole where a tap reaches it', async () => {
     const { page, team, errors } = await open('/?state=all', { context: { ...PHONE, hasTouch: true, isMobile: true }, channels: [LONG] })
     const value = `https://example.com/${'a'.repeat(200)}`
