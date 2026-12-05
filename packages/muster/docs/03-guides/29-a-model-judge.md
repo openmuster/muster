@@ -62,6 +62,17 @@ judge: claude-sonnet-5-5, 2140 input and 312 output tokens
 The agent reads the reply, works again, and says done. The judge reads the
 thread again, its own earlier verdicts included.
 
+When the model couldn't be asked, the reply says so and the task is held
+with kind `check_unavailable`. No attempt is used, and the agent isn't sent
+back:
+
+```text
+judge couldn't run (attempt 1 of 3 not used): judge error: ANTHROPIC_API_KEY isn't set, so there is no key to call the model with.
+```
+
+Fix the cause, then `mu tasks unblock 1`. See
+[What goes wrong](#what-goes-wrong).
+
 ## Options
 
 | Flag | Default | Meaning |
@@ -111,10 +122,20 @@ defaults, one call reads at most about 50,000 tokens and writes at most
 16,000. A task's check runs at most as many times as its
 `--verify-attempts`.
 
-The judge's spending isn't counted in a task's `cost` label or a channel's
-[budget](../01-concepts/13-budgets.md). `mu run` writes `cost` from what the
-agent reported, after the check, so a judge's figure would be overwritten.
-The usage line in each verdict's reply is the record.
+`mu judge` gives the runner what each call used, as the judge's `usage`
+(see [Use a judge](./26-verify-until-done.md#use-a-judge)), and the runner
+keeps it in two places:
+
+- **A `model.used` event** on the task's thread, beside the verdict, with
+  the model and its input and output tokens. `mu tail --type model.used`
+  lists them.
+- **The task's `tokens` label**, which `mu run` writes with the agent's
+  tokens added to the judge's.
+
+It is in tokens only. muster keeps no price table, so `mu judge` gives no
+cost in dollars, and the judge's spending isn't in the task's `cost` label
+or a channel's [budget](../01-concepts/13-budgets.md). A judge of your own
+that knows its price can give `cost`, and the runner adds it to both.
 
 ## A second opinion, not a guard
 
@@ -137,17 +158,32 @@ you.
 
 ## What goes wrong
 
-- **Every attempt fails with `judge error: ANTHROPIC_API_KEY isn't set`.**
-  The check didn't get the key. See [Give the runner a key](#give-the-runner-a-key).
-- **`judge error: the input is about N tokens, over the cap`.** The task's
-  text and result alone are over `--max-input-tokens`. Raise it, or shorten
-  the result.
-- **`judge error: the model API answered 429` after 3 tries.** The key's
-  rate limit is spent, and that attempt failed. If every attempt failed
-  this way, wait, then `mu tasks reopen` the task.
-- **`judge error: the model declined to answer`.** The model refused. The
-  attempt fails. `claude-sonnet-5-5` asks the API to retry some refusals on
-  another model; the stderr line names the model that answered.
+When the model was never asked, or never answered, `mu judge` answers
+`"unavailable": true` and the task is held with `check_unavailable`. When
+the model answered with something that isn't a verdict, the attempt fails,
+as the model ran. Either way, a task never passes because of an error:
 
-Any error fails the attempt: a task never passes because the model couldn't
-be asked.
+- **Held: `judge error: ANTHROPIC_API_KEY isn't set`.** The check didn't
+  get the key. See [Give the runner a key](#give-the-runner-a-key), then
+  `mu tasks unblock` the task.
+- **Held: `judge error: the input is about N tokens, over the cap`.** The
+  task's text and result alone are over `--max-input-tokens`, and nothing
+  was sent. Raise it, or shorten the result, then unblock the task.
+- **Held: `judge error: the model API answered 429` (or a 5xx) after 3
+  tries.** The key's rate limit is spent, or the API is down. Wait, then
+  unblock the task.
+- **Held: `judge error: the model API answered 401` (or another 4xx).** The
+  API refused the request: a bad key, or a model that doesn't exist. Fix
+  the key or `--model`, then unblock the task.
+- **Held: a timeout or a dropped connection.** The model didn't answer
+  within `--timeout`, or couldn't be reached. Unblock the task to try again.
+- **Failed: `judge error: the model's answer doesn't fit the schema`.** The
+  model answered, but not with `{ pass, reason }`. The attempt is used and
+  the agent goes again, as for any fail.
+- **Failed: `the judge exited 127`.** The check couldn't find `mu`, so the
+  judge never ran, but a judge that exits other than 0 fails the attempt.
+  Put `mu` on the `PATH` the agent gets, or give the check its full path.
+- **Failed: `judge error: the model declined to answer`, or its answer ran
+  past max tokens.** The model refused, or was cut off. The attempt fails.
+  `claude-sonnet-5-5` asks the API to retry some refusals on another model;
+  the stderr line names the model that answered.

@@ -49,7 +49,7 @@ import { inspect } from '../inspect/server.ts'
 import { spawn as spawnProcess } from 'node:child_process'
 import { AGENTS, generic, isSessionId } from '../runner/agents.ts'
 import { KEEP_LOGS_MS, agentEnv, runLocal } from '../runner/local.ts'
-import { verifyUntilDone } from '../runner/verify.ts'
+import { CHECK_UNAVAILABLE, verifyUntilDone } from '../runner/verify.ts'
 import { failIdle, idleTimeout } from '../runner/idle.ts'
 import { boardMark, closeTree, importBranch, importReason, listTrees, movedReason, movedRefs, openTreeOr, planTree, pruneTrees, refsOf, refuseWritableRoot, repoOf, type TreeRow, workspaceRoot } from '../runner/worktrees.ts'
 import { resolve as resolvePath } from 'node:path'
@@ -59,7 +59,7 @@ import { isLoopback, listen, type Authenticate } from '../serve/server.ts'
 import { boardKey, dropRetiredKeys, retiredKeys, rotateKey } from '../serve/token.ts'
 import { loadOidc } from '../serve/oidc.ts'
 import { armInbound } from '../serve/inbound.ts'
-import { actorId, fileName, INVISIBLE, parseCause, profileName, WAKE_REFUSED } from '../model.ts'
+import { actorId, fileName, INVISIBLE, parseCause, profileName, WAKE_REFUSED, type ModelUsage } from '../model.ts'
 import { fileURLToPath } from 'node:url'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -1065,6 +1065,11 @@ const commands: Record<string, Command> = {
             if (!run.json) run.io.out(`stopped: the agent hit ${stopped === 'quota' ? 'a usage limit' : 'a sign-in error'} after ${done} ${done === 1 ? 'task' : 'tasks'}`)
             return 1
           }
+          // A check that couldn't run (no key, the model's API down) would hold every task after an agent run each.
+          if (stopped === CHECK_UNAVAILABLE) {
+            if (!run.json) run.io.out(`stopped: a task's check couldn't run after ${done} ${done === 1 ? 'task' : 'tasks'}, and the task is held`)
+            return 1
+          }
           if (budget !== undefined && spent >= budget) {
             if (!run.json) run.io.out(`stopped: spent $${spent.toFixed(2)} of a $${budget.toFixed(2)} budget after ${done} ${done === 1 ? 'task' : 'tasks'}`)
             return 0
@@ -2009,6 +2014,12 @@ async function runTask(run: Run, parsed: Parsed, target: string | undefined, me:
       done(after.state, after.failKind ? { kind: after.failKind } : {})
       return after.state === 'completed' ? 0 : 1
     }
+    // A check that couldn't run held the task: nothing is left to settle.
+    if (verified.held) {
+      done('blocked', { kind: CHECK_UNAVAILABLE })
+      run.io.err(`blocked  #${task}  its check couldn't run: see mu read ${task}`)
+      return 1
+    }
   }
   if (exit.code === 0) {
     await run.team.taskComplete({ id: task, token, ...(result !== undefined ? { result } : {}) })
@@ -2019,6 +2030,13 @@ async function runTask(run: Run, parsed: Parsed, target: string | undefined, me:
   await run.team.taskFail({ id: task, token, reason })
   done('failed', { code: exit.code, signal: exit.signal })
   return exit.code ?? 1
+}
+
+/** What a check's judge said its model calls used, summed: tokens, and dollars for the calls that gave them. */
+function spendOf(used: ModelUsage[]): { tokens: number; cost?: number } {
+  const tokens = used.reduce((sum, call) => sum + call.input + call.output, 0)
+  const costs = used.map((call) => call.cost).filter((cost) => cost !== undefined)
+  return costs.length ? { tokens, cost: costs.reduce((sum, cost) => sum + cost, 0) } : { tokens }
 }
 
 /** What an agent sent back by its task's check is told, after what it was told first. */
@@ -2279,6 +2297,7 @@ async function runAgent(run: Run, parsed: Parsed, onKind?: (kind: string) => voi
   if (await refsMoved()) clearInterval(renewing)
   // A task with a check is verifying once the agent says done: the check runs here, under this claim, and a fail sends the agent back.
   let costBefore = 0
+  let tokensBefore = 0
   const checked = await verifyUntilDone({
     guard: async () => !(await refsMoved()),
     team: run.team, task, token, verifier, epoch: claimed.task.claim!.epoch, cwd: at, env: agentEnv(agent, { env, envAllow: (run.io.env.MUSTER_AGENT_ENV ?? '').split(',').filter((name) => /^[A-Z][A-Z0-9_]*$/.test(name)) }),
@@ -2288,6 +2307,7 @@ async function runAgent(run: Run, parsed: Parsed, onKind?: (kind: string) => voi
         costBefore += result.parsed.costUsd
         onCost?.(result.parsed.costUsd)
       }
+      if (result.parsed.usage) tokensBefore += result.parsed.usage.input + result.parsed.usage.output
       // Its `mu tasks complete` let go of the kept claim: kept again, the agent's next try settles with it.
       keep(run, me, task, { token, until: new Date(Date.now() + leaseS * 1000).toISOString() })
       // The same session picked up, so the agent remembers what it did and reads what the check said.
@@ -2298,8 +2318,11 @@ async function runAgent(run: Run, parsed: Parsed, onKind?: (kind: string) => voi
   if (checked.stopped && !lost) result = { ...result, kind: 'stopped' }
   await refsMoved()
   clearInterval(renewing)
-  onKind?.(result.kind)
+  onKind?.(checked.held ? CHECK_UNAVAILABLE : result.kind)
   if (result.parsed.costUsd !== undefined) onCost?.(result.parsed.costUsd)
+  // What the judge's model used is the task's spend too: its tokens always, its dollars when the judge knew them.
+  const judged = spendOf(checked.used)
+  if (judged.cost !== undefined) onCost?.(judged.cost)
   const after = await run.team.task(task)
   const stillOurs = after?.state === 'claimed' && after.claim?.epoch === claimed.task.claim!.epoch
   let outcome: string = after?.state ?? 'gone'
@@ -2324,8 +2347,8 @@ async function runAgent(run: Run, parsed: Parsed, onKind?: (kind: string) => voi
   }
   dropClaim(me, task)
   const labels: Record<string, string> = {}
-  if (result.parsed.costUsd !== undefined || costBefore > 0) labels.cost = (costBefore + (result.parsed.costUsd ?? 0)).toFixed(4)
-  if (result.parsed.usage) labels.tokens = String(result.parsed.usage.input + result.parsed.usage.output)
+  if (result.parsed.costUsd !== undefined || costBefore > 0 || judged.cost !== undefined) labels.cost = (costBefore + (result.parsed.costUsd ?? 0) + (judged.cost ?? 0)).toFixed(4)
+  if (result.parsed.usage || tokensBefore > 0 || judged.tokens > 0) labels.tokens = String(tokensBefore + (result.parsed.usage ? result.parsed.usage.input + result.parsed.usage.output : 0) + judged.tokens)
   // A run that couldn't resume names the session it couldn't find: that one is not remembered again.
   if (result.parsed.sessionId && result.kind !== 'bad_resume') {
     labels.session = result.parsed.sessionId
@@ -2334,7 +2357,7 @@ async function runAgent(run: Run, parsed: Parsed, onKind?: (kind: string) => voi
   // A session the agent no longer has is forgotten, so the next run starts fresh instead of failing the same way.
   if (result.kind === 'bad_resume') await run.team.label({ id: task, unset: ['session', 'agent'] }).catch(() => {})
   if (Object.keys(labels).length) await run.team.label({ id: task, set: labels }).catch(() => {})
-  const document = { task, outcome, kind: result.kind, code: result.code, ...(result.parsed.sessionId ? { session: result.parsed.sessionId } : {}), ...(result.parsed.costUsd !== undefined ? { cost: result.parsed.costUsd } : {}), ...(result.parsed.usage ? { tokens: result.parsed.usage } : {}), log: result.stdoutPath, ...(lost ? { lost: true } : {}) }
+  const document = { task, outcome, kind: result.kind, code: result.code, ...(result.parsed.sessionId ? { session: result.parsed.sessionId } : {}), ...(result.parsed.costUsd !== undefined ? { cost: result.parsed.costUsd } : {}), ...(result.parsed.usage ? { tokens: result.parsed.usage } : {}), ...(checked.used.length ? { judge: checked.used } : {}), log: result.stdoutPath, ...(lost ? { lost: true } : {}) }
   print(run, document, () => [`${outcome}  #${task}  ${agent.name} ${result.kind}`, ...(labels.cost ? [`cost   $${labels.cost}`] : []), `log    ${result.stdoutPath}`].join('\n'))
   if (result.kind === 'stopped') return stopCode(run.io.stop)
   return outcome === 'completed' ? 0 : 1

@@ -69,6 +69,9 @@ export type Backend = {
     /** Records, once, that a watcher, hook or workflow didn't wake for an event past the hop limit. */
     refuse(request: Parameters<typeof deliveries.refuse>[1]): Promise<ReturnType<typeof deliveries.refuse>>
     skip(request: Parameters<typeof deliveries.skip>[1]): Promise<ReturnType<typeof deliveries.skip>>
+    /** Records what one triage call to a model used, and sums what a watcher's triage used since a time: its daily cap. */
+    used(request: Parameters<typeof deliveries.used>[1]): Promise<ReturnType<typeof deliveries.used>>
+    usedSince(request: Parameters<typeof deliveries.usedSince>[1]): Promise<ReturnType<typeof deliveries.usedSince>>
     /** A cause handle for a run woken by event `seq`: what the run writes with is stamped one hop further on. */
     cause(request: Parameters<typeof deliveries.cause>[1]): Promise<ReturnType<typeof deliveries.cause>>
   }

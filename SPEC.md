@@ -391,8 +391,16 @@ States: `waiting`, `ready`, `claimed`, `blocked`, `completed`, `failed`,
   failed) ends its verifying. A judge reads `{ version, task: { id, channel,
   text, result }, check: { attempt, attempts }, run: { kind, log } }` on
   stdin and answers `{ "pass": bool, "reason": text }` as the last JSON line
-  of its stdout; anything else, or a non-zero exit, fails that attempt. A
-  check runs on the runner's machine, so a token held to channels can't set
+  of its stdout; anything else, or a non-zero exit, fails that attempt. Two
+  keys may be added: `unavailable: true`, the judge couldn't judge, and
+  `usage: { model, input, output, cost? }`, what its model call used. A
+  check that couldn't run (its process didn't start, or its judge said
+  `unavailable`, whatever `pass` says) is no verdict: the runner says why on
+  the thread and holds the task with kind `check_unavailable`, using no
+  attempt and not running the agent again. A command that starts and exits
+  non-zero, 127 included, fails as before. A runner passes `usage` with its
+  verdict, and `verdict` records it as a `model.used` event on the task's
+  thread, in the same write. A check runs on the runner's machine, so a token held to channels can't set
   one (`check_not_allowed`), and a runner runs only checks its own principal
   set: any other task is held with kind `check_untrusted`. A check runs the
   code the agent changed, outside the agent's confinement, so a runner runs
@@ -654,10 +662,15 @@ Specified as they are built: see `docs/`. Their rules in brief:
   5xx and a dropped connection are tried twice more with backoff (1 s, 2 s,
   or `retry-after` up to 30 s); a timeout isn't. Anything that gives no
   valid answer (no key, the cap, a refusal, an answer cut off or off the
-  schema) is a fail whose reason starts `judge error:`, never a pass. Usage
-  goes to stderr, which the runner posts with the verdict; it isn't a
-  task's `cost`, which the runner writes from the agent's report after the
-  check. A watcher's `triage` (in the board module, off unless declared)
+  schema) is never a pass, and its reason starts `judge error:`. When the
+  model ran and answered off the schema, refused or was cut off, it is a
+  fail; anything else (no key, the cap, a timeout, a dropped connection, a
+  4xx, a 429 or 5xx after retries, a bad stdin) means it never judged, and
+  it answers `unavailable: true`. Usage goes to stderr, which the runner
+  posts with the verdict, and to the verdict's `usage`, in tokens: muster
+  keeps no price table, so it gives no `cost`. `mu run` adds a judge's
+  tokens to the task's `tokens` label, and its `cost`, when a judge gives
+  one, to the `cost` label, which budgets count. A watcher's `triage` (in the board module, off unless declared)
   asks a model (`claude-haiku-5-5` unless `model`) before each wake for
   `{ wake, priority, reason, label? }`, `label` one of the watcher's
   declared `labels`. The events the run would stand for go in the fenced
@@ -669,10 +682,15 @@ Specified as they are built: see `docs/`. Their rules in brief:
   no hook sends it. A wake runs with `triage` in its context, and a
   command gets its priority and label, never its reason. Anything that
   gives no answer (an error, a timeout after one retry, the per-call
-  `maxInputTokens`, or `dailyTokens` used up for the UTC day by this host
-  process) wakes as if there were no triage. Each wake is asked about
-  once, so a retried run isn't asked again. Usage goes to the host's log
-  and the `wake.skipped` event, not to `cost` or a budget.
+  `maxInputTokens`, or `dailyTokens` used up for the UTC day) wakes as if
+  there were no triage. Each wake is asked about once, so a retried run
+  isn't asked again. Each call that reports usage, skip, wake or no answer,
+  is recorded as a `model.used` event by `board` on the triaged event's
+  thread; nothing wakes for it and no hook sends it. `dailyTokens` counts
+  the watcher's `model.used` records since the UTC day began on the board's
+  clock, read when the day or the host starts, so a restart keeps to it.
+  Usage goes to the host's log and those records, in tokens, not to `cost`
+  or a budget: there is no price, and a triage works for no one task.
 
 ## 9. Built, and not yet
 
