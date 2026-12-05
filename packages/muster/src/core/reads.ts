@@ -310,7 +310,7 @@ function isGone(ctx: Context, id: number, gone: Map<number, boolean>): boolean {
  * and its files, in the event that posted it and in every edit and label change since.
  */
 function shown(ctx: Context, event: BoardEvent, gone: Map<number, boolean>): Record<string, unknown> {
-  const { token: _token, idem: _idem, jti: _jti, ...rest } = event.data as Record<string, unknown>
+  const { token: _token, verifier: _verifier, idem: _idem, jti: _jti, ...rest } = event.data as Record<string, unknown>
   const carries = event.type === 'message.posted' || event.type === 'message.edited' || event.type === 'labels.changed'
   const id = event.type === 'message.posted' ? event.seq : rest.id
   if (!carries || typeof id !== 'number') return rest

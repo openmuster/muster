@@ -322,7 +322,8 @@ States: `waiting`, `ready`, `claimed`, `blocked`, `completed`, `failed`,
 | `tasks claim` | `ready` | `claimed` |
 | `tasks renew` | `claimed` (holder) | `claimed`, lease extended from now |
 | `tasks release` | `claimed` (holder) | `ready` |
-| `tasks complete` | `claimed` (holder) | `completed`; each task that needed it becomes `ready` when all its needs are completed |
+| `tasks complete` | `claimed` (holder) | `completed`; each task that needed it becomes `ready` when all its needs are completed. With a check, `claimed` and verifying instead |
+| `tasks verdict` | `claimed` and verifying (holder, with the claim's verifier when it has one) | pass: `completed`, as `complete`; fail: `claimed`, or `failed` with kind `verify_failed` at the check's last attempt |
 | `tasks fail` | `claimed` (holder) | `failed` |
 | `tasks block` | `ready`, `claimed` (holder), `waiting` (owner) | `blocked`, with a `kind` and a reason |
 | `tasks unblock` | `blocked` | `ready` or `waiting` |
@@ -370,6 +371,24 @@ States: `waiting`, `ready`, `claimed`, `blocked`, `completed`, `failed`,
   kind `awaiting_approval`. "Tests failed" is `failed` with its reason, or a
   `ci.*` label. "Ready to ship" is a task whose needs all completed. A review
   is a task that needs the work it reviews.
+- **A check** (muster's addition): a task may carry one, set when it is made,
+  `{ command }` or `{ judge }` with `attempts` (1 to 10, default 3) and a
+  `timeout` (default 600 s). Its holder's `complete` makes it verifying, a
+  phase of `claimed`, not a state: the claim, its lease and its fencing are
+  unchanged, and nothing that needs it is readied. A runner runs the check
+  where the agent worked, with the agent's environment, renewing the claim
+  meanwhile, and answers with `verdict`. A claim may carry a `verifier`, a
+  second secret its runner keeps from the agent; a verdict on it needs the
+  verifier (`not_the_verifier`). Failed checks count per task across claims
+  and are reset by `reopen`. A claim that ends (released, lapsed, blocked,
+  failed) ends its verifying. A judge reads `{ version, task: { id, channel,
+  text, result }, check: { attempt, attempts }, run: { kind, log } }` on
+  stdin and answers `{ "pass": bool, "reason": text }` as the last JSON line
+  of its stdout; anything else, or a non-zero exit, fails that attempt. A
+  check runs on the runner's machine, so a token held to channels can't set
+  one (`check_not_allowed`), and a runner runs only checks its own principal
+  set: any other task is held with kind `check_untrusted`. A runner that
+  loses the claim mid-check stops the check and writes no verdict.
 - **A review that sends work back** (muster's addition): `tasks reopen` also
   accepts a `completed` task from its owner, with `--round`, which counts
   rounds in `board.rounds`.
@@ -411,7 +430,8 @@ States: `waiting`, `ready`, `claimed`, `blocked`, `completed`, `failed`,
 ### `tasks run`
 `mu tasks run (<id> | --ready <channel>) -- <cmd>...` claims, runs the command
 in its own process group with `MUSTER_TASK` set, renews every third of the
-lease, completes on exit 0, fails otherwise, releases on SIGINT or SIGTERM, and
+lease, completes on exit 0 (and with a check, runs it, and runs the command
+again on a fail), fails otherwise, releases on SIGINT or SIGTERM, and
 on `claim_lost` stops the command: SIGTERM to the group, SIGKILL after a grace.
 
 ## 6. Reading, waiting

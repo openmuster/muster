@@ -4,7 +4,7 @@ import { RELEASE_HOSTS, VERSION, releaseTarball } from '../version.ts'
 import { ask as askForUpdate, checkPath, readChecked, updateNotice } from './update.ts'
 import { readFileSync } from 'node:fs'
 import type { Filter } from '../core/reads.ts'
-import type { PlanTask, StagedPlan, Task, TaskState } from '../core/tasks.ts'
+import type { CheckRequest, PlanTask, StagedPlan, Task, TaskState } from '../core/tasks.ts'
 import { cursorAhead, Failure, misuse } from '../failure.ts'
 import { ROOT, board, type Board } from '../handle.ts'
 import type { Host } from '../watch/host.ts'
@@ -47,7 +47,8 @@ import { basename } from 'node:path'
 import { inspect } from '../inspect/server.ts'
 import { spawn as spawnProcess } from 'node:child_process'
 import { AGENTS, generic, isSessionId } from '../runner/agents.ts'
-import { KEEP_LOGS_MS, runLocal } from '../runner/local.ts'
+import { KEEP_LOGS_MS, agentEnv, runLocal } from '../runner/local.ts'
+import { verifyUntilDone } from '../runner/verify.ts'
 import { resolve as resolvePath } from 'node:path'
 import { http } from '../backend/http.ts'
 import { openBoard, whereOf } from './open.ts'
@@ -1559,15 +1560,15 @@ const commands: Record<string, Command> = {
 
   tasks: {
     spec: {
-      value: ['state', 'limit', 'for', 'lease', 'ready', 'wait', 'result', 'kind', 'file', 'idempotency-key', 'by', 'hold', 'reason', 'channel'],
+      value: ['state', 'limit', 'for', 'lease', 'ready', 'wait', 'result', 'kind', 'file', 'idempotency-key', 'by', 'hold', 'reason', 'channel', 'verify', 'judge', 'verify-attempts', 'verify-timeout'],
       many: ['label', 'needs', 'from', 'attach'],
-      bool: ['claim', 'no-sync', 'round', 'pool', 'none', 'no-count', 'latest'],
+      bool: ['claim', 'no-sync', 'round', 'pool', 'none', 'no-count', 'latest', 'pass', 'fail'],
     },
     run: tasks,
   },
 }
 
-const TASK_VERBS = ['create', 'claim', 'renew', 'release', 'complete', 'fail', 'block', 'unblock', 'answer', 'reopen', 'cancel', 'assign', 'needs', 'run', 'plan'] as const
+const TASK_VERBS = ['create', 'claim', 'renew', 'release', 'complete', 'fail', 'verdict', 'block', 'unblock', 'answer', 'reopen', 'cancel', 'assign', 'needs', 'run', 'plan'] as const
 
 /**
  * The flags each verb takes. `tasks` parses the flags of all of them, so without this a flag only another
@@ -1576,12 +1577,13 @@ const TASK_VERBS = ['create', 'claim', 'renew', 'release', 'complete', 'fail', '
 const CLAIM_FLAGS = ['ready', 'label', 'from', 'by', 'lease', 'wait']
 const TASK_FLAGS: Record<(typeof TASK_VERBS)[number] | 'list', readonly string[]> = {
   list: ['state', 'limit', 'label', 'latest'],
-  create: ['label', 'needs', 'for', 'claim', 'lease', 'hold', 'reason', 'file', 'idempotency-key', 'no-sync', 'attach'],
+  create: ['label', 'needs', 'for', 'claim', 'lease', 'hold', 'reason', 'file', 'idempotency-key', 'no-sync', 'attach', 'verify', 'judge', 'verify-attempts', 'verify-timeout'],
   claim: CLAIM_FLAGS,
   renew: ['lease'],
   release: [],
   complete: ['result'],
-  fail: ['reason', 'no-count'],
+  fail: ['reason', 'no-count', 'kind'],
+  verdict: ['pass', 'fail', 'reason'],
   block: ['reason', 'kind'],
   unblock: [],
   answer: ['channel', 'kind', 'file', 'idempotency-key'],
@@ -1602,6 +1604,25 @@ function refuseOtherVerbsFlags(verb: keyof typeof TASK_FLAGS, flags: Flags) {
   const what = takes.length ? `${command} takes ${takes.map((name) => `--${name}`).join(', ')}.` : `${command} takes no flags of its own.`
   const report = (verb === 'complete' || verb === 'fail' || verb === 'block') && other === 'file' ? ' A long report goes in a reply: mu reply <thread> --file <path>.' : ''
   throw misuse('unknown_flag', `--${other} isn't a flag of ${command}.`, what + report)
+}
+
+/** A task's check, from `--verify '<cmd>'` or `--judge '<cmd>'`, with `--verify-attempts` and `--verify-timeout`. The board checks the rest. */
+function checkFlags(flags: Flags): CheckRequest | undefined {
+  const command = str(flags, 'verify')
+  const judge = str(flags, 'judge')
+  const attempts = str(flags, 'verify-attempts')
+  const timeout = str(flags, 'verify-timeout')
+  if (command !== undefined && judge !== undefined) throw misuse('invalid_check', 'A task has one check: --verify or --judge, not both.')
+  if (command === undefined && judge === undefined) {
+    if (attempts !== undefined || timeout !== undefined) throw misuse('invalid_check', `--verify-${attempts !== undefined ? 'attempts' : 'timeout'} is about a check: give --verify '<cmd>' or --judge '<cmd>' with it.`)
+    return undefined
+  }
+  if (attempts !== undefined && !/^[1-9][0-9]*$/.test(attempts)) throw misuse('invalid_check', '--verify-attempts is a whole number, 1 or more.')
+  return {
+    ...(command !== undefined ? { command } : { judge: judge! }),
+    ...(attempts !== undefined ? { attempts: Number(attempts) } : {}),
+    ...(timeout !== undefined ? { timeout: Math.round(duration(timeout, 'verify-timeout')) } : {}),
+  } as CheckRequest
 }
 
 const lease = (flags: Flags) => {
@@ -1634,7 +1655,7 @@ function refuseByWithoutReady(parsed: Parsed) {
   }
 }
 
-async function claimWith(run: Run, parsed: Parsed, target: string | undefined, me: Holder, pid: number | undefined) {
+async function claimWith(run: Run, parsed: Parsed, target: string | undefined, me: Holder, pid: number | undefined, verifier?: string) {
   refuseByWithoutReady(parsed)
   const ready = str(parsed.flags, 'ready')
   const labels = list(parsed.flags, 'label')
@@ -1648,6 +1669,7 @@ async function claimWith(run: Run, parsed: Parsed, target: string | undefined, m
     ...lease(parsed.flags),
     ...(pid !== undefined ? { pid, pidStart: processStart(pid) ?? undefined } : {}),
     ...(chosenClaim(run) !== undefined ? { token: chosenClaim(run) } : {}),
+    ...(verifier !== undefined ? { verifier } : {}),
   }
   const wait = str(parsed.flags, 'wait')
   const deadline = wait === undefined ? 0 : Date.now() + duration(wait, 'wait') * 1000
@@ -1709,7 +1731,8 @@ async function tasks(run: Run, parsed: Parsed): Promise<number | void> {
       const holdReason = str(parsed.flags, 'reason')
       if (holdReason !== undefined && holdKind === undefined) throw misuse('invalid_args', '--reason says why a task is held: give --hold <kind> with it.')
       const hold = holdKind === undefined ? {} : { hold: { kind: holdKind, ...(holdReason !== undefined ? { reason: holdReason } : {}) } }
-      const common = { ...hold, ...(needs.length ? { needs } : {}), ...(assignee !== undefined ? { for: assignee } : {}), ...(on(parsed.flags, 'claim') ? { claim: { ...lease(parsed.flags), ...(chosenClaim(run) !== undefined ? { token: chosenClaim(run) } : {}) } } : {}), ...key(parsed.flags) }
+      const check = checkFlags(parsed.flags)
+      const common = { ...hold, ...(check ? { check } : {}), ...(needs.length ? { needs } : {}), ...(assignee !== undefined ? { for: assignee } : {}), ...(on(parsed.flags, 'claim') ? { claim: { ...lease(parsed.flags), ...(chosenClaim(run) !== undefined ? { token: chosenClaim(run) } : {}) } } : {}), ...key(parsed.flags) }
       const planFile = str(parsed.flags, 'file')
       if (planFile !== undefined && parsed.positionals[2] === undefined && target !== undefined && !/^#?[1-9][0-9]*$/.test(target)) {
         let source: string
@@ -1725,6 +1748,7 @@ async function tasks(run: Run, parsed: Parsed): Promise<number | void> {
           ...(assignee !== undefined ? ['--for', assignee] : []),
           ...(on(parsed.flags, 'claim') ? ['--claim'] : []),
           ...(holdKind !== undefined ? ['--hold', holdKind] : []),
+          ...(check ? ['--verify'] : []),
           ...(on(parsed.flags, 'no-sync') ? ['--no-sync'] : []),
           ...list(parsed.flags, 'attach').flatMap((path) => ['--attach', path]),
         ]
@@ -1777,6 +1801,8 @@ async function tasks(run: Run, parsed: Parsed): Promise<number | void> {
       const task = id(target, 'a task')
       const result = parsed.positionals[2] ?? str(parsed.flags, 'result')
       const done = await run.team.taskComplete({ ...held(task), ...(result !== undefined ? { result } : {}) })
+      // A task with a check is still claimed while it is checked: a check that fails sends it back to this claim.
+      if (done.task.verifying) return print(run, { ...done, outcome: 'verifying' }, () => `${run.paint.state('verifying')}  ${run.paint.dim(`#${task}`)}  its runner runs the check; a fail comes back to you in its thread`)
       dropClaim(me, task)
       return print(run, { ...done, outcome: 'completed' }, () => [`${run.paint.state('completed')}  ${run.paint.dim(`#${task}`)}`, ...done.readied.map((next) => `${run.paint.state('ready')}      ${run.paint.dim(`#${next}`)}`)].join('\n'))
     }
@@ -1784,9 +1810,20 @@ async function tasks(run: Run, parsed: Parsed): Promise<number | void> {
       const task = id(target, 'a task')
       const reason = parsed.positionals[2] ?? str(parsed.flags, 'reason')
       if (reason === undefined) throw misuse('missing_reason', 'Say why: mu tasks fail 812 "the endpoint was removed".')
-      const failed = await run.team.taskFail({ ...held(task), reason, ...(on(parsed.flags, 'no-count') ? { counts: false } : {}) })
+      const kind = str(parsed.flags, 'kind')
+      const failed = await run.team.taskFail({ ...held(task), reason, ...(on(parsed.flags, 'no-count') ? { counts: false } : {}), ...(kind !== undefined ? { kind } : {}) })
       dropClaim(me, task)
       return print(run, { ...failed, outcome: 'failed' }, () => `${run.paint.state('failed')}  ${run.paint.dim(`#${task}`)}`)
+    }
+    case 'verdict': {
+      // The verdict on a check a person runs: on a task claimed by hand, with no runner to run it.
+      const task = id(target, 'a task')
+      if (on(parsed.flags, 'pass') === on(parsed.flags, 'fail')) throw misuse('invalid_verdict', 'Say how the check went: --pass or --fail.', `mu tasks verdict ${task} --fail "<what failed>"`)
+      const reason = parsed.positionals[2] ?? str(parsed.flags, 'reason')
+      const answered = await run.team.taskVerdict({ ...held(task), pass: on(parsed.flags, 'pass'), ...(reason !== undefined ? { reason } : {}) })
+      if (answered.task.state !== 'claimed') dropClaim(me, task)
+      const word = answered.task.state === 'claimed' ? 'sent back' : answered.task.state
+      return print(run, { ...answered, outcome: answered.task.state === 'claimed' ? 'sent_back' : answered.task.state }, () => outcomeLine(run, word, answered.task, now()))
     }
     case 'block': {
       const task = id(target, 'a task')
@@ -1879,11 +1916,14 @@ async function tasks(run: Run, parsed: Parsed): Promise<number | void> {
 /** Lets a command be the work: claims, renews while it runs, and settles the task by how it exits. */
 async function runTask(run: Run, parsed: Parsed, target: string | undefined, me: Holder): Promise<number> {
   if (parsed.rest.length === 0) throw misuse('missing_command', 'Give the command after "--": mu tasks run 812 -- pnpm test.')
-  const claimed = await claimWith(run, parsed, target, me, process.pid)
+  const verifier = newVerifier()
+  const claimed = await claimWith(run, parsed, target, me, process.pid, verifier)
   const task = claimed.task.id
   const token = claimed.token
+  if (await refusedCheck(run, me, claimed.task, token)) return 1
   const leaseS = (Date.parse(claimed.task.claim!.until) - Date.now()) / 1000
-  const child = spawn(parsed.rest[0]!, parsed.rest.slice(1), { stdio: ['ignore', run.json ? 2 : 'inherit', 'inherit'], detached: true, env: { ...run.io.env, MUSTER_TASK: String(task) } })
+  const env = { ...run.io.env, MUSTER_TASK: String(task) } as Record<string, string>
+  let child = spawn(parsed.rest[0]!, parsed.rest.slice(1), { stdio: ['ignore', run.json ? 2 : 'inherit', 'inherit'], detached: true, env })
   const killGroup = (signal: NodeJS.Signals) => {
     try {
       process.kill(-child.pid!, signal)
@@ -1892,6 +1932,7 @@ async function runTask(run: Run, parsed: Parsed, target: string | undefined, me:
     }
   }
   let lost = false
+  const lostClaim = new AbortController()
   const stopChild = () => {
     killGroup('SIGTERM')
     setTimeout(() => killGroup('SIGKILL'), 5000).unref()
@@ -1901,6 +1942,7 @@ async function runTask(run: Run, parsed: Parsed, target: string | undefined, me:
       run.team.taskRenew({ id: task, token, lease: Math.max(30, Math.round(leaseS)) }).catch((error: unknown) => {
         if (error instanceof Failure && error.reason === 'claim_lost') {
           lost = true
+          lostClaim.abort()
           stopChild()
         }
       })
@@ -1909,10 +1951,27 @@ async function runTask(run: Run, parsed: Parsed, target: string | undefined, me:
   )
   const onStop = () => stopChild()
   run.io.stop.addEventListener('abort', onStop)
-  const exit = await new Promise<{ code: number | null; signal: NodeJS.Signals | null; error?: Error }>((resolve) => {
+  const exited = () => new Promise<{ code: number | null; signal: NodeJS.Signals | null; error?: Error }>((resolve) => {
     child.on('error', (error) => resolve({ code: null, signal: null, error }))
     child.on('exit', (code, signal) => resolve({ code, signal }))
   })
+  let exit = await exited()
+  const result = str(parsed.flags, 'result')
+  // With a check, exit 0 says done, and the check says whether it is: a fail runs the command again, under this claim.
+  let verified: Awaited<ReturnType<typeof verifyUntilDone>> | null = null
+  if (exit.code === 0 && !lost && !run.io.stop.aborted && claimed.task.check !== null) {
+    await run.team.taskComplete({ id: task, token, ...(result !== undefined ? { result } : {}) })
+    verified = await verifyUntilDone({
+      team: run.team, task, token, verifier, epoch: claimed.task.claim!.epoch, cwd: process.cwd(), env, signal: AbortSignal.any([run.io.stop, lostClaim.signal]), run: exit,
+      describe: (ended) => ({ kind: ended.code === 0 ? 'ok' : 'crash', log: null }),
+      again: async () => {
+        child = spawn(parsed.rest[0]!, parsed.rest.slice(1), { stdio: ['ignore', run.json ? 2 : 'inherit', 'inherit'], detached: true, env })
+        exit = await exited()
+        if (exit.code === 0 && !lost && !run.io.stop.aborted) await run.team.taskComplete({ id: task, token, ...(result !== undefined ? { result } : {}) })
+        return exit
+      },
+    })
+  }
   clearInterval(renewing)
   run.io.stop.removeEventListener('abort', onStop)
   const done = (outcome: string, extra: Record<string, unknown> = {}) => {
@@ -1933,8 +1992,20 @@ async function runTask(run: Run, parsed: Parsed, target: string | undefined, me:
     }
     return stopCode(run.io.stop)
   }
+  if (verified !== null) {
+    if (verified.stopped) {
+      await run.team.taskRelease({ id: task, token }).catch(() => {})
+      done('released')
+      return stopCode(run.io.stop)
+    }
+    const after = await run.team.task(task)
+    // A run that ended non-zero after a failed check settles as one would without a check, below.
+    if (after?.state === 'completed' || after?.state === 'failed') {
+      done(after.state, after.failKind ? { kind: after.failKind } : {})
+      return after.state === 'completed' ? 0 : 1
+    }
+  }
   if (exit.code === 0) {
-    const result = str(parsed.flags, 'result')
     await run.team.taskComplete({ id: task, token, ...(result !== undefined ? { result } : {}) })
     done('completed')
     return 0
@@ -1943,6 +2014,30 @@ async function runTask(run: Run, parsed: Parsed, target: string | undefined, me:
   await run.team.taskFail({ id: task, token, reason })
   done('failed', { code: exit.code, signal: exit.signal })
   return exit.code ?? 1
+}
+
+/** What an agent sent back by its task's check is told, after what it was told first. */
+const sendBack = (task: number, attempt: number, attempts: number) =>
+  `Your task's check failed (attempt ${attempt} of ${attempts}): its output is the newest reply in mu read ${task}. Fix what it found, then run mu tasks complete ${task} again. The check runs again after that.`
+
+/** A verifier for a run's claim: a secret this process keeps from the agent it starts, so only it answers the task's check. */
+function newVerifier(): string {
+  const verifier = randomBytes(24).toString('base64url')
+  keepSecret(verifier)
+  return verifier
+}
+
+/**
+ * Whether a task's check is one this runner won't run, and so the task was held for a person: a check is a
+ * command run on this machine, so it runs only for a task its own principal made. Said on stderr.
+ */
+async function refusedCheck(run: Run, me: Holder, task: Task, token: string): Promise<boolean> {
+  if (task.check === null || task.owner.principal === me.principal) return false
+  const reason = `its check was set by ${task.owner.principal}, and a runner runs only checks its own principal set`
+  await run.team.taskBlock({ id: task.id, token, kind: 'check_untrusted', reason }).catch(() => {})
+  dropClaim(me, task.id)
+  run.io.err(`blocked  #${task.id}  ${reason}`)
+  return true
 }
 
 /** What an agent is told: where its task is and how to settle it. A pointer, never the task's text. */
@@ -2037,9 +2132,11 @@ async function runAgent(run: Run, parsed: Parsed, onKind?: (kind: string) => voi
   const me = await run.team.whoami()
   const cwd = resolvePath(str(parsed.flags, 'cwd') ?? process.cwd())
   const worktree = str(parsed.flags, 'worktree')
-  const claimed = await claimWith(run, parsed, parsed.positionals[0], me, process.pid)
+  const verifier = newVerifier()
+  const claimed = await claimWith(run, parsed, parsed.positionals[0], me, process.pid, verifier)
   const task = claimed.task.id
   const token = claimed.token
+  if (await refusedCheck(run, me, claimed.task, token)) return 1
   // A run's task that quotes earlier steps' results gets them before its agent reads it.
   const unfilled = await filled(run, task, me.principal, token)
   if (unfilled !== null) {
@@ -2059,9 +2156,9 @@ async function runAgent(run: Run, parsed: Parsed, onKind?: (kind: string) => voi
   if (asked !== undefined && !isSessionId(asked)) throw misuse('invalid_session', `"${asked}" isn't a session ID.`)
   // The label is one anyone who may label can set: a value that isn't shaped like an ID is ignored, never passed on.
   const remembered = on(parsed.flags, 'fresh') || before.agent !== agent.name || !isSessionId(before.session) ? undefined : before.session
-  const start = (resume: string | undefined) => runLocal({
+  const start = (resume: string | undefined, again?: string) => runLocal({
     agent,
-    prompt: agentPrompt(task, me.profile, claimed.task.rounds),
+    prompt: agentPrompt(task, me.profile, claimed.task.rounds) + (again ? `\n${again}` : ''),
     cwd,
     ...(worktree ? { worktree: { repo: resolvePath(worktree), branch: str(parsed.flags, 'branch') ?? `task-${task}` } } : {}),
     env,
@@ -2080,11 +2177,16 @@ async function runAgent(run: Run, parsed: Parsed, onKind?: (kind: string) => voi
   })
   const started = start(asked ?? remembered)
   let lost = false
+  // A check still running when the claim is lost is stopped: its verdict would be for someone else's claim.
+  const lostClaim = new AbortController()
   const renewing = setInterval(
     () => {
       run.team.taskRenew({ id: task, token, lease: Math.max(30, Math.round(leaseS)) }).catch((error: unknown) => {
         // The agent settling its own task ends the claim too: that isn't a loss.
-        if (error instanceof Failure && error.reason === 'claim_lost') lost = true
+        if (error instanceof Failure && error.reason === 'claim_lost') {
+          lost = true
+          lostClaim.abort()
+        }
       })
     },
     Math.max(10_000, (leaseS * 1000) / 3),
@@ -2098,6 +2200,24 @@ async function runAgent(run: Run, parsed: Parsed, onKind?: (kind: string) => voi
     if (result.parsed.costUsd !== undefined) onCost?.(result.parsed.costUsd)
     result = await start(undefined).done
   }
+  // A task with a check is verifying once the agent says done: the check runs here, under this claim, and a fail sends the agent back.
+  let costBefore = 0
+  const checked = await verifyUntilDone({
+    team: run.team, task, token, verifier, epoch: claimed.task.claim!.epoch, cwd, env: agentEnv(agent, { env, envAllow: (run.io.env.MUSTER_AGENT_ENV ?? '').split(',').filter((name) => /^[A-Z][A-Z0-9_]*$/.test(name)) }),
+    signal: AbortSignal.any([run.io.stop, lostClaim.signal]), run: result, describe: (ran) => ({ kind: ran.kind, log: ran.stdoutPath }),
+    again: async (attempt, attempts) => {
+      if (result.parsed.costUsd !== undefined) {
+        costBefore += result.parsed.costUsd
+        onCost?.(result.parsed.costUsd)
+      }
+      // Its `mu tasks complete` let go of the kept claim: kept again, the agent's next try settles with it.
+      keep(run, me, task, { token, until: new Date(Date.now() + leaseS * 1000).toISOString() })
+      // The same session picked up, so the agent remembers what it did and reads what the check said.
+      result = await start(isSessionId(result.parsed.sessionId) ? result.parsed.sessionId : undefined, sendBack(task, attempt, attempts)).done
+      return result
+    },
+  })
+  if (checked.stopped && !lost) result = { ...result, kind: 'stopped' }
   clearInterval(renewing)
   onKind?.(result.kind)
   if (result.parsed.costUsd !== undefined) onCost?.(result.parsed.costUsd)
@@ -2119,7 +2239,7 @@ async function runAgent(run: Run, parsed: Parsed, onKind?: (kind: string) => voi
   }
   dropClaim(me, task)
   const labels: Record<string, string> = {}
-  if (result.parsed.costUsd !== undefined) labels.cost = result.parsed.costUsd.toFixed(4)
+  if (result.parsed.costUsd !== undefined || costBefore > 0) labels.cost = (costBefore + (result.parsed.costUsd ?? 0)).toFixed(4)
   if (result.parsed.usage) labels.tokens = String(result.parsed.usage.input + result.parsed.usage.output)
   // A run that couldn't resume names the session it couldn't find: that one is not remembered again.
   if (result.parsed.sessionId && result.kind !== 'bad_resume') {
