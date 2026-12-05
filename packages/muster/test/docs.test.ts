@@ -1,5 +1,5 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
-import { dirname, join, resolve } from 'node:path'
+import { dirname, join, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import ts from 'typescript'
 import { describe, expect, it } from 'vitest'
@@ -12,6 +12,8 @@ import { LEASE_DEFAULT_S, LEASE_MAX_S, LEASE_MIN_S, NEEDS_MAX, PLAN_MAX, RESULT_
 import { LIMITS } from '../src/model.ts'
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../../..')
+/** A path with `/` between its parts, as links and TypeScript write it, on Windows too. */
+const slashed = (path: string) => path.split(sep).join('/')
 const walk = (dir: string): string[] => readdirSync(dir, { withFileTypes: true }).flatMap((entry) => (entry.isDirectory() ? walk(join(dir, entry.name)) : entry.name.endsWith('.md') ? [join(dir, entry.name)] : []))
 const pages = [...walk(join(root, 'packages/muster/docs')), ...walk(join(root, 'skills')), ...['swarm/README.md', 'swarm/JOIN.md', 'factory/README.md', 'factory/AGENT.md', 'queue/README.md', 'cloudflare-runner/README.md', 'e2b-runner/README.md'].map((page) => join(root, 'templates', page))]
 
@@ -158,7 +160,7 @@ describe('docs and skills', () => {
   it('every page the index links to exists, and every page is linked from the index', () => {
     const index = readFileSync(join(root, 'packages/muster/docs/index.md'), 'utf8')
     const linked = new Set([...index.matchAll(/\]\(\.\/([^)#]+)\)/g)].map((match) => match[1]!))
-    const all = walk(join(root, 'packages/muster/docs')).map((page) => page.slice(join(root, 'packages/muster/docs').length + 1)).filter((page) => page !== 'index.md')
+    const all = walk(join(root, 'packages/muster/docs')).map((page) => slashed(page.slice(join(root, 'packages/muster/docs').length + 1))).filter((page) => page !== 'index.md')
     expect(all.filter((page) => !linked.has(page))).toEqual([])
   })
 
@@ -258,7 +260,7 @@ describe('the TypeScript the docs show', () => {
       const host = ts.createCompilerHost(options(dir))
       const read = host.getSourceFile.bind(host)
       host.getSourceFile = (file, language, onError, fresh) => {
-        if (file.startsWith(dir)) return read(file, language, onError, fresh)
+        if (slashed(file).startsWith(slashed(dir))) return read(file, language, onError, fresh)
         if (!parsed.has(file)) parsed.set(file, read(file, language, onError, fresh))
         return parsed.get(file)
       }
@@ -266,7 +268,8 @@ describe('the TypeScript the docs show', () => {
       // Only the block's own files are checked: muster's source is checked once by `pnpm typecheck`, and
       // checking all of it again for every block is what made this test take minutes on a busy machine.
       // What a block does with muster's types is still an error in the block's file.
-      const own = program.getSourceFiles().filter((file) => [dir, realpathSync(dir)].some((at) => file.fileName.startsWith(`${at}/`)))
+      // TypeScript names files with forward slashes, on Windows too.
+      const own = program.getSourceFiles().filter((file) => [dir, realpathSync(dir)].some((at) => file.fileName.startsWith(`${slashed(at)}/`)))
       expect(own.map((file) => file.fileName)).toContainEqual(expect.stringMatching(new RegExp(`/${block.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`)))
       const diagnostics = [...program.getOptionsDiagnostics(), ...program.getGlobalDiagnostics(), ...own.flatMap((file) => [...program.getSyntacticDiagnostics(file), ...program.getSemanticDiagnostics(file)])]
       for (const diagnostic of diagnostics) {

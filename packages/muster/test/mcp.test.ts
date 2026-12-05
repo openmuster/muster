@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { main, type Io } from '../src/cli/main.ts'
 import { answer, headerProblem, refusal } from '../src/cli/mcp.ts'
 import { file, listen } from '../src/index.ts'
-import { BIN, cli, cliStart, printed, tempDir } from './helpers.ts'
+import { BIN, cli, cliStart, printed, tempDir, WINDOWS } from './helpers.ts'
 import { boardKey, mint } from '../src/serve/token.ts'
 
 /** Starts `mu mcp` and speaks to it as an agent's MCP client would: one JSON message per line, answers matched by id. */
@@ -523,7 +523,8 @@ describe('mcp over http, on mu serve', () => {
     await board.stop()
   }, BOUND)
 
-  it('a task over http is its caller\'s alone, named by its ID in a header, and what it claimed goes back when the server stops', async () => {
+  // Windows: a stop from another process ends mu serve at once, so it can't give back what was claimed.
+  it.skipIf(WINDOWS)('a task over http is its caller\'s alone, named by its ID in a header, and what it claimed goes back when the server stops', async () => {
     const board = await serve()
     const fixer = (await cli(board.dir, ['token', 'create', '--as', 'fixer', '--can', 'work=read'])).stdout.trim()
     const send = async (token: string, method: string, params: object, name: string) =>

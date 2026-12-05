@@ -8,7 +8,7 @@ import { agentEnv, board, claude, cloudflare, codex, file, generic, http, listen
 import { watcherEnv } from '../src/watch/command.ts'
 import { inspect } from '../src/inspect/server.ts'
 import { ownerOnly } from '../src/store/sqlite.ts'
-import { cli, cliStart, reason, tempDir } from './helpers.ts'
+import { cli, cliStart, reason, tempDir, WINDOWS } from './helpers.ts'
 
 /** What others on the machine may do with a file: nothing, when this is 0. */
 const others = (path: string) => statSync(path).mode & 0o077
@@ -62,7 +62,7 @@ describe('a credential never crosses the network in the clear', () => {
   it("what mu starts is told what its owner said of the network: an agent's and a watcher's own mu commands reach the same board", async () => {
     const dir = tempDir()
     await cli(dir, ['tasks', 'create', 'work', 'a'])
-    await cli(dir, ['run', '1', '--cwd', dir, '--', 'sh', '-c', `cat >/dev/null; echo "insecure=$MUSTER_INSECURE_HTTP" > ${dir}/got.txt`], { env: { MUSTER_INSECURE_HTTP: '1' } })
+    await cli(dir, ['run', '1', '--cwd', dir, '--', 'sh', '-c', 'cat >/dev/null; echo "insecure=$MUSTER_INSECURE_HTTP" > got.txt'], { env: { MUSTER_INSECURE_HTTP: '1' } })
     expect(readFileSync(join(dir, 'got.txt'), 'utf8')).toBe('insecure=1\n')
     expect(watcherEnv({}, [], { PATH: '/bin', MUSTER_URL: 'http://board.internal/api/board', MUSTER_INSECURE_HTTP: '1', GITHUB_TOKEN: 'ghp' })).toEqual({ PATH: '/bin', MUSTER_URL: 'http://board.internal/api/board', MUSTER_INSECURE_HTTP: '1' })
   }, 30_000)
@@ -108,7 +108,8 @@ describe('a credential never crosses the network in the clear', () => {
 })
 
 describe('what is kept on disk is the owner\'s alone to read', () => {
-  it("an agent's log is kept in a folder and files only its owner can open", async () => {
+  // Windows has no Unix file modes.
+  it.skipIf(WINDOWS)("an agent's log is kept in a folder and files only its owner can open", async () => {
     const dir = tempDir()
     const logDir = join(dir, 'runs', '7-1700000000007')
     const ran = await runLocal({ agent: generic('sh', ['-c', 'echo out; echo err >&2']), prompt: '', cwd: dir, logDir }).done
@@ -116,7 +117,8 @@ describe('what is kept on disk is the owner\'s alone to read', () => {
     expect([others(logDir), others(ran.stdoutPath), others(ran.stderrPath)]).toEqual([0, 0, 0])
   })
 
-  it('the board, its files and a backup are private whatever folder they are in', async () => {
+  // Windows has no Unix file modes.
+  it.skipIf(WINDOWS)('the board, its files and a backup are private whatever folder they are in', async () => {
     const dir = tempDir()
     // A folder someone made by hand, open to others: the board in it still isn't.
     mkdirSync(join(dir, 'board'), { mode: 0o755 })
@@ -132,7 +134,8 @@ describe('what is kept on disk is the owner\'s alone to read', () => {
     for (const name of readdirSync(join(dir, 'shared', 'copy.files'))) expect(others(join(dir, 'shared', 'copy.files', name))).toBe(0)
   }, 30_000)
 
-  it("the files SQLite keeps beside a board are made private with it: a board from before this was is mended when opened", () => {
+  // Windows has no Unix file modes.
+  it.skipIf(WINDOWS)("the files SQLite keeps beside a board are made private with it: a board from before this was is mended when opened", () => {
     const dir = tempDir()
     const path = join(dir, 'main.db')
     for (const name of [path, `${path}-wal`, `${path}-shm`]) {

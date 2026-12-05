@@ -5,7 +5,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { describe, expect, it } from 'vitest'
 import { board, env, file, github, linear, slack } from '../src/index.ts'
 import { envNames, resolveSync } from '../src/sync/declare.ts'
-import { clock, tempDir, unmarked } from './helpers.ts'
+import { clock, tempDir, unmarked, WINDOWS } from './helpers.ts'
 
 const sign = (secret: string, body: string) => createHmac('sha256', secret).update(body).digest('hex')
 const SECRET = 'whsec'
@@ -949,7 +949,8 @@ describe('sync: edits, deletes, filters and catching up', () => {
     expect(sent.at(-1)).toMatchObject({ url: 'https://slack.com/api/chat.update', body: { channel: 'C123', text: 'rolling back' } })
   })
 
-  it("the operator's filter sees text on its way in: it can rewrite it, or drop the event", async () => {
+  // The filter here is a #!/bin/sh script, which Windows can't run by its path.
+  it.skipIf(WINDOWS)("the operator's filter sees text on its way in: it can rewrite it, or drop the event", async () => {
     const { backend, team } = (() => {
       const made = setup()
       return made
