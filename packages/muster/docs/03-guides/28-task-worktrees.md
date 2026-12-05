@@ -301,12 +301,12 @@ What it doesn't protect:
 
   muster finds the clones from what it records in your repository's
   config, wherever their root is.
-- Codex gets no locks, as muster can't lock files for it. It is given the
-  board's folder whole, and all of its working folder. A Codex run whose
-  working folder is your repository can write the folders task clones go in
-  there (`.muster/worktrees` and `.muster-worktrees`), and every clone in
-  them. The refusal before the claim covers only a run with
-  `--task-worktree`.
+- Codex gets no locks, as muster can't lock files for it. It may write all
+  of its working folder and, on a board that is a file, all of the board's
+  folder. A Codex run whose working folder is your repository can write the
+  folders task clones go in there (`.muster/worktrees` and
+  `.muster-worktrees`), and every clone in them. The refusal before the
+  claim covers only a run with `--task-worktree`.
 - A sandboxed run with `--cwd` set to a task's clone, instead of
   `--task-worktree`, isn't given your repository's objects, so git in the
   clone can fail. muster still locks the other clones once it finds the

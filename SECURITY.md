@@ -354,6 +354,8 @@ Replace it anyway. Where everything muster keeps lives is on
   after the claim, text a workflow quotes into a task, and label values from
   a platform don't count. This covers a `mu run` you start yourself, and not
   the daemon's local workers, which start without `--bypass-permissions`.
+  A thread whose first message `mu board compact` removed counts as having
+  outside text, as muster can't tell who wrote what is gone.
 - Text an agent writes on the board doesn't count either, a sandboxed
   agent's included. It writes as you, so a task it makes with
   `mu tasks create`, or a reply it posts to another task, reads as yours.
