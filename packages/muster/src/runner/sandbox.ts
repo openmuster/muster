@@ -117,6 +117,16 @@ const INCLUDE_DEPTH = 10
 /** The keys that name a config file to include. */
 const INCLUDE_KEYS = '^include(if\\..+)?\\.path$'
 
+/** What marks a name git expands as a path optional: `--type=path` drops it when no file has the name without it. */
+const OPTIONAL = ':(optional)'
+
+/** The values of a `--get-regexp -z` without an origin: each entry is the key, a newline and the value. */
+const valuesOf = (out: Buffer): string[] =>
+  out.toString().split('\0').flatMap((entry) => {
+    const at = entry.indexOf('\n')
+    return at < 0 || at === entry.length - 1 ? [] : [entry.slice(at + 1)]
+  })
+
 /**
  * Every config file git reads in `cwd`, as git's own `--includes` finds them, and every file an include in any of them names, read
  * now or not (a conditional include for another branch), followed to what those name in turn. Relative origins are resolved against
@@ -126,6 +136,7 @@ const INCLUDE_KEYS = '^include(if\\..+)?\\.path$'
 function configFiles(cwd: string, base: string, home: string): string[] {
   const git = (args: string[]) => spawnSync('git', args, { env: cleanEnv({ HOME: home }), stdio: ['ignore', 'pipe', 'pipe'], timeout: 10_000 })
   const why = (result: ReturnType<typeof git>) => result.stderr?.toString().trim().split('\n')[0] || 'git gave no reason'
+  const unreadable = (file: string, result: ReturnType<typeof git>) => new Failure('sandbox_unavailable', `A sandbox can't tell which config git would run: git can't read the includes in ${file} (${why(result)}).`, { hint: 'Fix or remove that include, then run it again.' })
   // A folder that isn't there has no config of its own, and no agent starts in it.
   if (!existsSync(cwd)) return []
   const read = git(['-C', cwd, 'config', '-z', '--list', '--show-origin', '--includes'])
@@ -146,13 +157,25 @@ function configFiles(cwd: string, base: string, home: string): string[] {
       // git expands each name as it does for an include (`~`, `~user/`, `%(prefix)/`): one left relative is the naming file's folder's.
       // In the working folder: git started in a repository it can't read fails there, whatever the file.
       const named = git(['-C', cwd, 'config', '-z', '--file', file, '--type=path', '--get-regexp', INCLUDE_KEYS])
-      if (named.status === 1) continue
-      if (named.status !== 0) throw new Failure('sandbox_unavailable', `A sandbox can't tell which config git would run: git can't read the includes in ${file} (${why(named)}).`, { hint: 'Fix or remove that include, then run it again.' })
-      // Without an origin: the key, a newline and the value.
-      for (const entry of named.stdout.toString().split('\0')) {
-        const at = entry.indexOf('\n')
-        if (at < 0 || at === entry.length - 1) continue
-        const target = resolve(dirname(file), entry.slice(at + 1))
+      // The names as written too: git 2.55 reads one marked `:(optional)` as written, in the naming file's folder, where `--type=path`
+      // takes the mark off, and drops the name when no file has it unmarked.
+      const raw = git(['-C', cwd, 'config', '-z', '--file', file, '--get-regexp', INCLUDE_KEYS])
+      for (const result of [named, raw]) if (result.status !== 0 && result.status !== 1) throw unreadable(file, result)
+      const names = valuesOf(named.stdout)
+      const written = valuesOf(raw.stdout)
+      // A marked name, or every name once git has dropped one, is taken as written and as git expands it unmarked, file there or not.
+      // So is a marked name's first folder: the agent could make it a link to a folder it writes.
+      const dropped = names.length < written.length
+      for (const value of written) {
+        const marked = value.startsWith(OPTIONAL)
+        if (!marked && !dropped) continue
+        const bare = marked ? value.slice(OPTIONAL.length) : value
+        const unmarked = git(['-C', cwd, 'config', '-z', '--file', '/dev/null', '--type=path', '--default', bare, '--get', 'muster.include'])
+        if (unmarked.status !== 0 && unmarked.status !== 1) throw unreadable(file, unmarked)
+        names.push(value, unmarked.stdout.toString().split('\0')[0] || bare, ...(marked ? [value.split('/')[0]!] : []))
+      }
+      for (const name of names) {
+        const target = resolve(dirname(file), name)
         if (!files.has(target)) {
           files.add(target)
           found.push(target)

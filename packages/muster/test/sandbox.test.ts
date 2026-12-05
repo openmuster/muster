@@ -263,6 +263,35 @@ describe('sandboxPlan', () => {
     expect(locked).toEqual(expect.arrayContaining([join(board, 'user.inc'), join(board, 'prefix.inc')]))
   })
 
+  it('an include marked :(optional) is locked as git reads it, as written, and as a git that drops the mark would: file there or not', () => {
+    const dir = realpathSync(tempDir())
+    const repo = join(dir, 'repo')
+    const board = join(dir, 'board')
+    for (const folder of [repo, board]) mkdirSync(folder, { recursive: true })
+    git(repo, 'init', '-q')
+    git(repo, 'config', 'include.path', ':(optional)../conf/x.inc')
+    // Unmarked, ~user/ reaches the board's folder from that user's home.
+    const user = `~${userInfo().username}`
+    git(repo, 'config', '--add', 'includeIf.onbranch:feature.path', `:(optional)${user}/${relative(userInfo().homedir, join(board, 'user.inc'))}`)
+    const locked = () => sandboxPlan({ ...base, home: join(dir, 'home'), cwd: repo, writable: [board] }).locked
+    const forms = [
+      // As git 2.55 reads it: written, in the naming file's folder. Its first folder there too, which the agent could make a link.
+      join(repo, '.git/:(optional)../conf/x.inc'),
+      join(repo, '.git/:(optional)..'),
+      join(repo, `.git/:(optional)${user}`),
+      // Unmarked, as git expands it.
+      join(repo, 'conf/x.inc'),
+      join(board, 'user.inc'),
+    ]
+    expect(locked()).toEqual(expect.arrayContaining(forms))
+    // With the files there, as the agent would make them.
+    for (const file of [join(repo, '.git/:(optional)../conf/x.inc'), join(repo, 'conf/x.inc'), join(board, 'user.inc')]) {
+      mkdirSync(dirname(file), { recursive: true })
+      writeFileSync(file, '')
+    }
+    expect(locked()).toEqual(expect.arrayContaining(forms))
+  })
+
   it("an include git can't expand stops the plan: what git would read there can't be known", () => {
     const dir = realpathSync(tempDir())
     const repo = join(dir, 'repo')
