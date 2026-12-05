@@ -452,6 +452,13 @@ Specified as they are built: see `docs/`. Their rules in brief:
   gives up once it sees the holder renew. Schedules keep a ledger of fired
   slots; after downtime, one catch-up per schedule within half its period.
   It sends schedules and starts registered workflows (`workflows.json`).
+  Each worker it starts is recorded beside the board's file while it runs,
+  in `<name>.workers/<channel>/` (owner-only), as its pid and the time that
+  process started; `mu workflow lock` takes the run's `lock` there only
+  while none is going. So what is working a run is known per board and
+  channel, never by a command line, which is the same for two boards'
+  runs of one name. A process that ended, or a pid given to another
+  since, holds nothing.
 - **Hosts**: a host is a process that calls a board module's `start()`:
   `mu daemon run`, `mu serve`, or your own. Each role it runs has a lease in
   the board's file (`watch:<name>`, `sync`, `hooks`; `tick` only for the

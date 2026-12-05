@@ -4,14 +4,19 @@ import { OPEN_STATES, type PlanTask } from '../core/tasks.ts'
 import { Failure } from '../failure.ts'
 import type { Board } from '../handle.ts'
 import { actorId, channelScope, hopsOf, hopsText, inScope, LIMITS, PROGRESS, WORKFLOWS_PROFILE, type BoardEvent, type By, type Message } from '../model.ts'
+import { addWorker, dropWorker, hasFolder } from './worker-lock.ts'
 import { pushes, STEP_RESULT, type Workflow } from './workflows.ts'
 
 /**
  * Starts one worker process, and settles once it has started or couldn't. The daemon passes the real one;
  * tests pass one that only takes notes. A worker with no `cwd` (a Vercel or Cloudflare worker) starts where the daemon runs.
  */
-/** `env` is what the worker starts with beside the daemon's own environment: `MUSTER_CAUSE`, the request that started it. */
-export type Spawner = (worker: { name: string; argv: string[]; cwd?: string; env?: Record<string, string> }) => void | Promise<void>
+/**
+ * `env` is what the worker starts with beside the daemon's own environment: `MUSTER_CAUSE`, the request that
+ * started it. `lock` is the board's file and the run's channel, where a board has a file: the worker is
+ * recorded there while it runs (see worker-lock.ts), so what checks for one finds this board's alone.
+ */
+export type Spawner = (worker: { name: string; argv: string[]; cwd?: string; env?: Record<string, string>; lock?: { where: string; channel: string } }) => void | Promise<void>
 
 /**
  * What a daemon keeps between ticks: the requests it has answered whose runs aren't summed up yet, by
@@ -190,6 +195,23 @@ export const spawnWorker: Spawner = (worker) =>
     child.once('spawn', () => {
       // Started: what it does from here is its own, and no later error of its may end the daemon.
       child.on('error', () => {})
+      const lock = worker.lock
+      if (lock && child.pid !== undefined) {
+        const pid = child.pid
+        try {
+          addWorker(lock.where, lock.channel, pid)
+          child.once('exit', () => {
+            try {
+              dropWorker(lock.where, lock.channel, pid)
+            } catch {
+              // Left behind: its process has ended, so it holds nothing, and the next look clears it.
+            }
+          })
+        } catch {
+          // Not recorded (it ended already, or the folder can't be written): the worker runs all the same, and
+          // the most it costs is a second worker an answer starts on the run.
+        }
+      }
       child.unref()
       resolve()
     })
@@ -967,9 +989,11 @@ async function start(team: Board, writer: Board, workflow: Workflow, on: Request
       let ended: { text: string; failed: string } | null = null
       const missing = missingSettings({ ...workflow.workers, push: pushes(workflow) }, deps.env ?? process.env)
       if (missing) ended = { text: `couldn't start workers for ${workflow.name}: ${missing}`, failed: missing }
+      const where = team.backend.where
+      const lock = team.backend.kind === 'file' && hasFolder(where) ? { where, channel: run } : null
       for (let i = 1; i <= workflow.workers.count && ended === null; i++) {
         try {
-          await deps.spawn({ name: `${workflow.workers.as}-${i}`, argv: workerArgv(workflow, run, on.seq, i, owner), ...(workflow.workers.cwd !== undefined ? { cwd: workflow.workers.cwd } : {}), ...(on.cause ? { env: { MUSTER_CAUSE: on.cause } } : {}) })
+          await deps.spawn({ name: `${workflow.workers.as}-${i}`, argv: workerArgv(workflow, run, on.seq, i, owner), ...(workflow.workers.cwd !== undefined ? { cwd: workflow.workers.cwd } : {}), ...(on.cause ? { env: { MUSTER_CAUSE: on.cause } } : {}), ...(lock ? { lock } : {}) })
         } catch (error) {
           // The ones already started keep running: say how many, as it is.
           const reason = (error as Error).message

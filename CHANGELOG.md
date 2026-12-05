@@ -205,6 +205,14 @@ or Notion, or sends scheduled messages.
 
 ### Fixed
 
+- The queue template's `answer.sh` no longer mistakes another board's worker
+  for its own. It looked for a worker of the run by its command line, and
+  every new board's card run is `cards/card-<n>`, so two boards on one
+  machine held up each other's workers. The daemon now records each worker
+  it starts beside the board's file, and `answer.sh` asks
+  `mu workflow lock <channel> --pid $$`, which is refused only while a
+  worker of that board's run is going. A worker that ended holds nothing,
+  so there is no lock folder in `$TMPDIR` to remove by hand.
 - The update check that `MUSTER_UPDATE_CHECK=1` turns on writes what it
   learned to a file of its own and renames it into place. Before, a command
   that started while the check was writing could read half a file, take it

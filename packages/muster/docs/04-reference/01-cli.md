@@ -107,6 +107,10 @@ tasks
   workflow list                  what this machine's workflows.json registers
   workflow run <name> --on <id> [--arg k=v]...
                                  ask for one to be run on a thread
+  workflow lock|unlock <channel> --pid <pid>
+                                 hold a run's worker lock for a process, or
+                                 let it go; refused while a worker of the
+                                 run is going on this board
   MUSTER_CLAIM_TOKEN is a claim token of your own, for a run that keeps none.
 
 agents
