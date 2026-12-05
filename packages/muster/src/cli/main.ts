@@ -2187,6 +2187,9 @@ async function runAgent(run: Run, parsed: Parsed, onKind?: (kind: string) => voi
   if (asked !== undefined && !isSessionId(asked)) throw misuse('invalid_session', `"${asked}" isn't a session ID.`)
   // The label is one anyone who may label can set: a value that isn't shaped like an ID is ignored, never passed on.
   const remembered = on(parsed.flags, 'fresh') || before.agent !== agent.name || !isSessionId(before.session) ? undefined : before.session
+  // Of the config folder, a sandboxed agent writes only the claims (not board.ts, workflows.json or keys/).
+  const own = me.mode === 'file' ? [resolvePath(me.where, '..'), join(configDir(), 'claims')] : []
+  for (const folder of own) mkdirSync(folder, { recursive: true, mode: 0o700 })
   const start = (resume: string | undefined, again?: string) => runLocal({
     agent,
     prompt: agentPrompt(task, me.profile, claimed.task.rounds) + (tree ? `\nYou are in a git worktree of your own, on branch ${tree.branch}: commit your work there, as only what is committed is kept on the branch.` : '') + (again ? `\n${again}` : ''),
@@ -2197,8 +2200,8 @@ async function runAgent(run: Run, parsed: Parsed, onKind?: (kind: string) => voi
     envAllow: (run.io.env.MUSTER_AGENT_ENV ?? '').split(',').filter((name) => /^[A-Z][A-Z0-9_]*$/.test(name)),
     permissionMode: on(parsed.flags, 'bypass-permissions') ? 'bypass' : 'safe',
     ...(on(parsed.flags, 'full') ? { full: true } : {}),
-    // A sandboxed agent settles its task by writing the board's file and its own claim: both must be in reach.
-    ...(me.mode === 'file' || tree ? { writable: [...(me.mode === 'file' ? [resolvePath(me.where, '..'), configDir()] : []), ...(tree?.writable ?? [])] } : {}),
+    // A sandboxed agent settles its task by writing the board's file and its own claim: both must be in reach, and nothing else of the config folder.
+    ...(own.length || tree ? { writable: [...own, ...(tree?.writable ?? [])] } : {}),
     ...(str(parsed.flags, 'model') ? { model: str(parsed.flags, 'model')! } : {}),
     ...(resume ? { resume } : {}),
     logDir: join(configDir(), 'runs', `${task}-${Date.now()}`),
