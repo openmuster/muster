@@ -35,7 +35,10 @@ muster keeps two folders. Both are readable only by your OS user.
 | `update-check.json` | When `MUSTER_UPDATE_CHECK=1` last asked for the latest version, and the answer | No | No |
 
 `mu daemon install` also writes a service file outside both folders: on macOS
-`~/Library/LaunchAgents/<label>.plist`.
+`~/Library/LaunchAgents/<label>.plist`, which holds the secrets `--env` names.
+On Linux it writes `~/.config/systemd/user/muster-daemon-<board>.service`,
+and with `--env`, `muster-daemon-<board>.env` beside it, which holds those
+secrets so the unit holds none. Each is readable by you alone (mode 600).
 
 ## Back up and move a board
 

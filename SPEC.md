@@ -499,7 +499,7 @@ estimate before a worker starts, backups; `mu doctor`, which checks a machine's 
 shipped docs offline with a BM25 search, also on the MCP tool;
 `mu inbox` and the `for` filter;
 the daemon and board modules (schedules, watchers, sync, and outgoing and inbound webhooks declared in code, registered workflows and a
-suggest-only mode for them, a sleep grace for leases, the LaunchAgent, a restart-storm guard and a slower
+suggest-only mode for them, a sleep grace for leases, the LaunchAgent and the systemd user unit, a restart-storm guard and a slower
 pace for a watcher whose runs keep failing); serve mode with tokens, `mu join`,
 `mu token exchange` for a CI job's OIDC token, MCP over HTTP, a live feed,
 and the `http()` backend, which passes the same suite as `file()`; `mu mcp`,
@@ -588,6 +588,12 @@ since the probe in the 20 Nov run.
 The restart-storm guard (5 starts in 10 minutes, none up 2 minutes, then the
 daemon stops itself for an hour or until `mu daemon reset`) is covered by
 tests only, with `launchctl` faked. It has not been run under real launchd.
+
+`mu daemon install` on Linux (a systemd user unit, its secrets in an
+owner-only environment file beside it, `daemon-reload` and `enable --now`)
+is covered by tests only, with `systemctl` faked: they check the unit's
+fields and the calls, not that systemd accepts the unit. It has not been run
+under a real systemd.
 
 Different from the plan:
 
