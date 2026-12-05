@@ -1,7 +1,8 @@
 import { createHmac } from 'node:crypto'
 import { describe, expect, it } from 'vitest'
 import { board, file, github, type BoardEvent } from '../src/index.ts'
-import { fromInbound, fromSync, outsideAuthors } from '../src/runner/outside.ts'
+import { COMPACTED, fromInbound, fromSync, outsideAuthors } from '../src/runner/outside.ts'
+import { clock, tempDir } from './helpers.ts'
 
 /** An event as the board's log keeps it, by whoever and with whatever data the case needs. */
 const event = (type: string, principal: string, data: Record<string, unknown>, profile: string | null = null): BoardEvent => ({ seq: 3, at: '2026-12-04T00:00:00.000Z', type, by: { principal, profile }, channel: 'web/issues', thread: 1, data })
@@ -81,5 +82,22 @@ describe('outsideAuthors', () => {
     expect([written.length, written.at(-1)!.by.principal]).toEqual([522, 'gh:user:nico'])
     expect(await outsideAuthors(team, root.id)).toEqual(['gh:user:nico'])
     backend.close()
+  })
+
+  it('takes a thread whose start compaction removed as outside text: who wrote what is gone is unknown', async () => {
+    const time = clock()
+    const team = board({ dir: tempDir(), now: time.now, alive: () => false, principal: 'local:user:ada' })
+    // Thread 1 is read from 0, which the board never refuses; thread 2 from 1, below the floor once it is compacted.
+    const [first, later] = [await team.post({ channel: 'work', text: 'old' }), await team.post({ channel: 'work', text: 'older still' })]
+    await team.reply({ to: later.id, text: 'a reply' })
+    expect([first.id, later.id, await outsideAuthors(team, first.id), await outsideAuthors(team, later.id)]).toEqual([1, 2, [], []])
+    time.advance(31 * 86_400_000)
+    const today = await team.post({ channel: 'work', text: 'a month on' })
+    expect((await team.backend.compact({})).floor).toBeGreaterThan(later.id)
+    expect(await outsideAuthors(team, first.id)).toEqual([COMPACTED])
+    expect(await outsideAuthors(team, later.id)).toEqual([COMPACTED])
+    // A thread made after the floor is read whole.
+    expect(await outsideAuthors(team, today.id)).toEqual([])
+    team.close()
   })
 })

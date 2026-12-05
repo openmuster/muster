@@ -308,6 +308,9 @@ claims the task. These count as outside text:
 - edits that sync applied, to any message in the thread
 - messages that an inbound webhook posted, the brief of a task it made
   included
+- the events of a thread whose first message `mu board compact` removed
+  from the log, as muster can't tell who wrote them: it names them `a part
+  of the thread that was compacted`
 
 These don't count:
 

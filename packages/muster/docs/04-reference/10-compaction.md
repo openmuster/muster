@@ -147,6 +147,7 @@ of events is best compacted while it is quiet.
 | `mu wait`, `mu tail`, the live feed, `events` on the handle | A cursor below the floor is refused with `cursor_compacted` and `data.floor`. `0` reads what the log still holds |
 | An MCP events subscription | A cursor below the floor reads on from the floor, with `truncated: true` |
 | Watchers, outgoing webhooks, sync | Unchanged: compaction never passes their cursors |
+| `mu run`'s check for [outside text](../03-guides/05-running-agents.md#text-from-outside) | A task whose first message was removed counts as having outside text: a `--bypass-permissions` run is sandboxed, or blocked where it can't be |
 | `{thread.ref}` in a workflow | Empty for a thread whose first message was removed |
 | A sync's working indicator | A `progress` label put later on a message whose posting was removed shows nothing on the platform |
 

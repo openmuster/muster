@@ -1,3 +1,4 @@
+import { Failure } from '../failure.ts'
 import type { Board } from '../handle.ts'
 import type { BoardEvent } from '../model.ts'
 
@@ -32,16 +33,32 @@ export function fromInbound(event: BoardEvent): string | undefined {
 }
 
 /**
+ * Who is named for the part of a thread `mu board compact` removed from the log: who wrote it can't be read any more, so
+ * it counts as outside text. Fixed text, never a principal, as it is said in the thread when a run is held for it.
+ */
+export const COMPACTED = 'a part of the thread that was compacted'
+
+/**
  * Everyone whose text sync brought into a thread, or an inbound webhook posted there, each once, in the order they
  * first wrote: its first message, the replies, and the edits sync applied to any of them, a message the board wrote
- * included. None for a thread only the board wrote in.
+ * included. None for a thread only the board wrote in. A thread whose start compaction removed has `COMPACTED`
+ * first: it fails closed.
  */
 export async function outsideAuthors(team: Board, thread: number): Promise<string[]> {
   const authors = new Set<string>()
   // A thread's first message is the event that made it: reading from just before it takes it in too.
   let after = thread - 1
-  for (;;) {
-    const page = await team.events({ after, filter: { re: thread, types: WRITES }, limit: PAGE })
+  for (let first = true; ; first = false) {
+    let page: Awaited<ReturnType<Board['events']>>
+    try {
+      page = await team.events({ after, filter: { re: thread, types: WRITES }, limit: PAGE })
+    } catch (error) {
+      // The board refuses a read from below its floor: events after the cursor are gone.
+      if (error instanceof Failure && error.reason === 'cursor_compacted') return [COMPACTED, ...authors]
+      throw error
+    }
+    // A read from 0 is never refused, and gets what is left: a thread that doesn't start with its own first message lost it.
+    if (first && page.events[0]?.seq !== thread) return [COMPACTED]
     for (const event of page.events) {
       const author = fromSync(event) ?? fromInbound(event)
       if (author !== undefined) authors.add(author)

@@ -5,9 +5,9 @@ import { execFileSync } from 'node:child_process'
 import { createServer, request as httpRequest, type Server } from 'node:http'
 import { connect, type Socket } from 'node:net'
 import { describe, expect, it } from 'vitest'
-import { agentEnv, claude, codex, file, generic, github, runLocal, sandboxPlan } from '../src/index.ts'
+import { agentEnv, board as open, claude, codex, file, generic, github, runLocal, sandboxPlan } from '../src/index.ts'
 import { boardMark, treeFolder } from '../src/runner/worktrees.ts'
-import { BIN, cli, cliStart, tempDir } from './helpers.ts'
+import { BIN, cli, cliStart, clock, tempDir } from './helpers.ts'
 
 /** A folder of fake agent CLIs, and a `mu` they can call, put first on PATH. */
 function fakes(dir: string, scripts: Record<string, string>) {
@@ -1316,6 +1316,31 @@ describe('mu run with outside text', () => {
     } finally {
       board.close()
     }
+  }, 30_000)
+
+  it('a task whose thread compaction cut into counts as having outside text: --sandbox locks the instruction files, and bypass runs sandboxed', async () => {
+    const dir = tempDir()
+    const repo = repoOf(dir)
+    // Made 40 days ago on the board the CLI uses, then compacted today: what the tasks' threads started with is gone from the log.
+    const time = clock(new Date(Date.now() - 40 * 86_400_000).toISOString())
+    const team = open({ dir: join(dir, 'board'), now: time.now, alive: () => false, principal: 'local:user:ada' })
+    const [first, later] = [(await team.taskCreate({ channel: 'work', text: 'old' })).task.id, (await team.taskCreate({ channel: 'work', text: 'older still' })).task.id]
+    time.advance(40 * 86_400_000)
+    await team.post({ channel: 'work', text: 'today' })
+    expect([first, later, (await team.backend.compact({})).floor > later]).toEqual([1, 3, true])
+    team.close()
+    // Task 1's thread is read from 0, which the board never refuses: it no longer starts with its own first message.
+    const sandboxed = await cli(dir, ['run', String(first), '--agent', 'claude', '--cwd', repo, '--sandbox'], { env: notesArgs(dir) })
+    expect(sandboxed.code, sandboxed.stderr).toBe(0)
+    expect(settingsOf(dir).sandbox.filesystem.denyWrite).toEqual(expect.arrayContaining([`/${join(repo, 'CLAUDE.md')}`, `/${join(repo, 'AGENTS.md')}`]))
+    // Task 3's is read from 2, which the board refuses as compacted: no failure, and the bypass run is sandboxed.
+    const bypassed = await cli(dir, ['run', String(later), '--agent', 'claude', '--cwd', repo, '--bypass-permissions'], { env: notesArgs(dir) })
+    expect(bypassed.code, bypassed.stderr).toBe(0)
+    expect(bypassed.stderr).toContain(`sandboxed #${later}  its thread has text from a part of the thread that was compacted;`)
+    const args = readFileSync(join(dir, 'claude.args'), 'utf8').split('\n')
+    expect(args).toContain('--restricted')
+    expect(args).not.toContain('--dangerously-skip-permissions')
+    expect(await states(dir)).toEqual(['completed', 'completed'])
   }, 30_000)
 
   it('a task with only board-written text runs as asked', async () => {
