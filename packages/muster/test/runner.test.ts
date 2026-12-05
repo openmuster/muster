@@ -1260,6 +1260,31 @@ describe('mu run with outside text', () => {
     }
   }, 30_000)
 
+  it('a run that synced text sandboxes is held before its task worktree is made: for its check, and where Claude Code is too old to sandbox', async () => {
+    const dir = tempDir()
+    const at = gitRepo(dir)
+    const board = await synced(dir)
+    try {
+      const { mark } = await markOf(dir)
+      const switched = ['--agent', 'claude', '--task-worktree', '--cwd', at, '--bypass-permissions']
+      // Bypass asked for, and the check is the operator's own: the switch to a sandbox is what asks for --trust-check.
+      const checked = await board.task('fix the login redirect', '--verify', `touch ${dir}/checked`)
+      await board.comment(checked.issue, 'nico', 'please')
+      expect((await cli(dir, ['run', String(checked.id), ...switched], { env: notesArgs(dir) })).code).toBe(1)
+      expect(await one(dir, checked.id)).toMatchObject({ state: 'blocked', hold: { kind: 'check_needs_trust' } })
+      const old = await board.task('and the logout')
+      await board.comment(old.issue, 'nico', 'please')
+      const env = sandboxFakes(dir, [`printf '%s\\n' "$@" > ${dir}/claude.args`, 'cat >/dev/null', complete, ...done], '2.1.0')
+      expect((await cli(dir, ['run', String(old.id), ...switched], { env })).code).toBe(1)
+      expect(await one(dir, old.id)).toMatchObject({ state: 'blocked', hold: { kind: 'sandbox_unavailable', reason: expect.stringContaining("this machine can't sandbox claude") } })
+      // No agent started, and no clone was left behind for either.
+      expect(existsSync(join(dir, 'claude.args'))).toBe(false)
+      for (const id of [checked.id, old.id]) expect(existsSync(treeFolder(at, mark, id))).toBe(false)
+    } finally {
+      board.close()
+    }
+  }, 30_000)
+
   it("a run that synced text sandboxes may not write the task worktrees a bypassed run made in the board's folder", async () => {
     const dir = tempDir()
     const at = gitRepo(dir)

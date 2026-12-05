@@ -2404,24 +2404,21 @@ async function runClaimed(run: Run, parsed: Parsed, agent: Agent, me: Holder, cw
   }
   const exposed = switched ? exposedRoot(planned, me, writable) : undefined
   if (exposed) return hold(`the task worktrees would go ${exposed.why}. Run it with --trust-external, or put them elsewhere with --worktree-root <dir>.`, exposed.root)
-  // The folder a sandboxed run's task worktree goes in is checked before it is made, as the sandbox's own check comes after: a clone
-  // made in a secret folder would be the one every later run of the task picks up.
+  // The folder a sandboxed run's task worktree goes in is checked before it is made, as --sandbox checked only its working folder,
+  // before the claim: a clone made in a secret folder would be the one every later run of the task picks up.
   const future = (makePlan || switched) && planned ? treeFolder(planned.repo, boardMark(me.where), task, planned.root) : undefined
   const secret = future ? secretIn(future, homedir(), configDir()) : undefined
   if (secret && makePlan) return giveBack(misuse('sandbox_cwd_has_secrets', `--sandbox can't open a working folder that holds your secrets (${secret}).`, 'Give the task worktrees another folder: --worktree-root <dir>.'))
   if (secret) return hold(`its working folder holds secrets, which a sandbox can't open. Run it with --trust-external, or put its task worktrees elsewhere with --worktree-root <dir>.`, secret)
-  // A task worktree of its own, made or picked up after the claim, so two runs never make one for one task.
-  const tree = planned ? await openTreeOr(planned, task, me.where, { hold: (reason, detail) => heldTree(run, me, task, token, reason, detail), release: () => run.team.taskRelease({ id: task, token }).then(() => dropClaim(me, task)) }) : null
-  if (tree === false) return 1
-  const at = tree?.path ?? cwd
   let plan = makePlan
-  if (authors.length && !agent.sandboxes) run.io.err(`warning  #${task}  its thread has text from ${authors[0]}, and ${agent.name} runs unsandboxed`)
-  else if (switched) {
+  // A switched run is made ready before its task worktree is made, so a task held here leaves no clone behind. The folder it is
+  // checked for is the one its worktree goes in, which openTreeOr makes or picks up at that path.
+  if (switched) {
     const from = `${authors[0]}${authors.length > 1 ? ` and ${authors.length - 1} more` : ''}`
     // Its network is the board's host alone: --allow-host is for --sandbox.
     let ready: ReturnType<typeof sandboxFor>
     try {
-      ready = sandboxFor(run, agent, at, writable, roots, boardHost(run.io.env.MUSTER_URL), caches, `sandboxed #${task}  its thread has text from ${from}; --trust-external runs it as asked`)
+      ready = sandboxFor(run, agent, future ?? cwd, writable, roots, boardHost(run.io.env.MUSTER_URL), caches, `sandboxed #${task}  its thread has text from ${from}; --trust-external runs it as asked`)
     } catch (error) {
       return giveBack(error)
     }
@@ -2431,6 +2428,11 @@ async function runClaimed(run: Run, parsed: Parsed, agent: Agent, me: Holder, cw
     if (await refusedCheck(run, me, claimed.task, token, { confined: true, trusted: on(parsed.flags, 'trust-check') })) return 1
     plan = ready.plan
   }
+  // A task worktree of its own, made or picked up after the claim, so two runs never make one for one task.
+  const tree = planned ? await openTreeOr(planned, task, me.where, { hold: (reason, detail) => heldTree(run, me, task, token, reason, detail), release: () => run.team.taskRelease({ id: task, token }).then(() => dropClaim(me, task)) }) : null
+  if (tree === false) return 1
+  const at = tree?.path ?? cwd
+  if (authors.length && !agent.sandboxes) run.io.err(`warning  #${task}  its thread has text from ${authors[0]}, and ${agent.name} runs unsandboxed`)
   // What the run must leave as it was, compared after each run of the agent and before each check and verdict,
   // whatever the agent's own sandbox allowed; then the branch is brought in from the clone, its objects checked.
   // Once either fails, the task is held, and nothing more is answered.
