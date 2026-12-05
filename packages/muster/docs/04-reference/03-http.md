@@ -325,6 +325,11 @@ signed for one webhook is refused by another that holds the same secret, and
 what an [outgoing webhook](../01-concepts/15-outgoing-webhooks.md#what-a-delivery-carries)
 signs is refused by every inbound one.
 
+A name the board module doesn't declare is checked as a declared one is,
+against a key nobody holds, and refused with the same 401. Every answer
+before that, 400, 413 or 503, is the same for any name too. So without a
+secret, a caller can't tell which names the board has.
+
 What it writes is by `inbound:<name>`, a principal no token, sign-in or
 sync can have, held to posting in its channel. It has the label
 `source=<name>`, set after the mapped labels. Its text mentions nobody: an
@@ -335,8 +340,8 @@ is written `@ [` so it doesn't read as one.
 | --- | --- |
 | 200 | Written, or written before under this delivery ID: `{ "ok": { "id": <message> } }` |
 | 400 | `invalid_delivery` or `invalid_timestamp`, a header with characters it can't have, refused before the signature is checked; `invalid_json`; `missing_field`, the payload has no text at the title's path; or `invalid_label`, a mapped value over 256 characters or with a line break |
-| 401 | `unauthorized`: no signature, a signature that doesn't match, a delivery ID or a time missing where required, or a time outside the window. The answer is the same for each; `mu serve` prints which on its error output |
-| 404 | `not_found`, the same answer as for any route the board doesn't have |
+| 401 | `unauthorized`: no signature, a signature that doesn't match, a delivery ID or a time missing where required, a time outside the window, or a name the board module doesn't declare. The answer is the same for each; `mu serve` prints which on its error output |
+| 404 | `not_found`, only when the board module declares no inbound webhook: the same answer as for any route the board doesn't have |
 | 409 | `text_too_long`: the title and body come to more than 10,000 characters |
 | 413 | `body_too_large`: a delivery is at most 256 KB |
 | 429 | `rate_limited`: see [the limits](#limits-on-the-routes-with-no-token) |

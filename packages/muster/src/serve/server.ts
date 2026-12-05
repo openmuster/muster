@@ -10,7 +10,8 @@ import { normalCode } from './joins.ts'
 import { ROUTES, SANDBOX_ROUTES } from './routes.ts'
 import { clientOf, limiter, type LimitedRoute } from './limits.ts'
 import { feedHub, type FeedTimer } from './feeds.ts'
-import { armInbound, checkHeaders, deliveryKey, INBOUND_MAX, refusal, written, type ArmedInbound, type InboundWebhook } from './inbound.ts'
+import { randomBytes } from 'node:crypto'
+import { armInbound, checkHeaders, decoyInbound, deliveryKey, INBOUND_MAX, isInboundName, refusal, written, type ArmedInbound, type InboundWebhook } from './inbound.ts'
 
 export { ROUTES }
 const ALLOWED = new Set<string>(ROUTES)
@@ -250,16 +251,19 @@ export function createHandler(options: ServeOptions) {
   // and stops them all, as it stops `mu serve` before it listens.
   const inbound = new Map((options.inbound ?? []).map((hook) => [hook.name, hook]))
   let armed: Map<string, ArmedInbound> | null | undefined
+  // A name the module doesn't declare is checked against a key nobody holds, so it costs what a declared one does.
+  const decoy = decoyInbound(randomBytes(32))
   /**
    * A delivery to an inbound webhook. Its sender holds no token: the webhook's secret is what proves it, and until
-   * it has, every refusal reads the same and counts against the address. What it writes is the owner's choice,
-   * from the module: the channel, a message or a task, and which fields of the payload go where.
+   * it has, every refusal reads the same and counts against the address. A name the module doesn't declare goes
+   * through the same checks, in the same order, and is refused as a bad signature is, so nobody without a
+   * secret can tell which names the board has. What it writes is the owner's choice, from the module: the
+   * channel, a message or a task, and which fields of the payload go where.
    */
   const deliver = async (req: IncomingMessage, res: ServerResponse, name: string) => {
     await limited(req, 'inbound', async () => {
-      // An undeclared name is answered as a route the board doesn't have, and says nothing of the names it does.
-      const hook = inbound.get(name)
-      if (!hook) throw new Failure('not_found', 'No such route.')
+      // A module that declares none has no names to find: the route is one the board doesn't have.
+      if (inbound.size === 0) throw new Failure('not_found', 'No such route.')
       if (req.method !== 'POST') throw misuse('method_not_allowed', 'An inbound webhook takes POST.')
       if (armed === undefined) {
         try {
@@ -269,8 +273,7 @@ export function createHandler(options: ServeOptions) {
           armed = null
         }
       }
-      const key = armed?.get(name)
-      if (!key) throw new Failure('inbound_unavailable', "This webhook can't take deliveries now. Whoever runs the board can see why in its output.")
+      if (armed === null) throw new Failure('inbound_unavailable', "This webhook can't take deliveries now. Whoever runs the board can see why in its output.")
       // The body is capped before anything else is done with it, and read as bytes: the signature is over those.
       const tooLarge = () => misuse('body_too_large', `A delivery is at most ${INBOUND_MAX / 1024} KB.`)
       if (Number(req.headers['content-length'] ?? 0) > INBOUND_MAX) throw tooLarge()
@@ -283,10 +286,13 @@ export function createHandler(options: ServeOptions) {
       }
       const body = Buffer.concat(chunks)
       checkHeaders(req.headers)
-      const why = refusal(key, req.headers, body, now())
-      if (why !== null) {
+      const key = armed.get(name)
+      const hook = inbound.get(name)
+      // Checked whether or not the name is declared: refusal() always does all its work, and is always called.
+      const why = refusal(key ?? decoy, req.headers, body, now())
+      if (!key || !hook || why !== null) {
         // Why is the owner's to read: told to the sender, it would help someone without the secret more than one with it.
-        options.log?.(`refused inbound ${name}: ${why}`)
+        options.log?.(`refused inbound ${isInboundName(name) ? name : 'a name no webhook can have'}: ${key && hook ? why : 'no inbound webhook has that name'}`)
         throw new Failure('unauthorized', "This webhook couldn't verify the request.")
       }
       let payload: unknown

@@ -165,6 +165,27 @@ export function armInbound(hooks: readonly InboundWebhook[], env: NodeJS.Process
   })
 }
 
+/** Whether a name is one a webhook could have: only such a name is ever written to the owner's log. */
+export const isInboundName = (name: string) => NAME.test(name)
+
+/**
+ * What a delivery to a name the module doesn't declare is checked against: a webhook with a key nobody holds, so
+ * the board does the same work for that name as for one it has, and refuses it the same way.
+ */
+export const decoyInbound = (key: Buffer): ArmedInbound => ({
+  name: 'undeclared',
+  secret: '',
+  channel: '',
+  creates: 'message',
+  ready: false,
+  map: { title: '', body: null, labels: {} },
+  auth: 'signature',
+  timestamp: 'required',
+  delivery: 'required',
+  window: 300,
+  key,
+})
+
 /**
  * Checks the shape of a delivery's ID and time before its signature is: each is a part of what is signed, and
  * must not contain the "." that joins the parts. A bad one is refused as the sender's mistake, before any secret is used.
@@ -195,21 +216,25 @@ const same = (given: Buffer, wanted: Buffer) => timingSafeEqual(createHash('sha2
 /**
  * Whether a delivery proves it holds the webhook's secret, and was sent recently enough when it says when:
  * null when it does, and otherwise why not, which is for the owner's log and never the sender's answer.
+ * The signature and the bearer secret are both computed and compared before anything is decided, whatever the
+ * webhook takes and whatever the request left out, so how long a refusal takes says nothing of either.
  */
 export function refusal(hook: ArmedInbound, headers: Readonly<Record<string, string | string[] | undefined>>, body: Buffer, now: number): string | null {
   const delivery = header(headers, 'muster-delivery') ?? ''
+  const timestamp = header(headers, 'muster-timestamp')
+  const signature = header(headers, 'muster-signature')
+  const bearer = header(headers, 'authorization')
+  const wanted = Buffer.from(`v1=${inboundSignature(hook.key, hook.name, delivery, timestamp ?? '', body)}`)
+  const signs = same(Buffer.from((signature ?? '').trim()), wanted)
+  const holds = same(Buffer.from(bearer?.startsWith('Bearer ') ? bearer.slice(7) : ''), hook.key)
   if (delivery === '' && hook.delivery === 'required') return 'no muster-delivery, which this webhook requires'
   if (hook.auth === 'bearer') {
-    const given = header(headers, 'authorization')
-    if (!given?.startsWith('Bearer ')) return 'no bearer secret'
-    return same(Buffer.from(given.slice(7)), hook.key) ? null : 'the bearer secret is not this webhook\'s'
+    if (!bearer?.startsWith('Bearer ')) return 'no bearer secret'
+    return holds ? null : 'the bearer secret is not this webhook\'s'
   }
-  const signature = header(headers, 'muster-signature')
   if (signature === undefined) return 'no muster-signature'
-  const timestamp = header(headers, 'muster-timestamp')
   if (timestamp === undefined && hook.timestamp === 'required') return 'no muster-timestamp, which this webhook requires'
-  const wanted = Buffer.from(`v1=${inboundSignature(hook.key, hook.name, delivery, timestamp ?? '', body)}`)
-  if (!same(Buffer.from(signature.trim()), wanted)) return 'the signature does not match'
+  if (!signs) return 'the signature does not match'
   // Checked once the signature holds, so only someone with the secret learns how far off their clock is.
   if (timestamp !== undefined) {
     const off = Math.abs(now / 1000 - Number(timestamp))

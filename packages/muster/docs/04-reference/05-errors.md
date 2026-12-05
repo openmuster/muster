@@ -35,7 +35,7 @@ claimed answers `task_ready`, with the claim to run first.
 | --- | --- |
 | `not_found` | No such message, channel or schedule, or one you may not read |
 | `forbidden` | You may not do that there |
-| `unauthorized` | No token, or one this board did not sign, or one that ran out. From an inbound webhook: a delivery it couldn't verify |
+| `unauthorized` | No token, or one this board did not sign, or one that ran out. From an inbound webhook: a delivery it couldn't verify, or one to a name the board module doesn't declare, answered alike |
 | `not_yours` | A message or schedule that isn't yours to change |
 | `empty_text` | A message needs text |
 | `text_too_long` | Over 10,000 characters, or a result over 1,000 |

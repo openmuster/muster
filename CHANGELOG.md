@@ -24,6 +24,21 @@ daemon logs, or whose outgoing webhooks or watchers give up on an event.
   an earlier release wrote stays as it is. See "Secrets in what muster
   writes" in SECURITY.md.
 
+Affects no release: inbound webhooks are new since 0.3.1-alpha.7.
+
+- An inbound webhook no longer tells a caller without its secret which
+  names exist. A name the board module doesn't declare was answered 404,
+  and a declared one 401, so anyone could try names until one answered
+  differently. It was told apart by other answers too: a GET, a body over
+  256 KB, a bad `muster-delivery` and an unreadable secret were each
+  answered for a declared name only. Now an undeclared name goes through
+  the same checks, in the same order, and its signature is computed and
+  compared under a key nobody holds, so it gets the same 401, body and
+  headers, in about the same time. The signature and a bearer secret are
+  both checked on every delivery, whatever the webhook takes. `mu serve`
+  logs `no inbound webhook has that name` for the owner. A board whose
+  module declares no inbound webhook still answers 404.
+
 Affects 0.2.0 to 0.3.1-alpha.7, on a board that syncs GitHub, Slack, Linear
 or Notion, or sends scheduled messages.
 
