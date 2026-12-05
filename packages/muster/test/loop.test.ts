@@ -1,16 +1,17 @@
 import { execFileSync } from 'node:child_process'
-import { chmodSync, existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { chmodSync, closeSync, constants, existsSync, openSync, readdirSync, readFileSync, writeFileSync, writeSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createHmac, generateKeyPairSync } from 'node:crypto'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { tickOnce } from '../src/daemon/daemon.ts'
-import { openRuns, type Spawner } from '../src/daemon/runs.ts'
+import { openRuns, spawnWorker, type Spawner } from '../src/daemon/runs.ts'
+import { workersDir } from '../src/daemon/worker-lock.ts'
 import { descriptionFile, fillResults } from '../src/daemon/steps.ts'
 import { board, file, linear, LINEAR_SCOPES, loadWorkflows, notion, type Board, type FileOptions } from '../src/index.ts'
 import { watch } from '../../../templates/loop/board.ts'
 import { projectWorkflows, readProjects } from '../../../templates/loop/projects.ts'
-import { clock, tempDir } from './helpers.ts'
+import { BIN, cli, clock, tempDir } from './helpers.ts'
 
 const loop = resolve(dirname(fileURLToPath(import.meta.url)), '../../../templates/loop')
 const OWNER = 'local:user:ada'
@@ -427,7 +428,8 @@ describe('templates/loop', () => {
       writeFileSync(join(config, 'workflows.json'), readFileSync(join(loop, 'workflows.json')))
       const spawned = join(tempDir(), 'spawned')
       const mu = join(tempDir(), 'mu')
-      writeFileSync(mu, `#!/bin/sh\necho "$@" >> ${spawned}\n`)
+      // Its run's lock is free (`mu workflow lock|unlock`); the worker it starts is noted.
+      writeFileSync(mu, `#!/bin/sh\n[ "$1" = workflow ] && exit 0\necho "$@" >> ${spawned}\n`)
       chmodSync(mu, 0o755)
       Object.assign(process.env, { MUSTER_CONFIG: config, LOOP_MU: mu, LOOP_TRUSTED: 'slack:user:U1' })
       // A source of its own per test: a round's worker is one per run channel in this process, and runs on fresh boards share names.
@@ -551,6 +553,78 @@ describe('templates/loop', () => {
       const [line] = await spawnedArgs(spawned)
       expect(line).toContain(`run --ready ${run.review!.channel} --loop`)
       expect(line).toContain('--label workflow=card --label request=')
+    })
+
+    describe("a run's worker on this machine", () => {
+      /**
+       * The loop as `mu serve` runs it beside a board's file: `mu workflow` is the real CLI on that board, and
+       * any other `mu` call is noted in `spawned`, and runs until the test writes to `pipe`. Every search of the
+       * process list finds a card run's worker: another board's, since every new board's run is cards/card-<n>.
+       */
+      const onMachine = async () => {
+        const made = await worked()
+        const dir = tempDir()
+        const pipe = join(dir, 'round.pipe')
+        execFileSync('mkfifo', [pipe])
+        const mu = join(dir, 'mu')
+        // The pipe is open before the call is noted, so once it is, a line written to the pipe ends it.
+        writeFileSync(mu, `#!/bin/sh\ncase "$1" in workflow) exec "${process.execPath}" "${BIN}" "$@" ;; esac\nexec 3<> ${pipe}\necho "$@" >> ${made.spawned}\nread line <&3\n`)
+        chmodSync(mu, 0o755)
+        writeFileSync(join(dir, 'pgrep'), '#!/bin/sh\necho 1\nexit 0\n')
+        chmodSync(join(dir, 'pgrep'), 0o755)
+        Object.assign(process.env, { LOOP_MU: mu, MUSTER_DIR: join(dir, 'board'), PATH: `${dir}:${process.env.PATH}` })
+        /** Ends every one noted: none is left waiting, whatever the test found. */
+        const end = () => {
+          const started = existsSync(made.spawned) ? readFileSync(made.spawned, 'utf8').trim().split('\n').length : 0
+          if (started === 0) return
+          const fd = openSync(pipe, constants.O_WRONLY | constants.O_NONBLOCK)
+          writeSync(fd, 'done\n'.repeat(started))
+          closeSync(fd)
+        }
+        return { ...made, dir, where: join(dir, 'board', 'main.db'), end }
+      }
+      /** As the review's agent: asks a person, who answers and unblocks it, and the watchers run. */
+      const answered = async (made: Awaited<ReturnType<typeof onMachine>>) => {
+        const held = await made.team.as('agent-1').taskClaim({ id: made.run.review!.id })
+        await made.team.as('agent-1').taskBlock({ id: made.run.review!.id, token: held.token, kind: 'needs_input', reason: 'keep the old heading?' })
+        await made.tick()
+        await made.team.reply({ to: made.run.review!.id, text: 'Keep it.' })
+        await made.team.taskUnblock({ id: made.run.review!.id })
+        await made.tick()
+      }
+
+      it("starts one though a search of the process list finds a worker: it asks this board's record of the run's workers", async () => {
+        const made = await onMachine()
+        const channel = made.run.review!.channel
+        try {
+          await answered(made)
+          const [line] = await spawnedArgs(made.spawned)
+          expect(line).toContain(`run --ready ${channel} --loop`)
+          // While it runs it holds the run: an answer from the queue's script, say, starts no second one.
+          const refused = await cli(made.dir, ['workflow', 'lock', channel, '--pid', String(process.pid), '--json'])
+          expect(JSON.parse(refused.stderr).error.reason).toBe('worker_running')
+        } finally {
+          made.end()
+        }
+      })
+
+      it("starts none while the daemon's worker of the run is going, and one once it has ended", async () => {
+        const made = await onMachine()
+        const channel = made.run.review!.channel
+        const worker = await daemonWorker(made.dir, made.where, channel)
+        try {
+          await answered(made)
+          expect(existsSync(made.spawned)).toBe(false)
+          await worker.end()
+          await answered(made)
+          const lines = await spawnedArgs(made.spawned)
+          expect(lines).toHaveLength(1)
+          expect(lines[0]).toContain(`run --ready ${channel} --loop`)
+        } finally {
+          await worker.end()
+          made.end()
+        }
+      })
     })
 
     it("an untrusted comment, or the daemon's own summary, starts no round", async () => {
@@ -1227,7 +1301,8 @@ describe('templates/loop', () => {
         const made = await fromLinear()
         const spawned = join(tempDir(), 'spawned')
         const mu = join(tempDir(), 'mu')
-        writeFileSync(mu, `#!/bin/sh\necho "$@" >> ${spawned}\n`)
+        // Its run's lock is free (`mu workflow lock|unlock`); the worker it starts is noted.
+        writeFileSync(mu, `#!/bin/sh\n[ "$1" = workflow ] && exit 0\necho "$@" >> ${spawned}\n`)
         chmodSync(mu, 0o755)
         process.env.LOOP_MU = mu
         const issue = await made.file('Triage')
@@ -1771,4 +1846,35 @@ describe('templates/loop', () => {
 async function waitFor(check: () => boolean, ms = 3000): Promise<void> {
   const until = Date.now() + ms
   while (!check() && Date.now() < until) await new Promise((resolve) => setTimeout(resolve, 20))
+}
+
+/**
+ * A worker as the daemon starts one, on a board's run: through its own spawner, with `MUSTER_BIN` a program
+ * that runs until `end()` writes to its pipe. Settles once it is recorded.
+ */
+async function daemonWorker(dir: string, where: string, run: string) {
+  const pipe = join(dir, `worker-${Math.random().toString(16).slice(2)}`)
+  execFileSync('mkfifo', [pipe])
+  const bin = `${pipe}.sh`
+  writeFileSync(bin, `#!/bin/sh\nread line < ${pipe}\n`)
+  chmodSync(bin, 0o755)
+  const saved = process.env.MUSTER_BIN
+  process.env.MUSTER_BIN = bin
+  try {
+    await spawnWorker({ name: 'agent-1', argv: ['run', '--ready', run, '--loop'], lock: { where, channel: run } })
+  } finally {
+    if (saved === undefined) delete process.env.MUSTER_BIN
+    else process.env.MUSTER_BIN = saved
+  }
+  const name = readdirSync(workersDir(where, run)).find((each) => each.startsWith('worker-'))!
+  let ended = false
+  return {
+    /** Ends it, and settles once the daemon has taken it off the run. */
+    end: async () => {
+      if (ended) return
+      ended = true
+      writeFileSync(pipe, 'done\n')
+      await vi.waitFor(() => expect(existsSync(join(workersDir(where, run), name))).toBe(false), { timeout: 10_000 })
+    },
+  }
 }
