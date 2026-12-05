@@ -265,6 +265,7 @@ export function file(options: FileOptions = {}): Backend {
     taskReopen: op(tasks.reopen),
     taskCancel: op(tasks.cancel),
     taskAssign: op(tasks.assign),
+    taskDropWorkspace: op(tasks.dropWorkspace),
     taskNeeds: op(tasks.setNeeds),
     taskList: async (caller, request) => {
       const c = ctx()
