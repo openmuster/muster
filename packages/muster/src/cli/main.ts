@@ -52,7 +52,7 @@ import { boardHost, isThisMachine, sandboxPlan, secretIn, type SandboxPlan } fro
 import { outsideAuthors } from '../runner/outside.ts'
 import { verifyUntilDone } from '../runner/verify.ts'
 import { failIdle, idleTimeout } from '../runner/idle.ts'
-import { boardMark, closeTree, listTrees, openTreeOr, planTree, pruneTrees, repoOf, type TreePlan, type TreeRow } from '../runner/worktrees.ts'
+import { boardMark, closeTree, listTrees, openTreeOr, planTree, pruneTrees, repoOf, treeFolder, type TreePlan, type TreeRow } from '../runner/worktrees.ts'
 import { resolve as resolvePath } from 'node:path'
 import { http } from '../backend/http.ts'
 import { openBoard, whereOf } from './open.ts'
@@ -2241,16 +2241,21 @@ async function runClaimed(run: Run, parsed: Parsed, agent: Agent, me: Holder, cw
     run.io.err(`failed   #${task}  ${unfilled}`)
     return 1
   }
-  // A task worktree of its own, made or picked up after the claim, so two runs never make one for one task.
-  const tree = planned ? await openTreeOr(planned, task, me.where, { hold: (reason, detail) => heldTree(run, me, task, token, reason, detail), release: () => run.team.taskRelease({ id: task, token }).then(() => dropClaim(me, task)) }) : null
-  if (tree === false) return 1
-  const at = tree?.path ?? cwd
   // What goes wrong before the agent starts gives the task back, so it is taken again later rather than held until its lease runs out.
   const giveBack = async (error: unknown): Promise<never> => {
     await run.team.taskRelease({ id: task, token }).catch(() => {})
     dropClaim(me, task)
     throw error
   }
+  // With --sandbox, the folder a task worktree goes in is checked before it is made, as --sandbox didn't check it: one made in a secret
+  // folder would keep the task's branch checked out there, and no other folder could take it.
+  const future = makePlan && planned ? treeFolder(planned.repo, boardMark(me.where), task, planned.root) : undefined
+  const secret = future ? secretIn(future, homedir(), configDir()) : undefined
+  if (secret) return giveBack(misuse('sandbox_cwd_has_secrets', `--sandbox can't open a working folder that holds your secrets (${secret}).`, 'Give the task worktrees another folder: --worktree-root <dir>.'))
+  // A task worktree of its own, made or picked up after the claim, so two runs never make one for one task.
+  const tree = planned ? await openTreeOr(planned, task, me.where, { hold: (reason, detail) => heldTree(run, me, task, token, reason, detail), release: () => run.team.taskRelease({ id: task, token }).then(() => dropClaim(me, task)) }) : null
+  if (tree === false) return 1
+  const at = tree?.path ?? cwd
   // Text synced in from another platform, or posted by an inbound webhook, is instructions no one on the board wrote. It is looked
   // for only where it changes how the agent runs: a bypass not trusted with it, a sandbox, or a command muster can't sandbox, which
   // is warned of unless the text is trusted.
@@ -2300,9 +2305,6 @@ async function runClaimed(run: Run, parsed: Parsed, agent: Agent, me: Holder, cw
   const requested = worktree ? { repo: resolvePath(worktree), branch: str(parsed.flags, 'branch') ?? `task-${task}` } : undefined
   // A plan asks git about the folder, so a first round's worktree is made before it.
   if (requested && plan) ensureWorktree(at, requested)
-  // A task worktree is opened after the claim, in a folder --sandbox didn't check: it is checked here, before the agent starts.
-  const secret = makePlan && at !== cwd ? secretIn(at, homedir(), configDir()) : undefined
-  if (secret) return giveBack(misuse('sandbox_cwd_has_secrets', `--sandbox can't open a working folder that holds your secrets (${secret}).`, 'Give the task worktrees another folder: --worktree-root <dir>.'))
   // A plan that can't be made (git can't expand an include in the folder's config) stops the run before the agent starts.
   let sandbox: SandboxPlan | undefined
   try {

@@ -861,11 +861,11 @@ describe('mu run --sandbox --task-worktree', () => {
     expect(await task(dir)).toMatchObject({ state: 'completed' })
   }, 30_000)
 
-  it('a task worktree under a folder that holds your secrets gives the task back before the agent starts', async () => {
+  it('a task worktree under a folder that holds your secrets gives the task back before the agent starts, and before the worktree is made', async () => {
     const dir = tempDir()
     const at = gitRepo(dir)
     mkdirSync(join(dir, '.ssh'))
-    const env = sandboxFakes(dir, [`echo called > ${dir}/called`, ...done])
+    const env = sandboxFakes(dir, [`echo called > ${dir}/called`, 'cat >/dev/null', complete, ...done])
     await cli(dir, ['tasks', 'create', 'work', 't'])
     // The working folder is the repository, which --sandbox checks before the claim: only the worktree, opened after it, is in ~/.ssh.
     const run = await cli(dir, ['run', '1', '--agent', 'claude', '--sandbox', '--task-worktree', '--cwd', at, '--worktree-root', join(dir, '.ssh', 'trees'), '--json'], { env })
@@ -875,6 +875,11 @@ describe('mu run --sandbox --task-worktree', () => {
     expect(error.reason).toBe('sandbox_cwd_has_secrets')
     expect(error.hint).toContain('--worktree-root')
     expect(await states(dir)).toEqual(['ready'])
+    expect(existsSync(join(dir, '.ssh', 'trees'))).toBe(false)
+    // What the hint says works: the task's branch isn't left checked out in the secret folder.
+    const moved = await cli(dir, ['run', '1', '--agent', 'claude', '--sandbox', '--task-worktree', '--cwd', at, '--worktree-root', join(dir, 'trees')], { env })
+    expect(moved.code, moved.stderr).toBe(0)
+    expect(await states(dir)).toEqual(['completed'])
   }, 30_000)
 })
 
