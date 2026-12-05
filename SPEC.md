@@ -377,7 +377,10 @@ States: `waiting`, `ready`, `claimed`, `blocked`, `completed`, `failed`,
   pid and that process's start time. When such a claim lapses and that exact
   process is still alive, the claim is extended by one lease instead of handed
   out, until it is one hour past its last renewal. A holder that recorded no
-  process, or one on another machine, lapses by the clock alone.
+  process, or one on another machine, lapses by the clock alone. A start time
+  reads the same from every process on the machine, whatever its time zone
+  and language: from `/proc` where there is one, from `ps` in UTC and the C
+  locale elsewhere.
 - **Attempts.** Each claim that ends without a settle (a lapse, a `tasks run`
   crash) counts. At 2 the board blocks the task with kind `failing`. A run that
   ends on a quota or auth error doesn't count.
