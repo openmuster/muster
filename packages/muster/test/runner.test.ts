@@ -815,9 +815,20 @@ const gitRepo = (dir: string) => {
   return realpathSync(path)
 }
 /** The mark of the board the CLI uses in `dir`, and its short form in branch names. */
-const markOf = async (dir: string) => {
-  const mark = boardMark(JSON.parse((await cli(dir, ['whoami', '--json'])).stdout).where)
+const markOf = async (dir: string, env: Record<string, string> = {}) => {
+  const mark = boardMark(JSON.parse((await cli(dir, ['whoami', '--json'], { env })).stdout).where)
   return { mark, m: mark.slice(0, 8) }
+}
+/** Makes a task in #work, on the board `env` names: its ID. */
+const newTask = async (dir: string, env: Record<string, string> = {}) => JSON.parse((await cli(dir, ['tasks', 'create', 'work', 't', '--json'], { env })).stdout).task.id as number
+/** A fake Claude Code that notes its arguments in `claude.args`. Each of these fakes replaces the last, so it is made right before its run. */
+const notesArgs = (dir: string) => sandboxFakes(dir, [`printf '%s\\n' "$@" > ${dir}/claude.args`, 'cat >/dev/null', complete, ...done])
+/** A fake Claude Code that leaves work in its folder: a bypassed run's task worktree is kept, as it holds changes. */
+const leavesWork = (dir: string) => sandboxFakes(dir, ['echo wip > wip.txt', 'cat >/dev/null', complete, ...done])
+/** What the last sandboxed Claude Code run that wrote `claude.args` was denied writing, as its settings say. */
+const deniedWrite = (dir: string): string[] => {
+  const args = readFileSync(join(dir, 'claude.args'), 'utf8').split('\n')
+  return JSON.parse(args[args.indexOf('--settings') + 1]!).sandbox.filesystem.denyWrite
 }
 
 describe('mu run --sandbox --task-worktree', () => {
@@ -882,24 +893,59 @@ describe('mu run --sandbox --task-worktree', () => {
     expect(await states(dir)).toEqual(['completed'])
   }, 30_000)
 
-  it("a sandboxed run with the board in the repository can't write the task worktrees kept in the board's folder", async () => {
+  it("a sandboxed run with the board in the repository can't write the task worktrees kept in the board's folder, and may write its own folder", async () => {
     const dir = tempDir()
     const at = gitRepo(dir)
     const board = { MUSTER_DIR: join(dir, 'web', '.muster') }
-    const env = { ...sandboxFakes(dir, [`printf '%s\\n' "$@" > ${dir}/claude.args`, 'cat >/dev/null', complete, ...done]), ...board }
-    await cli(dir, ['tasks', 'create', 'work', 't'], { env: board })
+    const { mark } = await markOf(dir, board)
+    // Two bypassed runs leave their worktrees in the board's folder, with work in them.
+    const ids = [await newTask(dir, board), await newTask(dir, board)]
+    for (const id of ids) expect((await cli(dir, ['run', String(id), '--agent', 'claude', '--bypass-permissions', '--task-worktree', '--cwd', at], { env: { ...leavesWork(dir), ...board } })).code).toBe(0)
+    const [one, two] = ids.map((id) => treeFolder(at, mark, id)) as [string, string]
+    expect([existsSync(one), existsSync(two)]).toEqual([true, true])
     // No task worktree of its own: the board's folder is granted, and the worktrees in it are locked.
-    const run = await cli(dir, ['run', '1', '--agent', 'claude', '--sandbox', '--cwd', at], { env })
+    const run = await cli(dir, ['run', String(await newTask(dir, board)), '--agent', 'claude', '--sandbox', '--cwd', at], { env: { ...notesArgs(dir), ...board } })
     expect(run.code, run.stderr).toBe(0)
     const args = readFileSync(join(dir, 'claude.args'), 'utf8').split('\n')
-    const { filesystem } = JSON.parse(args[args.indexOf('--settings') + 1]!).sandbox
-    expect(filesystem.allowWrite).toContain(`/${join(at, '.muster')}`)
-    expect(filesystem.denyWrite).toContain(`/${join(at, '.muster', 'worktrees')}`)
-    // With the board elsewhere, nothing of the repository's worktrees is locked.
-    await cli(dir, ['tasks', 'create', 'work', 't'])
-    expect((await cli(dir, ['run', '1', '--agent', 'claude', '--sandbox', '--cwd', at], { env: sandboxFakes(dir, [`printf '%s\\n' "$@" > ${dir}/claude.args`, 'cat >/dev/null', complete, ...done]) })).code).toBe(0)
-    const plain = readFileSync(join(dir, 'claude.args'), 'utf8').split('\n')
-    expect(JSON.parse(plain[plain.indexOf('--settings') + 1]!).sandbox.filesystem.denyWrite).not.toContain(`/${join(at, '.muster', 'worktrees')}`)
+    expect(JSON.parse(args[args.indexOf('--settings') + 1]!).sandbox.filesystem.allowWrite).toContain(`/${join(at, '.muster')}`)
+    expect(deniedWrite(dir)).toEqual(expect.arrayContaining([`/${one}`, `/${two}`]))
+    // Run in one of them, the other is locked, and nothing that is its own folder or holds it.
+    const inside = await cli(dir, ['run', String(await newTask(dir, board)), '--agent', 'claude', '--sandbox', '--cwd', one], { env: { ...notesArgs(dir), ...board } })
+    expect(inside.code, inside.stderr).toBe(0)
+    const denied = deniedWrite(dir)
+    expect(denied).toContain(`/${two}`)
+    expect(denied.filter((path) => one === path.slice(1) || one.startsWith(`${path.slice(1)}/`))).toEqual([])
+  }, 30_000)
+
+  it('a sandboxed run with its task worktrees elsewhere still may not write those a bypassed run made in the board folder', async () => {
+    const dir = tempDir()
+    const at = gitRepo(dir)
+    const { mark } = await markOf(dir)
+    // An agent that isn't confined may have its worktree in the board's folder.
+    const inBoard = join(dir, 'board', 'trees')
+    const first = await newTask(dir)
+    expect((await cli(dir, ['run', String(first), '--agent', 'claude', '--bypass-permissions', '--task-worktree', '--cwd', at, '--worktree-root', inBoard], { env: leavesWork(dir) })).code).toBe(0)
+    const kept = treeFolder(at, mark, first, inBoard)
+    expect(existsSync(kept)).toBe(true)
+    const run = await cli(dir, ['run', String(await newTask(dir)), '--agent', 'claude', '--sandbox', '--task-worktree', '--cwd', at, '--worktree-root', join(dir, 'trees')], { env: notesArgs(dir) })
+    expect(run.code, run.stderr).toBe(0)
+    // As named and as it really is: git names it as it really is.
+    expect(deniedWrite(dir)).toEqual(expect.arrayContaining([`/${kept}`, `/${realpathSync(kept)}`]))
+    expect(await states(dir)).toEqual(['completed', 'completed'])
+  }, 30_000)
+
+  it('a sandboxed run in the repository may not write the task worktrees a bypassed run made in it, with the board elsewhere', async () => {
+    const dir = tempDir()
+    const at = gitRepo(dir)
+    const { mark } = await markOf(dir)
+    // The default root, <repo>/.muster/worktrees: in the folder a run in the repository works in.
+    const first = await newTask(dir)
+    expect((await cli(dir, ['run', String(first), '--agent', 'claude', '--bypass-permissions', '--task-worktree', '--cwd', at], { env: leavesWork(dir) })).code).toBe(0)
+    const kept = treeFolder(at, mark, first)
+    expect(existsSync(kept)).toBe(true)
+    const run = await cli(dir, ['run', String(await newTask(dir)), '--agent', 'claude', '--sandbox', '--cwd', at], { env: notesArgs(dir) })
+    expect(run.code, run.stderr).toBe(0)
+    expect(deniedWrite(dir)).toContain(`/${kept}`)
   }, 30_000)
 
   it('refuses task worktrees in a board folder a confined agent may write, before it claims; elsewhere, or with bypass, the run goes ahead', async () => {
@@ -1168,6 +1214,29 @@ describe('mu run with outside text', () => {
       expect(existsSync(join(dir, 'where'))).toBe(false)
       expect(held.code).toBe(1)
       expect(await one(dir, hidden.id)).toMatchObject({ state: 'blocked', hold: { kind: 'sandbox_unavailable', reason: expect.stringMatching(/a sandbox can't open a working folder that holds your secrets \(\S+\/\.ssh\)/) } })
+    } finally {
+      board.close()
+    }
+  }, 30_000)
+
+  it("a run that synced text sandboxes may not write the task worktrees a bypassed run made in the board's folder", async () => {
+    const dir = tempDir()
+    const at = gitRepo(dir)
+    const board = await synced(dir)
+    try {
+      const { mark } = await markOf(dir)
+      // Board-written text only: bypassed as asked, its worktree in the board's folder, with work in it.
+      const plain = await board.task('fix the login redirect')
+      const inBoard = join(dir, 'board', 'trees')
+      expect((await cli(dir, ['run', String(plain.id), '--agent', 'claude', '--task-worktree', '--cwd', at, '--bypass-permissions', '--worktree-root', inBoard], { env: leavesWork(dir) })).code).toBe(0)
+      const kept = treeFolder(at, mark, plain.id, inBoard)
+      expect(existsSync(kept)).toBe(true)
+      const outside = await board.task('and the logout')
+      await board.comment(outside.issue, 'nico', 'please')
+      const run = await cli(dir, ['run', String(outside.id), '--agent', 'claude', '--task-worktree', '--cwd', at, '--bypass-permissions', '--worktree-root', join(dir, 'trees')], { env: notesArgs(dir) })
+      expect(run.code, run.stderr).toBe(0)
+      expect(run.stderr).toContain(`sandboxed #${outside.id}`)
+      expect(settingsOf(dir).sandbox.filesystem.denyWrite).toEqual(expect.arrayContaining([`/${kept}`, `/${realpathSync(kept)}`]))
     } finally {
       board.close()
     }

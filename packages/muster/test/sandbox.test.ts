@@ -98,6 +98,26 @@ describe('sandboxPlan', () => {
     expect(own.locked).toContain(join(repo, '.git/worktrees'))
   })
 
+  it("the repository's other worktrees in a folder the agent writes are locked; never the main checkout, its own folder, or one that holds it", () => {
+    const dir = realpathSync(tempDir())
+    const board = join(dir, 'board')
+    // The main checkout inside the granted folder, the run's worktree outside it, and another task's worktree inside it.
+    const repo = join(board, 'repo')
+    mkdirSync(repo, { recursive: true })
+    git(repo, 'init', '-q')
+    git(repo, 'commit', '-q', '--allow-empty', '-m', 'x')
+    const [mine, theirs] = [join(dir, 'trees', '1'), join(board, 'trees', '2')]
+    git(repo, 'worktree', 'add', '-q', '-b', 'one', mine)
+    git(repo, 'worktree', 'add', '-q', '-b', 'two', theirs)
+    const plan = sandboxPlan({ ...base, home: join(dir, 'home'), cwd: mine, writable: [board] })
+    expect(plan.locked).toContain(theirs)
+    // Locked, the main checkout's .git would be too, and no commit could be made from a worktree of it.
+    for (const path of [repo, mine]) expect(plan.locked).not.toContain(path)
+    // Working in a folder inside a worktree: that worktree holds it.
+    mkdirSync(join(theirs, 'sub'))
+    expect(sandboxPlan({ ...base, home: join(dir, 'home'), cwd: join(theirs, 'sub'), writable: [board] }).locked).not.toContain(theirs)
+  })
+
   it("git's own variables can't point it at another repository, and a repository it can't read is locked whole", () => {
     const dir = realpathSync(tempDir())
     const [a, b] = [join(dir, 'a'), join(dir, 'b')]

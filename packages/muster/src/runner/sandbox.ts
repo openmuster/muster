@@ -109,6 +109,22 @@ const clear = (paths: string[], secrets: string[]): string[] =>
 /** git's own variables would point it somewhere else than where it is asked. */
 const cleanEnv = (extra: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv => ({ ...Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith('GIT_'))), ...extra })
 
+/**
+ * The repository's linked worktrees, as git lists them from `cwd`, each as it really is: not the main checkout (or bare repository),
+ * which git lists first. None when git can't say. `-z` needs git 2.36; an older one is asked for lines.
+ */
+function worktreesOf(cwd: string): string[] {
+  for (const [z, end] of [[['-z'], '\0'], [[], '\n']] as const) {
+    try {
+      const listed = execFileSync('git', ['-C', cwd, 'worktree', 'list', '--porcelain', ...z], { stdio: ['ignore', 'pipe', 'ignore'], env: cleanEnv() }).toString()
+      return listed.split(end).filter((line) => line.startsWith('worktree ')).slice(1).map((line) => resolve(line.slice('worktree '.length)))
+    } catch {
+      // Asked again without -z, then none.
+    }
+  }
+  return []
+}
+
 const gitOut = (args: string[], env: NodeJS.ProcessEnv): string[] | undefined => {
   try {
     return execFileSync('git', args, { stdio: ['ignore', 'pipe', 'ignore'], env }).toString().split('\n').map((line) => line.trim()).filter(Boolean)
@@ -257,7 +273,7 @@ export function isThisMachine(host: string): boolean {
 }
 
 /** Everything a sandboxed run is allowed and denied, worked out once from where it runs. */
-export function sandboxPlan(options: { cwd: string; home: string; path: string; config: string; writable: string[]; cache: string; hosts?: string[]; hiddenEnv?: string[]; outside?: boolean; locked?: string[] }): SandboxPlan {
+export function sandboxPlan(options: { cwd: string; home: string; path: string; config: string; writable: string[]; cache: string; hosts?: string[]; hiddenEnv?: string[]; outside?: boolean }): SandboxPlan {
   // Resolved first: containment is checked by segment, and `/home/ada/.`, `x/../.ssh` and `//.cargo` would slip past it.
   const home = resolve(options.home)
   const cwd = resolve(options.cwd)
@@ -295,8 +311,6 @@ export function sandboxPlan(options: { cwd: string; home: string; path: string; 
     }
   }
   locked.push(join(cwd, '.claude'), join(cwd, '.mcp.json'))
-  // What the run itself keeps read-only inside a folder it writes, such as task worktrees in the board's folder.
-  locked.push(...(options.locked ?? []).map((path) => resolve(path)))
   if (options.outside) locked.push(join(cwd, 'CLAUDE.md'), join(cwd, 'AGENTS.md'))
 
   // A worktree commits into the common folder's objects, refs and logs and its own folder, and nothing else there: the rest holds
@@ -308,6 +322,20 @@ export function sandboxPlan(options: { cwd: string; home: string; path: string; 
   const writable = [...options.writable.map((path) => resolve(path)), cache, ...shared]
   // Every folder the agent writes, in every form: what lies in one is the agent's to fill.
   const agents = [cwd, ...writable].flatMap(forms)
+
+  // The repository's other worktrees in a folder the agent writes, such as task worktrees a bypassed run made in the board's folder
+  // or in the working folder: one task's agent could change another's work, and what a person's git there runs. Never the run's own
+  // folder, nor one that holds it. git names each as it really is: it is locked under every form of the folder it lies in.
+  const own = forms(cwd)
+  for (const tree of worktreesOf(cwd)) {
+    const all = forms(tree)
+    if (own.some((one) => all.some((form) => within(one, form)))) continue
+    for (const folder of [cwd, ...writable]) {
+      const each = forms(folder)
+      const under = each.flatMap((form) => all.filter((one) => within(one, form)).map((one) => relative(form, one)))[0]
+      if (under !== undefined) locked.push(...each.map((form) => join(form, under)))
+    }
+  }
 
   // A config file git includes (`include.path`, `includeIf`) from a folder the agent writes is config an unsandboxed git runs, as `.git/config` is.
   for (const file of configFiles(cwd, top ? resolve(top) : real, home)) if (forms(file).some((one) => agents.some((folder) => within(one, folder)))) locked.push(file)
