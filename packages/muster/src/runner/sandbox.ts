@@ -257,7 +257,7 @@ export function isThisMachine(host: string): boolean {
 }
 
 /** Everything a sandboxed run is allowed and denied, worked out once from where it runs. */
-export function sandboxPlan(options: { cwd: string; home: string; path: string; config: string; writable: string[]; cache: string; hosts?: string[]; hiddenEnv?: string[]; outside?: boolean }): SandboxPlan {
+export function sandboxPlan(options: { cwd: string; home: string; path: string; config: string; writable: string[]; cache: string; hosts?: string[]; hiddenEnv?: string[]; outside?: boolean; locked?: string[] }): SandboxPlan {
   // Resolved first: containment is checked by segment, and `/home/ada/.`, `x/../.ssh` and `//.cargo` would slip past it.
   const home = resolve(options.home)
   const cwd = resolve(options.cwd)
@@ -295,6 +295,8 @@ export function sandboxPlan(options: { cwd: string; home: string; path: string; 
     }
   }
   locked.push(join(cwd, '.claude'), join(cwd, '.mcp.json'))
+  // What the run itself keeps read-only inside a folder it writes, such as task worktrees in the board's folder.
+  locked.push(...(options.locked ?? []).map((path) => resolve(path)))
   if (options.outside) locked.push(join(cwd, 'CLAUDE.md'), join(cwd, 'AGENTS.md'))
 
   // A worktree commits into the common folder's objects, refs and logs and its own folder, and nothing else there: the rest holds

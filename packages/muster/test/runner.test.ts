@@ -882,6 +882,26 @@ describe('mu run --sandbox --task-worktree', () => {
     expect(await states(dir)).toEqual(['completed'])
   }, 30_000)
 
+  it("a sandboxed run with the board in the repository can't write the task worktrees kept in the board's folder", async () => {
+    const dir = tempDir()
+    const at = gitRepo(dir)
+    const board = { MUSTER_DIR: join(dir, 'web', '.muster') }
+    const env = { ...sandboxFakes(dir, [`printf '%s\\n' "$@" > ${dir}/claude.args`, 'cat >/dev/null', complete, ...done]), ...board }
+    await cli(dir, ['tasks', 'create', 'work', 't'], { env: board })
+    // No task worktree of its own: the board's folder is granted, and the worktrees in it are locked.
+    const run = await cli(dir, ['run', '1', '--agent', 'claude', '--sandbox', '--cwd', at], { env })
+    expect(run.code, run.stderr).toBe(0)
+    const args = readFileSync(join(dir, 'claude.args'), 'utf8').split('\n')
+    const { filesystem } = JSON.parse(args[args.indexOf('--settings') + 1]!).sandbox
+    expect(filesystem.allowWrite).toContain(`/${join(at, '.muster')}`)
+    expect(filesystem.denyWrite).toContain(`/${join(at, '.muster', 'worktrees')}`)
+    // With the board elsewhere, nothing of the repository's worktrees is locked.
+    await cli(dir, ['tasks', 'create', 'work', 't'])
+    expect((await cli(dir, ['run', '1', '--agent', 'claude', '--sandbox', '--cwd', at], { env: sandboxFakes(dir, [`printf '%s\\n' "$@" > ${dir}/claude.args`, 'cat >/dev/null', complete, ...done]) })).code).toBe(0)
+    const plain = readFileSync(join(dir, 'claude.args'), 'utf8').split('\n')
+    expect(JSON.parse(plain[plain.indexOf('--settings') + 1]!).sandbox.filesystem.denyWrite).not.toContain(`/${join(at, '.muster', 'worktrees')}`)
+  }, 30_000)
+
   it('refuses task worktrees in a board folder a confined agent may write, before it claims; elsewhere, or with bypass, the run goes ahead', async () => {
     const dir = tempDir()
     const at = gitRepo(dir)

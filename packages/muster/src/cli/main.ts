@@ -2157,7 +2157,8 @@ async function runAgent(run: Run, parsed: Parsed, onKind?: (kind: string) => voi
   if (allowHost.length && where !== 'local') throw misuse('unknown_flag', `--allow-host is for a sandboxed run on this machine, and this run is on ${where}.`, 'A cloud runner has its own network rules: leave --allow-host out.')
   if (on(parsed.flags, 'trust-external') && where !== 'local') throw misuse('unknown_flag', `--trust-external keeps bypass for a run on this machine, and this run is on ${where}.`, "A cloud runner's sandbox is the boundary there: leave --trust-external out.")
   const idleMs = idleTimeout(str(parsed.flags, 'idle-timeout'), run.io.env.MUSTER_IDLE_TIMEOUT, agent, where)
-  const planned = planTree({ on: on(parsed.flags, 'task-worktree'), cwd: resolvePath(str(parsed.flags, 'cwd') ?? process.cwd()), where, worktree: str(parsed.flags, 'worktree'), base: str(parsed.flags, 'base'), root: str(parsed.flags, 'worktree-root') ?? run.io.env.MUSTER_WORKTREE_ROOT })
+  const treeRootFlag = str(parsed.flags, 'worktree-root') ?? run.io.env.MUSTER_WORKTREE_ROOT
+  const planned = planTree({ on: on(parsed.flags, 'task-worktree'), cwd: resolvePath(str(parsed.flags, 'cwd') ?? process.cwd()), where, worktree: str(parsed.flags, 'worktree'), base: str(parsed.flags, 'base'), root: treeRootFlag })
   // Checked before the board is asked anything: starting a sandbox needs only where the board is.
   if (where !== 'local') return runInCloud(run, parsed, where, agent)
   // These are about a sandbox: on this machine they would do nothing, so they are refused, not ignored.
@@ -2180,14 +2181,17 @@ async function runAgent(run: Run, parsed: Parsed, onKind?: (kind: string) => voi
   // A confined agent may write the folders above: task worktrees in one would be every task's agent's to change. Bypassed, it may write anything.
   const exposed = on(parsed.flags, 'bypass-permissions') ? undefined : exposedRoot(planned, me, writable)
   if (exposed) throw misuse('worktree_root_writable', `The task worktrees would go in ${exposed.root}, ${exposed.why}.`, 'Put them elsewhere with --worktree-root <dir>, or keep the board outside the repository.')
+  // Task worktrees another run made in a folder this one writes (a bypassed run may, its agent unconfined) are locked in any sandbox.
+  const trees = sandboxed || on(parsed.flags, 'bypass-permissions') ? treesOf(planned, cwd, treeRootFlag) : undefined
+  const locks = trees !== undefined && liesIn(trees, writable) ? [trees] : []
   // The cache folders a sandboxed run makes: before the claim for --sandbox, or after it when outside text sandboxes a bypassed run. Removed however the run ends.
   const caches: string[] = []
   try {
     // The board's own host first: a sandboxed `mu` must reach it.
-    const ready = sandboxed ? sandboxFor(run, agent, cwd, writable, [...boardHost(run.io.env.MUSTER_URL), ...allowHost], caches) : undefined
+    const ready = sandboxed ? sandboxFor(run, agent, cwd, writable, locks, [...boardHost(run.io.env.MUSTER_URL), ...allowHost], caches) : undefined
     if (ready && 'secret' in ready) throw misuse('sandbox_cwd_has_secrets', `--sandbox can't open a working folder that holds your secrets (${ready.secret}).`, "Run it in the repository's folder: --cwd <repo>.")
     if (ready && 'detail' in ready) throw new Failure('sandbox_unavailable', ready.message, { hint: ready.hint, next: ready.next })
-    return await runClaimed(run, parsed, agent, me, cwd, writable, ready?.plan, caches, { planned, idleMs }, onKind, onCost)
+    return await runClaimed(run, parsed, agent, me, cwd, writable, ready?.plan, caches, { planned, idleMs, locks }, onKind, onCost)
   } finally {
     for (const cache of caches) rmSync(cache, { recursive: true, force: true })
   }
@@ -2206,6 +2210,16 @@ function exposedRoot(planned: TreePlan | null, me: Holder, writable: string[] | 
   return { root, why: `inside ${inside}, which a confined agent may write: one task's agent could change another's worktree` }
 }
 
+/** Where task worktrees go in a run's repository: its own, or where `--task-worktree` would put them. None outside a repository. */
+function treesOf(planned: TreePlan | null, cwd: string, root: string | undefined): string | undefined {
+  if (planned) return treeRoot(planned.repo, planned.root)
+  try {
+    return treeRoot(repoOf(cwd), root)
+  } catch {
+    return undefined
+  }
+}
+
 /** Why a sandboxed run can't start here: its working folder holds a secret, or this machine (or the agent installed on it) can't be sandboxed. */
 type Unsandboxable = { secret: string } | Unsandboxed
 
@@ -2221,7 +2235,7 @@ type MakePlan = (outside: boolean, at: string, granted: string[]) => SandboxPlan
  * why the run is sandboxed (`announce`, when it wasn't asked for) and what the sandbox leaves open, as the agent says, and makes the run's cache folder,
  * which `caches` keeps for the caller to remove. The plan itself is made after the claim, once a worktree exists for git to be asked about.
  */
-function sandboxFor(run: Run, agent: Agent, cwd: string, writable: string[] | undefined, hosts: string[], caches: string[], announce?: string): { plan: MakePlan } | Unsandboxable {
+function sandboxFor(run: Run, agent: Agent, cwd: string, writable: string[] | undefined, locks: string[], hosts: string[], caches: string[], announce?: string): { plan: MakePlan } | Unsandboxable {
   // Without this the plan drops the working folder from what the agent may read, and the run fails in a way that is hard to read.
   const secret = secretIn(cwd, homedir(), configDir())
   if (secret) return { secret }
@@ -2235,15 +2249,15 @@ function sandboxFor(run: Run, agent: Agent, cwd: string, writable: string[] | un
   const cache = mkdtempSync(join(tmpdir(), 'muster-cache-'))
   caches.push(cache)
   // With outside text in the thread, the instruction files at the folder's root are locked too.
-  return { plan: (outside, at, granted) => sandboxPlan({ cwd: at, home: homedir(), path: env.PATH ?? '', config: configDir(), writable: [...(writable ?? []), ...granted], cache, hosts, hiddenEnv: agent.model ? [agent.model.keyEnv] : [], outside }) }
+  return { plan: (outside, at, granted) => sandboxPlan({ cwd: at, home: homedir(), path: env.PATH ?? '', config: configDir(), writable: [...(writable ?? []), ...granted], cache, hosts, hiddenEnv: agent.model ? [agent.model.keyEnv] : [], outside, locked: locks }) }
 }
 
 /**
  * Claims the task and runs the agent on it to the end, in the plan's sandbox when there is one. `caches` takes the cache folder of a
  * run that outside text sandboxes here, for the caller to remove.
  */
-async function runClaimed(run: Run, parsed: Parsed, agent: Agent, me: Holder, cwd: string, writable: string[] | undefined, makePlan: MakePlan | undefined, caches: string[], how: { planned: TreePlan | null; idleMs: number }, onKind?: (kind: string) => void, onCost?: (cost: number) => void): Promise<number> {
-  const { planned, idleMs } = how
+async function runClaimed(run: Run, parsed: Parsed, agent: Agent, me: Holder, cwd: string, writable: string[] | undefined, makePlan: MakePlan | undefined, caches: string[], how: { planned: TreePlan | null; idleMs: number; locks: string[] }, onKind?: (kind: string) => void, onCost?: (cost: number) => void): Promise<number> {
+  const { planned, idleMs, locks } = how
   const worktree = str(parsed.flags, 'worktree')
   const verifier = newVerifier()
   const claimed = await claimWith(run, parsed, parsed.positionals[0], me, process.pid, verifier)
@@ -2300,7 +2314,7 @@ async function runClaimed(run: Run, parsed: Parsed, agent: Agent, me: Holder, cw
     // Its network is the board's host alone: --allow-host is for --sandbox.
     let ready: ReturnType<typeof sandboxFor>
     try {
-      ready = sandboxFor(run, agent, at, writable, boardHost(run.io.env.MUSTER_URL), caches, `sandboxed #${task}  its thread has text from ${from}; --trust-external runs it as asked`)
+      ready = sandboxFor(run, agent, at, writable, locks, boardHost(run.io.env.MUSTER_URL), caches, `sandboxed #${task}  its thread has text from ${from}; --trust-external runs it as asked`)
     } catch (error) {
       return giveBack(error)
     }
