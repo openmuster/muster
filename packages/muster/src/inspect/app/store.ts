@@ -34,15 +34,20 @@ const OPEN: readonly TaskState[] = ['waiting', 'ready', 'claimed', 'blocked']
  * text character in the row's own ink, never an emoji, which a browser may paint in colour: the pages
  * have no colour of their own.
  */
-export const GLYPH: Record<TaskState, string> = {
+export const GLYPH: Record<Shown, string> = {
   waiting: '◌',
   ready: '○',
   claimed: '●',
+  verifying: '◐',
   blocked: '‖',
   completed: '✓',
   failed: '✕',
   canceled: '–',
 }
+
+/** What a task's state reads as: a claimed task whose check is running reads `verifying`. It is still claimed. */
+export type Shown = TaskState | 'verifying'
+export const shown = (task: Pick<TaskListing, 'state' | 'verifying'>): Shown => (task.state === 'claimed' && task.verifying ? 'verifying' : task.state)
 
 export const tasksFor = (state: State, tab: Tab): TaskListing[] => state.tasks.filter((task) => (tab === 'all' ? true : tab === 'open' ? OPEN.includes(task.state) : task.state === tab))
 
@@ -148,7 +153,8 @@ export function actionsFor(task: TaskListing, viewer: Viewer | null, kept: Kept 
   const holds = task.state === 'claimed' && heldHere(task, viewer, kept)
   const can: Record<TaskAction, boolean> = {
     claim: task.state === 'ready' && may(viewer, task.channel, 'label') && (task.for === null || task.for === viewer.profile),
-    complete: holds,
+    // Said done already: its runner's check answers it now.
+    complete: holds && !task.verifying,
     renew: holds,
     release: holds,
     block: holds || ((task.state === 'ready' || task.state === 'waiting') && changes),

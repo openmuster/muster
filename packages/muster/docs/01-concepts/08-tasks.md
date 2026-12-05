@@ -76,6 +76,11 @@ mu tasks create ship "Ship it" --needs 12 --needs 14
 - The second fails the task with `exited 1` when the tests fail.
 - The third is `waiting` until both complete, then `ready`.
 
+"Verifying" is `claimed` with something on it too: a task with a check
+whose holder said done, and whose check is still to run. It is still held,
+and nothing that needs it is ready until the check passes. See
+[Make a task pass a check](../03-guides/26-verify-until-done.md).
+
 Route work with your own labels (`step=review`) and filter on them:
 `mu tasks claim --ready work/ --label step=review`.
 

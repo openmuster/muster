@@ -245,8 +245,9 @@ describe('the page store', () => {
   })
 
   it('gives every task state a glyph of its own, one text character that no browser paints as an emoji', () => {
-    const glyphs = TASK_STATES.map((state) => GLYPH[state])
-    expect(new Set(glyphs).size).toBe(TASK_STATES.length)
+    // A claimed task whose check runs reads `verifying`, with a glyph of its own.
+    const glyphs = [...TASK_STATES, 'verifying' as const].map((state) => GLYPH[state])
+    expect(new Set(glyphs).size).toBe(TASK_STATES.length + 1)
     for (const glyph of glyphs) {
       expect([...glyph], glyph).toHaveLength(1)
       expect(/\p{Emoji}/u.test(glyph), glyph).toBe(false)
@@ -344,6 +345,16 @@ describe("the actions in a task's thread", () => {
         const id = await create(backend)
         const claimed = await backend.taskClaim(viewer, { id }).catch(() => null)
         return claimed && { id, kept: { token: claimed.token, epoch: claimed.task.claim!.epoch } }
+      },
+    },
+    {
+      state: 'verifying here',
+      make: async (backend, viewer) => {
+        const id = await create(backend, { check: { command: 'true' } })
+        const claimed = await backend.taskClaim(viewer, { id }).catch(() => null)
+        if (!claimed) return null
+        await backend.taskComplete(viewer, { id, token: claimed.token })
+        return { id, kept: { token: claimed.token, epoch: claimed.task.claim!.epoch } }
       },
     },
     {

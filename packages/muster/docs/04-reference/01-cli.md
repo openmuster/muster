@@ -79,6 +79,8 @@ tasks
   tasks create <channel> <text>  [--label k=v]... [--needs <id>]...
        [--for <profile>] [--claim] [--hold <kind> [--reason <text>]]
        [--attach <path>]...
+       [--verify <cmd> | --judge <cmd>] [--verify-attempts 3]
+       [--verify-timeout 10m]    a check it must pass to complete
   tasks create <id>              make a thread a task
   tasks create <channel> --file plan.json
   tasks plan - | <file>          stages of tasks in one write, from JSON:
@@ -89,7 +91,10 @@ tasks
   tasks renew <id> [--lease 15m]
   tasks release <id>
   tasks complete <id> [<result>]
-  tasks fail <id> <reason>
+                                 with a check, verifying until it passes
+  tasks fail <id> <reason> [--kind <kind>]
+  tasks verdict <id> --pass | --fail [<reason>]
+                                 answer a verifying task's check by hand
   tasks block <id> [<reason>] [--kind needs_input]
   tasks unblock <id>
   tasks answer <id>... <text>    reply in each one's thread and unblock it,

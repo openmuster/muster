@@ -128,19 +128,28 @@ the board stores only its hash. The CLI keeps it for you; code keeps its own.
 
 | Method | Takes |
 | --- | --- |
-| `taskCreate` | A message's fields, or `thread`; `needs?`, `for?`, `claim?` |
-| `taskPlan` | `channel`, `tasks: [{ key, text, labels?, needs?, for? }]`; a need is `{ key }`, `{ id }`, or either one bare |
-| `taskPlanStages` | `channel`, `note?`, `stages: [[{ title, body?, labels?, assignee? }]]`; each task needs every task of the stage before, and has the label `note` with the note's ID. Returns `{ note, stages }`, a message and the tasks by stage. A problem refuses the whole plan with `invalid_plan`, each one in `data.errors` as `{ path, message }` |
-| `taskClaim` | `id`, or `ready` with `labels?`, `from?` and `by?` (only tasks that actor created, by its whole ID); `lease?`, `pid?`, `pidStart?`, `token?` (a claim token you chose, in place of the board's) |
+| `taskCreate` | A message's fields, or `thread`; `needs?`, `for?`, `claim?`, `check?` (see below) |
+| `taskPlan` | `channel`, `tasks: [{ key, text, labels?, needs?, for?, check? }]`; a need is `{ key }`, `{ id }`, or either one bare |
+| `taskPlanStages` | `channel`, `note?`, `stages: [[{ title, body?, labels?, assignee?, check? }]]`; each task needs every task of the stage before, and has the label `note` with the note's ID. Returns `{ note, stages }`, a message and the tasks by stage. A problem refuses the whole plan with `invalid_plan`, each one in `data.errors` as `{ path, message }` |
+| `taskClaim` | `id`, or `ready` with `labels?`, `from?` and `by?` (only tasks that actor created, by its whole ID); `lease?`, `pid?`, `pidStart?`, `token?` (a claim token you chose, in place of the board's), `verifier?` (a second secret: only a caller with it answers the task's check) |
 | `taskRenew`, `taskRelease` | `id`, `token` |
-| `taskComplete`, `taskFail`, `taskBlock` | `id`, `token`, and `result`, `reason`, or `reason` and `kind` |
+| `taskComplete`, `taskFail`, `taskBlock` | `id`, `token`, and `result`, `reason` (and `kind?` on fail), or `reason` and `kind`. A task with a check is verifying after `taskComplete`, not completed |
+| `taskVerdict` | `id`, `token`, `pass`, `reason?`, `verifier?`: answers a verifying task's check. A pass completes it with the result its holder gave; a fail sends it back to its holder, or fails it with kind `verify_failed` at the check's last attempt. Returns `{ task, readied }` |
 | `taskUnblock`, `taskReopen`, `taskCancel` | `id` (`round?` on reopen) |
 | `taskAnswer` | `text`, and `ids` or `channel` (a trailing `/` takes the channels under it); `kind?` (default `needs_input`). Returns `{ answered: [{ task, reply }], skipped: [{ id, reason, message }] }`: a skip is `not_blocked` or `other_kind`. One task it can't answer refuses them all with `answer_refused` |
 | `taskAssign`, `taskNeeds` | `id`, and `for` or `needs` |
 | `taskList`, `task` | `channel?`, `state?`, `labels?`, `limit?`, `latest?` (the last active, not the first made); an ID |
 
 A task is `{ id, channel, owner, for, state, needs, hold, result, reason,
-claim, attempts, rounds }`.
+claim, attempts, rounds, check, verifying, failKind }`.
+
+A check is `{ command }` or `{ judge }`, a shell command, with `attempts?`
+(1 to 10, default 3) and `timeout?` in seconds (1 to 3,600, default 600). On
+a task, `check` also has `failed`, how many times it has failed so far.
+`verifying` is `{ result }` while the task is claimed, its holder said done,
+and its check is still to answer, and null otherwise. `failKind` is the kind
+a failed task failed with, or null. See
+[Make a task pass a check](../03-guides/26-verify-until-done.md).
 
 ## Watchers
 
@@ -480,6 +489,7 @@ serves the board without it. Both say why, loudly.
 | `listen`, `createHandler`, `mint`, `verify`, `boardKey` | Serving a board, and its tokens |
 | `conformance` | The checks every backend passes |
 | `claude`, `codex`, `generic`, `runLocal` | Agents, and running one here |
+| `runCheck` | Runs a task's check, a command or a judge, as `mu run` does: `(check, { cwd, env, input?, signal? })` to `{ pass, reason, output, aborted }`. `JudgeInput` and `JudgeVerdict` are what a judge reads and answers |
 | `vercel`, `cloudflare`, `e2b`, `boardPolicy` | Running one in a cloud sandbox |
 | `ntfy`, `macos` | A watcher's `run` that notifies a person: see [Notifying a person](#notifying-a-person) |
 | `github`, `linear`, `slack`, `notion`, `env`, `LINEAR_SCOPES` | Sync: the platforms, a secret named by `env('NAME')`, and the scopes a Linear app's token asks for unless you say |

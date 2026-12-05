@@ -58,6 +58,20 @@ or Notion, or sends scheduled messages.
 
 ### Added
 
+- A task can name a check it must pass before it counts as completed:
+  `mu tasks create <channel> <text> --verify '<cmd>'`, or `"check"` in a plan
+  and in `taskCreate`. Once the agent says done, the task is `verifying`, not
+  `completed`, and `mu run` (or `mu tasks run`) runs the check in the
+  agent's working folder, under the same claim and lease. It posts how the
+  check went in the thread, with known secrets cut out. A pass completes
+  the task; a fail sends the agent back, up to `--verify-attempts` (3), and
+  then the board fails the task with kind `verify_failed`. `--judge '<cmd>'`
+  is a check that reads the task and the run as JSON on stdin and answers
+  `{ "pass", "reason" }`. Only the runner that claimed the task answers its
+  check, with a secret it keeps from the agent; a runner runs only its own
+  principal's checks, and a token held to channels can't set one. `mu tasks
+  verdict` answers a check by hand, and `mu tasks fail --kind` fails a task
+  with a kind. See "Make a task pass a check".
 - The inspector has a palette: press `/`, or **jump to or search** in the
   sidebar, to jump to a task by its ID, or to
   a channel, task or thread by a few of its letters, to search every message

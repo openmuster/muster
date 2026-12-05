@@ -117,6 +117,7 @@ export type Backend = {
   taskRelease: Op<typeof tasks.release>
   taskComplete: Op<typeof tasks.complete>
   taskFail: Op<typeof tasks.fail>
+  taskVerdict: Op<typeof tasks.verdict>
   taskBlock: Op<typeof tasks.block>
   taskUnblock: Op<typeof tasks.unblock>
   taskAnswer: Op<typeof tasks.answer>

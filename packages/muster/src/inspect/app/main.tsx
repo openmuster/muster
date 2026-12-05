@@ -2,10 +2,10 @@ import { Activity, Bell, Hash, ListTodo, Menu, Paperclip, Search, Tag, UserPlus,
 import { useEffect, useReducer, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode, type RefObject } from 'react'
 import { createRoot } from 'react-dom/client'
 import type { FeedEvent, ThreadSummary } from '../../core/reads.ts'
-import type { TaskListing, TaskState } from '../../core/tasks.ts'
+import type { TaskListing } from '../../core/tasks.ts'
 import type { Message } from '../../model.ts'
 import type { JoinRecord } from '../../serve/joins.ts'
-import { ACTIONS, actionsFor, announcements, FIRST_RUN, firstRun, GLYPH, initial, link, openCount, reduce, refusal, requestFor, staleClaims, TABS, tasksFor, unchanged, who, type Kept, type Tab, type TaskAction, type Viewer } from './store.ts'
+import { ACTIONS, actionsFor, announcements, FIRST_RUN, firstRun, GLYPH, initial, link, openCount, reduce, refusal, requestFor, shown, staleClaims, TABS, tasksFor, unchanged, who, type Kept, type Shown, type Tab, type TaskAction, type Viewer } from './store.ts'
 import { MARK_PATH } from '../mark.ts'
 import { useKeys, type Binding } from './keys.ts'
 import { paletteItems, said as sayCount, SEARCH_MIN, searchItems, type Item } from './palette.ts'
@@ -115,7 +115,7 @@ function Link(props: { href: string; go: (href: string) => void; on?: boolean; c
  * J and K). `key` names the row, so the keyboard can come back to it when its thread is closed.
  */
 /** A task's state: its glyph, then its name. The glyph is for the eye; a screen reader says the name. */
-const State = (props: { state: TaskState }) => (
+const State = (props: { state: Shown }) => (
   <>
     <span className="glyph" aria-hidden="true">{GLYPH[props.state]}</span>
     {props.state}
@@ -631,7 +631,7 @@ function App() {
                 <div role="listbox" aria-label={`${view.tab} tasks`}>
                   {tasksFor(state, view.tab).map((task) => (
                     <div key={task.id} className={`row ${task.state}${thread === task.id ? ' on' : ''}`} {...option(`task-${task.id}`, task.id, thread === task.id)}>
-                      <span className="state"><State state={task.state} /></span>
+                      <span className="state"><State state={shown(task)} /></span>
                       <span className="id">#{task.id}</span>
                       <span className="text">{task.text.split('\n')[0]}</span>
                       {Object.entries(task.labels).map(([key, value]) => (
@@ -745,7 +745,8 @@ function App() {
                   <div className="by holder">
                     <div>{task.claim ? `held by ${who(task.claim.by)}` : 'not held'}</div>
                     <div>
-                      <State state={task.state} />
+                      <State state={shown(task)} />
+                      {task.verifying && task.check && ` · check ${task.check.failed + 1} of ${task.check.attempts}`}
                       {task.claim && ` · ${left(task.claim.until)}, until ${clock(task.claim.until)}`}
                       {task.hold && ` · ${task.hold.kind}`}
                     </div>

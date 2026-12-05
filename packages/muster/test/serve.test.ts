@@ -102,6 +102,7 @@ describe('serve', () => {
       taskRelease: [{ id: task.id }],
       taskComplete: [{ id: task.id }],
       taskFail: [{ id: task.id }],
+      taskVerdict: [{ id: task.id, pass: true }],
       taskBlock: [{ id: task.id }],
       taskUnblock: [{ id: task.id }],
       taskAnswer: [{ ids: [task.id], text: 'x' }],

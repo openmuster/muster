@@ -147,6 +147,16 @@ export async function conformance(team: Board): Promise<Check[]> {
     const done = await b.taskComplete({ id: work, token, result: 'done' })
     return done.task.state === 'completed' && done.readied.length === 1
   })
+  await check('a task with a check is verifying once its holder says done, and completes only on a passing verdict from the claim\'s verifier', async () => {
+    const made = (await a.taskCreate({ channel, text: 'checked', check: { command: 'true', attempts: 1 } })).task
+    const verifier = 'conformance-verifier-' + 'abcdefghijklmnopqrstuvwxyz'
+    const held = await b.taskClaim({ id: made.id, lease: 60, verifier })
+    const said = await b.taskComplete({ id: made.id, token: held.token, result: 'done' })
+    if (said.task.state !== 'claimed' || said.task.verifying === null) return `said done: ${said.task.state}`
+    const forged = await reasonOf(b.taskVerdict({ id: made.id, token: held.token, pass: true }))
+    const passed = await b.taskVerdict({ id: made.id, token: held.token, verifier, pass: true })
+    return (forged === 'not_the_verifier' && passed.task.state === 'completed' && passed.task.result === 'done') || `no verifier: ${forged}, then ${passed.task.state}`
+  })
   await check("a claim's secret is not in the feed", async () => !JSON.stringify(await team.events({ after: 0, filter: { channel } })).includes(token))
   await check('a block holds a task with a kind, and unblock readies it', async () => {
     const task = (await a.taskCreate({ channel, text: 'ask' })).task

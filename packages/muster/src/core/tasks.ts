@@ -18,6 +18,26 @@ export const PLAN_MAX = 100
 /** How long a result or a reason may be: what `complete`, `fail`, `block` and `cancel` take. */
 export const RESULT_MAX = 1000
 
+/** How many times a task's check may fail before the task fails: the default, and the most a task may ask for. */
+export const CHECK_ATTEMPTS_DEFAULT = 3
+export const CHECK_ATTEMPTS_MAX = 10
+/** How long a check may run, in seconds: the default, and the most a task may ask for. */
+export const CHECK_TIMEOUT_DEFAULT_S = 600
+export const CHECK_TIMEOUT_MAX_S = 3600
+/** How long a check's command may be. */
+export const CHECK_MAX = 2000
+/** The kind a task fails with once its check has failed as many times as it allows. */
+export const VERIFY_FAILED = 'verify_failed'
+
+/**
+ * What a task must pass before it counts as completed: a `command`, which passes when it exits 0, or a
+ * `judge`, a command that reads the task and the run on stdin and answers `{ "pass", "reason" }` on stdout.
+ * `attempts` is how many times it may fail before the task fails; `timeout`, in seconds, how long it may run.
+ */
+export type CheckRequest = ({ command: string; judge?: undefined } | { judge: string; command?: undefined }) & { attempts?: number; timeout?: number }
+/** A task's check as the board keeps it, with how many times it has failed so far. */
+export type TaskCheck = ({ command: string } | { judge: string }) & { attempts: number; timeout: number; failed: number }
+
 export const TASK_STATES = ['waiting', 'ready', 'claimed', 'blocked', 'completed', 'failed', 'canceled'] as const
 export type TaskState = (typeof TASK_STATES)[number]
 export const OPEN_STATES: readonly TaskState[] = ['waiting', 'ready', 'claimed', 'blocked']
@@ -35,6 +55,15 @@ export type Task = {
   claim: { by: By; until: string; epoch: number } | null
   attempts: number
   rounds: number
+  /** The check it must pass before it counts as completed, or null for a task that has none. */
+  check: TaskCheck | null
+  /**
+   * Its holder said it is done, with this result, and its check is still to answer: it shows as `verifying`,
+   * and is still claimed. Null otherwise.
+   */
+  verifying: { result: string | null } | null
+  /** The kind a failed task failed with, when it was given one (`verify_failed`, `idle_timeout`). */
+  failKind: string | null
 }
 
 type TaskRow = {
@@ -57,6 +86,12 @@ type TaskRow = {
   claim_pid_start: string | null
   attempts: number
   rounds: number
+  check_spec: string | null
+  check_failed: number
+  verifying: number
+  pending_result: string | null
+  claim_verifier: string | null
+  fail_kind: string | null
 }
 
 type Emit = (draft: Draft) => { seq: number }
@@ -98,6 +133,9 @@ function toTask(ctx: Context, row: TaskRow, root: Message): Task {
     claim: row.state === 'claimed' && !over ? { by: { principal: row.claim_principal!, profile: row.claim_profile }, until: row.claim_until!, epoch: row.epoch } : null,
     attempts: row.attempts,
     rounds: row.rounds,
+    check: row.check_spec === null ? null : ({ ...(JSON.parse(row.check_spec) as object), failed: row.check_failed } as TaskCheck),
+    verifying: row.state === 'claimed' && !over && row.verifying === 1 ? { result: row.pending_result } : null,
+    failKind: row.state === 'failed' ? row.fail_kind : null,
   }
 }
 
@@ -317,6 +355,8 @@ export function budgets(ctx: Context, caller: Caller): { budgets: { channel: str
 export type CreateRequest = (PostRequest | { thread: number; idempotencyKey?: string; idempotencyMatch?: IdempotencyMatch }) & {
   needs?: number[]
   for?: string
+  /** What it must pass before it counts as completed. */
+  check?: CheckRequest
   claim?: { lease?: number; pid?: number; pidStart?: string; token?: string }
   /** Made held, in the same write: no one can claim it between its making and its block. */
   hold?: { kind?: string; reason?: string }
@@ -339,7 +379,7 @@ function makeTask(
   ctx: Context,
   caller: Caller,
   root: Message,
-  options: { needs?: readonly number[]; for?: string | undefined; state?: 'ready' | 'waiting' },
+  options: { needs?: readonly number[]; for?: string | undefined; state?: 'ready' | 'waiting'; check?: Omit<TaskCheck, 'failed'> | null },
   emit: Emit,
 ) {
   if (rowOf(ctx, root.id)) throw new Failure('already_a_task', `${root.id} is already a task.`)
@@ -349,8 +389,28 @@ function makeTask(
     by: byOf(caller),
     channel: root.channel,
     thread: root.id,
-    data: { id: root.id, state: options.state ?? restingState(ctx, needs), needs, for: options.for === undefined ? null : profileName(options.for) },
+    data: { id: root.id, state: options.state ?? restingState(ctx, needs), needs, for: options.for === undefined ? null : profileName(options.for), ...(options.check ? { check: options.check } : {}) },
   })
+}
+
+/**
+ * A task's check, as given, made whole and checked before anything is written. A check is a command a runner
+ * starts on its own machine, so only a caller that may do everything its principal may sets one: a token held
+ * to channels, such as a sandboxed agent's, never does, or what it wrote would run outside its sandbox.
+ */
+export function checkOf(caller: Caller, check: unknown): Omit<TaskCheck, 'failed'> | null {
+  if (check === undefined || check === null) return null
+  const shape = 'A check is { "command": "<cmd>" } or { "judge": "<cmd>" }, with "attempts" and "timeout" (seconds) if you like.'
+  if (!isRecord(check)) throw misuse('invalid_check', `${show(check)} isn't a check.`, shape)
+  for (const key of Object.keys(check)) if (!['command', 'judge', 'attempts', 'timeout'].includes(key)) throw misuse('invalid_check', `"${key}" isn't part of a check.`, shape)
+  const { command, judge, attempts, timeout } = check
+  if ((command === undefined) === (judge === undefined)) throw misuse('invalid_check', 'A check is a command or a judge: give one of them.', shape)
+  const run = command ?? judge
+  if (typeof run !== 'string' || run.trim().length === 0 || run.length > CHECK_MAX || run.includes('\0')) throw misuse('invalid_check', `A check's command is text of 1 to ${CHECK_MAX} characters.`, shape)
+  if (attempts !== undefined && !(Number.isInteger(attempts) && (attempts as number) >= 1 && (attempts as number) <= CHECK_ATTEMPTS_MAX)) throw misuse('invalid_check', `A check's attempts are 1 to ${CHECK_ATTEMPTS_MAX}.`)
+  if (timeout !== undefined && !(Number.isInteger(timeout) && (timeout as number) >= 1 && (timeout as number) <= CHECK_TIMEOUT_MAX_S)) throw misuse('invalid_check', `A check's timeout is 1 to ${CHECK_TIMEOUT_MAX_S} seconds.`)
+  if (caller.can !== undefined) throw new Failure('check_not_allowed', "A token held to channels can't set a check: a check is a command that runs on the runner's machine.", { hint: 'Set it as the board\'s owner, or with a token that is not held to channels.' })
+  return { ...(command !== undefined ? { command: run } : { judge: run }), attempts: (attempts as number | undefined) ?? CHECK_ATTEMPTS_DEFAULT, timeout: (timeout as number | undefined) ?? CHECK_TIMEOUT_DEFAULT_S }
 }
 
 /**
@@ -358,17 +418,19 @@ function makeTask(
  * processes and derives the same secret in each. It is a secret like the board's own, so it has to be
  * as hard to guess: 32 to 200 characters of base64url, which an HMAC-SHA256 is.
  */
-function chosenToken(token: unknown): string | undefined {
+function chosenToken(token: unknown, what: 'token' | 'verifier' = 'token'): string | undefined {
   if (token === undefined) return undefined
   // Long enough, and not a placeholder: a value of a few repeated characters is one somebody typed.
   if (typeof token !== 'string' || !/^[A-Za-z0-9_-]{32,200}$/.test(token) || new Set(token).size < 8) {
+    if (what === 'verifier') throw misuse('invalid_verifier', 'A verifier is 32 to 200 characters of base64url.', 'Make it from random bytes, and keep it from the agent.')
     throw misuse('invalid_claim_token', 'A claim token you choose is 32 to 200 characters of base64url.', 'Derive it from a secret, such as an HMAC-SHA256 of the run\'s ID. Leave it out and the board makes one.')
   }
   return token
 }
 
-function claimNow(ctx: Context, caller: Caller, row: TaskRow, root: Message, claim: { lease?: number; pid?: number; pidStart?: string; token?: string }, emit: Emit): string {
+function claimNow(ctx: Context, caller: Caller, row: TaskRow, root: Message, claim: { lease?: number; pid?: number; pidStart?: string; token?: string; verifier?: string }, emit: Emit): string {
   const token = chosenToken(claim.token) ?? randomBytes(16).toString('base64url')
+  const verifier = chosenToken(claim.verifier, 'verifier')
   const until = new Date(ctx.now().getTime() + leaseMs(claim.lease)).toISOString()
   emit({
     type: 'task.claimed',
@@ -377,25 +439,26 @@ function claimNow(ctx: Context, caller: Caller, row: TaskRow, root: Message, cla
     thread: root.id,
     // Whether the claimer was a token held to channels, such as a sandbox's: a workflow trusts a step's
     // result only from a claim its own worker made, never from one an agent in the run's channel made.
-    data: { id: row.id, epoch: row.epoch + 1, until, token: hashOf(token), pid: claim.pid ?? null, pidStart: claim.pidStart ?? null, from: 'ready', ...(caller.can !== undefined ? { narrowed: true } : {}) },
+    data: { id: row.id, epoch: row.epoch + 1, until, token: hashOf(token), pid: claim.pid ?? null, pidStart: claim.pidStart ?? null, from: 'ready', ...(caller.can !== undefined ? { narrowed: true } : {}), ...(verifier ? { verifier: hashOf(verifier) } : {}) },
   })
   return token
 }
 
 export function create(ctx: Context, caller: Caller, request: CreateRequest): { task: Task; message: Message; token?: string } {
   const hold = request.hold ? holdOf(request.hold) : null
+  const check = checkOf(caller, request.check)
   if (hold && request.claim) throw misuse('hold_and_claim', 'A task made held is not claimed: it is for later.', 'Make it held, or claim it, not both.')
   if ('thread' in request) {
     return once(
       ctx,
       caller,
       request.idempotencyKey,
-      fingerprintBy(request, { op: 'tasks.create', thread: request.thread, needs: request.needs ?? [], for: request.for ?? null, ...(hold ? { hold } : {}) }, { op: 'tasks.create', thread: request.thread }),
+      fingerprintBy(request, { op: 'tasks.create', thread: request.thread, needs: request.needs ?? [], for: request.for ?? null, ...(hold ? { hold } : {}), ...(check ? { check } : {}) }, { op: 'tasks.create', thread: request.thread }),
       (emit) => {
         const root = messageFor(ctx, caller, request.thread)
         if (root.re !== null) throw new Failure('not_a_root', `${request.thread} is a reply; a task is a thread's first message.`, { next: [`mu tasks create ${root.thread}`] })
         authorize(caller, root.channel, 'post')
-        makeTask(ctx, caller, root, { needs: request.needs ?? [], for: request.for }, emit)
+        makeTask(ctx, caller, root, { needs: request.needs ?? [], for: request.for, check }, emit)
         if (hold) holdNew(ctx, caller, root, hold, emit)
         const token = request.claim && rowOf(ctx, root.id)!.state === 'ready' ? claimNow(ctx, caller, rowOf(ctx, root.id)!, root, request.claim, emit) : undefined
         return { answer: { task: view(ctx, root.id), message: findMessage(ctx.db, root.id)!, ...(token ? { token } : {}) }, ref: root.id }
@@ -403,16 +466,16 @@ export function create(ctx: Context, caller: Caller, request: CreateRequest): { 
       (id: number) => ({ task: view(ctx, id), message: findMessage(ctx.db, id)! }),
     )
   }
-  const { needs, for: assignee, claim, idempotencyKey, idempotencyMatch, hold: _hold, ...message } = request
+  const { needs, for: assignee, claim, idempotencyKey, idempotencyMatch, hold: _hold, check: _check, ...message } = request
   return once(
     ctx,
     caller,
     idempotencyKey,
-    fingerprintBy({ idempotencyMatch }, { op: 'tasks.create', message, needs: needs ?? [], for: assignee ?? null, ...(hold ? { hold } : {}) }, { op: 'tasks.create', channel: message.channel }),
+    fingerprintBy({ idempotencyMatch }, { op: 'tasks.create', message, needs: needs ?? [], for: assignee ?? null, ...(hold ? { hold } : {}), ...(check ? { check } : {}) }, { op: 'tasks.create', channel: message.channel }),
     (emit) => {
       // The transaction is already open: post() joins it through the same write.
       const root = postInside(ctx, caller, message, emit)
-      makeTask(ctx, caller, root, { needs: needs ?? [], for: assignee }, emit)
+      makeTask(ctx, caller, root, { needs: needs ?? [], for: assignee, check }, emit)
       if (hold) holdNew(ctx, caller, root, hold, emit)
       const token = claim && rowOf(ctx, root.id)!.state === 'ready' ? claimNow(ctx, caller, rowOf(ctx, root.id)!, root, claim, emit) : undefined
       return { answer: { task: view(ctx, root.id), message: findMessage(ctx.db, root.id)!, ...(token ? { token } : {}) }, ref: root.id }
@@ -430,7 +493,7 @@ function postInside(ctx: Context, caller: Caller, request: PostRequest, emit: Em
 
 /** What a task in a plan waits for: an earlier task by its key, or a task already on the board by its ID. Either may be written bare. */
 export type PlanNeed = { key: string } | { id: number } | string | number
-export type PlanTask = { key: string; text: string; labels?: Record<string, string>; needs?: PlanNeed[]; for?: string }
+export type PlanTask = { key: string; text: string; labels?: Record<string, string>; needs?: PlanNeed[]; for?: string; check?: CheckRequest }
 
 const NEED_SHAPE = 'A need is an earlier task\'s key or a task\'s ID: { "key": "a" } or { "id": 12 }, or either one bare, "a" or 12.'
 const isId = (value: unknown): value is number => typeof value === 'number' && Number.isInteger(value) && value > 0
@@ -490,6 +553,14 @@ export function plan(ctx: Context, caller: Caller, request: { channel: string; t
   if (!Array.isArray(request.tasks) || request.tasks.length === 0) throw misuse('empty_plan', 'A plan is a JSON array of tasks, with at least one.')
   if (request.tasks.length > PLAN_MAX) throw new Failure('plan_too_large', `A plan holds at most ${PLAN_MAX} tasks.`, { hint: 'Queue it in several writes.' })
   const needed = planNeeds(request.tasks)
+  const checks = request.tasks.map((task) => {
+    try {
+      return checkOf(caller, task.check)
+    } catch (error) {
+      if (error instanceof Failure && error.reason === 'invalid_check') throw misuse('invalid_plan', `"${task.key}" has a check that isn't one: ${error.message}`)
+      throw error
+    }
+  })
   return once(
     ctx,
     caller,
@@ -500,7 +571,7 @@ export function plan(ctx: Context, caller: Caller, request: { channel: string; t
       request.tasks.forEach((task, at) => {
         const needs = needed[at]!.map((need) => ('id' in need ? need.id : made.get(need.key)!))
         const root = postInside(ctx, caller, { channel: request.channel, text: task.text, ...(task.labels ? { labels: task.labels } : {}) }, emit)
-        makeTask(ctx, caller, root, { needs, for: task.for }, emit)
+        makeTask(ctx, caller, root, { needs, for: task.for, check: checks[at] ?? null }, emit)
         made.set(task.key, root.id)
       })
       const ids = [...made.entries()]
@@ -511,7 +582,7 @@ export function plan(ctx: Context, caller: Caller, request: { channel: string; t
 }
 
 /** One task of a staged plan: what `tasks create` takes, with the text as a title and an optional body. */
-export type StagedTask = { title: string; body?: string; labels?: Record<string, string>; assignee?: string }
+export type StagedTask = { title: string; body?: string; labels?: Record<string, string>; assignee?: string; check?: CheckRequest }
 
 /** Stages that run in order, each task of a stage waiting for every task of the one before, and a note they all read. */
 export type StagedPlan = { channel: string; note?: string; stages: StagedTask[][]; idempotencyKey?: string; idempotencyMatch?: IdempotencyMatch }
@@ -521,7 +592,7 @@ export type Staged = { note: Message | null; stages: Task[][] }
 /** The label that points each task of a staged plan at the plan's note, by the note's ID. */
 const NOTE_LABEL = 'note'
 
-const TASK_FIELDS = ['title', 'body', 'labels', 'assignee']
+const TASK_FIELDS = ['title', 'body', 'labels', 'assignee', 'check']
 const PLAN_FIELDS = ['channel', 'note', 'stages', 'idempotencyKey', 'idempotencyMatch']
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value)
 
@@ -541,7 +612,9 @@ function checked<T>(problems: { path: string; message: string }[], path: string,
  * so nothing about its shape is taken on trust. Every problem is named by its path (`stages[1][2].title`),
  * with the checks `tasks create` makes.
  */
-function stagesOf(request: StagedPlan): { channel: string; note: string | null; stages: { text: string; labels: Record<string, string>; for: string | undefined }[][] } {
+type StagedRow = { text: string; labels: Record<string, string>; for: string | undefined; check: Omit<TaskCheck, 'failed'> | null }
+
+function stagesOf(caller: Caller, request: StagedPlan): { channel: string; note: string | null; stages: StagedRow[][] } {
   const problems: { path: string; message: string }[] = []
   const problem = (path: string, message: string) => void problems.push({ path, message })
   if (!isRecord(request)) throw misuse('invalid_plan', 'A staged plan is { "channel", "note", "stages" }.')
@@ -552,7 +625,7 @@ function stagesOf(request: StagedPlan): { channel: string; note: string | null; 
     if (typeof request.note !== 'string') problem('note', 'The note is text.')
     else note = checked(problems, 'note', () => messageText(request.note!)) ?? null
   }
-  const stages: { text: string; labels: Record<string, string>; for: string | undefined }[][] = []
+  const stages: StagedRow[][] = []
   if (!Array.isArray(request.stages) || request.stages.length === 0) problem('stages', 'A staged plan is a list of stages, with at least one.')
   else {
     const total = request.stages.reduce((sum: number, stage: unknown) => sum + (Array.isArray(stage) ? stage.length : 0), 0)
@@ -567,10 +640,10 @@ function stagesOf(request: StagedPlan): { channel: string; note: string | null; 
           const here = `${at}[${t}]`
           if (!isRecord(task)) {
             problem(here, `A task is { ${TASK_FIELDS.map((field) => `"${field}"`).join(', ')} }.`)
-            return { text: '', labels: {}, for: undefined }
+            return { text: '', labels: {}, for: undefined, check: null }
           }
           for (const key of Object.keys(task)) if (!TASK_FIELDS.includes(key)) problem(`${here}.${key}`, `"${key}" isn't part of a staged task: it has ${TASK_FIELDS.join(', ')}.${key === 'needs' ? ' A task waits for the stage before it.' : ''}`)
-          const { title, body, labels, assignee } = task
+          const { title, body, labels, assignee, check } = task
           if (typeof title !== 'string' || title.trim().length === 0) problem(`${here}.title`, 'A task needs a title.')
           else if (/[\r\n]/.test(title)) problem(`${here}.title`, 'A title is one line: put the rest in "body".')
           if (body !== undefined && typeof body !== 'string') problem(`${here}.body`, 'A body is text.')
@@ -589,7 +662,8 @@ function stagesOf(request: StagedPlan): { channel: string; note: string | null; 
           }
           let assigned: string | undefined
           if (assignee !== undefined) assigned = typeof assignee === 'string' ? checked(problems, `${here}.assignee`, () => profileName(assignee)) : (problem(`${here}.assignee`, "An assignee is a profile's name."), undefined)
-          return { text, labels: clean, for: assigned }
+          const verify = check === undefined ? null : (checked(problems, `${here}.check`, () => checkOf(caller, check)) ?? null)
+          return { text, labels: clean, for: assigned, check: verify }
         }),
       )
     })
@@ -607,7 +681,7 @@ function stagesOf(request: StagedPlan): { channel: string; note: string | null; 
  * It writes what posting the note and a `tasks create` for each task would, in the same order.
  */
 export function planStages(ctx: Context, caller: Caller, request: StagedPlan): Staged {
-  const plan = stagesOf(request)
+  const plan = stagesOf(caller, request)
   const recall = (ref: { note: number | null; stages: number[][] }): Staged => ({
     note: ref.note === null ? null : findMessage(ctx.db, ref.note)!,
     stages: ref.stages.map((ids) => ids.map((id) => view(ctx, id))),
@@ -624,7 +698,7 @@ export function planStages(ctx: Context, caller: Caller, request: StagedPlan): S
       const stages = plan.stages.map((stage) => {
         const made = stage.map((task) => {
           const root = postInside(ctx, caller, { channel: plan.channel, text: task.text, labels: { ...task.labels, ...pointer } }, emit)
-          makeTask(ctx, caller, root, { needs: before, for: task.for }, emit)
+          makeTask(ctx, caller, root, { needs: before, for: task.for, check: task.check }, emit)
           return root.id
         })
         before = made
@@ -651,6 +725,11 @@ export type ClaimRequest = {
   pidStart?: string
   /** A token the caller chose, in place of one the board makes. Claiming a task already held under it answers that claim. */
   token?: string
+  /**
+   * A second secret the claimer keeps to itself, as a runner does from the agent it starts: only a caller
+   * that brings it answers the task's check, so the agent, which holds the claim's token, can't pass its own work.
+   */
+  verifier?: string
 }
 
 export function claim(ctx: Context, caller: Caller, request: ClaimRequest): { task: Task; token: string } {
@@ -781,6 +860,12 @@ export function complete(ctx: Context, caller: Caller, request: Held & { result?
   return write(ctx, caller, (emit) => {
     const { row, root } = taskFor(ctx, caller, request.id)
     fence(ctx, caller, row, request.token)
+    // A task with a check is done once the check passes, not once its holder says so: until then it is verifying.
+    if (row.check_spec !== null) {
+      if (row.verifying === 1) throw new Failure('task_verifying', `Task ${row.id} is waiting on its check.`, { hint: 'Its runner answers the check: wait for it, and read the thread.', next: [`mu read ${row.id}`] })
+      emit({ type: 'task.verifying', by: byOf(caller), channel: root.channel, thread: root.id, data: { id: row.id, epoch: row.epoch, result, attempt: row.check_failed + 1, from: 'claimed' } })
+      return { task: view(ctx, row.id), readied: [] }
+    }
     emit({ type: 'task.completed', by: byOf(caller), channel: root.channel, thread: root.id, data: { id: row.id, epoch: row.epoch, result, from: 'claimed' } })
     const before = new Set((ctx.db.raw.prepare("select id from tasks where state = 'ready'").all() as { id: number }[]).map((task) => task.id))
     readyDependents(ctx, row.id, emit)
@@ -789,13 +874,59 @@ export function complete(ctx: Context, caller: Caller, request: Held & { result?
   })
 }
 
-export function fail(ctx: Context, caller: Caller, request: Held & { reason?: string; counts?: boolean }): { task: Task } {
+export function fail(ctx: Context, caller: Caller, request: Held & { reason?: string; counts?: boolean; kind?: string }): { task: Task } {
   const reason = outcome(request.reason, 'reason')
+  const kind = request.kind
+  if (kind !== undefined && (typeof kind !== 'string' || !KIND.test(kind))) throw misuse('invalid_kind', `"${String(kind)}" isn't a kind.`, 'A kind is lowercase letters, numbers, ".", "_" and "-".')
+  if (kind === VERIFY_FAILED) throw new Failure('reserved_kind', `Only the board fails a task as "${kind}".`)
   return write(ctx, caller, (emit) => {
     const { row, root } = taskFor(ctx, caller, request.id)
     fence(ctx, caller, row, request.token)
-    emit({ type: 'task.failed', by: byOf(caller), channel: root.channel, thread: root.id, data: { id: row.id, epoch: row.epoch, reason, counts: request.counts !== false, from: 'claimed' } })
+    emit({ type: 'task.failed', by: byOf(caller), channel: root.channel, thread: root.id, data: { id: row.id, epoch: row.epoch, reason, counts: request.counts !== false, from: 'claimed', ...(kind !== undefined ? { kind } : {}) } })
     return { task: view(ctx, row.id) }
+  })
+}
+
+export type VerdictRequest = Held & {
+  /** Whether the check passed. */
+  pass: boolean
+  /** Why, in a line: what the check found. */
+  reason?: string
+  /** The secret the runner claimed with, when it claimed with one. */
+  verifier?: string
+}
+
+/**
+ * Answers a verifying task's check, as its holder. A pass completes the task with the result its holder gave,
+ * and readies what waited for it. A fail sends it back to its holder, still claimed, for another attempt; once
+ * it has failed as many times as the check allows, the task fails, with kind `verify_failed`.
+ */
+export function verdict(ctx: Context, caller: Caller, request: VerdictRequest): { task: Task; readied: number[] } {
+  const reason = outcome(request.reason, 'reason')
+  if (typeof request.pass !== 'boolean') throw misuse('invalid_verdict', 'A verdict passes or fails: give "pass" as true or false.')
+  return write(ctx, caller, (emit) => {
+    const { row, root } = taskFor(ctx, caller, request.id)
+    fence(ctx, caller, row, request.token)
+    if (row.verifying !== 1) throw new Failure('not_verifying', `Task ${row.id} isn't waiting on a check.`, { hint: 'A check is answered after its holder says the task is done.', next: [`mu read ${row.id}`] })
+    if (row.claim_verifier !== null && !(typeof request.verifier === 'string' && sameHash(request.verifier, row.claim_verifier))) {
+      throw new Failure('not_the_verifier', `Task ${row.id}'s check is answered by the runner that claimed it.`, { hint: 'An agent says the task is done; its runner runs the check and answers it.' })
+    }
+    const by = byOf(caller)
+    const attempt = row.check_failed + 1
+    emit({ type: 'task.verified', by, channel: root.channel, thread: root.id, data: { id: row.id, epoch: row.epoch, pass: request.pass, reason, attempt } })
+    if (request.pass) {
+      emit({ type: 'task.completed', by, channel: root.channel, thread: root.id, data: { id: row.id, epoch: row.epoch, result: row.pending_result, from: 'claimed' } })
+      const before = new Set((ctx.db.raw.prepare("select id from tasks where state = 'ready'").all() as { id: number }[]).map((task) => task.id))
+      readyDependents(ctx, row.id, emit)
+      const readied = (ctx.db.raw.prepare("select id from tasks where state = 'ready' order by id").all() as { id: number }[]).map((task) => task.id).filter((id) => !before.has(id))
+      return { task: view(ctx, row.id), readied }
+    }
+    const most = (JSON.parse(row.check_spec!) as { attempts: number }).attempts
+    if (attempt >= most) {
+      const why = `The check failed ${attempt} ${attempt === 1 ? 'time' : 'times'}${reason ? `. Last: ${reason}` : '.'}`.slice(0, RESULT_MAX)
+      emit({ type: 'task.failed', by: { principal: 'board', profile: null }, channel: root.channel, thread: root.id, data: { id: row.id, epoch: row.epoch, reason: why, counts: true, from: 'claimed', kind: VERIFY_FAILED } })
+    }
+    return { task: view(ctx, row.id), readied: [] }
   })
 }
 
