@@ -2237,7 +2237,6 @@ const estimateLine = (e: Estimate): string => {
 /** What the board says when it couldn't answer, rather than answering no: a task claimed meanwhile is given back, not failed. */
 const RELEASE_ON = new Set(['network_error', 'busy', 'bad_answer', 'unauthorized', 'internal'])
 
-/** Starts an agent on a task and stays with it: renews the claim while it works, and settles what it left unsettled. */
 /** `path` as it really is, for one that may not exist yet: its nearest folder that does, resolved, with the rest after it. */
 function realish(path: string): string {
   try {
@@ -2250,12 +2249,13 @@ function realish(path: string): string {
 
 /**
  * Refuses, before anything is claimed, a confined run on a board whose folder holds what muster runs or trusts outside the agent's
- * sandbox: muster's config folder (`board.ts`, the module `mu serve` and `mu daemon` run, `workflows.json`, `keys/`), the module
- * `MUSTER_MODULE` names, or the home folder. The agent may write the board's folder, and so all of those.
+ * sandbox: muster's config folder (`board.ts`, the module `mu serve` and `mu daemon` run, `workflows.json`, `keys/`), the home
+ * folder, and what `also` names (the module `MUSTER_MODULE` names, and with `--task-worktree` the repository, which only muster
+ * writes). The agent may write the board's folder, and so all of those.
  */
-function refuseHostFolder(boardDir: string, module: string | undefined): void {
+function refuseHostFolder(boardDir: string, also: readonly (string | undefined)[]): void {
   const folder = realish(resolvePath(boardDir))
-  const held = [configDir(), homedir(), ...(module ? [module] : [])].find((path) => {
+  const held = [configDir(), homedir(), ...also.filter((path): path is string => path !== undefined)].find((path) => {
     const real = realish(resolvePath(path))
     return real === folder || real.startsWith(folder.endsWith(sep) ? folder : folder + sep)
   })
@@ -2263,6 +2263,7 @@ function refuseHostFolder(boardDir: string, module: string | undefined): void {
   throw new Failure('board_folder_unsafe', `The board's folder ${boardDir} holds ${held}, which a confined agent may then write, and muster runs or trusts it outside the agent's sandbox.`, { hint: 'Keep the board in a folder of its own: --dir <dir> or MUSTER_DIR.', exit: 2 })
 }
 
+/** Starts an agent on a task and stays with it: renews the claim while it works, and settles what it left unsettled. */
 async function runAgent(run: Run, parsed: Parsed, onKind?: (kind: string) => void, onCost?: (cost: number) => void): Promise<number> {
   const named = str(parsed.flags, 'agent')
   const agent = named !== undefined ? AGENTS[named] : parsed.rest.length ? generic(parsed.rest[0]!, parsed.rest.slice(1)) : undefined
@@ -2280,7 +2281,7 @@ async function runAgent(run: Run, parsed: Parsed, onKind?: (kind: string) => voi
   // not board.ts (the module `mu serve` and `mu daemon` run), workflows.json or keys/.
   const granted = me.mode === 'file' ? [resolvePath(me.where, '..'), join(configDir(), 'claims')] : []
   // Before the claim: a confined agent may write the board's folder, so it must not hold what muster runs or trusts outside the agent.
-  if (me.mode === 'file' && !on(parsed.flags, 'bypass-permissions')) refuseHostFolder(granted[0]!, run.io.env.MUSTER_MODULE)
+  if (me.mode === 'file' && !on(parsed.flags, 'bypass-permissions')) refuseHostFolder(granted[0]!, [run.io.env.MUSTER_MODULE, planned?.repo])
   for (const folder of granted) mkdirSync(folder, { recursive: true, mode: 0o700 })
   // Before the claim: a confined agent that could write where task worktrees go could change another task's.
   if (planned && !on(parsed.flags, 'bypass-permissions')) refuseWritableRoot(planned, granted)

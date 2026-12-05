@@ -165,8 +165,9 @@ run by `mu run` without `--bypass-permissions`.
   `claims/` in the config folder, and `mu run` creates `claims/` before the
   agent starts.
 - A run that confines its agent now refuses, before it claims, a board
-  whose folder holds the config folder, the home folder, or the module
-  `MUSTER_MODULE` names (`board_folder_unsafe`). The agent may write the
+  whose folder holds the config folder, the home folder, the module
+  `MUSTER_MODULE` names, or with `--task-worktree` the repository
+  (`board_folder_unsafe`). The agent may write the
   board's folder, and so everything in it. Keep the board in a folder of
   its own.
 - If you ran Codex this way, check `board.ts` and `workflows.json` in your

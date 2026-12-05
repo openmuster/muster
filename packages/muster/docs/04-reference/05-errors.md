@@ -199,7 +199,7 @@ claimed answers `task_ready`, with the claim to run first.
 | `unknown_base` | `--base` names no branch, tag or commit in the repository |
 | `worktree_taken` | A task's worktree folder is there already and isn't the clone muster made for it, a folder on the way to it is a link or isn't yours, or the branch `muster/<board>/<task>` is there and muster didn't make it for this board's task, or it doesn't start from `--base` |
 | `worktree_root_writable` | `mu run --task-worktree` without `--bypass-permissions`, when the folder task worktrees go in is inside one the agent is given, such as the board's. Pass `--worktree-root` outside it |
-| `board_folder_unsafe` | `mu run` without `--bypass-permissions` on a board in a file, when the board's folder holds muster's config folder, the home folder, or the module `MUSTER_MODULE` names. The agent may write the board's folder, and muster runs or trusts those outside the agent. No task was claimed. Keep the board in a folder of its own: `--dir <dir>` or `MUSTER_DIR` |
+| `board_folder_unsafe` | `mu run` without `--bypass-permissions` on a board in a file, when the board's folder holds muster's config folder, the home folder, the module `MUSTER_MODULE` names, or with `--task-worktree` the repository. The agent may write the board's folder, and muster runs or trusts those outside the agent. No task was claimed. Keep the board in a folder of its own: `--dir <dir>` or `MUSTER_DIR` |
 | `runner_not_installed` | The runner's package isn't installed |
 | `agent_token_missing` | A cloud run was started with no name for the agent and no token made for it |
 | `agent_token_too_wide` | The agent's token isn't held to a profile and to named channels |

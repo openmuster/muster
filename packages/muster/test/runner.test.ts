@@ -129,6 +129,18 @@ describe('mu run', () => {
       expect(existsSync(join(dir, 'codex.ran'))).toBe(false)
       expect(JSON.parse((await cli(dir, ['tasks', '--state', 'all', '--json'], { env: at })).stdout).tasks[0]).toMatchObject({ state: 'ready' })
     }
+    // With --task-worktree, a board's folder that holds the repository: the agent could write what only muster writes there.
+    const work = join(dir, 'work')
+    mkdirSync(work)
+    const repo = join(work, 'web')
+    mkdirSync(repo)
+    for (const args of [['init', '-q', '-b', 'main'], ['-c', 'user.email=ada@example.com', '-c', 'user.name=Ada', '-c', 'commit.gpgsign=false', 'commit', '-q', '--allow-empty', '-m', 'first']]) execFileSync('git', ['-C', repo, ...args], { stdio: 'pipe' })
+    const inRepo = { ...env, MUSTER_DIR: work }
+    await cli(dir, ['tasks', 'create', 'work', 't'], { env: inRepo })
+    const refused = await cli(dir, ['run', '1', '--agent', 'codex', '--cwd', repo, '--task-worktree'], { env: inRepo })
+    expect(refused.code).toBe(2)
+    expect(refused.stderr).toMatch(/The board's folder .* holds .*work\/web, which a confined agent may then write/)
+    expect(existsSync(join(dir, 'codex.ran'))).toBe(false)
     // Run with --bypass-permissions, the agent may write anything already: nothing is refused.
     const bypass = await cli(dir, ['run', '1', '--agent', 'codex', '--cwd', dir, '--bypass-permissions'], { env: { ...env, MUSTER_DIR: join(dir, 'config') } })
     expect(bypass.code).toBe(0)
