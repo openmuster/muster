@@ -49,7 +49,7 @@ import { inspect } from '../inspect/server.ts'
 import { spawn as spawnProcess } from 'node:child_process'
 import { AGENTS, generic, isSessionId, type Agent, type Unsandboxed } from '../runner/agents.ts'
 import { KEEP_LOGS_MS, agentEnv, ensureWorktree, runLocal } from '../runner/local.ts'
-import { boardHost, clonesOf, isThisMachine, liesIn, objectsOf, originOf, sandboxPlan, secretIn, type SandboxPlan } from '../runner/sandbox.ts'
+import { boardHost, clonesOf, isThisMachine, liesIn, objectsOf, sandboxPlan, secretIn, type SandboxPlan } from '../runner/sandbox.ts'
 import { outsideAuthors } from '../runner/outside.ts'
 import { verifyUntilDone } from '../runner/verify.ts'
 import { failIdle, idleTimeout } from '../runner/idle.ts'
@@ -2246,13 +2246,13 @@ function exposedRoot(planned: TreePlan | null, me: Holder, writable: string[] | 
 /**
  * The folders task worktrees go in for the repository `cwd` is in: both defaults, as which one a run takes depends on where its board
  * is, and `root` when it is named; and each task clone made from the repository, wherever it went, as an earlier run may have named
- * another root. In a task's clone, those of the repository it was made from too. None outside a repository but an absolute `root`.
+ * another root. Only `cwd`'s own repository: in a task's clone, that is the clone, as nothing in it an agent can't rewrite names the
+ * repository it was made from. None outside a repository but an absolute `root`.
  */
 function treeRoots(cwd: string, root: string | undefined): string[] {
   try {
-    const here = repoOf(cwd)
-    const repos = [here, ...originOf(here).map(repoOf)]
-    return [...new Set(repos.flatMap((repo) => [...[DEFAULT_ROOT, SIBLING_ROOT, ...(root ? [root] : [])].map((one) => workspaceRoot({ repo, boardDir: null, root: one })), ...clonesOf(repo)]))]
+    const repo = repoOf(cwd)
+    return [...new Set([...[DEFAULT_ROOT, SIBLING_ROOT, ...(root ? [root] : [])].map((one) => workspaceRoot({ repo, boardDir: null, root: one })), ...clonesOf(repo)])]
   } catch {
     return root && isAbsolute(root) ? [root] : []
   }

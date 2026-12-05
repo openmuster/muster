@@ -5,8 +5,6 @@ import { dirname, join, relative } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { boardHost, claude, claudeSettings, codex, generic, runLocal, sandboxPlan, sandboxSupport, secretIn, type Agent, type SandboxPlan } from '../src/index.ts'
 import { reason, tempDir } from './helpers.ts'
-import { originOf } from '../src/runner/sandbox.ts'
-import { openTree } from '../src/runner/worktrees.ts'
 
 const base = { cwd: '/home/ada/dev/app', home: '/home/ada', path: '/usr/bin', config: '/home/ada/.config/muster', writable: ['/home/ada/board'], cache: '/tmp/c' }
 const git = (cwd: string, ...args: string[]) => execFileSync('git', ['-C', cwd, '-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], { stdio: 'pipe' })
@@ -147,24 +145,6 @@ describe('sandboxPlan', () => {
     git(repo, 'init', '-q')
     expect(existsSync(join(repo, '.git', 'muster'))).toBe(false)
     expect(sandboxPlan({ ...base, home: join(dir, 'home'), cwd: repo }).locked).toContain(join(repo, '.git', 'muster'))
-  })
-
-  it("a task clone's repository is the one whose own config records the clone, never one the clone alone names", () => {
-    const dir = realpathSync(tempDir())
-    const [repo, other] = [join(dir, 'repo'), join(dir, 'other')]
-    for (const at of [repo, other]) {
-      mkdirSync(at)
-      git(at, 'init', '-q')
-      git(at, 'commit', '-q', '--allow-empty', '-m', 'x')
-    }
-    const board = 'ab'.repeat(8)
-    const tree = openTree({ repo, board, task: 1 })
-    expect(originOf(tree.path)).toEqual([join(repo, '.git')])
-    expect(originOf(repo)).toEqual([])
-    // Its agent names another repository's objects, one with a clone of its own: that repository has no record of this one.
-    openTree({ repo: other, board, task: 2 })
-    writeFileSync(join(tree.path, '.git', 'objects', 'info', 'alternates'), `${join(other, '.git', 'objects')}\n`)
-    expect(originOf(tree.path)).toEqual([])
   })
 
   it("git's own variables can't point it at another repository, and a repository it can't read is locked whole", () => {

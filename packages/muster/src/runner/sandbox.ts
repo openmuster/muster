@@ -159,19 +159,6 @@ export function clonesOf(repo: string): string[] {
 }
 
 /**
- * The git folder of the repository the task clone `top` was made from, when `top` is one: the folder of the objects it borrows, taken
- * only once that repository's own config records a clone at `top`. What the clone names is in a file its agent can rewrite, so its
- * word alone is never taken. None for anything else, or when git can't say in time (the agent could make that file a FIFO).
- */
-export function originOf(top: string): string[] {
-  const own = forms(resolve(top))
-  const counted = spawnSync('git', ['-C', top, 'count-objects', '-v'], { env: cleanEnv(), stdio: ['ignore', 'pipe', 'ignore'], timeout: 10_000 })
-  const lines = counted.status === 0 ? counted.stdout.toString().split('\n') : []
-  const named = lines.flatMap((line) => (line.startsWith('alternate: ') ? [line.slice('alternate: '.length)] : []))
-  return named.filter((objects) => isAbsolute(objects) && clonesOf(dirname(objects)).some((clone) => forms(clone).some((one) => own.includes(one)))).map(dirname)
-}
-
-/**
  * The objects folder of the repository `repo`, which its task clones borrow, and a sandboxed git in one must read. Asked of the
  * repository, never read from a clone's `objects/info/alternates`: its agent can rewrite that, and a later run reuses the clone.
  */
