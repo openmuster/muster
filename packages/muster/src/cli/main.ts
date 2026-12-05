@@ -14,7 +14,7 @@ import { findPage, pageText, readPages, searchDocs } from './docs.ts'
 import { dropClaim, heldClaim, keepClaim, type Holder } from './claims.ts'
 import { eventLine, messageLines, outageText, reportText, span, taskRow, taskState, jsonText, terminalText, threadLines, who } from './format.ts'
 import { FAILING_PAUSE, clashWithWorkflows, daemonWorkflows, runDaemon } from '../daemon/daemon.ts'
-import { keepSecret } from '../config/redact.ts'
+import { keepSecret, redact } from '../config/redact.ts'
 import { leftover, refuseRetired } from '../config/retired.ts'
 import { DAEMON_SPEC, SERVE_SPEC, chooseModule, defaultModule, endLaunch, invokedAs, launchGuard, loadBoard, loadsModule, refusal, self as thisCopy, type ModulePath } from './module.ts'
 import { boardPath } from '../backend/file.ts'
@@ -50,6 +50,7 @@ import { AGENTS, generic, isSessionId } from '../runner/agents.ts'
 import { KEEP_LOGS_MS, agentEnv, runLocal } from '../runner/local.ts'
 import { verifyUntilDone } from '../runner/verify.ts'
 import { failIdle, idleTimeout } from '../runner/idle.ts'
+import { boardMark, closeTree, listTrees, openTreeOr, planTree, pruneTrees, repoOf, type TreeRow } from '../runner/worktrees.ts'
 import { resolve as resolvePath } from 'node:path'
 import { http } from '../backend/http.ts'
 import { openBoard, whereOf } from './open.ts'
@@ -784,6 +785,11 @@ const commands: Record<string, Command> = {
     },
   },
 
+  worktrees: {
+    spec: { value: ['cwd', 'worktree-root'], bool: ['force', 'include-gone'] },
+    run: (run, parsed) => worktreesCommand(run, parsed),
+  },
+
   backup: {
     spec: {},
     async run(run, parsed) {
@@ -1012,7 +1018,7 @@ const commands: Record<string, Command> = {
   },
 
   run: {
-    spec: { value: ['agent', 'cwd', 'worktree', 'branch', 'model', 'timeout', 'idle-timeout', 'lease', 'ready', 'wait', 'resume', 'budget', 'runner', 'repo', 'by', 'template'], many: ['label', 'from', 'env'], bool: ['bypass-permissions', 'safe', 'loop', 'fresh', 'full', 'detach', 'no-install', 'push', 'estimate', 'trust-check'] },
+    spec: { value: ['agent', 'cwd', 'worktree', 'branch', 'base', 'worktree-root', 'model', 'timeout', 'idle-timeout', 'lease', 'ready', 'wait', 'resume', 'budget', 'runner', 'repo', 'by', 'template'], many: ['label', 'from', 'env'], bool: ['bypass-permissions', 'safe', 'loop', 'fresh', 'full', 'detach', 'no-install', 'push', 'estimate', 'trust-check', 'task-worktree'] },
     async run(run, parsed) {
       // Checked here, on what was typed: a cloud worker passes its flags on to each task it runs by ID.
       refuseByWithoutReady(parsed)
@@ -2052,6 +2058,13 @@ async function refusedCheck(run: Run, me: Holder, task: Task, token: string, how
   return true
 }
 
+/** Holds a task whose worktree is taken, as refusedCheck does: the thread gets the fixed reason, this machine what git said. */
+async function heldTree(run: Run, me: Holder, task: number, token: string, reason: string, detail: string) {
+  await run.team.taskBlock({ id: task, token, kind: 'worktree_taken', reason }).catch(() => {})
+  dropClaim(me, task)
+  run.io.err(`blocked  #${task}  ${reason}\n         ${redact(detail)}`)
+}
+
 /** What an agent is told: where its task is and how to settle it. A pointer, never the task's text. */
 export const agentPrompt = (task: number, profile: string | null, rounds = 0) =>
   [
@@ -2137,6 +2150,7 @@ async function runAgent(run: Run, parsed: Parsed, onKind?: (kind: string) => voi
   if (!agent) throw misuse('unknown_agent', named ? `No agent "${named}".` : 'Name an agent: --agent claude, --agent codex, or a command after "--".', `Known agents: ${Object.keys(AGENTS).join(', ')}.`)
   const where = str(parsed.flags, 'runner') ?? 'local'
   const idleMs = idleTimeout(str(parsed.flags, 'idle-timeout'), run.io.env.MUSTER_IDLE_TIMEOUT, agent, where)
+  const planned = planTree({ on: on(parsed.flags, 'task-worktree'), cwd: resolvePath(str(parsed.flags, 'cwd') ?? process.cwd()), where, worktree: str(parsed.flags, 'worktree'), base: str(parsed.flags, 'base'), root: str(parsed.flags, 'worktree-root') ?? run.io.env.MUSTER_WORKTREE_ROOT })
   // Checked before the board is asked anything: starting a sandbox needs only where the board is.
   if (where !== 'local') return runInCloud(run, parsed, where, agent)
   // These are about a sandbox: on this machine they would do nothing, so they are refused, not ignored.
@@ -2157,6 +2171,10 @@ async function runAgent(run: Run, parsed: Parsed, onKind?: (kind: string) => voi
     run.io.err(`failed   #${task}  ${unfilled}`)
     return 1
   }
+  // A task worktree of its own, made or picked up after the claim, so two runs never make one for one task.
+  const tree = planned ? await openTreeOr(planned, task, me.where, { hold: (reason, detail) => heldTree(run, me, task, token, reason, detail), release: () => run.team.taskRelease({ id: task, token }).then(() => dropClaim(me, task)) }) : null
+  if (tree === false) return 1
+  const at = tree?.path ?? cwd
   const leaseS = (Date.parse(claimed.task.claim!.until) - Date.now()) / 1000
   const env: Record<string, string> = { MUSTER_TASK: String(task), ...(me.profile ? { MUSTER_PROFILE: me.profile } : {}), ...pairs(list(parsed.flags, 'env'), 'env') }
   // With the board's address goes what its owner said of the network it is on, or the agent's own mu would refuse it,
@@ -2171,8 +2189,8 @@ async function runAgent(run: Run, parsed: Parsed, onKind?: (kind: string) => voi
   const remembered = on(parsed.flags, 'fresh') || before.agent !== agent.name || !isSessionId(before.session) ? undefined : before.session
   const start = (resume: string | undefined, again?: string) => runLocal({
     agent,
-    prompt: agentPrompt(task, me.profile, claimed.task.rounds) + (again ? `\n${again}` : ''),
-    cwd,
+    prompt: agentPrompt(task, me.profile, claimed.task.rounds) + (tree ? `\nYou are in a git worktree of your own, on branch ${tree.branch}: commit your work there, as only what is committed is kept on the branch.` : '') + (again ? `\n${again}` : ''),
+    cwd: at,
     ...(worktree ? { worktree: { repo: resolvePath(worktree), branch: str(parsed.flags, 'branch') ?? `task-${task}` } } : {}),
     env,
     // Names a runner gave for this place: what the sandbox set that the agent must still see.
@@ -2180,7 +2198,7 @@ async function runAgent(run: Run, parsed: Parsed, onKind?: (kind: string) => voi
     permissionMode: on(parsed.flags, 'bypass-permissions') ? 'bypass' : 'safe',
     ...(on(parsed.flags, 'full') ? { full: true } : {}),
     // A sandboxed agent settles its task by writing the board's file and its own claim: both must be in reach.
-    ...(me.mode === 'file' ? { writable: [resolvePath(me.where, '..'), configDir()] } : {}),
+    ...(me.mode === 'file' || tree ? { writable: [...(me.mode === 'file' ? [resolvePath(me.where, '..'), configDir()] : []), ...(tree?.writable ?? [])] } : {}),
     ...(str(parsed.flags, 'model') ? { model: str(parsed.flags, 'model')! } : {}),
     ...(resume ? { resume } : {}),
     logDir: join(configDir(), 'runs', `${task}-${Date.now()}`),
@@ -2217,7 +2235,7 @@ async function runAgent(run: Run, parsed: Parsed, onKind?: (kind: string) => voi
   // A task with a check is verifying once the agent says done: the check runs here, under this claim, and a fail sends the agent back.
   let costBefore = 0
   const checked = await verifyUntilDone({
-    team: run.team, task, token, verifier, epoch: claimed.task.claim!.epoch, cwd, env: agentEnv(agent, { env, envAllow: (run.io.env.MUSTER_AGENT_ENV ?? '').split(',').filter((name) => /^[A-Z][A-Z0-9_]*$/.test(name)) }),
+    team: run.team, task, token, verifier, epoch: claimed.task.claim!.epoch, cwd: at, env: agentEnv(agent, { env, envAllow: (run.io.env.MUSTER_AGENT_ENV ?? '').split(',').filter((name) => /^[A-Z][A-Z0-9_]*$/.test(name)) }),
     signal: AbortSignal.any([run.io.stop, lostClaim.signal]), run: result, describe: (ran) => ({ kind: ran.kind, log: ran.stdoutPath }),
     again: async (attempt, attempts) => {
       if (result.parsed.costUsd !== undefined) {
@@ -2252,6 +2270,11 @@ async function runAgent(run: Run, parsed: Parsed, onKind?: (kind: string) => voi
     }
     outcome = await settle().catch(() => 'unsettled')
   }
+  if (tree && planned && !lost) {
+    const closed = closeTree(planned.repo, tree, outcome === 'completed')
+    if (closed.detail) run.io.err(`warning  #${task}  ${redact(closed.detail)}`)
+    await run.team.reply({ to: task, text: closed.text }).catch(() => {})
+  }
   dropClaim(me, task)
   const labels: Record<string, string> = {}
   if (result.parsed.costUsd !== undefined || costBefore > 0) labels.cost = (costBefore + (result.parsed.costUsd ?? 0)).toFixed(4)
@@ -2268,6 +2291,23 @@ async function runAgent(run: Run, parsed: Parsed, onKind?: (kind: string) => voi
   print(run, document, () => [`${outcome}  #${task}  ${agent.name} ${result.kind}`, ...(labels.cost ? [`cost   $${labels.cost}`] : []), `log    ${result.stdoutPath}`].join('\n'))
   if (result.kind === 'stopped') return stopCode(run.io.stop)
   return outcome === 'completed' ? 0 : 1
+}
+
+/** `mu worktrees`: the task worktrees of the repository here, and `prune` for those of tasks that are over. */
+async function worktreesCommand(run: Run, parsed: Parsed) {
+  const verb = parsed.positionals[0]
+  if (verb !== undefined && verb !== 'prune') throw misuse('unknown_command', `Unknown worktrees command "${verb}".`, 'mu worktrees lists them; mu worktrees prune removes those of tasks that are over.')
+  if (verb === undefined && (on(parsed.flags, 'force') || on(parsed.flags, 'include-gone'))) throw misuse('invalid_args', '--force and --include-gone are for mu worktrees prune.')
+  const repo = repoOf(resolvePath(str(parsed.flags, 'cwd') ?? process.cwd()))
+  const root = str(parsed.flags, 'worktree-root') ?? run.io.env.MUSTER_WORKTREE_ROOT
+  // Only this board's worktrees are looked up: another board's task 12 is not this one's. A lookup that fails is unknown, and kept.
+  const mark = boardMark(run.team.backend.where)
+  const state = async (row: TreeRow) => (row.board !== mark ? 'other board' : run.team.task(row.task).then((task) => task?.state ?? 'gone', (error: { reason?: string }) => (error.reason === 'not_found' ? 'gone' : 'unknown')))
+  const rows = await Promise.all(listTrees(repo, root).map(async (row) => ({ ...row, state: await state(row) })))
+  const line = (row: (typeof rows)[number]) => `#${row.task}  ${row.state}  ${row.branch ?? 'no branch'}${row.changes ? `  ${row.changes} uncommitted` : ''}${row.unpushed ? `  ${row.unpushed} unpushed` : ''}  ${row.path}`
+  if (verb === undefined) return print(run, { repo, worktrees: rows }, () => (rows.length ? rows.map(line).join('\n') : `no task worktrees in ${repo}`))
+  const pruned = pruneTrees(repo, rows, { board: run.team.backend.where, force: on(parsed.flags, 'force'), gone: on(parsed.flags, 'include-gone') })
+  print(run, { repo, pruned: pruned.map((row) => (row.detail ? { ...row, detail: redact(row.detail) } : row)) }, () => (pruned.length ? pruned.map((row) => `${row.removed ? 'removed' : 'kept   '}  ${line(row)}${row.why ? `\n         ${row.why}` : ''}${row.detail ? `\n         ${redact(row.detail).split('\n')[0]}` : ''}`).join('\n') : `no task worktrees in ${repo}`))
 }
 
 /**
