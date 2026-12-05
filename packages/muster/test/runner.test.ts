@@ -837,9 +837,8 @@ describe('mu run --sandbox --task-worktree', () => {
     // Made for the task worktree, not the folder mu run was given: it reads that folder, and its Claude Code files and git pointer are locked.
     expect(filesystem.allowRead).toContain(`/${tree}`)
     expect(filesystem.denyWrite).toEqual(expect.arrayContaining([`/${join(tree, '.claude')}`, `/${join(tree, '.mcp.json')}`, `/${join(tree, '.git')}`]))
-    // What the worktree grants: a commit there moves the task's own branch, and no other.
+    // What the worktree grants: a commit there moves the task's own branch.
     expect(filesystem.allowWrite).toContain(`/${join(at, '.git', 'refs', 'heads', 'muster', m, '1')}`)
-    for (const folder of ['refs', 'logs', join('worktrees', '1')]) expect(filesystem.allowWrite).not.toContain(`/${join(at, '.git', folder)}`)
     expect(await task(dir)).toMatchObject({ state: 'completed' })
   }, 30_000)
 

@@ -2195,10 +2195,9 @@ type Unsandboxable = { secret: string } | Unsandboxed
 
 /**
  * Makes a run's sandbox plan, once the folder the agent works in is known: with outside text in the thread, the folder `at` (a task
- * worktree opened after the claim, or the working folder), and in a task worktree, what that worktree grants (`granted`), in place of
- * the git folder's wide grant.
+ * worktree opened after the claim, or the working folder), and what that folder grants beyond the run's own writable folders.
  */
-type MakePlan = (outside: boolean, at: string, granted?: string[]) => SandboxPlan
+type MakePlan = (outside: boolean, at: string, granted: string[]) => SandboxPlan
 
 /**
  * Makes a sandboxed run ready on this machine: for --sandbox before the claim, or after it for a bypassed run outside text sandboxes.
@@ -2220,7 +2219,7 @@ function sandboxFor(run: Run, agent: Agent, cwd: string, writable: string[] | un
   const cache = mkdtempSync(join(tmpdir(), 'muster-cache-'))
   caches.push(cache)
   // With outside text in the thread, the instruction files at the folder's root are locked too.
-  return { plan: (outside, at, granted) => sandboxPlan({ cwd: at, home: homedir(), path: env.PATH ?? '', config: configDir(), writable: writable ?? [], cache, hosts, hiddenEnv: agent.model ? [agent.model.keyEnv] : [], outside, ...(granted ? { worktreeGrants: granted } : {}) }) }
+  return { plan: (outside, at, granted) => sandboxPlan({ cwd: at, home: homedir(), path: env.PATH ?? '', config: configDir(), writable: [...(writable ?? []), ...granted], cache, hosts, hiddenEnv: agent.model ? [agent.model.keyEnv] : [], outside }) }
 }
 
 /**
@@ -2307,7 +2306,7 @@ async function runClaimed(run: Run, parsed: Parsed, agent: Agent, me: Holder, cw
   // A plan that can't be made (git can't expand an include in the folder's config) stops the run before the agent starts.
   let sandbox: SandboxPlan | undefined
   try {
-    sandbox = plan?.(authors.length > 0, at, tree ? tree.writable : undefined)
+    sandbox = plan?.(authors.length > 0, at, tree ? tree.writable : [])
   } catch (error) {
     return giveBack(error)
   }

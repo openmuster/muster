@@ -251,7 +251,7 @@ export function isThisMachine(host: string): boolean {
 }
 
 /** Everything a sandboxed run is allowed and denied, worked out once from where it runs. */
-export function sandboxPlan(options: { cwd: string; home: string; path: string; config: string; writable: string[]; cache: string; hosts?: string[]; hiddenEnv?: string[]; outside?: boolean; worktreeGrants?: string[] }): SandboxPlan {
+export function sandboxPlan(options: { cwd: string; home: string; path: string; config: string; writable: string[]; cache: string; hosts?: string[]; hiddenEnv?: string[]; outside?: boolean }): SandboxPlan {
   // Resolved first: containment is checked by segment, and `/home/ada/.`, `x/../.ssh` and `//.cargo` would slip past it.
   const home = resolve(options.home)
   const cwd = resolve(options.cwd)
@@ -294,10 +294,8 @@ export function sandboxPlan(options: { cwd: string; home: string; path: string; 
   // A worktree commits into the common folder's objects, refs and logs and its own folder, and nothing else there: the rest holds
   // the other worktrees' pointers and config, which an unsandboxed git would run. A plain repository lists its worktrees there.
   // A git folder outside cwd that is no worktree's (a subfolder of a repository, a submodule, a separate git dir) is its own common folder, and is written whole, with the locks above.
-  // A task worktree names what a commit there writes (`worktreeGrants`, its own branch and admin files but no folder that holds
-  // another's), and the plan grants that in place of all the above.
   const outside = commonDir && gitDir && !within(commonDir, cwd)
-  const shared = options.worktreeGrants?.map((path) => resolve(path)) ?? (!outside ? [] : commonDir !== gitDir ? [join(commonDir, 'objects'), join(commonDir, 'refs'), join(commonDir, 'reftable'), join(commonDir, 'logs'), gitDir] : [commonDir])
+  const shared = !outside ? [] : commonDir !== gitDir ? [join(commonDir, 'objects'), join(commonDir, 'refs'), join(commonDir, 'reftable'), join(commonDir, 'logs'), gitDir] : [commonDir]
   if (commonDir && gitDir === commonDir) locked.push(join(commonDir, 'worktrees'))
   const writable = [...options.writable.map((path) => resolve(path)), cache, ...shared]
   // Every folder the agent writes, in every form: what lies in one is the agent's to fill.
