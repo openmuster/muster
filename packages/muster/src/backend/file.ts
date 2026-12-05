@@ -208,6 +208,7 @@ export function file(options: FileOptions = {}): Backend {
     taskFail: op(tasks.fail),
     taskBlock: op(tasks.block),
     taskUnblock: op(tasks.unblock),
+    taskAnswer: op(tasks.answer),
     taskReopen: op(tasks.reopen),
     taskCancel: op(tasks.cancel),
     taskAssign: op(tasks.assign),

@@ -229,6 +229,32 @@ describe('cli', () => {
     expect((await cli(dir, ['tasks', 'complete', '1', 'built'])).stdout).toBe('completed  #1\nready      #3\n')
   })
 
+  it('tasks answer replies to each held task and unblocks it, says what it skipped, and takes the last argument as the text', async () => {
+    const dir = tempDir()
+    await cli(dir, ['tasks', 'create', 'work/a', 'retry 3 or 5?', '--hold', 'needs_input'])
+    await cli(dir, ['tasks', 'create', 'work/b', 'which region?', '--hold', 'needs_input'])
+    await cli(dir, ['tasks', 'create', 'work/b', 'after the launch', '--hold', 'backlog'])
+    const run = await cli(dir, ['tasks', 'answer', '1', '4', '7', '3'])
+    expect([run.code, lines(run.stdout)]).toEqual([0, ['answered  #1  ready', 'answered  #4  ready', 'skipped   #7  Task 7 is blocked as backlog, not needs_input.']])
+    expect(JSON.parse((await cli(dir, ['read', '4', '--json'])).stdout).replies.map((reply: { text: string }) => reply.text)).toEqual(['3'])
+    const none = await cli(dir, ['tasks', 'answer', '--channel', 'work/', 'again', '--json'])
+    expect([none.code, JSON.parse(none.stdout)]).toEqual([0, { answered: [], skipped: [] }])
+    const backlog = await cli(dir, ['tasks', 'answer', '--channel', 'work/', '--kind', 'backlog', 'now'])
+    expect(lines(backlog.stdout)).toEqual(['answered  #7  ready'])
+    expect((await cli(dir, ['tasks', 'answer', '1'])).code).toBe(2)
+    expect((await cli(dir, ['tasks', 'answer', '1', 'x', '--channel', 'work'])).code).toBe(2)
+  })
+
+  it('tasks answer writes nothing when one task is refused, and names it', async () => {
+    const dir = tempDir()
+    await cli(dir, ['tasks', 'create', 'work', 'first?', '--hold', 'needs_input', '--as', 'lead'])
+    await cli(dir, ['tasks', 'create', 'work', 'theirs?', '--hold', 'needs_input', '--as', 'other'])
+    const run = await cli(dir, ['tasks', 'answer', '1', '4', 'yes', '--as', 'lead', '--json'])
+    expect(run.code).toBe(1)
+    expect(JSON.parse(run.stderr).error).toMatchObject({ reason: 'answer_refused', data: { errors: [{ id: 4, reason: 'task_not_owned' }] } })
+    expect(JSON.parse((await cli(dir, ['tasks', 'work', '--json'])).stdout).tasks.map((task: { state: string }) => task.state)).toEqual(['blocked', 'blocked'])
+  })
+
   it('queues a plan from a file', async () => {
     const dir = tempDir()
     writeFileSync(join(dir, 'plan.json'), JSON.stringify([{ key: 'limiter', text: 'Add a rate limiter' }, { key: 'review', text: 'Review it', needs: [{ key: 'limiter' }] }]))

@@ -97,6 +97,17 @@ describe('mu mcp', () => {
     mcp.close()
   })
 
+  it('answers many held tasks through the tool, as the CLI does', async () => {
+    const dir = tempDir()
+    await cli(dir, ['tasks', 'create', 'work', 'retry 3 or 5?', '--hold', 'needs_input'])
+    await cli(dir, ['tasks', 'create', 'work', 'which region?', '--hold', 'needs_input'])
+    const mcp = client(dir)
+    const answered = await mcp.mu('tasks', 'answer', '--channel', 'work', 'use the defaults')
+    expect([answered.isError, answered.content[0].text]).toEqual([false, 'answered  #1  ready\nanswered  #4  ready'])
+    expect(await states(dir)).toEqual({ 1: 'ready', 4: 'ready' })
+    mcp.close()
+  })
+
   it('a wait with no limit is given one, so a tool call always returns', async () => {
     const mcp = client(tempDir())
     await mcp.mu('post', 'general', 'x')

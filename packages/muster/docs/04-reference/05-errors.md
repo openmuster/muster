@@ -94,6 +94,8 @@ claimed answers `task_ready`, with the claim to run first.
 | `missing_reason` | `tasks fail` needs a reason |
 | `missing_assignee` | `tasks assign` needs `--for` or `--pool` |
 | `missing_command` | `tasks run` needs a command after `--` |
+| `answer_refused` | `tasks answer` couldn't answer some of the tasks it named, so it wrote nothing. `data.errors` has each one's `id`, `reason` and `message` |
+| `too_many_tasks` | `tasks answer` reaches at most 100 tasks |
 
 ## Files, data, schedules
 

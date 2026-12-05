@@ -117,6 +117,8 @@ On each pass, in this order:
    while you work slips past.
 2. **Unblock people first.** For every blocked task: read the thread, give a
    definite answer, `mu tasks unblock <id>`. An idle worker is wasted capacity.
+   When several asked the same thing, `mu tasks answer <id>... "<answer>"`
+   replies in each thread and unblocks each, in one write.
 3. **Check finished work before building on it.** "Completed" is what the
    worker says, not evidence. The evidence is the dependent review or the
    command named in the brief.

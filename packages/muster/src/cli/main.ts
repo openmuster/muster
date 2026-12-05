@@ -1495,7 +1495,7 @@ const commands: Record<string, Command> = {
 
   tasks: {
     spec: {
-      value: ['state', 'limit', 'for', 'lease', 'ready', 'wait', 'result', 'kind', 'file', 'idempotency-key', 'by', 'hold', 'reason'],
+      value: ['state', 'limit', 'for', 'lease', 'ready', 'wait', 'result', 'kind', 'file', 'idempotency-key', 'by', 'hold', 'reason', 'channel'],
       many: ['label', 'needs', 'from', 'attach'],
       bool: ['claim', 'no-sync', 'round', 'pool', 'none', 'no-count', 'latest'],
     },
@@ -1503,7 +1503,7 @@ const commands: Record<string, Command> = {
   },
 }
 
-const TASK_VERBS = ['create', 'claim', 'renew', 'release', 'complete', 'fail', 'block', 'unblock', 'reopen', 'cancel', 'assign', 'needs', 'run'] as const
+const TASK_VERBS = ['create', 'claim', 'renew', 'release', 'complete', 'fail', 'block', 'unblock', 'answer', 'reopen', 'cancel', 'assign', 'needs', 'run'] as const
 
 /**
  * The flags each verb takes. `tasks` parses the flags of all of them, so without this a flag only another
@@ -1520,6 +1520,7 @@ const TASK_FLAGS: Record<(typeof TASK_VERBS)[number] | 'list', readonly string[]
   fail: ['reason', 'no-count'],
   block: ['reason', 'kind'],
   unblock: [],
+  answer: ['channel', 'kind', 'file', 'idempotency-key'],
   reopen: ['round'],
   cancel: [],
   assign: ['for', 'pool'],
@@ -1733,6 +1734,33 @@ async function tasks(run: Run, parsed: Parsed): Promise<number | void> {
     case 'unblock': {
       const done = await run.team.taskUnblock({ id: id(target, 'a task') })
       return print(run, { task: done.task, outcome: done.changed ? 'unblocked' : 'unchanged' }, () => outcomeLine(run, done.changed ? 'unblocked' : 'unchanged', done.task, now()))
+    }
+    case 'answer': {
+      // The text is the last argument, or --file, or - for stdin; every argument before it names a task.
+      const channel = str(parsed.flags, 'channel')
+      const kind = str(parsed.flags, 'kind')
+      const fromFile = str(parsed.flags, 'file') !== undefined
+      const args = parsed.positionals.slice(1)
+      const named = fromFile ? args : args.slice(0, -1)
+      if (channel !== undefined && named.length) throw misuse('invalid_args', '--channel answers every task held in it: leave out the IDs.', `Or name the tasks without --channel: mu tasks answer ${named.join(' ')} "<text>".`)
+      const usage = 'mu tasks answer <id>... "<text>", or mu tasks answer --channel <channel> "<text>".'
+      if (channel === undefined && named.length === 0) throw misuse(args.length ? 'empty_text' : 'invalid_args', args.length ? 'Give the answer after the IDs, or --file <path>.' : 'Name the tasks to answer, or --channel <channel>, and the answer.', usage)
+      const last = fromFile ? undefined : args.at(-1)
+      if (!fromFile && last === undefined) throw misuse('empty_text', 'Give the answer, or --file <path>.', usage)
+      const text = fromFile ? textOf(parsed, 0, run.io) : last === '-' ? run.io.stdin() : last!
+      const done = await run.team.taskAnswer({
+        ...(channel !== undefined ? { channel } : { ids: named.map((each) => id(each, 'a task')) }),
+        ...(kind !== undefined ? { kind } : {}),
+        text,
+        ...key(parsed.flags),
+      })
+      return print(run, done, () => {
+        const lines = [
+          ...done.answered.map((each) => outcomeLine(run, 'answered', each.task, now())),
+          ...done.skipped.map((each) => `skipped   ${run.paint.dim(`#${each.id}`)}  ${each.message}`),
+        ]
+        return lines.length ? lines.join('\n') : `no tasks blocked as ${kind ?? 'needs_input'} in ${channel}`
+      })
     }
     case 'reopen': {
       const done = await run.team.taskReopen({ id: id(target, 'a task'), ...(on(parsed.flags, 'round') ? { round: true } : {}) })
