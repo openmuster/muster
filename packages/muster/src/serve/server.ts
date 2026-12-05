@@ -167,7 +167,17 @@ export function createHandler(options: ServeOptions) {
   const extra = new Set((options.hosts ?? []).map((host) => host.toLowerCase()))
 
   // The board's own list where it keeps one, so a token stopped with `mu token revoke` is stopped here too.
-  const tokens = options.tokens ?? options.backend.registry?.() ?? memoryRegistry()
+  // Asked for on first use, not here: the backend's list is in the board's file, and the server listens, and answers
+  // its health check, before that file is open.
+  let kept: Registry | undefined
+  const registry = () => (kept ??= options.tokens ?? options.backend.registry?.() ?? memoryRegistry())
+  const tokens: Registry = {
+    record: (token) => registry().record(token),
+    revoke: (id) => registry().revoke(id),
+    revoked: (id) => registry().revoked(id),
+    stopped: (id) => registry().stopped(id),
+    list: (at) => registry().list(at),
+  }
   const claimsOf = (req: IncomingMessage): Claims => {
     const header = req.headers.authorization
     const claims = verify([options.key, ...(options.retired ?? [])], header?.startsWith('Bearer ') ? header.slice(7) : undefined, now())
@@ -327,6 +337,9 @@ export function createHandler(options: ServeOptions) {
         return send(res, 200, { ok: { version: VERSION } })
       }
       if (!url.pathname.startsWith(MOUNT + '/')) throw new Failure('not_found', 'No such route.')
+      // Everything past here may read the board: its file is opened without blocking this thread, so a writer that
+      // holds it in another process keeps this request waiting, and nothing else.
+      await options.backend.ready?.()
       if (url.pathname.startsWith(MOUNT + '/webhooks/') && req.method === 'POST') {
         // A platform can't hold a token of ours: its own signature, checked by the provider, is what proves it.
         const chunks: Buffer[] = []

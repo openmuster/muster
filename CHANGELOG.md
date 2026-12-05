@@ -221,6 +221,13 @@ or Notion, or sends scheduled messages.
 
 ### Fixed
 
+- `mu serve`, `team.fetch`, the daemon and a module's host opened the board
+  in their own thread, and waited there while another process held the file,
+  such as a `mu` command upgrading it: for up to about 48 seconds nothing else
+  in the process ran, `health` included, and `mu serve` didn't listen until
+  then. They now open it without blocking: `mu serve` listens at once,
+  answers `health` meanwhile, and a request that needs the board waits for
+  it. A CLI command waits in its thread as before.
 - A claim held by a `mu tasks run` or `mu run` that is still running is kept
   when its lease lapses, whichever process looks. The run recorded when its
   process started as `ps` wrote it, in the time zone and language of the

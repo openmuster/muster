@@ -23,6 +23,7 @@ import { DESCRIPTION_READ_MAX, descriptionFile, FillRefused, fillResults, imageP
 import { DROPPED, HOOKS_LEASE, armHooks, ping, why } from '../daemon/hooks.ts'
 import { GAVE_UP, checkWrite } from '../daemon/check.ts'
 import * as guard from '../daemon/guard.ts'
+import { boardOpened } from '../daemon/lease.ts'
 import { hasFolder, releaseLock, takeLock } from '../daemon/worker-lock.ts'
 import { answer as answerMcp, headerProblem as mcpHeaders } from './mcp.ts'
 import { stopAll as stopMcpTasks } from './mcp-tasks.ts'
@@ -1280,6 +1281,9 @@ const commands: Record<string, Command> = {
       if (allowJoins) run.io.out(`joins  open: mu join <url> --as <name>, then mu join approve <code>`)
       for (const hook of inbound) run.io.out(`inbound ${serving.url}/inbound/${hook.name}  ${hook.creates === 'task' ? (hook.ready ? 'a task' : 'a held task') : 'a message'} in ${hook.channel}`)
       if (oidc.length) run.io.out(`oidc   ${oidc.length === 1 ? '1 workload signs' : `${oidc.length} workloads sign`} in with mu token exchange: ${oidc.map((trust) => trust.name).join(', ')}`)
+      // What follows reads the board: its file is opened without blocking, so the server answers its health check
+      // while another process holds it.
+      if (!(await boardOpened(run.team.backend, run.io.stop))) return stopCode(run.io.stop)
       if (on(parsed.flags, 'no-token')) {
         // A server's output usually ends up in a log: a token there is a token anyone reading the log holds.
         run.io.out('token  none printed: make one with mu token create')

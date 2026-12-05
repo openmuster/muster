@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto'
 import { hostname } from 'node:os'
 import type { Backend } from '../backend/types.ts'
+import { Failure } from '../failure.ts'
 
 /** How long the ticker's lease lasts unrenewed: how long a ticker that died silently holds up the next. */
 export const LEASE_TTL = 30_000
@@ -85,5 +86,22 @@ function heartbeat(leases: Leases, name: string, holder: string, epoch: number, 
         // It lapses on its own.
       }
     },
+  }
+}
+
+/**
+ * Waits until the board's file opens, without blocking this thread, trying again for as long as another process
+ * keeps it busy: a host's or the daemon's first step, so a signal or a health check is still answered meanwhile.
+ * False when told to stop first.
+ */
+export async function boardOpened(backend: Pick<Backend, 'ready'>, stop: AbortSignal): Promise<boolean> {
+  for (;;) {
+    if (stop.aborted) return false
+    try {
+      await backend.ready?.()
+      return true
+    } catch (error) {
+      if (!(error instanceof Failure && error.reason === 'busy')) throw error
+    }
   }
 }

@@ -1,4 +1,4 @@
-import { whileBusy, type Db } from './sqlite.ts'
+import { isBusyFailure, openDb, whileBusy, type Db } from './sqlite.ts'
 
 /**
  * One numbered step in the shape of a board's file. `up` takes a file at the version before `version`
@@ -450,9 +450,9 @@ export const STORE_VERSION = MIGRATIONS[MIGRATIONS.length - 1]!.version
  * before it. Another process may be upgrading the same file: each step reads the version again once it
  * holds the lock, and skips what that process already did.
  */
-export function migrate(db: Db, steps: readonly Migration[]) {
+export function migrate(db: Db, steps: readonly Migration[], tries?: number) {
   const latest = steps.at(-1)?.version ?? 0
-  const read = () => whileBusy(() => (db.raw.prepare('pragma user_version').get() as { user_version: number }).user_version)
+  const read = () => whileBusy(() => (db.raw.prepare('pragma user_version').get() as { user_version: number }).user_version, tries)
   const tooNew = (version: number) => new Error(`store_too_new:${version}`)
   let version = read()
   if (version > latest) throw tooNew(version)
@@ -467,13 +467,40 @@ export function migrate(db: Db, steps: readonly Migration[]) {
         db.raw.exec(`pragma user_version = ${step.version}`)
         version = step.version
       }),
+      tries,
     )
   }
 }
 
 /** Makes the tables in a new file, upgrades one an older muster made, and refuses one a newer muster made. */
-export function ensureSchema(db: Db) {
-  migrate(db, MIGRATIONS)
+export function ensureSchema(db: Db, tries?: number) {
+  migrate(db, MIGRATIONS, tries)
+}
+
+/** The most tries `settle` makes: about the same wait as the CLI's own, between 20 and 150 ms apart. */
+const SETTLE_TRIES = 60
+
+/**
+ * Waits, without blocking this thread, until the board's file opens and is up to date, then lets it go. Each try
+ * takes no lock SQLite would wait for, and a file another process holds is tried again after an awaited pause. For a
+ * process with other work while it waits: a server answering health checks, a daemon that must hear a signal. After
+ * it, `openDb` and `ensureSchema` find nothing to wait for unless another writer holds the file again just then.
+ * Throws `busy` once the tries run out, and anything else at once.
+ */
+export async function settle(path: string, sleep: (ms: number) => Promise<void>, tries = SETTLE_TRIES): Promise<void> {
+  for (let attempt = 0; ; attempt++) {
+    let db: Db | null = null
+    try {
+      db = openDb(path, { once: true })
+      ensureSchema(db, 0)
+      return
+    } catch (error) {
+      if (!isBusyFailure(error) || attempt >= tries) throw error
+    } finally {
+      db?.close()
+    }
+    await sleep(20 + Math.floor(Math.random() * 130))
+  }
 }
 
 /** The tables a fold of the log rebuilds, and a checkpoint keeps, for the fold test and for repair. */
