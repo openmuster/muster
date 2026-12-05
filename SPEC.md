@@ -629,6 +629,26 @@ Specified as they are built: see `docs/`. Their rules in brief:
   secrets. The log is never rewritten, so nothing is redacted
   after the fact. Text a caller posts is stored as written: a board that
   changed it would tell the caller whether a guess is a secret.
+- **Model calls**: muster calls a model itself only where an operator turns
+  it on, and over the Claude Messages API with `fetch` alone (`src/llm/`).
+  `mu judge` is a judge for a check: it reads the judge input, and the
+  task's thread from the board the environment names when that board's
+  task has the same channel and text, and asks a model (`claude-sonnet-5-5`
+  unless `--model`) for `{ pass, reason }`. The key is read from the
+  environment by name (`ANTHROPIC_API_KEY`, or `--key-env`) and becomes a
+  known secret. Untrusted text goes in blocks fenced by a nonce made per
+  call, which the system prompt says are data; every known secret is cut
+  out of what is sent. The answer must fit its schema exactly (structured
+  output, checked again on receipt). A call is capped per call:
+  `--max-input-tokens`, estimated as a third of the UTF-8 bytes before
+  sending, refuses to send, and `--max-tokens` bounds the answer. A 429, a
+  5xx and a dropped connection are tried twice more with backoff (1 s, 2 s,
+  or `retry-after` up to 30 s); a timeout isn't. Anything that gives no
+  valid answer (no key, the cap, a refusal, an answer cut off or off the
+  schema) is a fail whose reason starts `judge error:`, never a pass. Usage
+  goes to stderr, which the runner posts with the verdict; it isn't a
+  task's `cost`, which the runner writes from the agent's report after the
+  check.
 
 ## 9. Built, and not yet
 
@@ -650,7 +670,7 @@ with a local runner for Claude Code, Codex and any command, session resume,
 and a choice of a Vercel, Cloudflare or E2B sandbox; sync for GitHub, Linear and
 Slack in both directions, with edits, deletes, a filter for incoming text, and
 a catch-up read from GitHub, Linear and Slack, and files with Slack and
-Linear both ways (tests only, not run live); skills, docs, the swarm and factory apps, and the card queue template (tests only, not run live). `packages/muster/docs` describes
+Linear both ways (tests only, not run live); `mu judge`, which asks a model for a check's verdict (tests only, against a stand-in API, not run live); skills, docs, the swarm and factory apps, and the card queue template (tests only, not run live). `packages/muster/docs` describes
 each.
 
 Driven in a real browser by a test (`pnpm test:browser`, Chromium through

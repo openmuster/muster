@@ -98,6 +98,7 @@ claimed answers `task_ready`, with the claim to run first.
 | `too_many_tasks` | `tasks answer` reaches at most 100 tasks |
 | `invalid_check` | A check is `{ "command" }` or `{ "judge" }`, with `attempts` of 1 to 10 and a `timeout` of 1 to 3,600 seconds |
 | `check_not_allowed` | A token held to channels can't set a check: a check is a command a runner starts on its own machine |
+| `invalid_judge` | `mu judge` takes no arguments, a whole number for `--max-tokens` and `--max-input-tokens`, and a variable's name for `--key-env` |
 | `task_verifying` | Its holder said done already, and its check is still to answer |
 | `not_verifying` | A verdict answers a task whose holder said done and whose check is still to answer |
 | `not_the_verifier` | The task's check is answered by the runner that claimed it, with its verifier |
