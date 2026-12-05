@@ -38,9 +38,16 @@ Affects no release: a task's check is new since 0.3.1-alpha.7.
   choosing, which a later runner of that principal, or `mu tasks run`,
   would have run. A check created with `MUSTER_TASK` set, as `mu run` and
   `mu tasks run` start what they run, now carries `"fromRun": true`, and no
-  runner runs it without `--trust-check`. A process that clears the
-  variable and writes a file board directly isn't marked, which is why the
-  rule above holds for every check after a confined run.
+  runner runs it without `--trust-check`.
+- The board, not the client, now decides whether a check was set from
+  inside a run. The mark came from `MUSTER_TASK` in the client's
+  environment, so an agent could unset it and create a check that a runner
+  would run without `--trust-check`. The board now marks a check
+  `fromRun` whenever the principal that sets it holds a live claim, and
+  ignores a `fromRun: false`. An operator who adds a task with a check
+  while one of their runners holds a claim is asked for `--trust-check`
+  too. An agent that writes a file board directly still isn't marked,
+  which is why the rule above holds for every check after a confined run.
 - A task's check could be passed without running it. A verdict needed the
   claim's verifier only when the claim had one, and any claim could leave it
   out. So a holder, such as an agent under its runner's principal, could

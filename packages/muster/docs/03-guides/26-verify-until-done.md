@@ -136,11 +136,15 @@ A check is a command that runs on the runner's machine, so:
 - A runner runs a check only for a task its own principal made. A task
   whose check someone else set is held with kind `check_untrusted`, for you
   to read before you run it.
-- A check set from inside a run is the agent's own: `mu run` and `mu tasks
-  run` start what they run with `MUSTER_TASK`, and a check created with it
-  set carries `"fromRun": true`. No runner runs such a check without
-  `--trust-check`; it holds the task with kind `check_needs_trust` instead.
-  Read the check, then run the task with `--trust-check`.
+- A check set from inside a run is the agent's own. The board marks a
+  check `"fromRun": true` when the principal that sets it holds a live
+  claim, as a runner does while its agent works, whatever the client sends.
+  No runner runs such a check without `--trust-check`; it holds the task
+  with kind `check_needs_trust` instead. Read the check, then run the task
+  with `--trust-check`.
+- This fails safe: a check you add while a runner of yours holds a claim,
+  say from another terminal, is marked too, and its run asks for
+  `--trust-check`.
 - Only the runner that claimed the task answers its check. It claims with a
   secret, a verifier, that it keeps from the agent, and a task with a check
   is claimed only with one (`verifier_required`). So an agent that holds the
@@ -178,9 +182,10 @@ whatever kept the agent confined. So a runner asks you first:
 Without it, the task is held with kind `check_needs_trust`, and the agent
 doesn't start. `mu tasks unblock` readies it again.
 
-The mark on a check set from inside a run comes from the environment: a
-process that clears `MUSTER_TASK` and writes a file board directly isn't
-marked. That is why a confined agent's checks need `--trust-check` whoever
+The board decides the mark on a check set from inside a run, from the
+claims it holds, so an agent that clears `MUSTER_TASK` is marked all the
+same. On a file board, an agent that writes the board's file directly
+isn't. That is why a confined agent's checks need `--trust-check` whoever
 set them.
 
 ## When not to use a check

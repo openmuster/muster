@@ -397,7 +397,9 @@ States: `waiting`, `ready`, `claimed`, `blocked`, `completed`, `failed`,
   set: any other task is held with kind `check_untrusted`. A check runs the
   code the agent changed, outside the agent's confinement, so a runner runs
   one after a confined agent, or one set from inside a run (`fromRun`,
-  marked by the handle when `MUSTER_TASK` is set), only when its operator
+  marked by the board when the setter's principal holds a live claim, and
+  by the handle when `MUSTER_TASK` is set; a client can add the mark but
+  never clear it), only when its operator
   says `--trust-check`; otherwise it holds the task with kind
   `check_needs_trust` before the agent starts. A runner that loses the claim
   mid-check stops the check and writes no verdict.

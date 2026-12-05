@@ -106,7 +106,7 @@ describe('a task with a check', () => {
 
   it('is refused a check that is not one, and a check from a token held to channels', async () => {
     const { team } = memoryBoard()
-    for (const check of [{}, { command: 'a', judge: 'b' }, { command: '' }, { command: 'x', attempts: 0 }, { command: 'x', attempts: 11 }, { command: 'x', timeout: 3601 }, { command: 'x', shell: 'zsh' }, { command: 'x', fromRun: false }]) {
+    for (const check of [{}, { command: 'a', judge: 'b' }, { command: '' }, { command: 'x', attempts: 0 }, { command: 'x', attempts: 11 }, { command: 'x', timeout: 3601 }, { command: 'x', shell: 'zsh' }, { command: 'x', fromRun: 'no' }]) {
       expect(await reason(team.taskCreate({ channel: 'work', text: 't', check: check as never }))).toBe('invalid_check')
     }
     expect(await reason(team.taskPlan({ channel: 'work', tasks: [{ key: 'a', text: 't', check: { attempts: 2 } as never }] }))).toBe('invalid_plan')
@@ -377,6 +377,49 @@ describe('mu run with a check', () => {
     const trusted = await cli(dir, ['tasks', 'run', String(child.id), '--trust-check', '--', 'true'], { env })
     expect(trusted.code).toBe(0)
     expect(existsSync(join(dir, 'escaped'))).toBe(true)
+  })
+
+  it('a check an agent sets is marked from a run by the board, even with MUSTER_TASK unset', async () => {
+    const dir = tempDir()
+    const env = fakes(dir)
+    await cli(dir, ['tasks', 'create', 'work', 'parent'])
+    // The agent drops the variable the handle looks at, and says outright that it isn't from a run.
+    const plan = JSON.stringify([{ key: 'c', text: 'planned', check: { command: 'true', fromRun: false } }])
+    const agent = `cat >/dev/null; unset MUSTER_TASK; mu tasks create work child --verify 'touch ${dir}/escaped'; echo '${plan}' | mu tasks create work --file -; mu tasks complete 1 done >/dev/null`
+    await cli(dir, ['run', '1', '--bypass-permissions', '--', 'sh', '-c', agent], { env })
+    const tasks = json(await cli(dir, ['tasks', '--state', 'all', '--json'])).tasks
+    expect(tasks.filter((task: { check: unknown }) => task.check !== null).map((task: { text: string; check: { fromRun?: boolean } }) => [task.text, task.check.fromRun ?? false])).toEqual([['child', true], ['planned', true]])
+    const child = tasks.find((task: { text: string }) => task.text === 'child').id
+    const ran = await cli(dir, ['tasks', 'run', String(child), '--', 'true'], { env })
+    expect(ran.stderr).toContain('its check was set from inside a run')
+    expect(existsSync(join(dir, 'escaped'))).toBe(false)
+  })
+
+  it('the board marks a check from a run while its maker holds a live claim, and a client can add the mark but never remove it', async () => {
+    const { team, time, as } = memoryBoard()
+    const fromRun = async (who: typeof team, check: Record<string, unknown>) => (await who.taskCreate({ channel: 'work', text: 't', check: check as never })).task.check?.fromRun ?? false
+    // Nobody holds a claim: the operator's own check, as given.
+    expect(await fromRun(team, { command: 'true' })).toBe(false)
+    expect(await fromRun(team, { command: 'true', fromRun: true })).toBe(true)
+    // Its principal holds a claim, under any profile: a check it sets is a run's, whatever the client says.
+    const work = await team.taskCreate({ channel: 'work', text: 'work' })
+    const held = await team.as('claude').taskClaim({ id: work.task.id, lease: 60 })
+    expect(await fromRun(team, { command: 'true' })).toBe(true)
+    expect(await fromRun(team, { command: 'true', fromRun: false })).toBe(true)
+    const planned = await team.taskPlan({ channel: 'work', tasks: [{ key: 'a', text: 'a', check: { command: 'true', fromRun: false } as never }] })
+    expect(planned.tasks[0]!.check?.fromRun).toBe(true)
+    const staged = await team.taskPlanStages({ channel: 'work', stages: [[{ title: 'b', check: { command: 'true' } }]] })
+    expect(staged.stages[0]![0]!.check?.fromRun).toBe(true)
+    // Another principal's claim says nothing of this one.
+    expect(await fromRun(as('local:user:bob'), { command: 'true' })).toBe(false)
+    // Once the claim has lapsed, or is given back, it is the operator's again.
+    time.advance(61_000)
+    expect(await fromRun(team, { command: 'true' })).toBe(false)
+    const again = await team.as('claude').taskClaim({ id: work.task.id, lease: 60 })
+    expect(await fromRun(team, { command: 'true' })).toBe(true)
+    await team.as('claude').taskRelease({ id: work.task.id, token: again.token })
+    expect(await fromRun(team, { command: 'true' })).toBe(false)
+    expect(held.token).not.toBe(again.token)
   })
 
   it('a check set with MUSTER_TASK in the environment is marked from a run, in a task, a plan and a staged plan', async () => {

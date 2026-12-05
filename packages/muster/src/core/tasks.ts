@@ -388,13 +388,31 @@ function makeTask(
 ) {
   if (rowOf(ctx, root.id)) throw new Failure('already_a_task', `${root.id} is already a task.`)
   const needs = options.state ? [...(options.needs ?? [])] : needsOf(ctx, caller, null, options.needs ?? [])
+  // Marked here, in the write, never left to the client: what it sent is in the idempotency fingerprint as sent.
+  const check = options.check ? { ...options.check, ...(options.check.fromRun || fromRunNow(ctx, caller) ? { fromRun: true as const } : {}) } : null
   emit({
     type: 'task.created',
     by: byOf(caller),
     channel: root.channel,
     thread: root.id,
-    data: { id: root.id, state: options.state ?? restingState(ctx, needs), needs, for: options.for === undefined ? null : profileName(options.for), ...(options.check ? { check: options.check } : {}) },
+    data: { id: root.id, state: options.state ?? restingState(ctx, needs), needs, for: options.for === undefined ? null : profileName(options.for), ...(check ? { check } : {}) },
   })
+}
+
+/**
+ * Whether a check this caller sets now is a run's (`fromRun`), so that no runner runs it without its operator's
+ * `--trust-check`. An agent shares its runner's principal, and while it works its runner holds a claim: so a
+ * check set while the caller's principal holds a live claim, under any profile, is taken as the agent's. A
+ * claim past its lease counts while its process is alive, as it is extended then. A token held to channels
+ * can't set a check (`checkOf`); were one to, it would be a run's. This fails safe: an operator who adds a
+ * task with a check while their own runner holds a claim gets the same `--trust-check` prompt. Decided by the
+ * board, not by `MUSTER_TASK` on the client, which a confined agent can unset.
+ */
+function fromRunNow(ctx: Context, caller: Caller): boolean {
+  if (caller.can !== undefined) return true
+  const now = ctx.now().getTime()
+  const held = ctx.db.raw.prepare("select * from tasks where state = 'claimed' and claim_principal = ?").all(caller.principal) as TaskRow[]
+  return held.some((row) => !lapsed(row, now) || kept(ctx, row, now))
 }
 
 /**
@@ -408,7 +426,8 @@ export function checkOf(caller: Caller, check: unknown): Omit<TaskCheck, 'failed
   if (!isRecord(check)) throw misuse('invalid_check', `${show(check)} isn't a check.`, shape)
   for (const key of Object.keys(check)) if (!['command', 'judge', 'attempts', 'timeout', 'fromRun'].includes(key)) throw misuse('invalid_check', `"${key}" isn't part of a check.`, shape)
   const { command, judge, attempts, timeout, fromRun } = check
-  if (fromRun !== undefined && fromRun !== true) throw misuse('invalid_check', '"fromRun" is true, or left out.', shape)
+  // A client may mark its check as a run's, never unmark it: the board decides that part (see `fromRunNow`).
+  if (fromRun !== undefined && typeof fromRun !== 'boolean') throw misuse('invalid_check', '"fromRun" is true, or left out.', shape)
   if ((command === undefined) === (judge === undefined)) throw misuse('invalid_check', 'A check is a command or a judge: give one of them.', shape)
   const run = command ?? judge
   if (typeof run !== 'string' || run.trim().length === 0 || run.length > CHECK_MAX || run.includes('\0')) throw misuse('invalid_check', `A check's command is text of 1 to ${CHECK_MAX} characters.`, shape)

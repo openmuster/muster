@@ -146,10 +146,12 @@ claim, attempts, rounds, check, verifying, failKind }`.
 A check is `{ command }` or `{ judge }`, a shell command, with `attempts?`
 (1 to 10, default 3) and `timeout?` in seconds (1 to 3,600, default 600). On
 a task, `check` also has `failed`, how many times it has failed so far.
-`fromRun?: true` marks a check set from inside a run: the handle adds it to
-every check in `taskCreate`, `taskPlan` and `taskPlanStages` when
-`MUSTER_TASK` is set, and a runner runs such a check only with
-`--trust-check`.
+`fromRun?: true` marks a check set from inside a run, and a runner runs such
+a check only with `--trust-check`. The board sets it on every check in
+`taskCreate`, `taskPlan` and `taskPlanStages` while the caller's principal
+holds a live claim, under any profile. The handle also adds it when
+`MUSTER_TASK` is set. A client may send `fromRun: true`; a `false` is
+ignored, never a way to clear the mark.
 `verifying` is `{ result }` while the task is claimed, its holder said done,
 and its check is still to answer, and null otherwise. `failKind` is the kind
 a failed task failed with, or null. See
