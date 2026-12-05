@@ -1,10 +1,14 @@
 import { accessSync, constants, realpathSync, statSync } from 'node:fs'
 import { posix, win32 } from 'node:path'
 
-/** A path as the system resolves it, links followed: itself when it can't be read. */
+/**
+ * A path as the system resolves it, links followed, and spelled as the disk spells it: the system's own
+ * realpath gives a folder that ignores case its stored case, and a Windows short (8.3) name its long one, so
+ * the same folder spelled another way is still the same folder. Itself when it can't be read.
+ */
 const real = (path: string) => {
   try {
-    return realpathSync(path)
+    return realpathSync.native(path)
   } catch {
     return path
   }

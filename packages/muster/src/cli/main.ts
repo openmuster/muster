@@ -2392,8 +2392,8 @@ async function runAgent(run: Run, parsed: Parsed, onKind?: (kind: string) => voi
   // A session the agent no longer has is forgotten, so the next run starts fresh instead of failing the same way.
   if (result.kind === 'bad_resume') await run.team.label({ id: task, unset: ['session', 'agent'] }).catch(() => {})
   if (Object.keys(labels).length) await run.team.label({ id: task, set: labels }).catch(() => {})
-  const document = { task, outcome, kind: result.kind, code: result.code, ...(result.parsed.sessionId ? { session: result.parsed.sessionId } : {}), ...(result.parsed.costUsd !== undefined ? { cost: result.parsed.costUsd } : {}), ...(result.parsed.usage ? { tokens: result.parsed.usage } : {}), ...(checked.used.length ? { judge: checked.used } : {}), log: result.stdoutPath, ...(lost ? { lost: true } : {}) }
-  print(run, document, () => [`${outcome}  #${task}  ${agent.name} ${result.kind}`, ...(spend.cost !== undefined ? [`cost   $${spend.cost.toFixed(4)}`] : []), `log    ${result.stdoutPath}`].join('\n'))
+  const document = { task, outcome, kind: result.kind, code: result.code, ...(result.parsed.sessionId ? { session: result.parsed.sessionId } : {}), ...(result.parsed.costUsd !== undefined ? { cost: result.parsed.costUsd } : {}), ...(result.parsed.usage ? { tokens: result.parsed.usage } : {}), ...(checked.used.length ? { judge: checked.used } : {}), ...(result.refused ? { refused: result.refused.kind } : {}), log: result.stdoutPath, ...(result.refused ? { refused: result.refused.kind } : {}), ...(lost ? { lost: true } : {}) }
+  print(run, document, () => [`${outcome}  #${task}  ${agent.name} ${result.kind}`, ...(labels.cost ? [`cost   $${labels.cost}`] : []), `log    ${result.stdoutPath}`].join('\n'))
   if (result.kind === 'stopped') return stopCode(run.io.stop)
   return outcome === 'completed' ? 0 : 1
 }

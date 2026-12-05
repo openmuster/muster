@@ -3,7 +3,7 @@ import { delimiter, join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { generic, runLocal } from '../src/index.ts'
 import { findProgram, programFor } from '../src/runner/program.ts'
-import { tempDir, WINDOWS } from './helpers.ts'
+import { cli, tempDir, WINDOWS } from './helpers.ts'
 
 const NAME = 'fakeagent'
 const FILE = WINDOWS ? `${NAME}.exe` : NAME
@@ -51,6 +51,23 @@ describe('a program muster starts by name, with its cwd in the agent\'s tree', (
     expect((await runLocal({ agent: generic('no-such-agent-cli'), prompt: '', cwd: tree, logDir: join(tempDir(), 'logs') }).done).refused?.kind).toBe('program_not_found')
   })
 
+  it('mu run says so, and gives the task back, when the only claude is in the agent\'s folder', async () => {
+    const dir = tempDir()
+    const bin = join(dir, 'node_modules', '.bin')
+    mkdirSync(bin, { recursive: true })
+    const planted = join(bin, WINDOWS ? 'claude.exe' : 'claude')
+    writeFileSync(planted, `#!/bin/sh\ntouch '${dir}/planted-ran'\n`)
+    chmodSync(planted, 0o755)
+    await cli(dir, ['tasks', 'create', 'work', 'fix it'])
+    // PATH holds that folder alone, so a claude installed on this machine is never found, let alone started.
+    const ran = await cli(dir, ['run', '1', '--agent', 'claude', '--cwd', dir, '--json'], { env: { PATH: bin } })
+    expect(ran.code).toBe(1)
+    expect(JSON.parse(ran.stdout)).toMatchObject({ task: 1, outcome: 'released', refused: 'program_in_tree' })
+    expect(ran.stderr).toContain('claude not started (program_in_tree)')
+    expect(JSON.parse((await cli(dir, ['tasks', '--state', 'all', '--json'])).stdout).tasks[0].state).toBe('ready')
+    expect(existsSync(join(dir, 'planted-ran'))).toBe(false)
+  })
+
   it('may be named outright by an absolute path outside the tree, as MUSTER_CLAUDE does', () => {
     const tree = tempDir()
     const planted = program(tree)
@@ -64,11 +81,16 @@ describe('a program muster starts by name, with its cwd in the agent\'s tree', (
     expect(programFor(NAME, [tree], { setting, from: { PATH: [tree, join(real, '..')].join(delimiter) } })).toEqual({ path: real })
   })
 
-  it('is found through a link only when what the link names is outside the tree too', () => {
+  it('is found only outside the tree, however the tree is spelled', () => {
     const tree = tempDir()
     const real = program(join(tempDir(), 'bin'))
     expect(findProgram(NAME, [tree], { PATH: join(real, '..') })).toEqual({ found: real })
     expect(findProgram(NAME, [join(real, '..', '..')], { PATH: join(real, '..') })).toEqual({ inside: real })
+    // The tree spelled in another case, where the disk ignores case, is still the tree.
+    const planted = program(tree)
+    const upper = tree.toUpperCase()
+    if (existsSync(upper) && upper !== tree) expect(findProgram(NAME, [tree], { PATH: upper })).toEqual({ inside: join(upper, FILE) })
+    expect(findProgram(NAME, [tree], { PATH: tree })).toEqual({ inside: planted })
     // A name with a folder in it is the caller's own path, answered as given.
     expect(findProgram(`./${NAME}`, [tree], { PATH: '' })).toEqual({ found: `./${NAME}` })
   })
