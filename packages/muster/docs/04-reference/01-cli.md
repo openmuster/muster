@@ -124,7 +124,7 @@ agents
        --agent claude|codex  (or a command after --)  [--cwd <dir>]
        [--worktree <repo> --branch <name>] [--model <m>] [--timeout 30m]
        [--task-worktree [--base <ref>] [--worktree-root <dir>]]
-                                 a worktree per task, on muster/<board>/<task>
+                                 a clone per task, on muster/<board>/<task>
        [--idle-timeout 30m|off]  stop an agent that prints nothing that long
        [--env K=V]... [--bypass-permissions] [--loop] [--budget <usd>]
        [--trust-check]           run a task's check after a confined agent

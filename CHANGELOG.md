@@ -64,6 +64,20 @@ Affects no release: a task's check is new since 0.3.1-alpha.7.
 
 Affects no release: task worktrees are new since 0.3.1-alpha.7.
 
+- The unreleased per-task workspaces no longer share git objects or refs
+  with your repository. Each task's worktree was a linked `git worktree`, so
+  an agent given the repository's shared `objects` folder to commit could
+  replace a loose object, which git doesn't check when it reads one, and
+  silently change what `main` holds; one task's run could move another
+  task's branch; and an agent's own sandbox was seen opening the shared git
+  folder for writing whatever muster granted. Each task now works in a
+  clone of its own that reads your repository's objects as an alternate and
+  has its own refs, config and objects. A sandboxed agent is given only that
+  clone. muster brings the task's branch in with `git fetch` of that one ref
+  and every object checked, from a view of the clone muster makes, never
+  reading the clone's own config; an object that fails holds the task with
+  kind `import_refused`. A link planted where a task's folder goes is
+  refused, and the root and board folders are made 0700.
 - One task's agent could change another task's worktree when the board was
   kept in the repository (`--dir ./.muster`). The default folder for task
   worktrees, `.muster/worktrees`, was then inside the board's folder, which
@@ -75,9 +89,11 @@ Affects no release: task worktrees are new since 0.3.1-alpha.7.
 - muster now checks, after each run of the agent and before each check and
   verdict, that every ref in the repository but the task's own branch, and
   your checkout's `HEAD`, are as they were, whatever the agent's own sandbox
-  allowed. A run that made, moved or deleted one, another task's branch
-  included unless that task is claimed, is held with kind `refs_changed`
-  with the refs' names, and no verdict is written. Nothing is put back.
+  allowed. A run that made, moved or deleted one, any task's branch
+  included (its own too: only muster's import may move it), is held with
+  kind `refs_changed` with the refs' names, and no verdict is written.
+  Nothing is put back. A branch muster itself brought in for another run is
+  not counted.
 - muster's own git calls on a task worktree no longer honour replace refs,
   which an agent could write to swap one object for another in what muster
   reads.
@@ -141,23 +157,27 @@ or Notion, or sends scheduled messages.
   step, and off for any other command; `MUSTER_IDLE_TIMEOUT` sets it for a
   machine, `off` turns it off, and a workflow sets it for its local workers
   with `workers.idleTimeout`. See "Stop an agent that is stuck".
-- `mu run --task-worktree --base main` runs each task in a git worktree of
-  its own, `.muster/worktrees/<board>/<task>` on branch
+- `mu run --task-worktree --base main` runs each task in a clone of its
+  own, `.muster/worktrees/<board>/<task>` on branch
   `muster/<board>/<task>`, `<board>` a short hash of the board, and runs
-  its check there too. When the task completes, the branch is kept, the
-  worktree removed, and the branch and its diff stat posted in the thread;
-  when it fails or is released, the worktree is kept for a look.
-  `mu worktrees` lists them and `mu worktrees prune` removes those of tasks
-  that are over. Nothing deletes a branch, removes a worktree with
-  uncommitted changes or commits only its branch has without `--force`, or
-  changes your own checkout. Each worktree is marked with the board it was
-  made for, and `prune` touches only that board's, never a task it couldn't
-  read, and a task the board lacks only with `--include-gone`. muster's own
-  git calls there run no hooks or fsmonitor, Codex may write only what a
-  commit needs in the git folder (no other branch), a branch muster didn't
-  make for this board's task is never taken up (the task is held with kind
-  `worktree_taken`, and a `--loop` worker goes on), and the thread is never
-  told a folder on your machine. `--worktree-root` (or `MUSTER_WORKTREE_ROOT`) puts them
+  its check there too. The clone reads your repository's objects as an
+  alternate and copies none, and shares no refs, config or hooks with it.
+  After each run of the agent, muster brings the branch into your
+  repository with `git fetch` of that one ref, every object checked. When
+  the task completes, the branch is kept, the clone removed, and the branch
+  and its diff stat posted in the thread; when it fails or is released,
+  the clone is kept for a look. `mu worktrees` lists them and
+  `mu worktrees prune` removes those of tasks that are over. Nothing
+  deletes a branch, removes a clone with uncommitted changes, commits your
+  repository doesn't have yet or commits only its branch has without
+  `--force`, or changes your own checkout. Each branch records the board it
+  was made for, and `prune` touches only that board's clones, never a task
+  it couldn't read, and a task the board lacks only with `--include-gone`.
+  muster never runs git with a clone's own config, a sandboxed agent is
+  given the clone and nothing in your repository's git folder, a branch
+  muster didn't make for this board's task is never taken up (the task is
+  held with kind `worktree_taken`, and a `--loop` worker goes on), and the
+  thread is never told a folder on your machine. `--worktree-root` (or `MUSTER_WORKTREE_ROOT`) puts them
   elsewhere, and with the board kept in the repository (`--dir ./.muster`)
   they go in `.muster-worktrees`. See "Give each task a worktree of its own".
 - `mu judge` is a judge for a task's check that asks a Claude model whether
