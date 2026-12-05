@@ -110,6 +110,20 @@ const tailText = (tail: Filter) => {
   return parts.length ? parts.join(' ') : 'everything'
 }
 
+/** `mu board cursors` as text: a line per cursor, in columns, the furthest behind first. */
+function cursorLines(cursors: { name: string; owner: string | null; seq: number; behind: number; since: string | null }[], now: number): string {
+  if (cursors.length === 0) return 'no cursors'
+  const rows = cursors.map((cursor) => [
+    cursor.name,
+    cursor.owner ?? 'board',
+    String(cursor.seq),
+    cursor.since === null ? 'at the head' : `${cursor.behind} behind`,
+    cursor.since === null ? '' : `since ${cursor.since.slice(0, 10)} (${Math.max(0, Math.floor((now - Date.parse(cursor.since)) / 86_400_000))} days)`,
+  ])
+  const widths = rows[0]!.map((_, at) => Math.max(...rows.map((row) => row[at]!.length)))
+  return rows.map((row) => row.map((cell, at) => (at === row.length - 1 ? cell : cell.padEnd(widths[at]!))).join('  ').trimEnd()).join('\n')
+}
+
 /**
  * Each watcher a module declares, as `mu daemon status` shows it: what it listens for, which host holds
  * its lease now, and how far its place (the cursor `watch:<name>`, kept as its profile) is behind the
@@ -781,10 +795,22 @@ const commands: Record<string, Command> = {
   },
 
   board: {
-    spec: { value: ['older-than'], bool: ['no-archive'] },
+    spec: { value: ['older-than', 'of'], bool: ['no-archive'] },
     async run(run, parsed) {
       const verb = parsed.positionals[0]
-      if (verb !== 'compact') throw misuse('unknown_command', verb === undefined ? 'Say what to do with the board: mu board compact.' : `Unknown board command "${verb}".`, 'One of: compact.')
+      if (verb === 'cursors') {
+        const listed = await run.team.backend.cursors()
+        return print(run, listed, () => cursorLines(listed.cursors, Date.now()))
+      }
+      if (verb === 'drop-cursor') {
+        const name = parsed.positionals[1]
+        if (name === undefined) throw misuse('missing_cursor', 'Name the cursor to drop: mu board drop-cursor <name>. mu board cursors lists them.')
+        const of = str(parsed.flags, 'of')
+        const profile = str(parsed.flags, 'as') ?? (run.io.env.MUSTER_PROFILE || undefined)
+        const done = await run.team.backend.dropCursor(await run.team.backend.self(profile ?? null), { name, ...(of !== undefined ? { of } : {}) })
+        return print(run, done, () => `dropped  cursor ${done.dropped.name}${done.dropped.owner ? ` of ${done.dropped.owner}` : ''}, at ${done.dropped.seq} (event ${done.seq})`)
+      }
+      if (verb !== 'compact') throw misuse('unknown_command', verb === undefined ? 'Say what to do with the board: mu board compact.' : `Unknown board command "${verb}".`, 'One of: compact, cursors, drop-cursor.')
       const given = str(parsed.flags, 'older-than')
       const days = given === undefined ? undefined : /^[0-9]+d?$/.test(given) ? Number(given.replace(/d$/, '')) : NaN
       if (days !== undefined && !(Number.isInteger(days) && days >= 1)) throw misuse('invalid_days', '--older-than takes a whole number of days, at least 1: --older-than 30.')
@@ -1249,6 +1275,8 @@ const commands: Record<string, Command> = {
       const host = str(parsed.flags, 'host') ?? run.io.env.MUSTER_HOST ?? '127.0.0.1'
       // In a container the names come from its environment, beside any given as flags.
       const allowed = [...list(parsed.flags, 'allow-host'), ...(run.io.env.MUSTER_ALLOW_HOSTS ?? '').split(',').map((name) => name.trim()).filter(Boolean)]
+      // The reverse proxies whose X-Forwarded-For names a request's client, for the limits on the routes with no token.
+      const proxies = [...list(parsed.flags, 'trust-proxy'), ...(run.io.env.MUSTER_TRUST_PROXIES ?? '').split(',').map((name) => name.trim()).filter(Boolean)]
       let serving
       // The MCP tool runs the CLI against this same server, with the caller's token: every request it makes
       // passes the token checks any other client's does.
@@ -1268,7 +1296,7 @@ const commands: Record<string, Command> = {
       const outgoing = run.module && !run.module.error ? (run.team.hooks ?? []).map((hook) => hook.secret) : []
       armInbound(inbound, run.io.env, outgoing)
       try {
-        serving = await listen({ backend: run.team.backend, key, retired: retiredKeys(me.where), port, host, hosts: allowed, mcp, mcpHeaders, allowJoins, oidc, log: (line) => run.io.err(line), ...(authenticate ? { authenticate } : {}), ...(inbound.length ? { inbound, env: run.io.env, outgoing } : {}) })
+        serving = await listen({ backend: run.team.backend, key, retired: retiredKeys(me.where), port, host, hosts: allowed, ...(proxies.length ? { proxies } : {}), mcp, mcpHeaders, allowJoins, oidc, log: (line) => run.io.err(line), ...(authenticate ? { authenticate } : {}), ...(inbound.length ? { inbound, env: run.io.env, outgoing } : {}) })
         self = serving.url
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code === 'EADDRINUSE') throw new Failure('port_in_use', `Port ${port} is taken.`, { hint: 'Pass --port, or stop what holds it.' })
@@ -1280,6 +1308,7 @@ const commands: Record<string, Command> = {
       run.io.out(`url    ${serving.url}`)
       run.io.out(`mcp    ${serving.url}/mcp`)
       if (!isLoopback(host)) run.io.out(`listen ${host}  for ${allowed.join(', ')}`)
+      if (proxies.length) run.io.out(`proxies ${proxies.join(', ')}  trusted: their X-Forwarded-For names the client`)
       if (allowJoins) run.io.out(`joins  open: mu join <url> --as <name>, then mu join approve <code>`)
       for (const hook of inbound) run.io.out(`inbound ${serving.url}/inbound/${hook.name}  ${hook.creates === 'task' ? (hook.ready ? 'a task' : 'a held task') : 'a message'} in ${hook.channel}`)
       if (oidc.length) run.io.out(`oidc   ${oidc.length === 1 ? '1 workload signs' : `${oidc.length} workloads sign`} in with mu token exchange: ${oidc.map((trust) => trust.name).join(', ')}`)

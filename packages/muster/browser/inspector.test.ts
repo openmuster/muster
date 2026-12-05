@@ -2,9 +2,10 @@ import { existsSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { chromium, type Browser, type BrowserContextOptions, type Page } from 'playwright'
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
-import { board, file } from '../src/index.ts'
+import { randomBytes } from 'node:crypto'
+import { board, file, http, listen, mint } from '../src/index.ts'
 import { inspect } from '../src/inspect/server.ts'
-import { FIRST_RUN, GLYPH } from '../src/inspect/app/store.ts'
+import { ACTIONS, FIRST_RUN, GLYPH } from '../src/inspect/app/store.ts'
 import type { TaskState } from '../src/core/tasks.ts'
 
 const BUNDLE = fileURLToPath(new URL('../dist/inspect/app.js', import.meta.url))
@@ -24,7 +25,7 @@ afterAll(async () => {
 })
 
 /** A board with a little on it, the real inspector server in front, and the built page open in a browser. */
-async function open(path = '/', options: { context?: BrowserContextOptions; channels?: string[]; hold?: string[]; noTasks?: boolean } = {}) {
+async function open(path = '/', options: { context?: BrowserContextOptions; channels?: string[]; hold?: string[]; down?: boolean; noTasks?: boolean; can?: Record<string, ('read' | 'post' | 'react' | 'label' | 'manage')[]> } = {}) {
   const backend = file({ memory: true, principal: 'local:user:ada' })
   const team = board({ backend })
   const kickoff = await team.as('lead').post({ channel: 'general', text: 'kickoff: fix the login redirect' })
@@ -34,17 +35,38 @@ async function open(path = '/', options: { context?: BrowserContextOptions; chan
   const { task: taken } = await make('Add a test for the redirect')
   if (!options.noTasks) await team.as('claude').taskClaim({ id: taken.id })
   for (const channel of options.channels ?? []) await team.as('lead').post({ channel, text: `first in ${channel}` })
-  const serving = await inspect({ backend })
+  // With `can`, the inspector reaches the board as `mu inspect` does a served one: over HTTP, with a token held to those channels.
+  let served: { close(): Promise<void> } | null = null
+  let through = backend
+  if (options.can) {
+    const key = randomBytes(32)
+    const server = await listen({ backend, key })
+    served = server
+    through = http({ url: server.url, token: mint(key, { sub: 'eve', profile: null, can: options.can, exp: Math.floor(Date.now() / 1000) + 3600 }) }) as unknown as typeof backend
+  }
+  const serving = await inspect({ backend: through })
   const context = await browser.newContext(options.context)
   await context.addInitScript(SHIFTS)
   const page = await context.newPage()
   // The board routes named in `hold` get no answer until `release()`: the page as it is before the board answers.
-  let release = () => {}
-  const held = new Promise<void>((resolve) => (release = resolve))
+  // With `down`, every board route fails as a board that isn't up does, until `release()`; `failed` counts them.
+  let free = () => {}
+  const held = new Promise<void>((resolve) => (free = resolve))
+  let released = false
+  const release = () => {
+    released = true
+    free()
+  }
+  let failed = 0
   const hold = options.hold ?? []
-  if (hold.length) {
+  if (hold.length || options.down) {
     await page.route('**/board/*', async (route) => {
-      if (hold.includes(new URL(route.request().url()).pathname.slice('/board/'.length))) await held
+      const name = new URL(route.request().url()).pathname.slice('/board/'.length)
+      if (options.down && !released) {
+        failed++
+        return route.abort('connectionrefused')
+      }
+      if (hold.includes(name)) await held
       await route.continue()
     })
   }
@@ -54,11 +76,12 @@ async function open(path = '/', options: { context?: BrowserContextOptions; chan
   closers.push(async () => {
     await context.close()
     await serving.close()
+    await served?.close()
   })
   // The link `mu inspect` prints, to the view asked for: the token rides after the #.
   await page.goto(`${serving.url}${path}#k=${serving.token}`)
-  if (!hold.length) await page.locator('header em.live').waitFor()
-  return { page, team, serving, errors, kickoff, ready, taken, release }
+  if (!hold.length && !options.down) await page.locator('header em.live').waitFor()
+  return { page, team, serving, errors, kickoff, ready, taken, release, failed: () => failed }
 }
 
 const rows = (page: Page) => page.locator('.rows .row .text')
@@ -77,13 +100,17 @@ const DESKTOP = { viewport: { width: 1280, height: 800 } }
  * what is already on the screen.
  */
 const SHIFTS = () => {
-  type Shift = { value: number; moved: string[] }
+  type Shift = { value: number; moved: string[]; pane: boolean }
   const shifts: Shift[] = []
   ;(window as unknown as { shifts: Shift[] }).shifts = shifts
   const name = (node: Node | null) => (node instanceof Element ? `${node.tagName.toLowerCase()}${node.className ? `.${String(node.className).trim().split(/\s+/).join('.')}` : ''}` : String(node?.nodeName))
   new PerformanceObserver((list) => {
     for (const entry of list.getEntries() as unknown as { value: number; sources: { node: Node | null; previousRect: DOMRectReadOnly; currentRect: DOMRectReadOnly }[] }[]) {
-      shifts.push({ value: entry.value, moved: entry.sources.map((source) => `${name(source.node)} y ${source.previousRect.y} -> ${source.currentRect.y}, x ${source.previousRect.x} -> ${source.currentRect.x}`) })
+      shifts.push({
+        value: entry.value,
+        moved: entry.sources.map((source) => `${name(source.node)} y ${source.previousRect.y} -> ${source.currentRect.y}, x ${source.previousRect.x} -> ${source.currentRect.x}`),
+        pane: entry.sources.some((source) => source.node instanceof Element && source.node.closest('.pane') !== null),
+      })
     }
   }).observe({ type: 'layout-shift', buffered: true })
 }
@@ -108,7 +135,7 @@ const whole = (page: Page, within: string, text: string) =>
     },
     [within, text] as const,
   )
-const shifts = (page: Page) => page.evaluate(() => (window as unknown as { shifts: { value: number; moved: string[] }[] }).shifts)
+const shifts = (page: Page) => page.evaluate(() => (window as unknown as { shifts: { value: number; moved: string[]; pane: boolean }[] }).shifts)
 const TABLET = { viewport: { width: 768, height: 1024 } }
 
 /**
@@ -235,6 +262,19 @@ describe('the inspector, in a browser', () => {
     expect(errors).toEqual([])
   })
 
+  it('says connecting until the board first answers, even when it can\'t be reached at first, then live', async () => {
+    const header = (page: Page) => page.locator('header em').textContent()
+    // Every try fails as a board that isn't up yet does: it was never connected, so it isn't reconnecting.
+    const { page, release, failed } = await open('/', { down: true })
+    expect(await header(page)).toBe('connecting')
+    await expect.poll(failed, { timeout: 8000 }).toBeGreaterThanOrEqual(4)
+    expect(await header(page)).toBe('connecting')
+    expect(await page.locator('header em').getAttribute('class')).toBe('down')
+    release()
+    await expect.poll(() => header(page), { timeout: 8000 }).toBe('live')
+    expect(await shifts(page)).toEqual([])
+  })
+
   it('says it is reconnecting when the inspector stops', async () => {
     const { page, serving } = await open()
     await serving.close()
@@ -345,7 +385,7 @@ describe('the inspector, in a browser', () => {
     await page.keyboard.press('?')
     const keys = page.getByRole('dialog', { name: 'keys' })
     await keys.waitFor()
-    expect(await keys.locator('kbd').allTextContents()).toEqual(['j ↓', 'k ↑', 'enter', 'esc', '?'])
+    expect(await keys.locator('kbd').allTextContents()).toEqual(['j ↓', 'k ↑', 'enter', 'esc', '?', '/', 'c', 'd', 'e', 'u', 'b', 'a', 'o', '!', '#'])
     // While it is open the list under it hears nothing.
     const before = await page.evaluate(() => document.activeElement?.className)
     await page.keyboard.press('j')
@@ -766,5 +806,343 @@ describe('the inspector, in a browser', () => {
     await desktop.page.locator('.pane').waitFor()
     expect((await box(desktop.page, 'main')).width).toBeLessThan(wide)
     expect([...tablet.errors, ...desktop.errors]).toEqual([])
+  })
+
+  it('steers a task from its thread: claim it, see the lease run down, complete it, as the board has it, moving nothing', async () => {
+    for (const context of [DESKTOP, PHONE]) {
+      const { page, team, ready, errors } = await open('/', { context })
+      await page.locator('.rows .row', { hasText: 'Follow only same-origin paths' }).click()
+      const actions = page.getByRole('group', { name: `actions on #${ready.id}` })
+      // You own it: you may claim it, hold it back, or cancel it.
+      await expect.poll(() => actions.getByRole('button').allTextContents()).toEqual(['claim', 'block', 'cancel'])
+      expect(await page.locator('.pane .holder').innerText()).toBe(`not held\n${GLYPH.ready}ready`)
+      await page.waitForTimeout(500)
+      await page.evaluate(() => ((window as unknown as { shifts: unknown[] }).shifts.length = 0))
+      await actions.getByRole('button', { name: 'claim' }).click()
+      await expect.poll(() => actions.getByRole('button').allTextContents()).toEqual(['complete', 'renew', 'release', 'block', 'fail', 'cancel'])
+      expect((await team.task(ready.id))!.claim!.by).toEqual({ principal: 'local:user:ada', profile: null })
+      // Who holds it, and how long the lease has left, counting down.
+      const holder = page.locator('.pane .holder')
+      expect(await holder.innerText()).toMatch(new RegExp(`^held by ada\\n${GLYPH.claimed}claimed · 1[45]:\\d\\d left, until `))
+      const first = await holder.innerText()
+      await expect.poll(() => holder.innerText(), { timeout: 3000 }).not.toBe(first)
+      await page.waitForTimeout(500)
+      expect(await shifts(page), `a claim, ${context.viewport.width}px`).toEqual([])
+      // A screen reader hears the claim once, as the list says it.
+      await expect.poll(() => page.locator('[role="status"]').textContent()).toBe(`#${ready.id} claimed: Follow only same-origin paths`)
+      await actions.getByRole('button', { name: 'complete' }).click()
+      await expect.poll(async () => (await team.task(ready.id))!.state).toBe('completed')
+      // Done: it can go back for another round, and nothing else.
+      await page.goto(`${new URL(page.url()).origin}/?state=all&thread=${ready.id}`)
+      await expect.poll(() => actions.getByRole('button').allTextContents()).toEqual(['reopen'])
+      expect(errors).toEqual([])
+    }
+  })
+
+  it('offers nothing a read-only token can\'t do, and the keys do nothing either', async () => {
+    const { page, team, ready, errors } = await open('/', { can: { '*': ['read'] } })
+    await page.locator('.rows .row', { hasText: 'Follow only same-origin paths' }).click()
+    const actions = page.getByRole('group', { name: `actions on #${ready.id}` })
+    await expect.poll(() => actions.textContent()).toBe('no actions')
+    expect(await actions.getByRole('button').count()).toBe(0)
+    await page.locator('.pane header b').click()
+    for (const key of ['c', 'b', '#']) await page.keyboard.press(key)
+    await page.waitForTimeout(500)
+    expect(await page.locator('.pane [role="group"] .ask').count()).toBe(0)
+    expect((await team.task(ready.id))!.state).toBe('ready')
+    expect(errors).toEqual([])
+  })
+
+  it('offers a token that may only claim just the claim', async () => {
+    const { page, ready, team, errors } = await open('/', { can: { 'work/': ['read', 'label'] } })
+    await page.locator('.rows .row', { hasText: 'Follow only same-origin paths' }).click()
+    const actions = page.getByRole('group', { name: `actions on #${ready.id}` })
+    await expect.poll(() => actions.getByRole('button').allTextContents()).toEqual(['claim'])
+    await actions.getByRole('button', { name: 'claim' }).click()
+    await expect.poll(async () => (await team.task(ready.id))!.claim?.by.principal).toBe('eve')
+    // It holds the claim, so it settles it: that takes the claim's token, not a permission.
+    await expect.poll(() => actions.getByRole('button').allTextContents()).toEqual(['complete', 'renew', 'release', 'block', 'fail'])
+    expect(errors).toEqual([])
+  })
+
+  it('says plainly, in the thread, when someone else claimed the task first, and shows who did, on a phone too', async () => {
+    for (const context of [DESKTOP, { ...PHONE, hasTouch: true, isMobile: true }]) {
+      const { page, team, ready, errors } = await open('/', { context })
+      await page.locator('.rows .row', { hasText: 'Follow only same-origin paths' }).click()
+      const actions = page.getByRole('group', { name: `actions on #${ready.id}` })
+      await expect.poll(() => actions.getByRole('button').allTextContents()).toEqual(['claim', 'block', 'cancel'])
+      // The page hears nothing more from the feed, so the claim it shows is the one it had.
+      await page.route('**/board/events', () => {})
+      await page.waitForTimeout(1200)
+      await team.as('codex').taskClaim({ id: ready.id })
+      await page.waitForTimeout(500)
+      await page.evaluate(() => ((window as unknown as { shifts: unknown[] }).shifts.length = 0))
+      await actions.getByRole('button', { name: 'claim' }).click()
+      const said = page.locator('.pane [role="alert"]')
+      await expect.poll(() => said.textContent()).toBe(`Couldn't claim #${ready.id}: Task ${ready.id} is claimed.`)
+      expect(await said.evaluate((el) => el.checkVisibility() && el.getBoundingClientRect().bottom <= window.innerHeight)).toBe(true)
+      // The thread is read again: who holds it now, and what you may still do (it is yours to cancel).
+      await expect.poll(() => page.locator('.pane .holder div').first().textContent()).toBe('held by codex via ada')
+      expect(await actions.getByRole('button').allTextContents()).toEqual(['cancel'])
+      await page.waitForTimeout(300)
+      // Only the pane's: beside a pane on a desktop the list is narrow, and a row the claim gives "codex · 14:59 left"
+      // moves its channel and time along, as it does whoever claims a task while a thread is open.
+      expect((await shifts(page)).filter((shift) => shift.pane), `a refusal, ${context.viewport.width}px`).toEqual([])
+      if ('hasTouch' in context) for (const height of await actions.getByRole('button').evaluateAll((els) => els.map((el) => el.getBoundingClientRect().height))) expect(height).toBeGreaterThanOrEqual(40)
+      await said.click()
+      await expect.poll(() => said.count()).toBe(0)
+      expect((await team.task(ready.id))!.claim!.by.profile).toBe('codex')
+      expect(errors.filter((error) => !error.includes('status of 409'))).toEqual([])
+    }
+  })
+
+  it('steers a task from the keyboard: each action has a key, and fail and cancel ask first', async () => {
+    const { page, team, ready, errors } = await open()
+    await rows(page).first().waitFor()
+    await page.locator('main header b').click()
+    await page.keyboard.press('j')
+    await page.keyboard.press('Enter')
+    const actions = page.getByRole('group', { name: `actions on #${ready.id}` })
+    await expect.poll(() => actions.getByRole('button').allTextContents()).toEqual(['claim', 'block', 'cancel'])
+    // Each button says its key to assistive technology.
+    expect(await actions.getByRole('button', { name: 'claim' }).getAttribute('aria-keyshortcuts')).toBe('c')
+    // A second press while the board answers the first is swallowed, not sent again to be refused.
+    await page.keyboard.press('c')
+    await page.keyboard.press('c')
+    await expect.poll(async () => (await team.task(ready.id))!.state).toBe('claimed')
+    await expect.poll(() => actions.getByRole('button').count()).toBe(6)
+    await page.waitForTimeout(300)
+    expect(await page.locator('.pane [role="alert"]').count()).toBe(0)
+    // Fail asks first, in the row of actions, with the focus on the button that does it.
+    const row = await page.evaluate(() => document.activeElement?.getAttribute('data-row'))
+    await page.keyboard.press('!')
+    await expect.poll(() => actions.locator('.ask').textContent()).toBe(`fail #${ready.id}?`)
+    expect(await page.evaluate(() => document.activeElement?.textContent)).toBe(`fail #${ready.id}`)
+    // Escape takes the question away, and the focus goes back where it was; the thread stays open.
+    await page.keyboard.press('Escape')
+    await expect.poll(() => actions.locator('.ask').count()).toBe(0)
+    expect(await page.evaluate(() => document.activeElement?.getAttribute('data-row'))).toBe(row)
+    expect(await page.locator('.pane').count()).toBe(1)
+    expect((await team.task(ready.id))!.state).toBe('claimed')
+    // Block and unblock share b.
+    await page.keyboard.press('b')
+    await expect.poll(() => actions.getByRole('button').allTextContents()).toEqual(['unblock', 'answer', 'cancel'])
+    expect((await team.task(ready.id))!.state).toBe('blocked')
+    await page.keyboard.press('b')
+    await expect.poll(() => actions.getByRole('button').allTextContents()).toEqual(['claim', 'block', 'cancel'])
+    expect((await team.task(ready.id))!.state).toBe('ready')
+    await page.keyboard.press('c')
+    await expect.poll(async () => (await team.task(ready.id))!.state).toBe('claimed')
+    await expect.poll(() => actions.getByRole('button').count()).toBe(6)
+    await page.keyboard.press('!')
+    await expect.poll(() => actions.locator('.ask').count()).toBe(1)
+    await page.keyboard.press('Enter')
+    await expect.poll(async () => (await team.task(ready.id))!.state).toBe('failed')
+    await expect.poll(() => actions.getByRole('button').allTextContents()).toEqual(['reopen'])
+    await page.keyboard.press('o')
+    await expect.poll(() => actions.getByRole('button').allTextContents()).toEqual(['claim', 'block', 'cancel'])
+    expect((await team.task(ready.id))!.state).toBe('ready')
+    // Cancel asks too, and "keep it" keeps it.
+    await page.keyboard.press('#')
+    await actions.getByRole('button', { name: 'keep it' }).click()
+    expect((await team.task(ready.id))!.state).toBe('ready')
+    await page.keyboard.press('#')
+    await actions.getByRole('button', { name: `cancel #${ready.id}` }).click()
+    await expect.poll(async () => (await team.task(ready.id))!.state).toBe('canceled')
+    expect(errors).toEqual([])
+  })
+
+  it('answers a blocked task from its thread: the reply and the unblock in one write', async () => {
+    const { page, team, ready, errors } = await open()
+    const { token } = await team.as('claude').taskClaim({ id: ready.id })
+    await team.as('claude').taskBlock({ id: ready.id, token, reason: 'which origin?' })
+    await page.locator('.rows .row', { hasText: 'Follow only same-origin paths' }).click()
+    const actions = page.getByRole('group', { name: `actions on #${ready.id}` })
+    await expect.poll(() => actions.getByRole('button').allTextContents()).toEqual(['unblock', 'answer', 'cancel'])
+    expect(await page.locator('.pane .holder').innerText()).toBe(`not held\n${GLYPH.blocked}blocked · needs_input`)
+    await page.locator('.pane header b').click()
+    await page.keyboard.press('a')
+    const box = page.getByRole('textbox', { name: `answer #${ready.id}` })
+    expect(await box.evaluate((el) => el === document.activeElement)).toBe(true)
+    await page.keyboard.type('the same origin only')
+    await page.waitForTimeout(300)
+    await page.evaluate(() => ((window as unknown as { shifts: unknown[] }).shifts.length = 0))
+    await page.keyboard.press('Enter')
+    await expect.poll(async () => (await team.task(ready.id))!.state).toBe('ready')
+    const replies = (await team.readThread({ id: ready.id })).replies
+    expect(replies.map((reply) => reply.text)).toEqual(['the same origin only'])
+    await expect.poll(() => page.getByRole('textbox', { name: `reply in #${ready.id}` }).count()).toBe(1)
+    // The box that replies again is the height the one that answered was.
+    await page.waitForTimeout(300)
+    expect((await shifts(page)).filter((shift) => shift.pane)).toEqual([])
+    expect(errors).toEqual([])
+  })
+
+  it('lists every action key on ?, as the actions name them', async () => {
+    const { page, errors } = await open()
+    await rows(page).first().waitFor()
+    await page.keyboard.press('?')
+    const listed = await page.getByRole('dialog', { name: 'keys' }).locator('dl div').evaluateAll((els) => els.map((el) => [el.querySelector('kbd')!.textContent, el.querySelector('dd')!.textContent]))
+    for (const each of ACTIONS) expect(listed).toContainEqual([each.key, each.does])
+    expect(errors).toEqual([])
+  })
+
+  it('opens the palette on /, jumps to a task by its ID, and Escape closes it with the focus back where it was', async () => {
+    const { page, taken, errors } = await open()
+    await rows(page).first().waitFor()
+    await page.locator('main header b').click()
+    await page.keyboard.press('j')
+    const row = await page.evaluate(() => document.activeElement?.getAttribute('data-row'))
+    await page.keyboard.press('/')
+    const box = page.getByRole('combobox', { name: 'jump to or search' })
+    await box.waitFor()
+    expect(await box.evaluate((el) => el === document.activeElement)).toBe(true)
+    // While it is open the keys are text in it.
+    await page.keyboard.type('j')
+    expect(await box.inputValue()).toBe('j')
+    await page.keyboard.press('Escape')
+    await expect.poll(() => page.getByRole('dialog', { name: 'jump to' }).count()).toBe(0)
+    expect(await page.evaluate(() => document.activeElement?.getAttribute('data-row'))).toBe(row)
+    await page.keyboard.press('/')
+    await page.keyboard.type(`#${taken.id}`)
+    // The option the keys are on is the one a screen reader hears, and Enter opens it.
+    const first = page.getByRole('dialog', { name: 'jump to' }).getByRole('option').first()
+    expect(await first.textContent()).toContain('Add a test for the redirect')
+    expect(await box.getAttribute('aria-activedescendant')).toBe(await first.getAttribute('id'))
+    await page.keyboard.press('Enter')
+    await page.locator('.pane').waitFor()
+    expect(new URL(page.url()).searchParams.get('thread')).toBe(String(taken.id))
+    expect(await page.getByRole('dialog', { name: 'jump to' }).count()).toBe(0)
+    expect(errors).toEqual([])
+  })
+
+  it('jumps to a channel by a few of its letters, and to a message the board\'s search finds', async () => {
+    const { page, kickoff, errors } = await open()
+    await rows(page).first().waitFor()
+    await page.keyboard.press('/')
+    await page.keyboard.type('wapi')
+    await expect.poll(() => page.getByRole('dialog', { name: 'jump to' }).getByRole('option').first().textContent()).toContain('#work/api')
+    await page.keyboard.press('Enter')
+    await expect.poll(() => page.locator('main header b').textContent()).toBe('#work/api')
+    await page.keyboard.press('/')
+    await page.keyboard.type('redirect')
+    const found = page.getByRole('dialog', { name: 'jump to' }).getByRole('option', { name: /kickoff: fix the login redirect/ })
+    await found.waitFor()
+    // ↓ and ↑ move through the list, and wrap: ↑ from the first is the last, which is what the board found.
+    expect(await page.getByRole('dialog', { name: 'jump to' }).getByRole('option').first().getAttribute('aria-selected')).toBe('true')
+    await page.keyboard.press('ArrowUp')
+    expect(await found.getAttribute('aria-selected')).toBe('true')
+    await page.keyboard.press('ArrowDown')
+    expect(await found.getAttribute('aria-selected')).toBe('false')
+    await page.keyboard.press('ArrowUp')
+    await page.keyboard.press('Enter')
+    await expect.poll(() => new URL(page.url()).pathname).toBe('/c/general')
+    expect(new URL(page.url()).searchParams.get('thread')).toBe(String(kickoff.id))
+    await page.locator('.pane').waitFor()
+    expect(errors).toEqual([])
+  })
+
+  it('says when nothing matches, and that it is still searching, to the eye and to a screen reader, moving nothing', async () => {
+    for (const context of [DESKTOP, { ...PHONE, hasTouch: true, isMobile: true }]) {
+      const { page, errors } = await open('/', { context })
+      await rows(page).first().waitFor()
+      let free = () => {}
+      const held = new Promise<void>((resolve) => (free = resolve))
+      await page.route('**/board/search', async (route) => {
+        await held
+        await route.continue()
+      })
+      await page.waitForTimeout(500)
+      await page.evaluate(() => ((window as unknown as { shifts: unknown[] }).shifts.length = 0))
+      // A phone has no / to press: the drawer has a row that opens it.
+      if ('hasTouch' in context) {
+        await page.locator('button[aria-label="menu"]').tap()
+        await page.getByRole('button', { name: 'jump to or search' }).tap()
+      } else await page.keyboard.press('/')
+      const status = page.getByRole('dialog', { name: 'jump to' }).getByRole('status')
+      await page.getByRole('combobox').fill('zzqqxx')
+      await expect.poll(() => status.textContent()).toBe('no results, searching the board')
+      free()
+      await expect.poll(() => status.textContent()).toBe('no results')
+      expect(await page.getByRole('dialog', { name: 'jump to' }).getByRole('option').count()).toBe(0)
+      await page.getByRole('combobox').fill('redirect')
+      await expect.poll(() => status.textContent()).toMatch(/^\d+ results$/)
+      if ('hasTouch' in context) for (const height of await page.getByRole('dialog', { name: 'jump to' }).getByRole('option').evaluateAll((els) => els.map((el) => el.getBoundingClientRect().height))) expect(height).toBeGreaterThanOrEqual(40)
+      expect(await page.locator('.palette').evaluate((el) => el.getBoundingClientRect().right <= window.innerWidth)).toBe(true)
+      await page.waitForTimeout(300)
+      expect(await shifts(page), `the palette, ${context.viewport.width}px`).toEqual([])
+      expect(errors).toEqual([])
+    }
+  })
+
+  it('drops a slow search\'s answer once you have typed on: only what the box says now is listed', async () => {
+    const { page, errors } = await open()
+    await rows(page).first().waitFor()
+    let free = () => {}
+    const held = new Promise<void>((resolve) => (free = resolve))
+    const asked: string[] = []
+    await page.route('**/board/search', async (route) => {
+      const text = (route.request().postDataJSON() as { args: [{ text: string }] }).args[0].text
+      asked.push(text)
+      if (text !== 'kick') return route.continue()
+      // The first search answers last, with something only it would find.
+      await held
+      await route.fulfill({ json: { ok: { messages: [{ id: 999, thread: 999, channel: 'general', text: 'a stale answer', by: { principal: 'local:user:ada', profile: null }, at: new Date().toISOString() }] } } })
+    })
+    await page.keyboard.press('/')
+    await page.keyboard.type('kick')
+    await expect.poll(() => asked).toEqual(['kick'])
+    await page.keyboard.type('off')
+    await page.getByRole('dialog', { name: 'jump to' }).getByRole('option', { name: /kickoff: fix the login redirect/ }).waitFor()
+    free()
+    await page.waitForTimeout(500)
+    expect(await page.getByRole('dialog', { name: 'jump to' }).getByRole('option', { name: /a stale answer/ }).count()).toBe(0)
+    expect(await page.getByRole('dialog', { name: 'jump to' }).getByRole('status').textContent()).toMatch(/^\d+ results?$/)
+    expect(errors).toEqual([])
+  })
+
+  it('keeps the page under the palette from hearing a key, even once you press somewhere else on it', async () => {
+    const { page, team, ready, errors } = await open()
+    await page.locator('.rows .row', { hasText: 'Follow only same-origin paths' }).click()
+    await expect.poll(() => page.getByRole('group', { name: `actions on #${ready.id}` }).getByRole('button').count()).toBe(3)
+    await page.keyboard.press('/')
+    const box = page.getByRole('combobox', { name: 'jump to or search' })
+    await box.waitFor()
+    await page.locator('.palette .count').click()
+    await page.keyboard.press('Tab')
+    expect(await box.evaluate((el) => el === document.activeElement)).toBe(true)
+    await page.keyboard.press('c')
+    await page.keyboard.press('j')
+    expect(await box.inputValue()).toBe('cj')
+    // And with the focus taken off it by the page itself, a key still reaches nothing under it.
+    await page.evaluate(() => (document.activeElement as HTMLElement).blur())
+    for (const key of ['c', 'b', '#', 'j', '?']) await page.keyboard.press(key)
+    await page.waitForTimeout(500)
+    expect((await team.task(ready.id))!.state).toBe('ready')
+    expect(await page.getByRole('dialog', { name: 'keys' }).count()).toBe(0)
+    expect(await page.locator('.pane .actions .ask').count()).toBe(0)
+    await page.keyboard.press('Escape')
+    await expect.poll(() => page.getByRole('dialog', { name: 'jump to' }).count()).toBe(0)
+    expect(errors).toEqual([])
+  })
+
+  it('runs the open task\'s actions from the palette, as the pane offers them', async () => {
+    const { page, team, ready, errors } = await open()
+    await page.locator('.rows .row', { hasText: 'Follow only same-origin paths' }).click()
+    await expect.poll(() => page.getByRole('group', { name: `actions on #${ready.id}` }).getByRole('button').count()).toBe(3)
+    await page.locator('.pane header b').click()
+    await page.keyboard.press('/')
+    expect((await page.getByRole('dialog', { name: 'jump to' }).getByRole('option').allTextContents()).slice(0, 3)).toEqual([`claim #${ready.id}c`, `block #${ready.id}b`, `cancel #${ready.id}#`])
+    await page.keyboard.type('claim')
+    await page.keyboard.press('Enter')
+    await expect.poll(async () => (await team.task(ready.id))!.state).toBe('claimed')
+    // One that asks first still asks.
+    await expect.poll(() => page.getByRole('group', { name: `actions on #${ready.id}` }).getByRole('button').count()).toBe(6)
+    await page.keyboard.press('/')
+    await page.keyboard.type('fail')
+    await page.keyboard.press('Enter')
+    await expect.poll(() => page.locator('.pane .actions .ask').textContent()).toBe(`fail #${ready.id}?`)
+    expect((await team.task(ready.id))!.state).toBe('claimed')
+    expect(errors).toEqual([])
   })
 })

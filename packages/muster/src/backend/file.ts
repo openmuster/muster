@@ -345,6 +345,8 @@ export function file(options: FileOptions = {}): Backend {
       const archive = request.archive === false || c.db.path === ':memory:' ? null : ({ from, to }: { from: number; to: number }) => `${c.db.path.replace(/\.db$/, '')}.events-${from}-${to}.jsonl`
       return compaction.compact(c, { ...(request.days !== undefined ? { days: request.days } : {}), archive })
     },
+    cursors: async () => compaction.cursors(ctx()),
+    dropCursor: async (caller, request) => compaction.dropCursor(ctx(), caller, request),
     syncs: Object.freeze(Object.keys(options.sync ?? {})),
     syncCheck: () => void syncOf(),
     syncOutages: async () => outages(ctx()),

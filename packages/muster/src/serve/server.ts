@@ -8,7 +8,7 @@ import { memoryRegistry, mintToken, PERMISSIONS, type MintRequest, type Registry
 import { verify, type Claims } from './token.ts'
 import { normalCode } from './joins.ts'
 import { ROUTES, SANDBOX_ROUTES } from './routes.ts'
-import { clientOf, limiter, type LimitedRoute } from './limits.ts'
+import { addressOf, clientOf, limiter, trustProxies, type LimitedRoute } from './limits.ts'
 import { feedHub, type FeedTimer } from './feeds.ts'
 import { randomBytes } from 'node:crypto'
 import { armInbound, checkHeaders, decoyInbound, deliveryKey, INBOUND_MAX, isInboundName, refusal, written, type ArmedInbound, type InboundWebhook } from './inbound.ts'
@@ -122,6 +122,12 @@ export type ServeOptions = {
   /** Host names requests may come for, beside the address it listens on. */
   hosts?: readonly string[]
   /**
+   * Reverse proxies whose `X-Forwarded-For` names the client a request is from, for its allowance on the routes
+   * that take no token: addresses, or ranges such as `10.0.0.0/8`. None unless the owner names some, and from any
+   * other peer the header is ignored.
+   */
+  proxies?: readonly string[]
+  /**
    * Milliseconds between looks at the board's head for events another process wrote, shared by every open feed.
    * A write this server makes wakes its feeds at once. Default 2000.
    */
@@ -197,10 +203,12 @@ export function createHandler(options: ServeOptions) {
   })
   // The routes that take no token are open to anyone who reaches the board: each address gets an allowance on each.
   const limits = limiter({ now })
+  const proxies = options.proxies?.length ? trustProxies(options.proxies) : null
   /** Takes one from the address's allowance, or says how long to wait for it. */
   const spend = (req: IncomingMessage, route: LimitedRoute, what: string) => {
     // A request handed over with no connection of its own, as team.fetch hands one, has no address to go by.
-    const client = clientOf(req.socket?.remoteAddress)
+    // Behind a proxy the owner trusts, the client it names; from anyone else, what the header says is ignored.
+    const client = clientOf(addressOf(req.socket?.remoteAddress, req.headers['x-forwarded-for'], proxies))
     const wait = client === null ? 0 : limits.take(route, client)
     if (wait === 0) return
     const seconds = Math.max(1, Math.ceil(wait / 1000))

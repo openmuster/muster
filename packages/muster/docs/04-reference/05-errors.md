@@ -125,6 +125,7 @@ claimed answers `task_ready`, with the claim to run first.
 | `watcher_not_running` | `mu daemon check` on a watcher a board module declares, and nothing holds its lease: it is declared but not started |
 | `daemon_stopped` | The daemon crashed on start too often and stopped restarting. It tries again after an hour; fix what its log says, then `mu daemon reset` to try now |
 | `allow_host_required` | `mu serve --host` beyond this machine needs `--allow-host`, or `MUSTER_ALLOW_HOSTS` |
+| `invalid_proxy` | `mu serve --trust-proxy`, or `MUSTER_TRUST_PROXIES`, names something that isn't an IP address or a range of them, such as a host name, or a range of every address |
 | `worker_running` | `mu workflow lock` found a worker of that run going on this board: one the daemon started, or the lock's holder. `data.pid` is its process |
 | `invalid_pid` | `mu workflow lock` or `unlock` needs `--pid`, the process that holds the lock, and for a lock it must be running |
 | `board_elsewhere` | `mu workflow lock` on a board reached over HTTP. A run's worker lock is kept beside the board's file: run it there |
@@ -146,6 +147,8 @@ claimed answers `task_ready`, with the claim to run first.
 | `exists` | A backup or a download won't write over a file |
 | `invalid_days` | `mu board compact --older-than` is a whole number of days, at least 1 |
 | `archive_failed` | `mu board compact` couldn't write the removed events to their file beside the board. Nothing was removed; the message says why |
+| `missing_cursor` | `mu board drop-cursor` needs the name of the cursor to drop: `mu board cursors` lists them |
+| `ambiguous_cursor` | `mu board drop-cursor` names a cursor more than one actor keeps. `data.owners` lists them; say which with `--of <actor>` |
 | `missing_path` | A command needs a path |
 | `no_skills` | This install doesn't carry the skills |
 | `no_docs` | This install doesn't carry the docs |

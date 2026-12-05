@@ -85,25 +85,43 @@ Motion follows something you did, and is short:
 
 Only `transform`, `opacity` and colours move, which the browser moves
 without laying the page out again. Under `prefers-reduced-motion` the pane
-only fades, the drawer and presses don't move, and the reconnecting pulse
-stops. The docs site's demo is data that is a function of time, so it shows
+only fades, the drawer and presses don't move, and the pulse of
+`connecting` and `reconnecting` stops. The docs site's demo is data that is a function of time, so it shows
 each scene finished to anyone who asked for less motion.
 
 ## Keys
 
-Keys are for working through a list, one row after another: the tasks and
-Activity. Every other list and form is clicked or tabbed through. The keys
-are Gmail's:
+Keys are for working through a list, one row after another (the tasks and
+Activity), and for acting on the one task whose thread is open. Every other
+list and form is clicked or tabbed through. The keys are Gmail's:
 
 - **`j` and `k`, or `↓` and `↑`:** move to the next and previous row that
   opens. The row the keys are on has the focus, drawn as the open row is.
 - **`Enter`:** opens the row's thread. The row does this itself, so a row
   reached by Tab opens the same way.
-- **`Esc`:** closes what is on top: the list of keys, then the drawer, then
-  the thread. Closing a thread puts the focus back on the row it was opened
-  from, so the next `j` carries on from there.
+- **`Esc`:** closes what is on top: the list of keys, then the palette, then
+  a question, then the drawer, then the thread. Closing a thread puts the focus back on the
+  row it was opened from, so the next `j` carries on from there.
 - **`?`:** shows every key, over the page. While it is open the page under
   it hears nothing.
+- **`/`:** opens the palette, Gmail's search key, over the page as the list
+  of keys is. It is a box you type in, so the page's keys are text there:
+  `↓`, `↑`, Enter and `Esc` are the box's own, and `Esc` puts the focus back
+  where it was. While it is open the page under it hears nothing, as under
+  the list of keys. A row in the sidebar opens it too, for a screen with no
+  key to press. Cmd-K is not bound, by the rule below.
+
+With a task's thread open, one letter acts on that task, the way Gmail's act
+on the open mail: `c` claims, `d` completes, `e` renews, `u` releases, `b`
+blocks or unblocks, `a` goes to the box that answers it, `o` reopens, and
+`!` and `#` fail and cancel. They are `ACTIONS` in `app/store.ts`. A key whose
+action the task doesn't offer you does nothing, and is left to the browser.
+
+An action that can't be taken back asks first, in place of the row of
+actions, never in a dialog of the browser's: `fail #3?`, then the button that
+does it, filled and with the focus, then `keep it`. Enter goes ahead, and
+`Esc` or `keep it` puts the focus back where it was. Fail and cancel ask;
+nothing else does.
 
 Every key is a binding in one table in `app/main.tsx`, run by the one
 listener in `app/keys.ts` (`useKeys`), and `?` draws that table, so a key
@@ -121,8 +139,10 @@ when an error appears, and fails on any. It counts a shift right after a
 key or a click too: something that appears because you pressed must still
 not push the rest.
 
-- **Something whose width depends on data reserves it.** The header's
-  `live` takes the room of `reconnecting` from the first paint, and the word
+- **Something whose width depends on data reserves it.** The header says
+  `connecting` until the board first answers, then `live`, and `reconnecting`
+  only once it has lost a board it had. Each takes the room of
+  `reconnecting`, the longest, from the first paint, and the word
   after its dot starts in one place. A copy button takes the room of
   `selected`, the longest word it says, and `copied` starts where `copy` did.
 - **Something that appears over a list lies over it.** The error banner
@@ -134,10 +154,21 @@ not push the rest.
   They don't move, nothing presses them, and a screen reader hears the list
   is busy (`aria-busy`). A list says it is empty only once it knows. A count
   that isn't known yet, such as the open tasks in the sidebar, isn't drawn.
+- **A task's thread keeps one row for its actions,** one height whatever it
+  holds: the actions you may take, a question, or `no actions`. On a narrow
+  screen it scrolls sideways rather than wrapping. A new set of actions is
+  drawn as a new row, not the old buttons moved along. What the board said
+  to an action hangs under the row, over the thread, as the list's errors
+  do. The holder's line is two lines from the first paint, so a claim
+  arriving fills them.
 - **A list's rows may grow downward.** Nothing in the list's region is
   under them; the composer is pinned below it.
-- **A layer slides or fades.** The thread pane, the drawer and the list of
-  keys move by `transform` and `opacity`, which aren't layout shifts.
+- **A layer slides or fades.** The thread pane, the drawer, the list of
+  keys and the palette move by `transform` and `opacity`, which aren't
+  layout shifts. The palette's count is one line from the first paint, and
+  its list grows downward: what the board's search finds is listed last, so
+  it pushes nothing already there, and an answer to anything but what the
+  box says now is dropped.
 
 ## What a screen reader hears
 
@@ -148,12 +179,20 @@ The page says in words what it shows by place, ink or glyph:
   from the first paint and drawn nowhere: a task that changes state or is new in the tasks
   and Activity, a new message in the channel you are reading, and a new
   reply in the open thread. What came with opening a view, and what this tab
-  wrote, isn't announced. Which change says what is `announcements` in
-  `app/store.ts`.
+  wrote, isn't announced. The open thread's task changing state is
+  announced wherever you are, by whoever. Which change says what is
+  `announcements` in `app/store.ts`. A refusal of an action is an alert,
+  read out at once.
+- **An action says its key:** each button has `aria-keyshortcuts`, and the
+  row of actions is a group named for its task (`actions on #3`).
 - **A list you work through with the keys is a listbox.** The tasks and
   Activity are each a `listbox` of `option` rows, and the row the keys are on
   is `aria-selected`. When they are on none, the task whose thread is open
   is. A copy button says `copied` in its own polite region.
+- **The palette is a combobox:** its list is a `listbox`, the option the
+  keys are on is its `aria-activedescendant` and is `aria-selected`, and the
+  line under the box, how many it lists and whether the board is still
+  being searched, is its own polite region.
 - **Every box you type in has a name:** the composer's text area says what
   it writes (`new task`, `message #<channel>`, `reply in #<id>`), and the
   channel box is `channel`.
@@ -178,9 +217,10 @@ So:
 - **Activity is a log, so it says the clock time** (the whole date before
   today) instead of "3m", and has no tooltip. On a narrow screen an event
   says who and when on a second line, so neither is cut short.
-- **A task's pane always has its holder's line,** `not held` until it is
-  claimed, so a claim arriving fills the line rather than pushing the
-  text down.
+- **A task's pane always has its holder's lines,** `not held` until it is
+  claimed, then who holds it, and its state with how long the lease has
+  left, so a claim arriving fills the lines rather than pushing the text
+  down.
 - **A channel's name the sidebar cuts short** is whole in the header of the
   view it opens, on a second line if it must be.
 

@@ -806,8 +806,36 @@ async function workersFailure(team: Board, event: { by: By; task?: { id: number 
 /** Runs going on from here, so one card's round never gets two workers from this process. */
 const going = new Set<string>()
 
-/** Whether a worker on the run's channel is going: started from here, or one of the run's own still waiting for work. */
-const hasWorker = (channel: string) => going.has(channel) || spawnSync('pgrep', ['-f', `run --ready ${channel} --loop`], { stdio: 'ignore' }).status === 0
+const mu = () => process.env.LOOP_MU ?? 'mu'
+
+/**
+ * Whether a worker on the run's channel is going: started from here, one of the run's own still waiting for
+ * work, or one an answer started. Asked of the board's own record of who works its runs (`mu workflow lock`),
+ * never of the process list: every new board's card run is `cards/card-<n>`, so a worker found by its command
+ * line could be another board's. The lock is taken for this process and let go at once: it is refused only
+ * while a worker of this board's run is going.
+ */
+function hasWorker(channel: string): boolean {
+  if (going.has(channel)) return true
+  const pid = String(process.pid)
+  const asked = spawnSync(mu(), ['workflow', 'lock', channel, '--pid', pid, '--json'], { encoding: 'utf8', env: process.env })
+  if (asked.status !== 0) return (asked.stderr ?? '').includes('"worker_running"')
+  spawnSync(mu(), ['workflow', 'unlock', channel, '--pid', pid], { stdio: 'ignore', env: process.env })
+  return false
+}
+
+/**
+ * Runs `mu <args>` as the run's worker, holding the run's lock: the shell takes it for its own pid and then
+ * becomes the worker, so the lock is held as long as the worker runs, and one that ended holds nothing. Refused,
+ * another worker of the run is going, and it ends without starting one. Any other refusal (a board reached over
+ * the network keeps no locks here) starts the worker all the same.
+ */
+const LOCKED = `mu=$1 channel=$2
+shift 2
+if ! said=$("$mu" workflow lock "$channel" --pid $$ --json 2>&1); then
+  case "$said" in *'"worker_running"'*) exit 0 ;; esac
+fi
+exec "$mu" "$@"`
 
 /**
  * A worker on a run's ready tasks, as the card workflow's own workers are: its runner, agent, repository and
@@ -822,7 +850,7 @@ function startWorker(run: { channel: string; request: number }, owner: string, n
   const k = workflow.workers
   const args = ['run', '--ready', run.channel, '--loop', '--wait', '2m', ...(k.runner ? ['--runner', k.runner] : ['--cwd', k.cwd!]), '--agent', k.agent, '--as', `${k.as}-round`, ...(k.repo ? ['--repo', k.repo] : []), ...(k.push || workflow.steps.some((step) => step.push === true) ? ['--push'] : []), ...(k.timeout ? ['--timeout', k.timeout] : []), ...(k.template ? ['--template', k.template] : []), ...(k.model ? ['--model', k.model] : []), '--by', `${owner}+workflows`, '--label', `workflow=${name}`, '--label', `request=${run.request}`]
   going.add(run.channel)
-  const child = spawn(process.env.LOOP_MU ?? 'mu', args, { stdio: 'ignore', detached: true, env: process.env })
+  const child = spawn('sh', ['-c', LOCKED, 'sh', mu(), run.channel, ...args], { stdio: 'ignore', detached: true, env: process.env })
   child.on('exit', () => going.delete(run.channel))
   child.on('error', () => going.delete(run.channel))
   child.unref()

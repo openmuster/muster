@@ -7,12 +7,14 @@ import * as guard from '../daemon/guard.ts'
 import { managerFor, services } from '../daemon/service.ts'
 import { leftover } from '../config/retired.ts'
 import { Failure } from '../failure.ts'
-import type { Board } from '../handle.ts'
+import { ROOT, type Board } from '../handle.ts'
+import { hopsText, WAKE_REFUSED } from '../model.ts'
 import { AGENTS } from '../runner/agents.ts'
 import { bare } from '../runner/cloud.ts'
 import { sandboxSupport } from '../runner/sandbox.ts'
 import { MIN_SECRET } from '../serve/inbound.ts'
 import { loadOidc, oidcPath } from '../serve/oidc.ts'
+import { trustProxies } from '../serve/limits.ts'
 import { isLoopback } from '../serve/server.ts'
 import { keyName } from '../serve/token.ts'
 import { str, type Flags, type Spec } from './args.ts'
@@ -113,6 +115,9 @@ function onPath(bin: string, env: NodeJS.ProcessEnv): string | null {
   return null
 }
 
+/** A board's file and what sits beside it: what must be its owner's alone before it is opened. */
+const boardFiles = (path: string) => [path, `${path}-wal`, `${path}-shm`, path.replace(/\.db$/, '.files')]
+
 const node: Check = () => {
   const version = process.versions.node
   const sqlite = (() => {
@@ -150,7 +155,7 @@ const board: Check = async (context) => {
   if (!existsSync(path)) return ok('board', `no board yet at ${path}: the first command that writes makes it`)
   if (modesChecked) {
     // Opening a board would make its file its owner's alone, so it is looked at before it is opened.
-    const loose = [path, `${path}-wal`, `${path}-shm`, path.replace(/\.db$/, '.files')].flatMap(open)
+    const loose = boardFiles(path).flatMap(open)
     if (loose.length) {
       const files = loose.filter((each) => !each.dir).map((each) => each.path)
       const dirs = loose.filter((each) => each.dir).map((each) => each.path)
@@ -194,9 +199,15 @@ const serve: Check = async (context) => {
   const allowed = (env.MUSTER_ALLOW_HOSTS ?? '').split(',').map((name) => name.trim()).filter(Boolean)
   const host = env.MUSTER_HOST
   const port = env.MUSTER_PORT
-  if (!host && !port && !allowed.length && env.MUSTER_ALLOW_JOINS !== '1' && !key && !oidc) return ok('serve', 'not served from this machine: mu serve serves it')
+  const proxies = (env.MUSTER_TRUST_PROXIES ?? '').split(',').map((name) => name.trim()).filter(Boolean)
+  if (!host && !port && !allowed.length && !proxies.length && env.MUSTER_ALLOW_JOINS !== '1' && !key && !oidc) return ok('serve', 'not served from this machine: mu serve serves it')
   if (port !== undefined && !/^[0-9]+$/.test(port)) return problem('serve', `MUSTER_PORT is ${JSON.stringify(port.slice(0, 20))}, not a port`, 'set MUSTER_PORT to a number, such as 4100')
   if (host && !isLoopback(host) && !allowed.length) return problem('serve', `MUSTER_HOST is ${host}, beyond this machine, and MUSTER_ALLOW_HOSTS names no host: mu serve refuses to start`, 'set MUSTER_ALLOW_HOSTS to the name the board is reached by')
+  try {
+    trustProxies(proxies)
+  } catch (error) {
+    return problem('serve', `MUSTER_TRUST_PROXIES: ${message(error)} mu serve refuses to start`, fixOf(error, 'set MUSTER_TRUST_PROXIES to the addresses your proxies connect from'))
+  }
   let trusts = 0
   if (oidc) {
     try {
@@ -208,6 +219,7 @@ const serve: Check = async (context) => {
   const parts = [
     `listens on ${host ?? '127.0.0.1'}:${port ?? 4100}${allowed.length ? ` for ${allowed.join(', ')}` : ''}`,
     `joins ${env.MUSTER_ALLOW_JOINS === '1' ? 'open' : 'closed'}`,
+    ...(proxies.length ? [`trusts X-Forwarded-For from ${proxies.join(', ')}`] : []),
     key ? 'signing key kept' : 'no signing key yet',
     ...(retired ? [`${retired} retired ${retired === 1 ? 'key' : 'keys'}`] : []),
     ...(oidc ? [`${trusts} OIDC ${trusts === 1 ? 'workload' : 'workloads'}`] : []),
@@ -247,6 +259,61 @@ const daemon: Check = async (context) => {
     // No service manager to ask.
   }
   return ok('daemon', installed ? `${services[manager].label(service.name)} ${manager === 'systemd' ? 'enabled' : 'loaded'}` : 'not installed: mu daemon run runs it here, mu daemon install at login')
+}
+
+/** How far back the hops check looks, in events and in time: a loop stopped long ago is not one to fix now. */
+const HOPS_LOOK = 5000
+const HOPS_SINCE = 24 * 60 * 60 * 1000
+
+/**
+ * Wake-ups the hop limit refused in the last day: the `wake.refused` events the board writes when an event too
+ * many hops from a person wakes no watcher, hook or workflow. Without this, a chain that stops reads as one that broke.
+ */
+const hops: Check = async (context) => {
+  if (context.team instanceof Failure) return ok('hops', 'not checked: the board check says why it does not open')
+  if (!(str(context.flags, 'url') ?? context.env.MUSTER_URL)) {
+    const where = (await context.who().catch(() => null))?.where
+    // A board not made yet refused nothing, and opening it would make it. One open to others is left shut, as the board check leaves it.
+    if (!where || !existsSync(where)) return ok('hops', 'no board yet: nothing refused')
+    if (modesChecked && boardFiles(where).flatMap(open).length) return ok('hops', 'not checked: the board check says why the board was not opened')
+  }
+  const team = context.open()
+  const root = (team as unknown as Record<symbol, (() => Board) | undefined>)[ROOT]?.() ?? team
+  let head: number
+  try {
+    head = await root.head()
+  } catch {
+    // Said once, by the board check.
+    return ok('hops', 'not checked: the board check says why the board does not answer')
+  }
+  const read = (after: number) => root.events({ after, filter: { types: [WAKE_REFUSED] }, limit: 1000, through: head })
+  // A board compacted past that stretch reads what it holds.
+  let page = await read(Math.max(0, head - HOPS_LOOK)).catch((error: unknown) => {
+    if ((error as { reason?: string }).reason === 'cursor_compacted') return read(0)
+    throw error
+  })
+  const found = [...page.events]
+  while (page.events.length && page.cursor < head) {
+    page = await read(page.cursor)
+    found.push(...page.events)
+  }
+  const since = Date.now() - HOPS_SINCE
+  const recent = found.filter((event) => Date.parse(event.at) >= since)
+  if (!recent.length) return ok('hops', 'no wake-up refused at the hop limit in the last day')
+  const wakers = new Map<string, number>()
+  for (const event of recent) {
+    const waker = (['watcher', 'hook', 'workflow'] as const).find((kind) => typeof event.data[kind] === 'string')
+    const name = waker ? `${waker} ${String(event.data[waker])}` : 'a waker'
+    wakers.set(name, (wakers.get(name) ?? 0) + 1)
+  }
+  const latest = recent.at(-1)!
+  const count = `${recent.length} ${recent.length === 1 ? 'wake-up' : 'wake-ups'}`
+  const who = [...wakers].map(([name, times]) => (times === 1 ? name : `${name} ${times} times`)).join(', ')
+  return problem(
+    'hops',
+    `${count} refused at the hop limit in the last day (${who}), the latest for event ${String(latest.data.seq)}, ${hopsText(Number(latest.data.hops))} from a person, past a limit of ${String(latest.data.limit)}: a loop was stopped`,
+    `mu wait --type wake.refused --after ${latest.seq - 1} shows it. If that chain should go on, give the watcher or hook its own hopLimit, or raise the board's, in the board module: mu docs watchers, under "Loops stop at the hop limit"`,
+  )
 }
 
 const sync: Check = async (context) => {
@@ -343,7 +410,54 @@ const cloud: Check = (context) => {
 }
 
 /** Every check, in the order they are printed. */
-export const CHECKS: Check[] = [node, board, keys, claims, profile, serve, agents, sandbox, daemon, sync, inbound, cloud]
+/** How long a cursor may sit behind before it is said: `mu board compact`'s default age, past which it is what holds that back. */
+const STALE_DAYS = 30
+
+/**
+ * A stored cursor whose first unread event is older than compaction's default age: whatever read it has most
+ * likely gone, and until it is dropped `mu board compact` can't remove anything after it. Read only where the
+ * board's file already is, so a board isn't made here.
+ */
+const cursors: Check = async (context) => {
+  if (str(context.flags, 'url') ?? context.env.MUSTER_URL) return ok('cursors', 'the board is served by the machine at MUSTER_URL: run mu doctor there')
+  let path: string
+  try {
+    path = (await context.who()).where
+  } catch {
+    return ok('cursors', 'no board named: nothing to read')
+  }
+  if (!existsSync(path)) return ok('cursors', 'no board yet')
+  // Opening a board makes its file its owner's alone: one open to others is left as the board check found it.
+  if ([path, `${path}-wal`, `${path}-shm`].flatMap(open).length) return ok('cursors', 'not read: the board check names a file open to others')
+  let listed
+  try {
+    listed = (await context.open().backend.cursors()).cursors
+  } catch (error) {
+    // The board check says why the board doesn't open.
+    return ok('cursors', `not read: ${message(error)}`)
+  }
+  // A watcher, outgoing webhook or sync the board module still declares has a reader: one that is behind is down,
+  // or, for a sync, has had no message to send, and mu daemon status says which. Dropping its cursor would skip
+  // what it hasn't done, so it isn't named here.
+  const found = await context.found()
+  const declared = new Set('team' in found && found.team.backend.where === path ? [...found.team.watchers.map((each) => `watch:${each.name}`), ...found.team.hooks.map((each) => `hook:${each.name}`), ...found.team.sync.map((each) => `sync:${each.key}`)] : [])
+  const cutoff = Date.now() - STALE_DAYS * 86_400_000
+  // Of the cursors that share a declared name, the one furthest on is the reader's; a twin under another owner,
+  // left when the reader's profile changed, is not.
+  const reader = (cursor: (typeof listed)[number]) => declared.has(cursor.name) && !listed.some((other) => other.name === cursor.name && other.seq > cursor.seq)
+  const stale = listed.filter((cursor) => cursor.since !== null && Date.parse(cursor.since) < cutoff && !reader(cursor))
+  if (stale.length === 0) return ok('cursors', listed.length === 0 ? 'no cursors' : `${listed.length} ${listed.length === 1 ? 'cursor' : 'cursors'}, none behind by more than ${STALE_DAYS} days that the board module doesn't declare`)
+  const oldest = stale[0]!
+  const whose = oldest.owner ? ` of ${oldest.owner}` : ''
+  const days = Math.floor((Date.now() - Date.parse(oldest.since!)) / 86_400_000)
+  return problem(
+    'cursors',
+    `cursor ${oldest.name}${whose} has not read past event ${oldest.seq}, behind since ${oldest.since!.slice(0, 10)} (${days} days): mu board compact can't remove anything after it${stale.length > 1 ? `; ${stale.length} cursors are that far behind` : ''}`,
+    `if nothing reads it any more: mu board drop-cursor ${oldest.name}${oldest.owner ? ` --of ${oldest.owner}` : ''}`,
+  )
+}
+
+export const CHECKS: Check[] = [node, board, keys, claims, profile, serve, agents, sandbox, daemon, hops, sync, inbound, cloud, cursors]
 
 /** Runs every check. A check that throws is a problem it found, said as one. */
 export async function doctor(context: Context): Promise<{ checks: Result[] }> {

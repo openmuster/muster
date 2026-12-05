@@ -89,6 +89,7 @@ A claim's token never appears in an event a reader gets.
 | `sync.dropped` | `key`, `id`, `error`: an event from a platform given up before it was imported, on the thread it was about |
 | `schema.registered` | `name`, `version`, `schema` |
 | `budget.set` | `channel`, `usd` |
+| `cursor.dropped` | `name`, `owner`, `seq`: `mu board drop-cursor` forgot the cursor `name`, kept by the actor `owner` (null for sync's own), which stood at `seq`. `by` is who dropped it. It is in no channel, so no read, feed or watcher shows it |
 | `wake.refused` | `seq`, `hops`, `limit`, and `watcher`, `hook` or `workflow` with its name: that one didn't wake for event `seq`, which was `hops` from a person, past `limit`. By `board`, on the refused event's thread. It wakes nothing itself |
 
 ## Filtering by type

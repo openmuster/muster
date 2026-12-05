@@ -1,14 +1,17 @@
 import { request } from 'node:http'
 import { describe, expect, it } from 'vitest'
 import { inspect } from '../src/inspect/server.ts'
-import { announcements, FIRST_RUN, firstRun, GLYPH, initial, openCount, reduce, tasksFor, type State } from '../src/inspect/app/store.ts'
+import { ACTIONS, actionsFor, announcements, may, staleClaims, FIRST_RUN, firstRun, GLYPH, heldHere, initial, link, openCount, reduce, refusal, requestFor, tasksFor, unchanged, type Kept, type State, type TaskAction, type Viewer } from '../src/inspect/app/store.ts'
 import { notices, readable, show } from '../src/inspect/app/notify.ts'
-import { board as handle, file } from '../src/index.ts'
+import { board as handle, file, http, listen, mint } from '../src/index.ts'
+import { randomBytes } from 'node:crypto'
 import { GLOBAL } from '../src/cli/args.ts'
 import { SPECS } from '../src/cli/main.ts'
 import { cli, tempDir } from './helpers.ts'
 import { TASK_STATES, type TaskListing } from '../src/core/tasks.ts'
-import type { Message } from '../src/model.ts'
+import type { Caller, Message, Permission } from '../src/model.ts'
+import { Failure } from '../src/failure.ts'
+import { allowed } from '../src/core/context.ts'
 
 async function page() {
   const backend = file({ memory: true, principal: 'local:user:ada' })
@@ -46,6 +49,46 @@ describe('the inspector', () => {
     expect((await board('whoami', { token: 'wrong' })).status).toBe(401)
     expect((await board('whoami', { origin: 'http://evil.example' })).status).toBe(403)
     await serving.close()
+  })
+
+  it('says what the page may do, as you or as the profile in the "as" box, with the page token and origin like any request', async () => {
+    const { serving, board } = await page()
+    expect(await (await board('caller')).json()).toEqual({ ok: { principal: 'local:user:ada', profile: null, can: null } })
+    expect(await (await board('caller', { body: { args: [], as: 'claude' } })).json()).toEqual({ ok: { principal: 'local:user:ada', profile: 'claude', can: null } })
+    expect((await board('caller', { token: 'wrong' })).status).toBe(401)
+    expect((await board('caller', { origin: 'http://evil.example' })).status).toBe(403)
+    await serving.close()
+  })
+
+  it('says what a token held to channels may do, as the board it reaches says it', async () => {
+    const key = randomBytes(32)
+    const served = await listen({ backend: file({ memory: true, principal: 'local:user:ada' }), key })
+    const can = { 'work/': ['read', 'label'] } as const
+    const token = mint(key, { sub: 'eve', profile: null, can: can as never, exp: Math.floor(Date.now() / 1000) + 3600 })
+    const serving = await inspect({ backend: http({ url: served.url, token }), bundle: new URL('./helpers.ts', import.meta.url).pathname })
+    const answer = await fetch(`${serving.url}/board/caller`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-muster-inspect': serving.token, origin: serving.url }, body: '{}' })
+    expect((await answer.json()).ok).toMatchObject({ profile: null, can })
+    await served.close()
+    await serving.close()
+  })
+
+  it('passes on a refusal from a served board with its status: 403 for what the token may not do, 409 for where the task stands', async () => {
+    const key = randomBytes(32)
+    const backend = file({ memory: true, principal: 'local:user:ada' })
+    const { task: made } = await backend.taskCreate({ principal: 'local:user:ada', profile: 'lead' }, { channel: 'work/api', text: 'the work' })
+    const served = await listen({ backend, key })
+    const exp = Math.floor(Date.now() / 1000) + 3600
+    const through = async (can: Record<string, ('read' | 'label')[]>) => {
+      const serving = await inspect({ backend: http({ url: served.url, token: mint(key, { sub: 'eve', profile: null, can, exp }) }), bundle: new URL('./helpers.ts', import.meta.url).pathname })
+      const answer = await fetch(`${serving.url}/board/taskClaim`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-muster-inspect': serving.token, origin: serving.url }, body: JSON.stringify({ args: [{ id: made.id }] }) })
+      const said = [answer.status, (await answer.json()).error?.reason ?? 'ok']
+      await serving.close()
+      return said
+    }
+    expect(await through({ 'work/': ['read'] })).toEqual([403, 'forbidden'])
+    expect(await through({ 'work/': ['read', 'label'] })).toEqual([200, 'ok'])
+    expect(await through({ 'work/': ['read', 'label'] })).toEqual([409, 'task_claimed'])
+    await served.close()
   })
 
   it('the page reads and writes the board through the proxy, as you or as a profile you pick', async () => {
@@ -124,6 +167,18 @@ describe('the page store', () => {
     expect(reduce(initial, { type: 'snapshot', channels: [], cursor: 0, tasks: [] }).heard).toBe(false)
     expect(reduce(initial, { type: 'events', events: [], cursor: 0 }).heard).toBe(true)
     expect(reduce(initial, { type: 'events', events: [{ seq: 1, type: 'message.posted' } as never], cursor: 1 }).heard).toBe(true)
+  })
+
+  it('says connecting until the board first answers, and reconnecting only once it lost a connection it had', () => {
+    expect(link(initial)).toBe('connecting')
+    // A board that can't be reached from the start was never connected: the page is still connecting.
+    expect(link(reduce(initial, { type: 'connected', connected: false }))).toBe('connecting')
+    const live = reduce(reduce(initial, { type: 'events', events: [], cursor: 0 }), { type: 'connected', connected: true })
+    expect(link(live)).toBe('live')
+    expect(link(reduce(live, { type: 'connected', connected: false }))).toBe('reconnecting')
+    // The feed answered and what came after it failed: it had a connection, and lost it.
+    expect(link(reduce(reduce(initial, { type: 'events', events: [], cursor: 0 }), { type: 'connected', connected: false }))).toBe('reconnecting')
+    expect(link(reduce(reduce(initial, { type: 'snapshot', channels: [], cursor: 0, tasks: [] }), { type: 'connected', connected: false }))).toBe('reconnecting')
   })
 
   it('welcomes you only once the board has answered that it has no task at all', () => {
@@ -265,5 +320,170 @@ describe("the inspector's notifications", () => {
     expect(made.map((note) => note.title)).toEqual(['two'])
     made[0]!.onclick!()
     expect(opened).toEqual(['/c/a?thread=2'])
+  })
+})
+
+describe("the actions in a task's thread", () => {
+  type Setup = { state: string; make: (backend: ReturnType<typeof file>, viewer: Caller) => Promise<{ id: number; kept?: Kept } | null> }
+  const lead: Caller = { principal: 'local:user:ada', profile: 'lead' }
+  const claude: Caller = { principal: 'local:user:ada', profile: 'claude' }
+  const create = async (backend: ReturnType<typeof file>, extra: object = {}) => (await backend.taskCreate(lead, { channel: 'work/api', text: 'the work', ...extra } as never)).task.id
+  const settled = (how: 'taskComplete' | 'taskFail') => async (backend: ReturnType<typeof file>) => {
+    const id = await create(backend)
+    const { token } = await backend.taskClaim(claude, { id })
+    await backend[how](claude, { id, token })
+    return { id }
+  }
+  const SETUPS: Setup[] = [
+    { state: 'ready', make: async (backend) => ({ id: await create(backend) }) },
+    { state: 'ready, for another profile', make: async (backend) => ({ id: await create(backend, { for: 'reviewer' }) }) },
+    { state: 'waiting', make: async (backend) => ({ id: await create(backend, { needs: [await create(backend)] }) }) },
+    {
+      state: 'claimed here',
+      make: async (backend, viewer) => {
+        const id = await create(backend)
+        const claimed = await backend.taskClaim(viewer, { id }).catch(() => null)
+        return claimed && { id, kept: { token: claimed.token, epoch: claimed.task.claim!.epoch } }
+      },
+    },
+    {
+      state: 'claimed elsewhere',
+      make: async (backend) => {
+        const id = await create(backend)
+        await backend.taskClaim(claude, { id })
+        return { id }
+      },
+    },
+    {
+      state: 'blocked',
+      make: async (backend) => {
+        const id = await create(backend)
+        await backend.taskBlock(lead, { id, kind: 'needs_input', reason: 'which origin?' })
+        return { id }
+      },
+    },
+    { state: 'completed', make: settled('taskComplete') },
+    { state: 'failed', make: settled('taskFail') },
+    {
+      state: 'canceled',
+      make: async (backend) => {
+        const id = await create(backend)
+        await backend.taskCancel(lead, { id })
+        return { id }
+      },
+    },
+  ]
+  const VIEWERS: Record<string, Viewer> = {
+    'the owner': { principal: 'local:user:ada', profile: null, can: null },
+    'the profile that made it': { principal: 'local:user:ada', profile: 'lead', can: null },
+    'another profile': { principal: 'local:user:ada', profile: 'codex', can: null },
+    // Every token a board makes speaks for its owner: one that can't post doesn't change their tasks.
+    'the owner, with a token that only reads and claims': { principal: 'local:user:ada', profile: null, can: { '*': ['read', 'label'] } },
+    'a reader': { principal: 'token:eve', profile: null, can: { '*': ['read'] } },
+    'a claimer': { principal: 'token:eve', profile: null, can: { 'work/': ['read', 'label'] } },
+    'a poster': { principal: 'token:eve', profile: null, can: { 'work/': ['read', 'post', 'label'] } },
+    'a manager': { principal: 'token:eve', profile: null, can: { 'work/': ['manage'] } },
+    'another channel\'s manager': { principal: 'token:eve', profile: null, can: { 'work/web': ['manage'], 'work/api': ['read'] } },
+  }
+  const callerOf = (viewer: Viewer): Caller => ({ principal: viewer.principal, profile: viewer.profile, ...(viewer.can ? { can: viewer.can } : {}) })
+
+  it('offers exactly what the board takes, for each task state and each kind of access', async () => {
+    const all = ACTIONS.map((each) => each.action)
+    let compared = 0
+    for (const setup of SETUPS) {
+      for (const [name, viewer] of Object.entries(VIEWERS)) {
+        const what = `${setup.state}, ${name}`
+        const offered = await (async () => {
+          const backend = file({ memory: true, principal: 'local:user:ada' })
+          const made = await setup.make(backend, callerOf(viewer))
+          if (!made) return null
+          const listed = (await backend.taskList(lead, { state: 'all' })).tasks.find((each) => each.id === made.id)!
+          return { offered: actionsFor(listed, viewer, made.kept), listed }
+        })()
+        if (!offered) continue
+        // Each action on a board of its own, set up the same way: does the board take it, and change what was asked?
+        const taken: TaskAction[] = []
+        for (const action of all) {
+          const backend = file({ memory: true, principal: 'local:user:ada' })
+          const made = (await setup.make(backend, callerOf(viewer)))!
+          const listed = (await backend.taskList(lead, { state: 'all' })).tasks.find((each) => each.id === made.id)!
+          const { route, args } = requestFor(action, listed, made.kept, 'use the same origin')
+          try {
+            const answer = await (backend[route as 'taskClaim'] as (caller: Caller, ...rest: unknown[]) => Promise<unknown>)(callerOf(viewer), ...args)
+            if (unchanged(action, made.id, answer) === null) taken.push(action)
+          } catch (error) {
+            if (!(error instanceof Failure)) throw error
+          }
+        }
+        expect(offered.offered, what).toEqual(taken)
+        compared++
+      }
+    }
+    expect(compared).toBeGreaterThan(60)
+  })
+
+  it('asks what a token may do in a channel exactly as the board does', () => {
+    const patterns: (Record<string, Permission[]> | null)[] = [null, { '*': ['read'] }, { 'work/': ['label'] }, { work: ['post'] }, { 'work/api': ['manage'] }, { 'work/': ['read'], 'work/api': ['post'] }, { 'wor/': ['manage'] }, { 'work/api/': ['post'] }]
+    let asked = 0
+    for (const can of patterns) {
+      for (const channel of ['work', 'work/api', 'work/api/v2', 'workshop', 'general']) {
+        for (const permission of ['read', 'post', 'react', 'label', 'manage'] as const) {
+          const caller: Caller = { principal: 'token:eve', profile: null, ...(can ? { can } : {}) }
+          expect(may({ principal: 'token:eve', profile: null, can }, channel, permission), `${JSON.stringify(can)} ${permission} in ${channel}`).toBe(allowed(caller, channel, permission))
+          asked++
+        }
+      }
+    }
+    expect(asked).toBe(200)
+  })
+
+  it('holds a claim only while it is the one this page made, as the profile that made it', () => {
+    const claimed = { ...task(3, 'claimed'), channel: 'work/api', owner: lead, for: null, claim: { by: claude, until: '2026-12-05T10:00:00.000Z', epoch: 2 } } as TaskListing
+    const as = (profile: string | null): Viewer => ({ principal: 'local:user:ada', profile, can: null })
+    expect(heldHere(claimed, as('claude'), { token: 't', epoch: 2 })).toBe(true)
+    expect(heldHere(claimed, as('claude'), undefined)).toBe(false)
+    // Released and claimed again, by this page or another: an older claim settles nothing.
+    expect(heldHere(claimed, as('claude'), { token: 't', epoch: 1 })).toBe(false)
+    // The "as" box changed since: the claim is still claude's, and only claude settles it.
+    expect(heldHere(claimed, as(null), { token: 't', epoch: 2 })).toBe(false)
+    expect(actionsFor(claimed, as('claude'), { token: 't', epoch: 2 })).toEqual(['complete', 'renew', 'release', 'block', 'fail'])
+    expect(actionsFor(claimed, null, { token: 't', epoch: 2 })).toEqual([])
+  })
+
+  it('forgets a kept claim once the board shows it settled or claimed again, never because a read from before the claim answered late', () => {
+    const at = (state: TaskListing['state'], epoch: number | null) => ({ ...task(3, state), claim: epoch === null ? null : { by: claude, until: '2026-12-05T10:00:00.000Z', epoch } }) as TaskListing
+    const kept = { 3: { token: 't', epoch: 2 } }
+    expect(staleClaims(kept, [at('claimed', 2)])).toEqual([])
+    // A snapshot read before this page's claim, dispatched after it.
+    expect(staleClaims(kept, [at('ready', null)])).toEqual([])
+    expect(staleClaims(kept, [])).toEqual([])
+    expect(staleClaims(kept, [at('claimed', 3)])).toEqual(['3'])
+    for (const state of ['completed', 'failed', 'canceled'] as const) expect(staleClaims(kept, [at(state, null)]), state).toEqual(['3'])
+  })
+
+  it('says a refusal plainly, in the board\'s words, and when the board took an action but changed nothing', () => {
+    expect(refusal('claim', 3, { status: 409, message: 'Task 3 is claimed.' })).toBe("Couldn't claim #3: Task 3 is claimed.")
+    expect(refusal('cancel', 3, { status: 403, message: 'You can\'t post in "work/api".' })).toBe('You can\'t cancel #3 with this page\'s access: You can\'t post in "work/api".')
+    expect(unchanged('answer', 3, { answered: [], skipped: [{ id: 3, reason: 'not_blocked', message: 'Task 3 is ready, not blocked.' }] })).toBe("#3 wasn't answered: Task 3 is ready, not blocked.")
+    expect(unchanged('unblock', 3, { task: { state: 'ready' }, changed: false })).toBe('#3 is already ready: nothing changed.')
+    expect(unchanged('unblock', 3, { task: { state: 'ready' }, changed: true })).toBeNull()
+    expect(unchanged('claim', 3, { task: { state: 'claimed' }, token: 't' })).toBeNull()
+  })
+
+  it('gives every action a key of its own, but block and unblock, which share one, and none the page already uses', () => {
+    const keys = new Map<string, TaskAction[]>()
+    for (const each of ACTIONS) keys.set(each.key, [...(keys.get(each.key) ?? []), each.action])
+    expect([...keys.values()].filter((actions) => actions.length > 1)).toEqual([['block', 'unblock']])
+    for (const used of ['j', 'k', '?', 'Enter', 'Escape', '/']) expect(keys.has(used), used).toBe(false)
+    expect(ACTIONS.filter((each) => each.asks).map((each) => each.action)).toEqual(['fail', 'cancel'])
+  })
+
+  it('tells a screen reader when the task of the thread open over a channel changes state, and the list already says so elsewhere', () => {
+    const at = (state: TaskListing['state']) => reduce(initial, { type: 'snapshot', channels: [], cursor: 1, tasks: [{ ...task(4, state), text: 'the work\nmore' }] })
+    expect(announcements(at('ready'), at('claimed'), { view: 'channel', channel: 'work/api', thread: 4 }, new Set())).toEqual(['#4 claimed: the work'])
+    // In the tasks the list says it, once.
+    expect(announcements(at('ready'), at('claimed'), { view: 'tasks', channel: null, thread: 4 }, new Set())).toEqual(['#4 claimed: the work'])
+    expect(announcements(at('ready'), at('claimed'), { view: 'channel', channel: 'work/api', thread: null }, new Set())).toEqual([])
+    expect(announcements(initial, at('claimed'), { view: 'channel', channel: 'work/api', thread: 4 }, new Set())).toEqual([])
   })
 })

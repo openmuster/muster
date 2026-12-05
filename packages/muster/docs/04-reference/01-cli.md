@@ -165,6 +165,10 @@ housekeeping
   board compact [--older-than <days>] [--no-archive]
                                  remove old events every reader has passed,
                                  after a checkpoint; 30 days by default
+  board cursors                  the stored cursors compaction can't pass,
+                                 how far behind each is, and since when
+  board drop-cursor <name> [--of <actor>]
+                                 forget a cursor nothing reads any more
   conformance                    check a board behaves like one (it writes)
   doctor [--module <file>] [--no-module]
                                  check this machine's setup, and say what
@@ -184,6 +188,8 @@ serve
   serve [--port 4100]            the board over HTTP, for agents you don't
                                  trust with the file and for other machines
        [--allow-host <name>]...  a name a proxy or tunnel reaches it by
+       [--trust-proxy <address>]...  a proxy, or a range of them, whose
+                                 X-Forwarded-For names the client
        [--host 0.0.0.0] [--no-token]  listen beyond this machine; print no token
        [--print-token]           print a token when the output isn't a terminal
        [--allow-joins]           let an agent with no token ask to join

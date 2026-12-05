@@ -96,6 +96,53 @@ or Notion, or sends scheduled messages.
 
 ### Added
 
+- The inspector has a palette: press `/`, or **jump to or search** in the
+  sidebar, to jump to a task by its ID, or to
+  a channel, task or thread by a few of its letters, to search every message
+  through the board's search (what `mu search` uses), or, with a task's
+  thread open, to run one of its actions. `↓` and `↑` move, Enter goes, and
+  Esc closes it and puts the focus back. It says how many it lists and
+  while it is still searching, and drops a slow search's answer once you
+  have typed on. Cmd-K is left to the browser, as every key held with a
+  modifier is.
+- The inspector steers a task from its thread. A row under the thread's
+  header offers what you may do to the task: claim, complete, renew,
+  release, block, unblock, answer, reopen, fail and cancel. Each is the same
+  write as its `mu tasks` command, with the access `mu inspect` has, and the
+  row shows only what the board would take from you: a token that only reads
+  sees `no actions`. Complete, renew, release and fail are offered for a
+  claim made from the page, since only the claim's token settles it. Fail
+  and cancel ask first. Each action has a key, listed by `?`. The pane says
+  who holds the task and counts its lease down, and says plainly when the
+  board refuses an action, such as `Couldn't claim #3: Task 3 is claimed.`
+- `mu doctor` has a `hops` check. When the hop limit stopped a watcher, an
+  outgoing webhook or a workflow in the last day, it is a problem: the check
+  says how many wake-ups were refused, which watchers or hooks, and the
+  latest event, how many hops it was from a person and the limit it was
+  past. The fix gives the `mu wait --type wake.refused` line that shows it,
+  and points to a watcher's or hook's own `hopLimit`. Before, a chain the
+  limit stopped looked like one that broke, unless you ran
+  `mu daemon status`.
+- `mu serve --trust-proxy <address>`, or `MUSTER_TRUST_PROXIES`
+  (comma-separated), names the reverse proxies whose `X-Forwarded-For` the
+  board believes, as addresses or ranges such as `10.0.0.0/8` or `fd00::/8`.
+  Behind them each client gets its own allowance on the routes with no
+  token, where before every client shared the proxy's. On a connection from
+  a trusted proxy the header is read right to left, past every trusted
+  proxy, and the first other address is the client. From any other address
+  the header is ignored, which stays the default. Trust only your proxies'
+  addresses: each one can name any client. A host name, or a range of every
+  address, stops `mu serve` with `invalid_proxy`, and `mu doctor` checks
+  `MUSTER_TRUST_PROXIES`. See "Give each client behind the proxy its own
+  allowance" in the server guide.
+- `mu board cursors` lists every stored cursor that holds compaction back:
+  its owner, its place, how many events follow it, and since when it has
+  been behind. `mu board drop-cursor <name> [--of <actor>]` forgets one
+  whose reader has gone, so `mu board compact` can pass it, and records the
+  drop in the log as a `cursor.dropped` event with who dropped it and where
+  the cursor stood. `mu doctor` has a `cursors` check that names a cursor
+  behind for more than 30 days and the command that drops it. See "Stale
+  cursors" in the compaction reference.
 - In the inspector, each task's state starts with a glyph, so a column of
   states reads at a glance: `◌` waiting, `○` ready, `●` claimed, `‖`
   blocked, `✓` completed, `✕` failed, `–` canceled. A failed or blocked task
@@ -281,6 +328,17 @@ or Notion, or sends scheduled messages.
   then. They now open it without blocking: `mu serve` listens at once,
   answers `health` meanwhile, and a request that needs the board waits for
   it. A CLI command waits in its thread as before.
+- The loop template no longer mistakes another board's worker for its own.
+  Before it started a worker for an answered task or a new round, it searched
+  the process list for `run --ready <channel> --loop`, and every new board's
+  card run is `cards/card-<n>`, so a worker of another board on the machine
+  kept it from starting one. It now asks `mu workflow lock`, as the queue
+  template's `answer.sh` does, and the worker it starts holds the run's lock
+  while it runs, so an answer to the same run starts no second one.
+- The inspector's header said `reconnecting` before it had ever reached the
+  board: while the page loaded, and while a board that wasn't up yet
+  refused it. It now says `connecting` until the board first answers, and
+  `reconnecting` only once it has lost a board it had.
 - A claim held by a `mu tasks run` or `mu run` that is still running is kept
   when its lease lapses, whichever process looks. The run recorded when its
   process started as `ps` wrote it, in the time zone and language of the
