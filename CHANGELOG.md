@@ -24,6 +24,24 @@ daemon logs, or whose outgoing webhooks or watchers give up on an event.
   an earlier release wrote stays as it is. See "Secrets in what muster
   writes" in SECURITY.md.
 
+Affects no release: a task's check is new since 0.3.1-alpha.7.
+
+- A runner no longer runs a task's check outside the confinement its agent
+  ran in. A check runs the code the agent just changed (`pnpm test` runs
+  the tests the agent may have edited), as the runner, so after an agent
+  that asked for permission, every `mu run` without `--bypass-permissions`,
+  a check would have run that code with none of those limits. Such a run
+  now holds the task with kind `check_needs_trust` before the agent starts,
+  unless its operator passes `--trust-check`.
+- A check an agent set from inside its run is the agent's own. An agent that
+  shares its runner's principal could create a task with a check of its
+  choosing, which a later runner of that principal, or `mu tasks run`,
+  would have run. A check created with `MUSTER_TASK` set, as `mu run` and
+  `mu tasks run` start what they run, now carries `"fromRun": true`, and no
+  runner runs it without `--trust-check`. A process that clears the
+  variable and writes a file board directly isn't marked, which is why the
+  rule above holds for every check after a confined run.
+
 Affects no release: inbound webhooks are new since 0.3.1-alpha.7.
 
 - An inbound webhook no longer tells a caller without its secret which
@@ -89,6 +107,48 @@ run by `mu run`.
   from another platform or an inbound webhook, and leaves out the warning
   for a command after `--`. See
   [Run an agent in a sandbox on this machine](./packages/muster/docs/03-guides/05-running-agents.md#run-an-agent-in-a-sandbox-on-this-machine).
+- A task can name a check it must pass before it counts as completed:
+  `mu tasks create <channel> <text> --verify '<cmd>'`, or `"check"` in a plan
+  and in `taskCreate`. Once the agent says done, the task is `verifying`, not
+  `completed`, and `mu run` (or `mu tasks run`) runs the check in the
+  agent's working folder, under the same claim and lease. It posts how the
+  check went in the thread, with known secrets cut out. A pass completes
+  the task; a fail sends the agent back, up to `--verify-attempts` (3), and
+  then the board fails the task with kind `verify_failed`. `--judge '<cmd>'`
+  is a check that reads the task and the run as JSON on stdin and answers
+  `{ "pass", "reason" }`. Only the runner that claimed the task answers its
+  check, with a secret it keeps from the agent; a runner runs only its own
+  principal's checks, and a token held to channels can't set one. After a
+  confined agent, or for a check set from inside a run, it runs the check
+  only with `--trust-check`. `mu tasks
+  verdict` answers a check by hand, and `mu tasks fail --kind` fails a task
+  with a kind. See "Make a task pass a check".
+- `mu run --idle-timeout 30m` stops an agent that has printed nothing that
+  shows progress for that long, as `--timeout` stops one, and fails its
+  task with kind `idle_timeout`, said in its thread. It warns once on
+  stderr at 80%. A spinner that only redraws its line isn't progress. It is
+  30 minutes for Claude Code and Codex, which print an event for every
+  step, and off for any other command; `MUSTER_IDLE_TIMEOUT` sets it for a
+  machine, `off` turns it off, and a workflow sets it for its local workers
+  with `workers.idleTimeout`. See "Stop an agent that is stuck".
+- `mu run --task-worktree --base main` runs each task in a git worktree of
+  its own, `.muster/worktrees/<board>/<task>` on branch
+  `muster/<board>/<task>`, `<board>` a short hash of the board, and runs
+  its check there too. When the task completes, the branch is kept, the
+  worktree removed, and the branch and its diff stat posted in the thread;
+  when it fails or is released, the worktree is kept for a look.
+  `mu worktrees` lists them and `mu worktrees prune` removes those of tasks
+  that are over. Nothing deletes a branch, removes a worktree with
+  uncommitted changes or commits only its branch has without `--force`, or
+  changes your own checkout. Each worktree is marked with the board it was
+  made for, and `prune` touches only that board's, never a task it couldn't
+  read, and a task the board lacks only with `--include-gone`. muster's own
+  git calls there run no hooks or fsmonitor, Codex may write only what a
+  commit needs in the git folder (no other branch), a branch muster didn't
+  make for this board's task is never taken up (the task is held with kind
+  `worktree_taken`, and a `--loop` worker goes on), and the thread is never
+  told a folder on your machine. `--worktree-root` (or `MUSTER_WORKTREE_ROOT`) puts them
+  elsewhere. See "Give each task a worktree of its own".
 - The inspector has a palette: press `/`, or **jump to or search** in the
   sidebar, to jump to a task by its ID, or to
   a channel, task or thread by a few of its letters, to search every message

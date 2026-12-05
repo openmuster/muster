@@ -221,14 +221,15 @@ function applyTask(db: Db, event: BoardEvent) {
   const id = data.id as number
   const touch = (sets: string, ...values: unknown[]) =>
     raw.prepare(`update tasks set ${sets}, updated_seq = ?, updated_at = ? where id = ?`).get(...(values as never[]), event.seq, event.at, id)
-  const clearClaim = 'claim_principal = null, claim_profile = null, claim_until = null, claim_token = null, claim_renewed = null, claim_pid = null, claim_pid_start = null'
+  // A claim's end ends what it was waiting on: a check still to answer is answered by no one now.
+  const clearClaim = 'claim_principal = null, claim_profile = null, claim_until = null, claim_token = null, claim_renewed = null, claim_pid = null, claim_pid_start = null, claim_verifier = null, verifying = 0, pending_result = null'
   const state = (next: string) => taskLabel(db, id, next)
 
   switch (event.type) {
     case 'task.created':
       raw
-        .prepare('insert into tasks (id, owner, owner_profile, for_profile, state, created_seq, updated_seq, updated_at) values (?, ?, ?, ?, ?, ?, ?, ?)')
-        .get(id, event.by.principal, event.by.profile, data.for ?? null, data.state, event.seq, event.seq, event.at)
+        .prepare('insert into tasks (id, owner, owner_profile, for_profile, state, created_seq, updated_seq, updated_at, check_spec) values (?, ?, ?, ?, ?, ?, ?, ?, ?)')
+        .get(id, event.by.principal, event.by.profile, data.for ?? null, data.state, event.seq, event.seq, event.at, data.check ? json(data.check) : null)
       for (const need of (data.needs ?? []) as number[]) raw.prepare('insert or ignore into needs (task, needs) values (?, ?)').get(id, need)
       state(data.state)
       break
@@ -242,7 +243,7 @@ function applyTask(db: Db, event: BoardEvent) {
       break
     case 'task.claimed':
       touch(
-        "state = 'claimed', epoch = ?, claim_principal = ?, claim_profile = ?, claim_until = ?, claim_token = ?, claim_renewed = ?, claim_pid = ?, claim_pid_start = ?",
+        "state = 'claimed', epoch = ?, claim_principal = ?, claim_profile = ?, claim_until = ?, claim_token = ?, claim_renewed = ?, claim_pid = ?, claim_pid_start = ?, claim_verifier = ?, verifying = 0, pending_result = null",
         data.epoch,
         event.by.principal,
         event.by.profile,
@@ -251,6 +252,7 @@ function applyTask(db: Db, event: BoardEvent) {
         event.at,
         data.pid ?? null,
         data.pidStart ?? null,
+        data.verifier ?? null,
       )
       state('claimed')
       break
@@ -273,12 +275,18 @@ function applyTask(db: Db, event: BoardEvent) {
       raw.prepare('insert into task_holds (task, kind, times) values (?, ?, 1) on conflict (task, kind) do update set times = times + 1').get(id, data.kind ?? '')
       state('blocked')
       break
+    case 'task.verifying':
+      touch('verifying = 1, pending_result = ?', data.result ?? null)
+      break
+    case 'task.verified':
+      touch('verifying = 0, pending_result = null, check_failed = check_failed + ?', data.pass ? 0 : 1)
+      break
     case 'task.completed':
       touch(`state = 'completed', result = ?, ${clearClaim}`, data.result ?? null)
       state('completed')
       break
     case 'task.failed':
-      touch(`state = 'failed', reason = ?, attempts = attempts + ?, ${clearClaim}`, data.reason ?? null, data.counts === false ? 0 : 1)
+      touch(`state = 'failed', reason = ?, fail_kind = ?, attempts = attempts + ?, ${clearClaim}`, data.reason ?? null, data.kind ?? null, data.counts === false ? 0 : 1)
       state('failed')
       break
     case 'task.canceled':
@@ -286,7 +294,7 @@ function applyTask(db: Db, event: BoardEvent) {
       state('canceled')
       break
     case 'task.reopened':
-      touch(`state = ?, result = null, reason = null, attempts = 0, rounds = rounds + ?, ${clearClaim}`, data.state, data.round ? 1 : 0)
+      touch(`state = ?, result = null, reason = null, fail_kind = null, check_failed = 0, attempts = 0, rounds = rounds + ?, ${clearClaim}`, data.state, data.round ? 1 : 0)
       state(data.state)
       break
     case 'task.assigned':

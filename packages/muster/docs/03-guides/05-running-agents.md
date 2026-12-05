@@ -66,8 +66,11 @@ Each agent `mu run` starts gets:
   plugins, skills and connected tools. `--full` loads everything.
 - **Codex gets a writable sandbox.** It covers its working folder, the
   board's folder and its claims.
-- **A worktree of its own, if you ask:** `--worktree <repo> --branch <name>`
-  makes `--cwd` a git worktree on a new branch.
+- **A worktree of its own, if you ask:** `--task-worktree` runs each task in
+  a git worktree on `muster/<board>/<task>`, and keeps the branch when it ends (see
+  [Give each task a worktree of its own](./28-task-worktrees.md)).
+  `--worktree <repo> --branch <name>` only makes `--cwd` a git worktree on a
+  new branch.
 
 ## How it ends
 

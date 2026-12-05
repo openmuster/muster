@@ -3,7 +3,7 @@ import { Failure } from '../failure.ts'
 import { CLAUDE_FLOOR, claudeSettings, sandboxSupport, shimFolders, type SandboxPlan } from './sandbox.ts'
 
 /** How a run ended, as far as the board cares. */
-export type ExitKind = 'ok' | 'quota' | 'auth' | 'bad_resume' | 'crash' | 'timeout' | 'stopped'
+export type ExitKind = 'ok' | 'quota' | 'auth' | 'bad_resume' | 'crash' | 'timeout' | 'idle_timeout' | 'stopped'
 
 export type Usage = { input: number; output: number }
 export type Parsed = { sessionId?: string; usage?: Usage; costUsd?: number; terminal: boolean; error?: string }

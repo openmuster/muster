@@ -12,6 +12,11 @@ if (process.env.MUSTER_SANDBOXED === '1') {
 
 const stop = new AbortController()
 for (const signal of ['SIGINT', 'SIGTERM'] as const) process.on(signal, () => stop.abort(signal))
+// A stderr nobody reads any more (the terminal or the parent went away) loses what is said there, and nothing
+// else: a run still stops its agent and settles its task. stdout keeps failing, so `mu tail | head` ends.
+process.stderr.on('error', (error: NodeJS.ErrnoException) => {
+  if (error.code !== 'EPIPE') throw error
+})
 
 // Node 22 says on stderr, on every run, that its SQLite is experimental. That is noise for a person and
 // breaks `--json` for a program reading stderr, so that one warning is dropped before SQLite loads.

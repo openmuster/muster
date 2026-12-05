@@ -60,7 +60,7 @@ Each carries the task's `id` and, where it moved, the state it came `from`.
 
 | Type | Also carries | Means |
 | --- | --- | --- |
-| `task.created` | `state`, `needs`, `for` | A thread became a task |
+| `task.created` | `state`, `needs`, `for`; `check` when it has one | A thread became a task |
 | `task.ready`, `task.waiting` | | It moved to that state |
 | `task.claimed` | `epoch`, `until` | Someone holds it |
 | `task.renewed` | `until` | Its holder extended the lease |
@@ -68,14 +68,16 @@ Each carries the task's `id` and, where it moved, the state it came `from`.
 | `task.released` | | Its holder gave it back |
 | `task.expired` | | Its lease ran out |
 | `task.blocked` | `kind`, `reason` | Held for a person, or by the board |
+| `task.verifying` | `epoch`, `result`, `attempt` | Its holder said done, and its check is to run: still claimed |
+| `task.verified` | `epoch`, `pass`, `reason`, `attempt` | Its check answered. A pass is followed by `task.completed`, a fail sends it back to its holder |
 | `task.completed` | `result` | Done |
-| `task.failed` | `reason`, `counts` | Given up on |
+| `task.failed` | `reason`, `counts`; `kind` when it was given one | Given up on. `verify_failed`, by the board, once its check failed as many times as it allows; `idle_timeout`, by `mu run`, once its agent printed nothing for its idle timeout |
 | `task.canceled` | | Called off |
 | `task.reopened` | `state`, `round` | Back in the queue |
 | `task.assigned` | `for` | Given to a profile, or back to the pool |
 | `task.needs_changed` | `needs` | What it waits for changed |
 
-A claim's token never appears in an event a reader gets.
+A claim's token and its verifier never appear in an event a reader gets.
 
 ## The rest
 

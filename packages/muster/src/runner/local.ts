@@ -5,6 +5,7 @@ import { dirname, join } from 'node:path'
 import { Failure } from '../failure.ts'
 import { signingOff, type SandboxPlan } from './sandbox.ts'
 import type { Agent, ExitKind, Parsed, PermissionMode } from './agents.ts'
+import { idleWatch } from './idle.ts'
 import { agentLogs } from './logs.ts'
 
 export type RunRequest = {
@@ -32,6 +33,9 @@ export type RunRequest = {
   logDir: string
   /** Stops it after this long. */
   timeoutMs?: number
+  /** Stops it once it has printed nothing that shows progress for this long (see idle.ts), after `onIdleWarning` at 80%. */
+  idleMs?: number
+  onIdleWarning?: (silentMs: number) => void
   signal?: AbortSignal
   /** How long it gets between being asked to stop and being killed. */
   graceMs?: number
@@ -129,11 +133,15 @@ export function runLocal(request: RunRequest): { pid: number; done: Promise<RunR
     setTimeout(() => killGroup('SIGKILL'), request.graceMs ?? 5000).unref()
   }
   const timer = request.timeoutMs ? setTimeout(() => ((timedOut = true), stop()), request.timeoutMs) : null
+  let idledOut = false
+  const idle = request.idleMs ? idleWatch({ idleMs: request.idleMs, onWarn: (silent) => request.onIdleWarning?.(silent), onIdle: () => ((idledOut = true), stop()) }) : null
+  if (idle) for (const stream of [child.stdout, child.stderr]) stream?.on('data', (chunk: Buffer) => idle.saw(chunk))
   request.signal?.addEventListener('abort', stop)
 
   const done = new Promise<RunResult>((resolve) => {
     const finish = async (code: number | null, signal: NodeJS.Signals | null, failedToStart = false) => {
       if (timer) clearTimeout(timer)
+      idle?.stop()
       request.signal?.removeEventListener('abort', stop)
       // Whatever it started goes with it.
       if (!failedToStart) killGroup('SIGKILL')
@@ -147,7 +155,7 @@ export function runLocal(request: RunRequest): { pid: number; done: Promise<RunR
         }
       }
       const parsed = request.agent.parse(read(stdoutPath))
-      const kind: ExitKind = failedToStart ? 'crash' : timedOut ? 'timeout' : stopped ? 'stopped' : request.agent.classify({ code, signal, parsed, stderr: read(stderrPath).slice(-4000) })
+      const kind: ExitKind = failedToStart ? 'crash' : timedOut ? 'timeout' : idledOut ? 'idle_timeout' : stopped ? 'stopped' : request.agent.classify({ code, signal, parsed, stderr: read(stderrPath).slice(-4000) })
       resolve({ kind, code, signal, parsed, stdoutPath, stderrPath, pid: child.pid ?? 0, ...(failedToStart ? { notStarted: true } : {}) })
     }
     child.on('error', () => finish(null, null, true))
