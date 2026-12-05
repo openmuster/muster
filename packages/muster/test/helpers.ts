@@ -66,12 +66,12 @@ export const BIN = fileURLToPath(new URL('../src/cli/bin.ts', import.meta.url))
 
 /**
  * What a child process needs beside PATH on Windows to start at all (its system folder, temporary folders,
- * how a name finds an .exe or .cmd), with the test's folder as its home, as HOME is elsewhere. Nothing elsewhere.
+ * how a name finds an .exe or .cmd, where programs install, so a task's check finds Git's sh), with the test's folder as its home, as HOME is elsewhere. Nothing elsewhere.
  */
 export function systemEnv(home: string): Record<string, string> {
   if (process.platform !== 'win32') return {}
   const env: Record<string, string> = { USERPROFILE: home }
-  for (const name of ['SystemRoot', 'SystemDrive', 'windir', 'ComSpec', 'PATHEXT', 'TEMP', 'TMP']) if (process.env[name] !== undefined) env[name] = process.env[name]!
+  for (const name of ['SystemRoot', 'SystemDrive', 'windir', 'ComSpec', 'PATHEXT', 'TEMP', 'TMP', 'ProgramFiles', 'ProgramW6432']) if (process.env[name] !== undefined) env[name] = process.env[name]!
   return env
 }
 

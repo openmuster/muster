@@ -73,9 +73,10 @@ export function startFromPs(pid: number): string | null {
 
 /**
  * What a program on Windows needs from its environment to start at all: its system folder, its temporary and
- * home folders, how a name finds an .exe or .cmd. An environment built from nothing passes these on there.
+ * home folders, how a name finds an .exe or .cmd, and where programs install, with `MUSTER_SH`, so a `mu` started
+ * there still finds the shell a task's check runs in. An environment built from nothing passes these on there.
  */
-export const WINDOWS_ENV = ['SystemRoot', 'SystemDrive', 'windir', 'ComSpec', 'PATHEXT', 'TEMP', 'TMP', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA']
+export const WINDOWS_ENV = ['SystemRoot', 'SystemDrive', 'windir', 'ComSpec', 'PATHEXT', 'TEMP', 'TMP', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'ProgramFiles', 'ProgramW6432', 'MUSTER_SH']
 
 /** Whether the process that recorded `start` is still the one running under `pid`. */
 export const sameProcess = (pid: number, start: string) => processStart(pid) === start
