@@ -46,6 +46,19 @@ export const tasksFor = (state: State, tab: Tab): TaskListing[] => state.tasks.f
 
 export const openCount = (state: State) => tasksFor(state, 'open').length
 
+/**
+ * What a board with no tasks yet shows in place of an empty list: three commands to start with, each
+ * one a reader can copy and run as written.
+ */
+export const FIRST_RUN = [
+  { does: 'create a task', command: 'mu tasks create work "fix the login redirect"' },
+  { does: 'have an agent do it', command: 'mu run --ready work --agent claude --as claude' },
+  { does: 'read the docs', command: 'mu docs' },
+] as const
+
+/** Whether the board has no task at all, as far as the page knows: never before its first answer. */
+export const firstRun = (state: State) => state.loaded && state.tasks.length === 0
+
 /** A message never replaces a newer revision of itself: an answer that arrives late doesn't undo a later one. */
 export const newer = (have: Message | undefined, next: Message) => !have || next.revision >= have.revision
 

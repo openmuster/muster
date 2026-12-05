@@ -49,6 +49,11 @@ or Notion, or sends scheduled messages.
   shows its state in the brighter text, as a ready or claimed one already
   did. The glyphs are text, not colour, and a screen reader says only the
   state's name.
+- On a board with no tasks yet, the inspector's tasks view shows three
+  commands to start with, each with a copy button, in place of "no open
+  tasks": create a task, have an agent do it with `mu run`, and read the docs
+  with `mu docs`. A board with tasks shows "no <state> tasks" on an empty
+  tab, as before.
 - A watcher can wait for a burst to stop before it wakes: `debounceMs`. Once
   no new event has matched in a thread for that long (or in a channel, with
   `batchBy: 'channel'`), one run stands for the batch. `maxWaitMs` wakes it
