@@ -18,6 +18,28 @@ const SECRET = 'whsec'
 const sign = (body: string) => createHmac('sha256', SECRET).update(body).digest('hex')
 
 /**
+ * `pgrep -f <pattern>` over the processes descended from the one given first, and not itself: what pgrep
+ * finds, on a machine that runs nothing but this test.
+ */
+const PGREP = `import { execFileSync } from 'node:child_process'
+const [root, flag, pattern] = process.argv.slice(2)
+if (flag !== '-f' || pattern === undefined) process.exit(2)
+const children = new Map()
+const args = new Map()
+for (const line of execFileSync('ps', ['-A', '-ww', '-o', 'pid=,ppid=,args='], { encoding: 'utf8' }).split('\\n')) {
+  const found = /^\\s*(\\d+)\\s+(\\d+)\\s(.*)$/.exec(line)
+  if (!found) continue
+  args.set(found[1], found[3])
+  children.set(found[2], [...(children.get(found[2]) ?? []), found[1]])
+}
+const ours = []
+for (const queue = [root]; queue.length > 0; ) for (const pid of children.get(queue.shift()) ?? []) (ours.push(pid), queue.push(pid))
+const matched = ours.filter((pid) => pid !== String(process.pid) && new RegExp(pattern).test(args.get(pid)))
+if (matched.length > 0) console.log(matched.join('\\n'))
+process.exit(matched.length > 0 ? 0 : 1)
+`
+
+/**
  * A board on disk with Linear sync mapping team ENG to `cards`, the template's watchers and workflow, and a
  * daemon tick as `mu serve` runs it. Watcher commands are real subprocesses running the template's scripts
  * through a `mu` that is this CLI; only Linear's API and the cloud workers are stand-ins.
@@ -89,6 +111,11 @@ function setup(options: { mu?: (dir: string) => string } = {}) {
   // macOS's own notifier, stood in for: a test never pops a notification, and Linux has none.
   writeFileSync(join(bin, 'osascript'), '#!/bin/sh\nexit 0\n')
   chmodSync(join(bin, 'osascript'), 0o755)
+  // answer.sh's `pgrep -f`, held to this test's own processes: the real one looks across the machine, where
+  // another muster's worker on a card run (every new board's run is cards/card-<n>) would pass for this test's.
+  writeFileSync(join(dir, 'pgrep.mjs'), PGREP)
+  writeFileSync(join(bin, 'pgrep'), `#!/bin/sh\nexec ${process.execPath} ${join(dir, 'pgrep.mjs')} ${process.pid} "$@"\n`)
+  chmodSync(join(bin, 'pgrep'), 0o755)
   /** Each run of the module's watchers, as the host ran it: which watcher, and how its script exited. */
   const ran: { watcher: string; code: number | null }[] = []
   // The module's own watchers, each run recorded on its way through: the script is the template's, run by command().
@@ -671,7 +698,7 @@ exec ${node} "$@"
       expect(runs()).toBe('')
       expect((await answers(spec.id)).map((reply) => reply.text)).toEqual(['SSO first'])
     } finally {
-      // Gone before the next test: answer.sh looks for a worker by its command line across the machine, and
+      // Gone before the next test: answer.sh looks for a worker by its command line among this file's processes, and
       // every new board's run has the same channel name, so a stand-in still dying would pass for that test's worker.
       const gone = new Promise((resolve) => alive.once('exit', resolve))
       alive.kill()

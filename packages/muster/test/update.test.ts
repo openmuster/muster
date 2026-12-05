@@ -1,9 +1,9 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { join } from 'node:path'
 import { afterAll, describe, expect, it } from 'vitest'
 import { main } from '../src/cli/main.ts'
-import { compareVersions } from '../src/cli/update.ts'
+import { compareVersions, readChecked, type Checked } from '../src/cli/update.ts'
 import { VERSION } from '../src/version.ts'
 import { tempDir } from './helpers.ts'
 
@@ -33,9 +33,16 @@ async function run(dir: string, args: string[], env: Record<string, string> = {}
   return { code, err }
 }
 const checkFile = (dir: string) => join(dir, 'config', 'update-check.json')
-async function checked(dir: string) {
-  for (let i = 0; i < 250 && !existsSync(checkFile(dir)); i++) await new Promise((resolve) => setTimeout(resolve, 20))
-  return JSON.parse(readFileSync(checkFile(dir), 'utf8')) as { checked: number; latest: string | null }
+/**
+ * What the check in the background kept, once it is what `done` waits for. Read as a command reads it: the
+ * check's process writes the file while the test looks, and a file caught half-written is not there yet.
+ */
+async function checked(dir: string, done: (kept: Checked) => boolean = () => true) {
+  for (const end = Date.now() + 20_000; Date.now() < end; await new Promise((resolve) => setTimeout(resolve, 20))) {
+    const kept = readChecked(checkFile(dir))
+    if (kept && done(kept)) return kept
+  }
+  throw new Error(`the check kept nothing new in ${checkFile(dir)}`)
 }
 const ON = { MUSTER_UPDATE_CHECK: '1' }
 const NOTICE = `muster 99.0.0 is out; this is ${VERSION}. npm install -g @openmuster/muster`
@@ -101,11 +108,11 @@ describe('the update check', () => {
     writeFileSync(checkFile(dir), JSON.stringify({ checked: Date.now() - 2 * 86_400_000, latest: VERSION }))
     latest = null
     const before = asked
+    const began = Date.now()
     expect((await run(dir, ['channels'], ON)).err).toEqual([])
-    for (let i = 0; i < 250 && (JSON.parse(readFileSync(checkFile(dir), 'utf8')) as { checked: number }).checked < Date.now() - 86_400_000; i++) await new Promise((resolve) => setTimeout(resolve, 20))
-    const kept = JSON.parse(readFileSync(checkFile(dir), 'utf8')) as { checked: number; latest: string }
+    // The failed request is kept as a check made now, with what was known before it.
+    const kept = await checked(dir, (each) => each.checked >= began)
     expect(kept.latest).toBe(VERSION)
-    expect(Date.now() - kept.checked).toBeLessThan(60_000)
     expect(asked - before).toBe(1)
     await run(dir, ['channels'], ON)
     await new Promise((resolve) => setTimeout(resolve, 300))
