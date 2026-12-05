@@ -34,7 +34,7 @@ Each colour is for one thing:
 
 | Token | For |
 | --- | --- |
-| `fg` | What a thing says: a row's text, a message, the current tab, the live dot |
+| `fg` | What a thing says: a row's text, a message, the current tab, the live dot, a state that needs someone |
 | `dim` | What supports or places it: a state, an ID, a time, a count, a hint, a placeholder |
 | `line` | Hairlines between regions, and the outline of a label or code |
 | `panel` | Somewhere to type: an input or a select |
@@ -46,6 +46,14 @@ There is no third ink and no accent colour. Something that matters more is
 in `fg` or in the strong weight, never in a colour of its own. A write not
 yet confirmed is faded (`--faded`), and a control that can't be pressed is
 dimmed (`--disabled`).
+
+A task's state is a glyph and then its name, both in one ink: `○ ready`,
+`● claimed`, `‖ blocked` and `✕ failed` in `fg`, since each needs someone,
+and `◌ waiting`, `✓ completed` and `– canceled` in `dim`. The glyphs are
+`GLYPH` in `app/store.ts`. Each is a text character that no browser paints
+as an emoji, in a box of its own width (`--glyph-w`), so a glyph the font
+lacks moves nothing. A screen reader skips the glyph and says the name. A
+state never gets a colour or a weight of its own.
 
 Sizes are steps of one spacing unit (`--spacing`, 4px), the way Tailwind's
 scale is. Corners are small: `radius` (4px) on what you press or type in,

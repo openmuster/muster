@@ -23,6 +23,21 @@ export type Tab = (typeof TABS)[number]
 
 const OPEN: readonly TaskState[] = ['waiting', 'ready', 'claimed', 'blocked']
 
+/**
+ * A glyph for each state, drawn before its name so a column of states can be read at a glance. Each is a
+ * text character in the row's own ink, never an emoji, which a browser may paint in colour: the pages
+ * have no colour of their own.
+ */
+export const GLYPH: Record<TaskState, string> = {
+  waiting: '◌',
+  ready: '○',
+  claimed: '●',
+  blocked: '‖',
+  completed: '✓',
+  failed: '✕',
+  canceled: '–',
+}
+
 export const tasksFor = (state: State, tab: Tab): TaskListing[] => state.tasks.filter((task) => (tab === 'all' ? true : tab === 'open' ? OPEN.includes(task.state) : task.state === tab))
 
 export const openCount = (state: State) => tasksFor(state, 'open').length
