@@ -235,7 +235,9 @@ function parseAnswer<T>(text: string, ask: Ask): Answer<T> {
     throw Object.assign(new ModelError('declined', `the model declined to answer${typeof category === 'string' ? ` (${category})` : ''}.`), { usage })
   }
   if (message.stop_reason === 'max_tokens') throw Object.assign(new ModelError('truncated', `the answer ran past max tokens (${ask.maxTokens}).`), { usage })
-  const blocks = Array.isArray(message.content) ? (message.content as { type?: unknown; text?: unknown }[]) : []
+  const all = Array.isArray(message.content) ? (message.content as { type?: unknown; text?: unknown }[]) : []
+  // A model that declined mid-answer and handed over to a fallback: only what came after the hand-over is the answer.
+  const blocks = all.slice(all.findLastIndex((block) => block?.type === 'fallback') + 1)
   // Thinking comes first on current models: only text blocks are the answer.
   const said = blocks.filter((block) => block?.type === 'text' && typeof block.text === 'string').map((block) => block.text as string).join('')
   let answer: unknown

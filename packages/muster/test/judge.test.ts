@@ -174,6 +174,12 @@ describe('the model client', () => {
     expect(JSON.parse(calls[0]!.body as string)).toMatchObject({ system: 'operator [REDACTED]', messages: [{ content: 'the token is "[REDACTED]"' }] })
   })
 
+  it('reads the answer from after a fallback took over, not from the model that declined', async () => {
+    const body = message({ ok: true })
+    body.content = [{ type: 'text', text: '{"ok": fal' } as never, { type: 'fallback', from: { model: 'claude-sonnet-5-5' }, to: { model: 'claude-sonnet-5' } } as never, ...body.content]
+    expect((await askModel(ask({ model: 'claude-sonnet-5-5' }), { env: { ANTHROPIC_API_KEY: key() }, fetch: fetchOf({ body }).fetch })).answer).toEqual({ ok: true })
+  })
+
   it('asks for server-side fallback for a model that takes it, and not for one that has none', async () => {
     const sonnet = fetchOf({ body: message({ ok: true }) })
     await askModel(ask({ model: 'claude-sonnet-5-5' }), { env: { ANTHROPIC_API_KEY: key() }, fetch: sonnet.fetch })
