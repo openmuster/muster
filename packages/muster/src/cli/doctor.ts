@@ -13,6 +13,7 @@ import { AGENTS } from '../runner/agents.ts'
 import { bare } from '../runner/cloud.ts'
 import { MIN_SECRET } from '../serve/inbound.ts'
 import { loadOidc, oidcPath } from '../serve/oidc.ts'
+import { trustProxies } from '../serve/limits.ts'
 import { isLoopback } from '../serve/server.ts'
 import { keyName } from '../serve/token.ts'
 import { str, type Flags, type Spec } from './args.ts'
@@ -197,9 +198,15 @@ const serve: Check = async (context) => {
   const allowed = (env.MUSTER_ALLOW_HOSTS ?? '').split(',').map((name) => name.trim()).filter(Boolean)
   const host = env.MUSTER_HOST
   const port = env.MUSTER_PORT
-  if (!host && !port && !allowed.length && env.MUSTER_ALLOW_JOINS !== '1' && !key && !oidc) return ok('serve', 'not served from this machine: mu serve serves it')
+  const proxies = (env.MUSTER_TRUST_PROXIES ?? '').split(',').map((name) => name.trim()).filter(Boolean)
+  if (!host && !port && !allowed.length && !proxies.length && env.MUSTER_ALLOW_JOINS !== '1' && !key && !oidc) return ok('serve', 'not served from this machine: mu serve serves it')
   if (port !== undefined && !/^[0-9]+$/.test(port)) return problem('serve', `MUSTER_PORT is ${JSON.stringify(port.slice(0, 20))}, not a port`, 'set MUSTER_PORT to a number, such as 4100')
   if (host && !isLoopback(host) && !allowed.length) return problem('serve', `MUSTER_HOST is ${host}, beyond this machine, and MUSTER_ALLOW_HOSTS names no host: mu serve refuses to start`, 'set MUSTER_ALLOW_HOSTS to the name the board is reached by')
+  try {
+    trustProxies(proxies)
+  } catch (error) {
+    return problem('serve', `MUSTER_TRUST_PROXIES: ${message(error)} mu serve refuses to start`, fixOf(error, 'set MUSTER_TRUST_PROXIES to the addresses your proxies connect from'))
+  }
   let trusts = 0
   if (oidc) {
     try {
@@ -211,6 +218,7 @@ const serve: Check = async (context) => {
   const parts = [
     `listens on ${host ?? '127.0.0.1'}:${port ?? 4100}${allowed.length ? ` for ${allowed.join(', ')}` : ''}`,
     `joins ${env.MUSTER_ALLOW_JOINS === '1' ? 'open' : 'closed'}`,
+    ...(proxies.length ? [`trusts X-Forwarded-For from ${proxies.join(', ')}`] : []),
     key ? 'signing key kept' : 'no signing key yet',
     ...(retired ? [`${retired} retired ${retired === 1 ? 'key' : 'keys'}`] : []),
     ...(oidc ? [`${trusts} OIDC ${trusts === 1 ? 'workload' : 'workloads'}`] : []),

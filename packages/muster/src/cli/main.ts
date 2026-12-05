@@ -1247,6 +1247,8 @@ const commands: Record<string, Command> = {
       const host = str(parsed.flags, 'host') ?? run.io.env.MUSTER_HOST ?? '127.0.0.1'
       // In a container the names come from its environment, beside any given as flags.
       const allowed = [...list(parsed.flags, 'allow-host'), ...(run.io.env.MUSTER_ALLOW_HOSTS ?? '').split(',').map((name) => name.trim()).filter(Boolean)]
+      // The reverse proxies whose X-Forwarded-For names a request's client, for the limits on the routes with no token.
+      const proxies = [...list(parsed.flags, 'trust-proxy'), ...(run.io.env.MUSTER_TRUST_PROXIES ?? '').split(',').map((name) => name.trim()).filter(Boolean)]
       let serving
       // The MCP tool runs the CLI against this same server, with the caller's token: every request it makes
       // passes the token checks any other client's does.
@@ -1266,7 +1268,7 @@ const commands: Record<string, Command> = {
       const outgoing = run.module && !run.module.error ? (run.team.hooks ?? []).map((hook) => hook.secret) : []
       armInbound(inbound, run.io.env, outgoing)
       try {
-        serving = await listen({ backend: run.team.backend, key, retired: retiredKeys(me.where), port, host, hosts: allowed, mcp, mcpHeaders, allowJoins, oidc, log: (line) => run.io.err(line), ...(authenticate ? { authenticate } : {}), ...(inbound.length ? { inbound, env: run.io.env, outgoing } : {}) })
+        serving = await listen({ backend: run.team.backend, key, retired: retiredKeys(me.where), port, host, hosts: allowed, ...(proxies.length ? { proxies } : {}), mcp, mcpHeaders, allowJoins, oidc, log: (line) => run.io.err(line), ...(authenticate ? { authenticate } : {}), ...(inbound.length ? { inbound, env: run.io.env, outgoing } : {}) })
         self = serving.url
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code === 'EADDRINUSE') throw new Failure('port_in_use', `Port ${port} is taken.`, { hint: 'Pass --port, or stop what holds it.' })
@@ -1278,6 +1280,7 @@ const commands: Record<string, Command> = {
       run.io.out(`url    ${serving.url}`)
       run.io.out(`mcp    ${serving.url}/mcp`)
       if (!isLoopback(host)) run.io.out(`listen ${host}  for ${allowed.join(', ')}`)
+      if (proxies.length) run.io.out(`proxies ${proxies.join(', ')}  trusted: their X-Forwarded-For names the client`)
       if (allowJoins) run.io.out(`joins  open: mu join <url> --as <name>, then mu join approve <code>`)
       for (const hook of inbound) run.io.out(`inbound ${serving.url}/inbound/${hook.name}  ${hook.creates === 'task' ? (hook.ready ? 'a task' : 'a held task') : 'a message'} in ${hook.channel}`)
       if (oidc.length) run.io.out(`oidc   ${oidc.length === 1 ? '1 workload signs' : `${oidc.length} workloads sign`} in with mu token exchange: ${oidc.map((trust) => trust.name).join(', ')}`)

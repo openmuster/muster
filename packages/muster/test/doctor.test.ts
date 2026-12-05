@@ -238,6 +238,15 @@ export default board({
     // A systemctl that can't be run: not installed, and still ok, since mu daemon run works without one.
     expect(named((await checksOf(dir, { MUSTER_SYSTEMCTL: join(dir, 'missing') })).checks, 'daemon')).toMatchObject({ ok: true, detail: expect.stringContaining('not installed') })
   })
+
+  it('the serve check reads MUSTER_TRUST_PROXIES as mu serve would, and says which proxies it trusts', async () => {
+    const dir = tempDir()
+    await cli(dir, ['post', 'dev', 'hello'])
+    expect(named((await checksOf(dir, { MUSTER_TRUST_PROXIES: '10.0.0.0/8, fd00::/8' })).checks, 'serve')).toMatchObject({ ok: true, detail: expect.stringContaining('trusts X-Forwarded-For from 10.0.0.0/8, fd00::/8') })
+    const wrong = await checksOf(dir, { MUSTER_TRUST_PROXIES: 'proxy.internal' })
+    expect(wrong.code).toBe(1)
+    expect(named(wrong.checks, 'serve')).toMatchObject({ ok: false, detail: expect.stringContaining('"proxy.internal" isn\'t a proxy to trust'), fix: expect.stringContaining('10.0.0.0/8') })
+  })
 })
 
 describe('mu doctor hops', () => {
