@@ -46,8 +46,18 @@ async function atTwelve(path: string) {
   raw.close()
 }
 
+/** A board made by this muster, taken back to version 13's tables: no sync_outages. */
+async function atThirteen(path: string) {
+  const dir = join(path, '..', 'made13')
+  const team = board({ dir, principal: 'local:user:ada' })
+  await team.head()
+  team.close()
+  released(join(dir, 'main.db'), 13, ['sync_outages'])(path)
+}
+
 /** Every board shape this muster upgrades, by the store version it says it is at. */
 const SHAPES: [string, (path: string) => void | Promise<void>][] = [
+  ['13, before sync outages were kept', atThirteen],
   ['12, before cron schedules', atTwelve],
   ['10, written by 0.3.1-alpha.7', released(V10, 10)],
   ['9', released(V10, 9, AFTER_9)],

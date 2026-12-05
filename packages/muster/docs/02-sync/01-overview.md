@@ -190,6 +190,14 @@ or no answer at all. The board stops asking that platform for 1 second, then 2,
 4 and so on, up to 5 minutes, and sends as soon as it answers again. A message
 still waiting after 24 hours gets its `sync.failed` and the next one goes.
 
+The board keeps that pause in its own file, by the sync's name. A restart, or
+another process syncing the same board, waits it out too, and the 24 hours
+count across a restart. A pause nobody has tried again for 10 minutes means
+the host was off: the next failure starts the count afresh, so a host that
+comes back after a day gives nothing up for one failure. `mu daemon status`
+shows a platform that is down on its `sync` line, and `mu doctor` reports it
+as a problem.
+
 A send that gets no answer may have reached the platform all the same: no
 answer in time, a 5xx other than 503, or a connection that broke once made.
 The board doesn't send it again blindly. Each message carries a marker that

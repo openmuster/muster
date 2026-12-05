@@ -22,7 +22,7 @@ import { profileName, type Caller } from '../model.ts'
 import { sameProcess } from '../process.ts'
 import { ensureSchema } from '../store/schema.ts'
 import { openDb, ownerOnly, type Db } from '../store/sqlite.ts'
-import { catchUp, deliverPending, holdCatchUp, importPending, readPending, receive, type Sync } from '../sync/engine.ts'
+import { catchUp, deliverPending, holdCatchUp, importPending, outages, readPending, receive, type Sync } from '../sync/engine.ts'
 import { workingPending } from '../sync/working.ts'
 import { resolveSync } from '../sync/declare.ts'
 import { fetchFiles } from '../sync/files.ts'
@@ -324,6 +324,7 @@ export function file(options: FileOptions = {}): Backend {
     },
     syncs: Object.freeze(Object.keys(options.sync ?? {})),
     syncCheck: () => void syncOf(),
+    syncOutages: async () => outages(ctx()),
     syncReceive: async (key, received) => {
       hold()
       return receive(ctx(), syncOf(), key, received)

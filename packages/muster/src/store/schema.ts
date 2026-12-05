@@ -423,6 +423,22 @@ create trigger events_no_delete before delete on events when old.seq > (select c
       if (!columns.includes('tz')) raw.exec('alter table schedules add column tz text')
     },
   },
+  {
+    version: 14,
+    up: (raw) =>
+      raw.exec(`
+-- Platforms a sync found down, by the sync's name, and when each may be asked again: kept in the board so a
+-- restart, or another process on the same board, doesn't ask a platform that is down at once. Times are
+-- milliseconds. A row goes when the platform answers. Bookkeeping: not in the log.
+create table if not exists sync_outages (
+  key text primary key,
+  times integer not null,
+  since integer not null,
+  last integer not null,
+  until integer not null
+) without rowid;
+`),
+  },
 ]
 
 /** The version of the tables this muster uses: the last step's. A file with a newer one is refused. */

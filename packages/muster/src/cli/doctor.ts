@@ -15,6 +15,7 @@ import { loadOidc, oidcPath } from '../serve/oidc.ts'
 import { isLoopback } from '../serve/server.ts'
 import { keyName } from '../serve/token.ts'
 import { str, type Flags, type Spec } from './args.ts'
+import { outageText } from './format.ts'
 import { configDir } from './claims.ts'
 import { chooseModule, loadBoard, plan, type ModulePath } from './module.ts'
 
@@ -252,6 +253,11 @@ const sync: Check = async (context) => {
       `${found.module.path} reads ${missing.map((each) => `${each.name} (${each.what})`).join(', ')}, not set here`,
       `export ${names.map((name) => `${name}=<value>`).join(' ')}, and for the daemon: mu daemon install ${names.map((name) => `--env ${name}`).join(' ')}`,
     )
+  }
+  // A platform the sync found down, as the board keeps it. A board not made yet has none, and isn't made here.
+  const down = found.team.sync.length && existsSync(found.team.backend.where) ? await (found.team.backend.syncOutages?.() ?? []) : []
+  if (down.length) {
+    return problem('sync', down.map((outage) => `${outage.key} ${outageText(outage).replace(/^down/, 'answered as down')}`).join('; '), 'nothing to run: sync asks again by itself, and gives up on what waits after a day down. Check the platform is up')
   }
   const declared = [...found.team.sync.map((each) => `${each.key} (${each.type})`), ...found.team.hooks.map((hook) => `hook ${hook.name}`)]
   return ok('sync', declared.length ? `${found.module.path}: ${declared.join(', ')}, every secret set` : `${found.module.path} declares no sync or hooks`)

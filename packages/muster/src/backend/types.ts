@@ -145,6 +145,11 @@ export type Backend = {
   readonly syncs?: readonly string[]
   /** Throws, saying why, when the sync can't run: a secret it names with `env()` isn't set. Said to the owner only. */
   syncCheck?(): void
+  /**
+   * The platforms this board's sync last found down, by the sync's name: how many answers in a row said so, since
+   * when, and when it asks again. Read from the board, so any process sees them; reads no secret.
+   */
+  syncOutages?(): Promise<{ key: string; times: number; since: string; until: string }[]>
   /** Imports what is waiting and delivers what is owed. Whoever holds the board's `sync` lease calls it. */
   syncTick(): Promise<{ imported: number; delivered: number; failed: number; skipped?: string[] }>
 
