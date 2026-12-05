@@ -479,6 +479,14 @@ or Notion, or sends scheduled messages.
 
 ### Fixed
 
+- The inspector shows a mention by the handle people type, `@claude`, in
+  the tasks, a channel, Activity, a thread, the palette and what a screen
+  reader is told, rather than the `@[local:user:ada+claude]` the board
+  stores. Only a mention the board settled reads so: a message, and a task
+  in `taskList`, now carry `mentions`, the actor IDs settled when it was
+  posted or last edited. A `@[...]` the board didn't settle, such as one in
+  text sync brought in, reads as the ID it spells, `@local:user:ada+claude`,
+  never as a mention. Every name is shown as text, never as markup.
 - The inspector no longer drops an action's key that its thread already
   offers. After an action, the page swallowed every action key until it
   had read the whole thread again, though it had already drawn the task's

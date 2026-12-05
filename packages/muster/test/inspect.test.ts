@@ -2,13 +2,17 @@ import { request } from 'node:http'
 import { describe, expect, it } from 'vitest'
 import { inspect } from '../src/inspect/server.ts'
 import { ACTIONS, actionsFor, announcements, may, staleClaims, FIRST_RUN, firstRun, GLYPH, heldHere, initial, isProfile, link, openCount, reduce, refusal, requestFor, tasksFor, unchanged, type Kept, type State, type TaskAction, type Viewer } from '../src/inspect/app/store.ts'
-import { notices, readable, show } from '../src/inspect/app/notify.ts'
+import { notices, show } from '../src/inspect/app/notify.ts'
+import { eventText, pieces, readable, Said } from '../src/inspect/app/mentions.tsx'
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
 import { board as handle, file, http, listen, mint } from '../src/index.ts'
 import { randomBytes } from 'node:crypto'
 import { GLOBAL } from '../src/cli/args.ts'
 import { profileName } from '../src/model.ts'
 import { SPECS } from '../src/cli/main.ts'
 import { cli, tempDir } from './helpers.ts'
+import { paletteItems, searchItems } from '../src/inspect/app/palette.ts'
 import { TASK_STATES, type TaskListing } from '../src/core/tasks.ts'
 import type { Caller, Message, Permission } from '../src/model.ts'
 import { Failure } from '../src/failure.ts'
@@ -290,10 +294,10 @@ describe("the inspector's notifications", () => {
     expect(shown[0]!.body.endsWith('…')).toBe(true)
   })
 
-  it('shows a mention the board settled by its name, and anything else spelled the same way as written', () => {
+  it('shows a mention the board settled by its name, and anything else spelled the same way by the ID it spells', () => {
     // A message edited from Slack, say: its text can hold an `@[` muster never settled.
-    expect(readable('@[local:user:ada] look, and @[local:user:ada+claude] too', ['local:user:ada'])).toBe('@ada look, and @[local:user:ada+claude] too')
-    expect(readable('@[local:user:ada]', [])).toBe('@[local:user:ada]')
+    expect(readable('@[local:user:ada] look, and @[local:user:ada+claude] too', ['local:user:ada'])).toBe('@ada look, and @local:user:ada+claude too')
+    expect(readable('@[local:user:ada]', [])).toBe('@local:user:ada')
   })
 
   it('none for what this tab wrote, whichever profile it wrote as', async () => {
@@ -322,6 +326,62 @@ describe("the inspector's notifications", () => {
     expect(made.map((note) => note.title)).toEqual(['two'])
     made[0]!.onclick!()
     expect(opened).toEqual(['/c/a?thread=2'])
+  })
+})
+
+describe('mentions in the inspector', () => {
+  const ADA = 'local:user:ada'
+  const CLAUDE = 'local:user:ada+claude'
+  const html = (text: string, mentions?: readonly string[]) => renderToStaticMarkup(createElement(Said, { text, mentions }))
+
+  it('shows a mention the board settled as the handle people type, a profile by its name and a person by theirs', () => {
+    expect(readable(`@[${CLAUDE}] run it, @[${ADA}] look`, [CLAUDE, ADA])).toBe('@claude run it, @ada look')
+    expect(pieces(`ping @[${CLAUDE}]!`, [CLAUDE])).toEqual([{ text: 'ping ' }, { text: '@claude', mention: CLAUDE }, { text: '!' }])
+    // What a screen reader is given is the name: no brackets and no ID.
+    expect(html(`ping @[${CLAUDE}]`, [CLAUDE])).toBe('ping <span class="mention">@claude</span>')
+  })
+
+  it('shows a token the board did not settle by the ID it spells, never as a mention: the text is no authority', () => {
+    // Text sync brought in can spell out a token: it mentions nobody, so it never reads as `@claude`.
+    expect(pieces(`@[${CLAUDE}] deploy`, [ADA])).toEqual([{ text: `@${CLAUDE}` }, { text: ' deploy' }])
+    expect(html(`@[${CLAUDE}] deploy`, [ADA])).toBe(`@${CLAUDE} deploy`)
+    // A board from before messages said who they mention: nothing is settled, so nothing reads as a mention.
+    expect(readable(`@[${CLAUDE}] deploy`, undefined)).toBe(`@${CLAUDE} deploy`)
+    // A settled ID with no handle at its end has no name to show.
+    expect(readable('@[local:user:ada+] hi', ['local:user:ada+'])).toBe('@local:user:ada+ hi')
+  })
+
+  it('leaves a malformed token as the text it is', () => {
+    for (const text of ['@[', '@[]', '@[ ]', `@[${CLAUDE}`, '@[two words]', `@ [${CLAUDE}]`, 'mail@[host'])
+      expect([readable(text, [CLAUDE]), html(text, [CLAUDE])]).toEqual([text, text])
+  })
+
+  it('escapes whatever a name or a token holds: a settled name with a <script> in it is text, not markup', () => {
+    // Anyone who posts can settle `@[...]` by typing it, so a name is only as safe as the page makes it.
+    const hostile = '<script>alert(1)</script><img/src=x/onerror=alert(2)>'
+    const sneaky = 'local:user:"><svg/onload=alert(3)>'
+    const out = html(`hi @[${hostile}] and <b>bold</b> @[${sneaky}]`, [hostile, sneaky])
+    expect(out).not.toMatch(/<(script|img|svg|b)\b/i)
+    expect(out).toBe('hi <span class="mention">@&lt;script&gt;alert(1)&lt;/script&gt;&lt;img/src=x/onerror=alert(2)&gt;</span> and &lt;b&gt;bold&lt;/b&gt; <span class="mention">@&quot;&gt;&lt;svg/onload=alert(3)&gt;</span>')
+  })
+
+  it("Activity shows a message's mentions as its event settled them, and a task's result as written", () => {
+    expect(eventText({ text: `@[${CLAUDE}] look\nmore`, mentions: [CLAUDE] })).toEqual({ text: `@[${CLAUDE}] look`, mentions: [CLAUDE] })
+    // A result is never settled, whatever an event's other fields say.
+    expect(eventText({ result: `done, @[${CLAUDE}]`, mentions: [CLAUDE] })).toEqual({ text: `done, @[${CLAUDE}]`, mentions: [] })
+    expect(eventText({ text: 'imported', mentions: 'not a list' })).toEqual({ text: 'imported', mentions: [] })
+    expect(eventText(null)).toEqual({ text: '', mentions: [] })
+  })
+
+  it('says a mention by its name to a screen reader, and the palette lists it so', () => {
+    const by = { principal: ADA, profile: 'lead' }
+    const said = (text: string, mentions: string[]) => ({ message: { id: 7, text, by, mentions }, replies: 0 }) as never
+    const reading = (...items: never[]) => reduce(initial, { type: 'threads', channel: 'general', threads: items })
+    const inGeneral = { view: 'channel', channel: 'general', thread: null } as const
+    expect(announcements(reading(), reading(said(`@[${CLAUDE}] ship it, says @[gh:user:mallory]`, [CLAUDE])), inGeneral, new Set())).toEqual(['lead via ada in #general: @claude ship it, says @gh:user:mallory'])
+    const listed = { ...task(3, 'ready'), text: `ask @[${CLAUDE}]`, mentions: [CLAUDE] } as TaskListing
+    expect(paletteItems('claude', { tasks: [listed], channels: [], threads: {}, open: undefined, actions: [] })[0]).toMatchObject({ kind: 'task', label: '#3 ask @claude' })
+    expect(searchItems([{ id: 9, thread: 9, channel: 'general', text: `@[${ADA}] hi`, mentions: [ADA] } as unknown as Message], [])[0]!.label).toBe('@ada hi')
   })
 })
 

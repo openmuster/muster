@@ -1,4 +1,5 @@
 import type { FeedEvent } from '../../core/reads.ts'
+import { readable } from './mentions.tsx'
 
 /**
  * Browser notifications for the page's owner: a new message that mentions them. Which messages those are
@@ -12,13 +13,6 @@ export type Permission = NotificationPermission | 'unsupported'
 export function permission(): Permission {
   return typeof Notification === 'undefined' ? 'unsupported' : Notification.permission
 }
-
-/**
- * A stored mention as people typed it: `@[local:user:ada+claude]` reads `@claude`. Only the mentions the board
- * settled are shown so: anything else spelled that way, such as text sync brought in, is shown as written.
- */
-export const readable = (text: string, mentions: readonly string[]) =>
-  text.replace(/@\[([^\]\s]+)\]/g, (whole, id: string) => (mentions.includes(id) ? `@${id.slice(Math.max(id.lastIndexOf('+'), id.lastIndexOf(':')) + 1)}` : whole))
 
 export type Notice = { title: string; body: string; tag: string; href: string }
 

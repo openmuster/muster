@@ -254,6 +254,27 @@ describe('the inspector, in a browser', () => {
     expect(errors).toEqual([])
   })
 
+  it('shows a mention in a thread by the name people type, tells a screen reader that name, and never runs a name as markup', async () => {
+    const { page, team, errors } = await open('/c/general')
+    // Anyone who posts can settle `@[...]` by typing it, so the name it shows is whatever they typed.
+    const hostile = '<img/src=x/onerror=window.__ran=1>'
+    const asked = await team.as('lead').post({ channel: 'general', text: `@claude can you look? cc @[${hostile}]` })
+    const said = `@claude can you look? cc @${hostile}`
+    await expect.poll(() => page.locator('.rows .thread .text').allTextContents(), { timeout: 5000 }).toContain(said)
+    await page.locator('.rows .thread', { hasText: '@claude can you look' }).click()
+    await page.locator('.pane').waitFor()
+    await team.as('claude').reply({ to: asked.id, text: '@lead on it' })
+    await expect.poll(() => page.locator('.pane article:not(.pending) .text').allTextContents(), { timeout: 5000 }).toEqual([said, '@lead on it'])
+    expect(await page.locator('.pane .mention').allTextContents()).toEqual(['@claude', `@${hostile}`, '@lead'])
+    // A screen reader hears the names: the reply as it is announced, and the thread as it is read.
+    await expect.poll(() => page.locator('p.sr[role="status"]').textContent()).toContain(`claude via ada replied in #${asked.id}: @lead on it`)
+    expect(await page.locator('.pane .messages').ariaSnapshot()).toContain('@claude can you look?')
+    expect(await page.locator('body').innerText()).not.toContain('@[')
+    expect(await page.evaluate(() => (window as { __ran?: number }).__ran)).toBeUndefined()
+    expect(await page.locator('.rows img, .pane img').count()).toBe(0)
+    expect(errors).toEqual([])
+  })
+
   it('the activity view lists events newest last, and requests to join says how one is made', async () => {
     const { page, errors } = await open('/activity')
     await expect.poll(() => page.locator('.rows .row .state').allTextContents()).toEqual(expect.arrayContaining(['message.posted', 'task.created', 'task.claimed']))

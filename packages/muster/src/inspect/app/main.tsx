@@ -10,6 +10,7 @@ import { MARK_PATH } from '../mark.ts'
 import { useKeys, type Binding } from './keys.ts'
 import { paletteItems, said as sayCount, SEARCH_MIN, searchItems, type Item } from './palette.ts'
 import { notices, permission, show, type Permission } from './notify.ts'
+import { eventText, Said } from './mentions.tsx'
 import { ICON, ICON_SMALL, STYLE } from './style.ts'
 
 /**
@@ -638,7 +639,7 @@ function App() {
                     <div key={task.id} className={`row ${task.state}${thread === task.id ? ' on' : ''}`} {...option(`task-${task.id}`, task.id, thread === task.id)}>
                       <span className="state"><State state={shown(task)} /></span>
                       <span className="id">#{task.id}</span>
-                      <span className="text">{task.text.split('\n')[0]}</span>
+                      <span className="text"><Said text={task.text.split('\n')[0]!} mentions={task.mentions} /></span>
                       {Object.entries(task.labels).map(([key, value]) => (
                         <code key={key} title={`${key}=${value}`}>{key}={value}</code>
                       ))}
@@ -663,7 +664,7 @@ function App() {
             {(state.threads[view.path] ?? []).map((item) => (
               <div key={item.message.id} className={thread === item.message.id ? 'thread on' : 'thread'} {...opens(`thread-${item.message.id}`, openRow(`thread-${item.message.id}`, item.message.id))}>
                 <div className="by" title={when(item.message.at)}>#{item.message.id} {who(item.message.by)} · {ago(item.message.at)} {item.task && <code className="state"><State state={item.task.state} /></code>}</div>
-                <div className="text">{item.message.text}</div>
+                <div className="text"><Said text={item.message.text} mentions={item.message.mentions} /></div>
                 {item.replies > 0 && <div className="meta">{item.replies} {item.replies === 1 ? 'reply' : 'replies'}</div>}
               </div>
             ))}
@@ -682,7 +683,7 @@ function App() {
                   <div key={event.seq} className={event.thread && thread === event.thread ? 'row event on' : 'row event'} {...(event.thread ? option(`event-${event.seq}`, event.thread, false) : { role: 'option', 'aria-disabled': true, 'aria-selected': false })}>
                     <span className="id">{event.seq}</span>
                     <span className="state">{event.type}</span>
-                    <span className="text">{String((event.data as { text?: string; result?: string; reason?: string }).text ?? (event.data as { result?: string }).result ?? (event.data as { reason?: string }).reason ?? '').split('\n')[0]}</span>
+                    <span className="text"><Said {...eventText(event.data)} /></span>
                     <span className="grow" />
                     <span className="meta">{who(event.by)} · {clock(event.at)}</span>
                   </div>
@@ -757,7 +758,7 @@ function App() {
                     </div>
                   </div>
                 )}
-                <div className="text">{message.deleted ? '(deleted)' : message.text}</div>
+                <div className="text">{message.deleted ? '(deleted)' : <Said text={message.text} mentions={message.mentions} />}</div>
                 {Object.keys(message.labels).length > 0 && (
                   <div className="labels"><Tag size={ICON_SMALL} /> {Object.entries(message.labels).map(([key, value]) => <code key={key}>{key}={value}</code>)}</div>
                 )}

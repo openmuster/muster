@@ -1,6 +1,7 @@
 import type { FeedEvent, ThreadSummary } from '../../core/reads.ts'
 import type { TaskListing, TaskState } from '../../core/tasks.ts'
 import type { By, Message, Permission } from '../../model.ts'
+import { readable } from './mentions.tsx'
 
 /** What the page shows. Pure: every change is a function from one state to the next. */
 export type State = {
@@ -224,7 +225,8 @@ export function refusal(action: TaskAction, id: number, error: { status: number;
 /** What is on the screen, as far as what to announce goes: a view, and the thread open over it. */
 type Watching = { view: 'tasks' | 'activity' | 'joins' | 'channel'; channel: string | null; thread: number | null }
 
-const firstLine = (text: string) => text.split('\n')[0]!.slice(0, 140)
+/** The first line of what a message says, with its mentions as people read them. */
+const firstLine = ({ text, mentions }: { text: string; mentions?: readonly string[] }) => readable(text.split('\n')[0]!, mentions).slice(0, 140)
 
 /**
  * What a screen reader is told when the board changes under the view you are in, from one state to the
@@ -239,8 +241,8 @@ export function announcements(before: State, after: State, watching: Watching, m
     const had = new Map(before.tasks.map((task) => [task.id, task.state]))
     for (const task of after.tasks) {
       const was = had.get(task.id)
-      if (was === undefined && !mine.has(task.id)) said.push(`new task #${task.id}, ${task.state}: ${firstLine(task.text)}`)
-      else if (was !== undefined && was !== task.state) said.push(`#${task.id} ${task.state}: ${firstLine(task.text)}`)
+      if (was === undefined && !mine.has(task.id)) said.push(`new task #${task.id}, ${task.state}: ${firstLine(task)}`)
+      else if (was !== undefined && was !== task.state) said.push(`#${task.id} ${task.state}: ${firstLine(task)}`)
     }
   }
   const channel = watching.view === 'channel' ? watching.channel : null
@@ -248,19 +250,19 @@ export function announcements(before: State, after: State, watching: Watching, m
   if (channel !== null && old) {
     const known = new Set(old.map((item) => item.message.id))
     for (const item of after.threads[channel] ?? []) {
-      if (!known.has(item.message.id) && !mine.has(item.message.id)) said.push(`${who(item.message.by)} in #${channel}: ${firstLine(item.message.text)}`)
+      if (!known.has(item.message.id) && !mine.has(item.message.id)) said.push(`${who(item.message.by)} in #${channel}: ${firstLine(item.message)}`)
     }
   }
   // The open thread's task changing state, where the list under it doesn't already say so: a channel's.
   if (watching.thread !== null && watching.view !== 'tasks' && watching.view !== 'activity' && before.loaded) {
     const was = before.tasks.find((task) => task.id === watching.thread)
     const now = after.tasks.find((task) => task.id === watching.thread)
-    if (was && now && was.state !== now.state) said.push(`#${now.id} ${now.state}: ${firstLine(now.text)}`)
+    if (was && now && was.state !== now.state) said.push(`#${now.id} ${now.state}: ${firstLine(now)}`)
   }
   if (watching.thread !== null && before.open?.message.id === watching.thread && after.open?.message.id === watching.thread) {
     const known = new Set(before.open.replies.map((reply) => reply.id))
     for (const reply of after.open.replies) {
-      if (!known.has(reply.id) && !mine.has(reply.id)) said.push(`${who(reply.by)} replied in #${watching.thread}: ${firstLine(reply.text)}`)
+      if (!known.has(reply.id) && !mine.has(reply.id)) said.push(`${who(reply.by)} replied in #${watching.thread}: ${firstLine(reply)}`)
     }
   }
   return said
