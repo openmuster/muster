@@ -930,6 +930,23 @@ describe('mu run --sandbox --task-worktree', () => {
     expect(denied.filter((path) => one === path.slice(1) || one.startsWith(`${path.slice(1)}/`))).toEqual([])
   }, 30_000)
 
+  it("a sandboxed run in a task's clone may not write the repository's linked worktrees in the board's folder, their .git and .claude included", async () => {
+    const dir = tempDir()
+    const at = gitRepo(dir)
+    const board = { MUSTER_DIR: join(dir, 'web', '.muster') }
+    await markOf(dir, board)
+    // An earlier run's worktree, in the board's folder: as `mu run --worktree . --cwd .muster/wt-3` leaves one.
+    const linked = join(at, '.muster', 'wt-3')
+    execFileSync('git', ['-C', at, 'worktree', 'add', '-q', '-b', 'wt-3', linked], { stdio: 'pipe' })
+    const run = await cli(dir, ['run', String(await newTask(dir, board)), '--agent', 'claude', '--sandbox', '--task-worktree', '--cwd', at], { env: { ...notesArgs(dir), ...board } })
+    expect(run.code, run.stderr).toBe(0)
+    // The clone is a repository of its own, beside the board's folder: git there lists no worktree of the repository's.
+    const denied = deniedWrite(dir).map((path) => path.replace(/^\/\//, '/'))
+    const locked = (path: string) => denied.some((entry) => path === entry || path.startsWith(`${entry}/`))
+    const paths = [linked, join(dir, 'web', '.muster', 'wt-3')].flatMap((tree) => [join(tree, '.git'), join(tree, '.claude')])
+    expect(paths.filter((path) => !locked(path))).toEqual([])
+  }, 30_000)
+
   it('a sandboxed run may not write the folders task worktrees go in, before any is made there', async () => {
     const dir = tempDir()
     const at = gitRepo(dir)

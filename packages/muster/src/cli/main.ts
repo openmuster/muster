@@ -49,7 +49,7 @@ import { inspect } from '../inspect/server.ts'
 import { spawn as spawnProcess } from 'node:child_process'
 import { AGENTS, generic, isSessionId, type Agent, type Unsandboxed } from '../runner/agents.ts'
 import { KEEP_LOGS_MS, agentEnv, ensureWorktree, runLocal } from '../runner/local.ts'
-import { boardHost, clonesOf, isThisMachine, liesIn, objectsOf, originsOf, sandboxPlan, secretIn, type SandboxPlan } from '../runner/sandbox.ts'
+import { boardHost, clonesOf, isThisMachine, liesIn, objectsOf, originsOf, sandboxPlan, secretIn, worktreesOf, type SandboxPlan } from '../runner/sandbox.ts'
 import { outsideAuthors } from '../runner/outside.ts'
 import { CHECK_UNAVAILABLE, verifyUntilDone } from '../runner/verify.ts'
 import { failIdle, idleTimeout } from '../runner/idle.ts'
@@ -2286,8 +2286,9 @@ function exposedRoot(planned: TreePlan | null, me: Holder, writable: string[] | 
 /**
  * The folders task worktrees go in for the repository `cwd` is in, or that `worktree` names (`--worktree`: a first round makes its
  * worktree at `cwd` only after the claim): both defaults, as which one a run takes depends on where its board
- * is, and `root` when it is named; and each task clone made from the repository, wherever it went, as an earlier run may have named
- * another root. In a task's clone, a repository of its own, those of the repository it was made from too, when that one confirms it
+ * is, and `root` when it is named; each task clone made from the repository, wherever it went, as an earlier run may have named
+ * another root; and the repository's linked worktrees, which a run in a clone doesn't see from there. In a task's clone, a
+ * repository of its own, those of the repository it was made from too, when that one confirms it
  * (`originsOf`): they only ever add locks. Each repository is asked on its own, so one that fails
  * costs only its own folders. None outside a repository but an absolute `root`.
  */
@@ -2300,7 +2301,7 @@ function treeRoots(cwd: string, root: string | undefined, writable: string[], wo
   }
   const of = (repo: string): string[] => {
     try {
-      return [...[DEFAULT_ROOT, SIBLING_ROOT, ...(root ? [root] : [])].map((one) => workspaceRoot({ repo, boardDir: null, root: one })), ...clonesOf(repo)]
+      return [...[DEFAULT_ROOT, SIBLING_ROOT, ...(root ? [root] : [])].map((one) => workspaceRoot({ repo, boardDir: null, root: one })), ...clonesOf(repo), ...worktreesOf(repo)]
     } catch {
       return []
     }

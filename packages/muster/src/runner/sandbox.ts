@@ -113,7 +113,7 @@ const cleanEnv = (extra: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv => ({ ...Obj
  * The repository's linked worktrees, as git lists them from `cwd`, each as it really is: not the main checkout (or bare repository),
  * which git lists first. None when git can't say. `-z` needs git 2.36; an older one is asked for lines.
  */
-function worktreesOf(cwd: string): string[] {
+export function worktreesOf(cwd: string): string[] {
   for (const [z, end] of [[['-z'], '\0'], [[], '\n']] as const) {
     try {
       const listed = execFileSync('git', ['-C', cwd, 'worktree', 'list', '--porcelain', ...z], { stdio: ['ignore', 'pipe', 'ignore'], env: cleanEnv() }).toString()
@@ -314,7 +314,8 @@ export function isThisMachine(host: string): boolean {
 
 /**
  * Everything a sandboxed run is allowed and denied, worked out once from where it runs. `treeRoots` are the folders task worktrees go in,
- * and the task clones made from the repository, which are locked whole where the agent writes, unless it works inside one. `readable`
+ * the task clones made from the repository and its linked worktrees, which are locked whole where the agent writes, unless it works
+ * inside one. `readable`
  * is what the agent may read and not write beyond its own folders: the objects its task's clone borrows from the repository.
  */
 export function sandboxPlan(options: { cwd: string; home: string; path: string; config: string; writable: string[]; cache: string; hosts?: string[]; hiddenEnv?: string[]; outside?: boolean; treeRoots?: string[]; readable?: string[] }): SandboxPlan {

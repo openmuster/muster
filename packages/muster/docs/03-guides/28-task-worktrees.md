@@ -294,8 +294,9 @@ What it doesn't protect:
   nothing else of your repository. In a folder it may write, it can't
   change the folders task worktrees go in (`.muster/worktrees`,
   `.muster-worktrees` and the one `--worktree-root` names), muster's state
-  in `.git/muster`, or another task's clone. muster finds the clones from
-  what it records in your repository's config, wherever their root is.
+  in `.git/muster`, another task's clone, or a worktree of your repository
+  that `git worktree add` made. muster finds the clones from what it
+  records in your repository's config, wherever their root is.
   Codex is guarded only by the refusal before the claim, as muster can't
   lock files for it.
 - A sandboxed run with `--cwd` set to a task's clone, instead of
