@@ -109,6 +109,9 @@ attempt. `run.log` is the agent's log on this machine, or null when the
 runner kept none. New fields may be added beside these; `version` rises only
 when one changes meaning.
 
+`mu judge` is a judge that asks a Claude model whether the task's goal is
+met: `--judge 'mu judge'`. See [Judge work with a model](./29-a-model-judge.md).
+
 ## When the claim is lost mid-check
 
 The runner renews the claim while the check runs. If a renewal finds the

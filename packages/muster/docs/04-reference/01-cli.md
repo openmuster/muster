@@ -131,6 +131,10 @@ agents
        [--env K=V]... [--bypass-permissions] [--loop] [--budget <usd>]
        [--trust-check]           run a task's check after a confined agent
        [--estimate]              say what the ready tasks may cost; start none
+  judge                          a model's verdict for a task's check, as its
+                                 judge: --judge 'mu judge'; needs a model key
+       [--model <m>] [--criteria <text>] [--max-tokens n]
+       [--max-input-tokens n] [--key-env <name>] [--timeout 2m]
   An agent that worked the task before resumes its session; --fresh won't.
   To pick one up by its ID: --resume <session>.
   Claude Code starts lean (a shell and files); --full loads your whole setup.
