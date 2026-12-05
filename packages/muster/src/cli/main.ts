@@ -1283,7 +1283,14 @@ const commands: Record<string, Command> = {
       if (oidc.length) run.io.out(`oidc   ${oidc.length === 1 ? '1 workload signs' : `${oidc.length} workloads sign`} in with mu token exchange: ${oidc.map((trust) => trust.name).join(', ')}`)
       // What follows reads the board: its file is opened without blocking, so the server answers its health check
       // while another process holds it.
-      if (!(await boardOpened(run.team.backend, run.io.stop))) return stopCode(run.io.stop)
+      let opened = false
+      try {
+        opened = await boardOpened(run.team.backend, run.io.stop)
+      } finally {
+        // Stopped, or the board can't be opened at all: the port is given back, as when it stops later.
+        if (!opened) await serving.close()
+      }
+      if (!opened) return 0
       if (on(parsed.flags, 'no-token')) {
         // A server's output usually ends up in a log: a token there is a token anyone reading the log holds.
         run.io.out('token  none printed: make one with mu token create')

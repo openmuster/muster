@@ -477,7 +477,10 @@ export function ensureSchema(db: Db, tries?: number) {
   migrate(db, MIGRATIONS, tries)
 }
 
-/** The most tries `settle` makes: about the same wait as the CLI's own, between 20 and 150 ms apart. */
+/**
+ * The most tries `settle` makes, 20 to 150 ms apart: about 5 seconds before it says `busy`. The CLI's own wait is
+ * longer, about 48 seconds, since each of its tries also waits out SQLite's busy timeout in the thread.
+ */
 const SETTLE_TRIES = 60
 
 /**

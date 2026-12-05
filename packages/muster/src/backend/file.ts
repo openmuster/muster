@@ -39,6 +39,8 @@ export type FileOptions = {
   /** The key tokens are signed with, and the list of tokens made. Default: the ones kept for this board in the config folder. */
   key?: Buffer
   tokens?: Registry
+  /** How a long-lived process pauses between tries to open a board another process holds. For tests. */
+  wait?: (ms: number) => Promise<void>
   /** Keeps the board in memory: nothing is written, and it's gone with the process. For tests. */
   memory?: boolean
   now?: () => Date
@@ -103,15 +105,20 @@ export function file(options: FileOptions = {}): Backend {
   let readying: Promise<void> | null = null
   const ready = (): Promise<void> => {
     if (db || options.memory) return Promise.resolve()
-    readying ??= settle(where(), (ms) => new Promise((resolve) => setTimeout(resolve, ms))).then(
-      () => void open(),
-      (error) => {
+    readying ??= settle(where(), options.wait ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms))))
+      .then(
+        () => void open(),
+        (error) => {
+          // Still busy: the next caller tries again. Anything else is said as opening it says it.
+          if (isBusyFailure(error)) throw error
+          open()
+        },
+      )
+      .catch((error) => {
+        // Whatever failed, the next caller starts again rather than being handed this failure for good.
         readying = null
-        // Still busy: the next caller tries again. Anything else is said as opening it says it.
-        if (isBusyFailure(error)) throw error
-        open()
-      },
-    )
+        throw error
+      })
     return readying
   }
   const ctx = (): Context => ({ db: open(), now: options.now ?? (() => new Date()), alive: options.alive ?? sameProcess, causeKey, causeKeys, ...(options.files ? { files: options.files } : {}) })

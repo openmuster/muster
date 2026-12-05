@@ -562,7 +562,7 @@ export function start(team: Board, watchers: Watcher[], states: Map<string, Watc
   if (options.signal?.aborted) controller.abort()
   options.signal?.addEventListener('abort', stopNow, { once: true })
   // Every role starts once the board's file is open, waited for without blocking this thread.
-  const opened = boardOpened(backend, controller.signal)
+  const opened = watchers.length > 0 || sync || armed.length > 0 ? boardOpened(backend, controller.signal) : Promise.resolve(false)
   const once = (run: () => Promise<unknown>) => opened.then((open) => (open ? run() : undefined))
   const loops = watchers.map((watcher) =>
     // A loop doesn't throw; if one ever did, the host says so rather than leave a rejection nobody awaits.

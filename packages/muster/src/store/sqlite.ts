@@ -121,19 +121,30 @@ export function openDb(path: string, options: { readonly?: boolean; once?: boole
     })
   }
   if (!options.readonly) {
-    const mode = whileBusy(() => (raw.prepare('pragma journal_mode = wal').get() as { journal_mode: string }).journal_mode, tries)
+    let mode: string
+    try {
+      mode = whileBusy(() => (raw.prepare('pragma journal_mode = wal').get() as { journal_mode: string }).journal_mode, tries)
+    } catch (error) {
+      raw.close()
+      throw error
+    }
     if (path !== ':memory:' && mode !== 'wal') {
       raw.close()
       throw new Failure('no_wal', `The filesystem under ${path} can't keep a write-ahead log.`, {
         hint: 'Keep the board on a local disk: pass --dir or set MUSTER_DIR.',
       })
     }
-    whileBusy(() => {
-      raw.exec('pragma synchronous = full')
-      raw.exec('pragma checkpoint_fullfsync = 1')
-      raw.exec('pragma wal_autocheckpoint = 100')
-      raw.exec('pragma journal_size_limit = 8388608')
-    }, tries)
+    try {
+      whileBusy(() => {
+        raw.exec('pragma synchronous = full')
+        raw.exec('pragma checkpoint_fullfsync = 1')
+        raw.exec('pragma wal_autocheckpoint = 100')
+        raw.exec('pragma journal_size_limit = 8388608')
+      }, tries)
+    } catch (error) {
+      raw.close()
+      throw error
+    }
   }
   raw.exec('pragma foreign_keys = on')
 
