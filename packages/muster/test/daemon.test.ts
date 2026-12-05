@@ -13,7 +13,7 @@ import { EXAMPLES, PORTING_URL, RETIRED } from '../src/config/retired.ts'
 import { DELIVERY_ATTEMPTS } from '../src/core/deliveries.ts'
 import { RESTART_LIMIT, RESTART_WINDOW, STEADY_AFTER, STOPPED_FOR, begin, ended, guardPath, readGuard, reset, retryAt, steady } from '../src/daemon/guard.ts'
 import { board, file, listen, mint } from '../src/index.ts'
-import { BIN, cli, cliStart, clock, memoryBoard, reason, tempDir } from './helpers.ts'
+import { BIN, cli, cliStart, clock, memoryBoard, reason, tempDir, WINDOWS } from './helpers.ts'
 
 const MIN = 60_000
 const texts = async (team: ReturnType<typeof memoryBoard>['team'], channel: string) => (await team.readChannel({ channel, limit: 500 })).threads.map((thread) => thread.message.text)
@@ -311,7 +311,8 @@ describe('the daemon', () => {
     expect(await leases.holder('tick')).toMatchObject({ holder: 'usurper' })
   })
 
-  it('tells a live ticker from a dead one without ps: a second daemon on a machine with no ps finds the first ticking', async () => {
+  // Windows: a stop from another process ends this one at once, so it can't stop cleanly or exit 0.
+  it.skipIf(WINDOWS)('tells a live ticker from a dead one without ps: a second daemon on a machine with no ps finds the first ticking', async () => {
     const dir = tempDir()
     // A PATH with nothing on it: no ps, as in a slim container image. Node is started by its full path.
     const bare = tempDir()
@@ -346,7 +347,8 @@ describe('the daemon', () => {
     }
   })
 
-  it('mu daemon run sends a due schedule with no board module, and stops cleanly on SIGTERM', async () => {
+  // Windows: a stop from another process ends this one at once, so it can't stop cleanly or exit 0.
+  it.skipIf(WINDOWS)('mu daemon run sends a due schedule with no board module, and stops cleanly on SIGTERM', async () => {
     const dir = tempDir()
     await cli(dir, ['post', 'general', 'board exists'])
     const daemon = cliStart(dir, ['daemon', 'run'])
@@ -452,7 +454,8 @@ describe('the daemon', () => {
     expect(plist({ board: 'a', program: ['x&y<z>'], log: 'l' })).toContain('<string>x&amp;y&lt;z&gt;</string>')
   })
 
-  it('install writes the plist and loads it; uninstall unloads and removes it (launchctl faked)', async () => {
+  // The stand-in launchctl is a #!/bin/sh script, which Windows can't run by its path; nor is there launchd.
+  it.skipIf(WINDOWS)('install writes the plist and loads it; uninstall unloads and removes it (launchctl faked)', async () => {
     const dir = tempDir()
     const calls = join(dir, 'launchctl.calls')
     const fake = join(dir, 'launchctl')
@@ -616,7 +619,8 @@ describe('the restart guard', () => {
     expect(seen()).toBe(true)
   }
 
-  it('end to end: a daemon that crashes on start stops restarting, says so in status, and reset clears it', async () => {
+  // The stand-in launchctl is a #!/bin/sh script, which Windows can't run by its path; nor is there launchd.
+  it.skipIf(WINDOWS)('end to end: a daemon that crashes on start stops restarting, says so in status, and reset clears it', async () => {
     const { dir, calls, env } = crashing()
     const record = recordOf(dir)
     expect((await cli(dir, ['daemon', 'run'], { env })).code).toBe(1)
@@ -658,7 +662,8 @@ describe('the restart guard', () => {
     expect(readGuard(recordOf(dir))).toEqual({ starts: [expect.any(Number)] })
   }, 60_000)
 
-  it('a board at a URL that is out of reach is waited for, not counted as a crash', async () => {
+  // Windows: a stop from another process ends this one at once, so it can't stop cleanly or exit 0.
+  it.skipIf(WINDOWS)('a board at a URL that is out of reach is waited for, not counted as a crash', async () => {
     const dir = tempDir()
     // A port nothing listens on: a server taken and closed again.
     const port = await new Promise<number>((resolve) => {
@@ -679,7 +684,8 @@ describe('the restart guard', () => {
     expect(readGuard(join(dir, 'config', 'daemon', basename(guardPath('main', url))))).toEqual({ starts: [] })
   }, 60_000)
 
-  it('is kept for the board --board names, in run, status, check and reset alike', async () => {
+  // The stand-in launchctl is a #!/bin/sh script, which Windows can't run by its path; nor is there launchd.
+  it.skipIf(WINDOWS)('is kept for the board --board names, in run, status, check and reset alike', async () => {
     const { dir, env } = crashing()
     expect((await cli(dir, ['daemon', 'run', '--board', 'other'], { env })).code).toBe(1)
     expect(readGuard(recordOf(dir, 'other')).starts).toHaveLength(1)
@@ -701,7 +707,8 @@ describe('the restart guard', () => {
     expect(JSON.parse(run.stderr).error).toMatchObject({ reason: 'daemon_stopped', next: ['mu daemon reset'] })
   }, 60_000)
 
-  it('a daemon stopped and started cleanly is never counted', async () => {
+  // Windows: a stop from another process ends this one at once, so it can't stop cleanly or exit 0.
+  it.skipIf(WINDOWS)('a daemon stopped and started cleanly is never counted', async () => {
     const dir = tempDir()
     await cli(dir, ['post', 'general', 'board exists'])
     for (let i = 0; i < 2; i++) {
@@ -714,7 +721,8 @@ describe('the restart guard', () => {
     expect(readGuard(recordOf(dir))).toEqual({ starts: [] })
   }, 60_000)
 
-  it('installing again clears it', async () => {
+  // The stand-in launchctl is a #!/bin/sh script, which Windows can't run by its path; nor is there launchd.
+  it.skipIf(WINDOWS)('installing again clears it', async () => {
     const { dir, env } = crashing()
     stoppedAgo(recordOf(dir), 0)
     expect((await cli(dir, ['daemon', 'install'], { env })).code).toBe(0)
@@ -908,7 +916,8 @@ describe('mu daemon install on Linux (systemctl faked)', () => {
   }
   const seen = (calls: string) => (existsSync(calls) ? readFileSync(calls, 'utf8').trim().split('\n') : [])
 
-  it('writes the unit and an owner-only environment file, reloads, enables and starts it; status, reset and uninstall follow', async () => {
+  // The stand-in systemctl is a #!/bin/sh script, which Windows can't run by its path; nor is there systemd.
+  it.skipIf(WINDOWS)('writes the unit and an owner-only environment file, reloads, enables and starts it; status, reset and uninstall follow', async () => {
     const dir = tempDir()
     const { calls, env } = fakeSystemctl(dir)
     const secret = { GITHUB_WEBHOOK_SECRET: 'whsec_value' }
@@ -942,7 +951,8 @@ describe('mu daemon install on Linux (systemctl faked)', () => {
     expect((await cli(dir, ['daemon', 'uninstall'], { env })).stdout).toBe('not installed\n')
   }, 60_000)
 
-  it('says so clearly on a machine with no systemd, and writes nothing', async () => {
+  // The stand-in systemctl is a #!/bin/sh script, which Windows can't run by its path; nor is there systemd.
+  it.skipIf(WINDOWS)('says so clearly on a machine with no systemd, and writes nothing', async () => {
     const dir = tempDir()
     const missing = await cli(dir, ['daemon', 'install', '--json'], { env: { MUSTER_SYSTEMCTL: join(dir, 'no-such-systemctl') } })
     expect(missing.code).toBe(1)

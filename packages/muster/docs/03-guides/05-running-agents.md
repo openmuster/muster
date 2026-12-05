@@ -69,6 +69,16 @@ Each agent `mu run` starts gets:
   [Give each task a worktree of its own](./28-task-worktrees.md)).
   `--worktree <repo> --branch <name>` only makes `--cwd` a git worktree on a
   new branch.
+- **Its CLI from your `PATH`, never from its own folder.** `mu run` finds
+  `claude`, `codex` or the command after `--` by its absolute path on its
+  own `PATH`, passing over an entry that isn't absolute (`.`) and any folder
+  inside the one the agent works in, such as its `node_modules/.bin`. An agent
+  or a repository it cloned could leave a program of that name there, and
+  Windows looks in the working folder first. When the only match is in there,
+  the task is released and `mu run` says so with kind `program_in_tree`.
+  `MUSTER_CLAUDE` and `MUSTER_CODEX` name the CLI by its absolute path
+  instead. A command given with a folder in it, such as `./agent.sh`, is
+  started as given.
 
 ## How it ends
 

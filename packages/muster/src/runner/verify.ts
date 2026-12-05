@@ -1,8 +1,11 @@
 import { spawn } from 'node:child_process'
+import { existsSync } from 'node:fs'
+import { win32 } from 'node:path'
 import { redact } from '../config/redact.ts'
 import type { TaskCheck } from '../core/tasks.ts'
 import type { Board } from '../handle.ts'
 import { modelUsage, type ModelUsage } from '../model.ts'
+import { insideAny } from './program.ts'
 
 /**
  * What a judge reads on stdin, as one JSON document: the task, what its holder said when it said done, and
@@ -39,6 +42,25 @@ export const OUTPUT_MAX = 6000
 
 /** How long a check has between being asked to stop and being killed. */
 const GRACE_MS = 5000
+
+/** How long, once a check's process group is gone, what it printed may take to be read to its end. */
+const DRAIN_MS = 2000
+
+/**
+ * The shell a check runs in, by its absolute path: `/bin/sh`, and on Windows the one `MUSTER_SH` names, or Git
+ * for Windows' from where it installs. Never a bare name: Windows looks for one in the child's folder first, the
+ * task's tree, where the agent could have put its own. So `from` is this process's environment, never the
+ * agent's, and a shell inside `cwd` is refused. Null when Windows has none.
+ */
+export function checkShell(cwd: string, from: NodeJS.ProcessEnv = process.env, platform: string = process.platform): string | null {
+  if (platform !== 'win32') return '/bin/sh'
+  const installs = [from.ProgramFiles, from.ProgramW6432].filter((dir) => dir !== undefined).flatMap((dir) => [win32.join(dir, 'Git', 'bin', 'sh.exe'), win32.join(dir, 'Git', 'usr', 'bin', 'sh.exe')])
+  for (const shell of [from.MUSTER_SH, ...installs]) {
+    if (shell === undefined || !win32.isAbsolute(shell) || !existsSync(shell) || insideAny(shell, [cwd], platform)) continue
+    return shell
+  }
+  return null
+}
 
 /** The verdict a judge printed: the last line of its output that is a JSON object with a boolean `pass`. */
 export function judgeVerdict(stdout: string): JudgeVerdict | null {
@@ -81,8 +103,12 @@ export function runCheck(check: TaskCheck, options: { cwd: string; env: Record<s
   const command = 'judge' in check ? check.judge : check.command
   return new Promise((resolve) => {
     if (options.signal?.aborted) return resolve({ pass: false, reason: 'stopped before it started', output: '', aborted: true })
-    const [bin, ...args] = (options.confine ?? ((argv) => argv))(['/bin/sh', '-c', command])
-    const child = spawn(bin!, args, { cwd: options.cwd, env: options.env, stdio: 'pipe', detached: true })
+    const shell = checkShell(options.cwd)
+    if (shell === null) return resolve({ pass: false, reason: "couldn't start: no sh to run it in. Install Git for Windows, or set MUSTER_SH to a sh.exe by its absolute path", output: '', aborted: false })
+    // Windows has no process groups: there, stopping a check stops its shell alone.
+    const windows = process.platform === 'win32'
+    const [bin, ...args] = (options.confine ?? ((argv) => argv))([shell, '-c', command])
+    const child = spawn(bin!, args, { cwd: options.cwd, env: options.env, stdio: 'pipe', detached: !windows, windowsHide: true })
     let stdout = ''
     let both = ''
     // Both streams in the order they came, for people; stdout alone, for a judge's verdict.
@@ -93,6 +119,8 @@ export function runCheck(check: TaskCheck, options: { cwd: string; env: Record<s
     }
     child.stdout!.on('data', take(true))
     child.stderr!.on('data', take(false))
+    // A process's exit can be heard before the last of what it printed is read: the verdict waits for both streams' ends.
+    const drained = Promise.all([child.stdout!, child.stderr!].map((stream) => new Promise<void>((done) => void stream.once('end', done).once('close', done).once('error', () => done()))))
     child.stdin!.on('error', () => {})
     child.stdin!.end(judge && options.input ? JSON.stringify(options.input) : '')
     let timedOut = false
@@ -114,8 +142,13 @@ export function runCheck(check: TaskCheck, options: { cwd: string; env: Record<s
     const finish = (code: number | null, signal: NodeJS.Signals | null, error?: Error) => {
       clearTimeout(timer)
       options.signal?.removeEventListener('abort', onAbort)
-      // Whatever it started goes with it.
-      if (!error) killGroup('SIGKILL')
+      if (error) return decide(code, signal, error)
+      // Whatever it started goes with it, and so do the pipes it held open: then what it printed is read to its end.
+      killGroup('SIGKILL')
+      let bound: ReturnType<typeof setTimeout> | undefined
+      void Promise.race([drained, new Promise((done) => (bound = setTimeout(done, DRAIN_MS)))]).then(() => (clearTimeout(bound), decide(code, signal)))
+    }
+    const decide = (code: number | null, signal: NodeJS.Signals | null, error?: Error) => {
       const output = redact(tail(both))
       if (aborted) return resolve({ pass: false, reason: 'stopped', output, aborted: true })
       // The work was never looked at: that is no verdict on it.

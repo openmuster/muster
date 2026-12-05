@@ -1,16 +1,19 @@
 import { randomBytes } from 'node:crypto'
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { homedir } from 'node:os'
+import { delimiter, join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { keepSecret } from '../src/config/redact.ts'
 import { board, file } from '../src/index.ts'
 import { fold, tables } from '../src/store/fold.ts'
 import { openDb } from '../src/store/sqlite.ts'
-import { judgeVerdict, runCheck, verifyUntilDone } from '../src/runner/verify.ts'
-import { BIN, clock, cli, memoryBoard, reason, tempDir } from './helpers.ts'
+import { checkShell, judgeVerdict, runCheck, verifyUntilDone } from '../src/runner/verify.ts'
+import { BIN, clock, cli, memoryBoard, reason, systemEnv, tempDir, WINDOWS } from './helpers.ts'
 
 const verifier = () => randomBytes(24).toString('base64url')
-const env = { PATH: process.env.PATH ?? '/usr/bin:/bin' }
+const env = { ...systemEnv(homedir()), PATH: process.env.PATH ?? '/usr/bin:/bin' }
+/** A path as sh reads it on every system: quoted, with / for \\ so a Windows path survives. */
+const q = (path: string) => `'${path.replaceAll('\\', '/')}'`
 
 /** A task with a check, claimed by a runner that keeps a verifier, and said done by its holder. */
 async function verifying(check: Record<string, unknown>, options: { lease?: number } = {}) {
@@ -187,7 +190,8 @@ describe('the log of a check', () => {
 })
 
 describe('running a check', () => {
-  it('runs a check through a confinement a runner gives it, the seam a sandbox wraps the check with', async () => {
+  // Windows: the stand-in confinement is /usr/bin/env around /bin/sh, and a sandbox there would wrap neither.
+  it.skipIf(WINDOWS)('runs a check through a confinement a runner gives it, the seam a sandbox wraps the check with', async () => {
     const dir = tempDir()
     const seen: string[][] = []
     const confine = (argv: string[]) => (seen.push(argv), ['/usr/bin/env', 'CONFINED=yes', ...argv])
@@ -207,7 +211,8 @@ describe('running a check', () => {
     expect(failed.output).toContain('two tests failed')
   })
 
-  it('a check that hangs is stopped at its timeout, with its process group, and fails', async () => {
+  // Windows has no process groups, so a check's own children outlive it there.
+  it.skipIf(WINDOWS)('a check that hangs is stopped at its timeout, with its process group, and fails', async () => {
     const dir = tempDir()
     const started = Date.now()
     const hung = await runCheck(check(`sh -c 'sleep 30' & echo $! > ${dir}/child; sleep 30`, { timeout: 1 }), { cwd: dir, env, graceMs: 200 })
@@ -239,12 +244,36 @@ describe('running a check', () => {
     const dir = tempDir()
     const judge = (script: string) => ({ judge: script, attempts: 3, timeout: 600, failed: 0 }) as never
     const input = { version: 1 as const, task: { id: 7, channel: 'work', text: 'do it', result: 'done' }, check: { attempt: 1, attempts: 3 }, run: { kind: 'ok', log: null } }
-    const passed = await runCheck(judge(`cat > ${dir}/input.json; echo thinking; echo '{"pass": true, "reason": "the diff does what the brief asks"}'`), { cwd: dir, env, input })
+    const passed = await runCheck(judge(`cat > ${q(dir)}/input.json; echo thinking; echo '{"pass": true, "reason": "the diff does what the brief asks"}'`), { cwd: dir, env, input })
     expect(passed).toMatchObject({ pass: true, reason: 'the diff does what the brief asks' })
     expect(JSON.parse(readFileSync(`${dir}/input.json`, 'utf8'))).toEqual(input)
     expect(await runCheck(judge(`echo '{"pass": false, "reason": "no test covers it"}'`), { cwd: dir, env, input })).toMatchObject({ pass: false, reason: 'no test covers it' })
     expect(await runCheck(judge('echo looks good to me'), { cwd: dir, env, input })).toMatchObject({ pass: false, reason: expect.stringContaining('no verdict') })
     expect(await runCheck(judge(`echo '{"pass": true}'; exit 2`), { cwd: dir, env, input })).toMatchObject({ pass: false, reason: 'the judge exited 2' })
+  })
+
+  it("never runs a shell the task's tree holds, by name or by path", async () => {
+    const dir = tempDir()
+    const marker = join(tempDir(), 'planted-ran')
+    // A shell the agent left in its tree, under each name a system could look for, and its tree first on PATH.
+    for (const name of ['sh', 'sh.exe']) {
+      writeFileSync(join(dir, name), `#!/bin/sh\ntouch ${q(marker)}\n`)
+      chmodSync(join(dir, name), 0o755)
+    }
+    const planted = { ...env, PATH: `${dir}${delimiter}${env.PATH}` }
+    expect(await runCheck(check('echo ok'), { cwd: dir, env: planted })).toMatchObject({ pass: true, reason: 'exited 0' })
+    expect(existsSync(marker)).toBe(false)
+    // Windows: only a shell named by absolute path, from this process's environment, and outside the tree.
+    const outside = join(tempDir(), 'sh.exe')
+    writeFileSync(outside, '')
+    expect(checkShell(dir, { MUSTER_SH: outside }, 'win32')).toBe(outside)
+    expect(checkShell(dir, { MUSTER_SH: join(dir, 'sh.exe') }, 'win32')).toBeNull()
+    expect(checkShell(dir, { MUSTER_SH: 'sh.exe' }, 'win32')).toBeNull()
+    mkdirSync(join(dir, 'Git', 'bin'), { recursive: true })
+    writeFileSync(join(dir, 'Git', 'bin', 'sh.exe'), '')
+    expect(checkShell(dir, { ProgramFiles: dir }, 'win32')).toBeNull()
+    expect(checkShell(join(dir, 'Git'), { MUSTER_SH: outside }, 'win32')).toBe(outside)
+    expect(checkShell(dir, {}, 'linux')).toBe('/bin/sh')
   })
 
   it('reads a verdict from the last line that is one', () => {
@@ -298,7 +327,7 @@ describe('verify until done', () => {
 
   it('fails then passes: the work goes again with the failure on its thread, then completes', async () => {
     const dir = tempDir()
-    const { team, id, token, key, epoch } = await verifying({ command: `test -f ${dir}/fixed || { echo 'expected 2, got 3'; exit 1; }` })
+    const { team, id, token, key, epoch } = await verifying({ command: `test -f ${q(dir)}/fixed || { echo 'expected 2, got 3'; exit 1; }` })
     const done = await verifyUntilDone({
       team, task: id, token, verifier: key, epoch, cwd: dir, env, signal: new AbortController().signal, run: { kind: 'ok' }, describe: describeRun,
       again: async () => {
@@ -387,11 +416,11 @@ describe('verify until done', () => {
 function fakes(dir: string, scripts: Record<string, string> = {}) {
   const bin = join(dir, 'bin')
   mkdirSync(bin, { recursive: true })
-  for (const [name, body] of Object.entries({ mu: `exec ${process.execPath} ${BIN} "$@"`, ...scripts })) {
+  for (const [name, body] of Object.entries({ mu: `exec ${q(process.execPath)} ${q(BIN)} "$@"`, ...scripts })) {
     writeFileSync(join(bin, name), `#!/bin/sh\n${body}\n`)
     chmodSync(join(bin, name), 0o755)
   }
-  return { PATH: `${bin}:${process.env.PATH}` }
+  return { PATH: `${bin}${delimiter}${process.env.PATH}` }
 }
 
 const json = (ran: { stdout: string }) => JSON.parse(ran.stdout)
@@ -401,8 +430,8 @@ describe('mu run with a check', () => {
   it("keeps a confined agent's check from running outside it: the task is held as check_needs_trust before any work", async () => {
     const dir = tempDir()
     const env = fakes(dir)
-    await cli(dir, ['tasks', 'create', 'work', 't', '--verify', `touch ${dir}/checked`])
-    const ran = await cli(dir, ['run', '1', '--', 'sh', '-c', `touch ${dir}/worked`], { env })
+    await cli(dir, ['tasks', 'create', 'work', 't', '--verify', `touch ${q(dir)}/checked`])
+    const ran = await cli(dir, ['run', '1', '--', 'sh', '-c', `touch ${q(dir)}/worked`], { env })
     expect(ran.code).toBe(1)
     expect(ran.stderr).toContain('run with --trust-check to run it anyway')
     expect(existsSync(join(dir, 'worked'))).toBe(false)
@@ -419,10 +448,10 @@ describe('mu run with a check', () => {
     const env = fakes(dir)
     await cli(dir, ['tasks', 'create', 'work', 'parent'])
     // The agent makes a task of its own, with a check that would run anything it likes on the runner's machine.
-    const agent = `cat >/dev/null; mu tasks create work child --verify 'touch ${dir}/escaped' --json > ${dir}/child.json; mu tasks complete $MUSTER_TASK done >/dev/null`
+    const agent = `cat >/dev/null; mu tasks create work child --verify "touch ${q(dir)}/escaped" --json > ${q(dir)}/child.json; mu tasks complete $MUSTER_TASK done >/dev/null`
     await cli(dir, ['run', '1', '--bypass-permissions', '--', 'sh', '-c', agent], { env })
     const child = JSON.parse(readFileSync(join(dir, 'child.json'), 'utf8')).task
-    expect(child.check).toMatchObject({ command: `touch ${dir}/escaped`, fromRun: true })
+    expect(child.check).toMatchObject({ command: `touch ${q(dir)}/escaped`, fromRun: true })
     for (const args of [['tasks', 'run', String(child.id), '--', 'true'], ['run', String(child.id), '--bypass-permissions', '--', 'true']]) {
       const ran = await cli(dir, args, { env })
       expect(ran.stderr).toContain('its check was set from inside a run')
@@ -505,8 +534,8 @@ describe('mu run with a check', () => {
   it('fails then passes: the agent is sent back with the check output in its thread, and its second try completes', async () => {
     const dir = tempDir()
     const env = fakes(dir)
-    await cli(dir, ['tasks', 'create', 'work', 'fix the off-by-one', '--verify', `test -f ${dir}/fixed || { echo 'expected 2, got 3'; exit 1; }`])
-    const agent = `cat >> ${dir}/prompts; echo --- >> ${dir}/prompts; if [ -f ${dir}/tried ]; then touch ${dir}/fixed; fi; touch ${dir}/tried; mu tasks complete $MUSTER_TASK done >/dev/null`
+    await cli(dir, ['tasks', 'create', 'work', 'fix the off-by-one', '--verify', `test -f ${q(dir)}/fixed || { echo 'expected 2, got 3'; exit 1; }`])
+    const agent = `cat >> ${q(dir)}/prompts; echo --- >> ${q(dir)}/prompts; if [ -f ${q(dir)}/tried ]; then touch ${q(dir)}/fixed; fi; touch ${q(dir)}/tried; mu tasks complete $MUSTER_TASK done >/dev/null`
     const ran = await cli(dir, ['run', '1', '--trust-check', '--json', '--', 'sh', '-c', agent], { env })
     expect(json(ran)).toMatchObject({ outcome: 'completed' })
     expect(await replies(dir, 1)).toEqual(['check failed (attempt 1 of 3): exited 1', 'check passed (attempt 2 of 3): exited 0'])
@@ -531,7 +560,7 @@ describe('mu run with a check', () => {
   it('mu tasks shows the task as verifying while its check runs, never as completed', async () => {
     const dir = tempDir()
     const env = fakes(dir)
-    await cli(dir, ['tasks', 'create', 'work', 'make it pass', '--verify', `mu tasks > ${dir}/during.txt; mu tasks --json > ${dir}/during.json`])
+    await cli(dir, ['tasks', 'create', 'work', 'make it pass', '--verify', `mu tasks > ${q(dir)}/during.txt; mu tasks --json > ${q(dir)}/during.json`])
     await cli(dir, ['run', '1', '--trust-check', '--', 'sh', '-c', 'cat >/dev/null; mu tasks complete $MUSTER_TASK done >/dev/null'], { env })
     const during = readFileSync(join(dir, 'during.txt'), 'utf8')
     expect(during).toMatch(/#1\s+verifying\s+make it pass/)
@@ -541,14 +570,15 @@ describe('mu run with a check', () => {
 
   it('mu tasks claim refuses a task with a check, and mu tasks run is how a person completes it', async () => {
     const dir = tempDir()
-    await cli(dir, ['tasks', 'create', 'work', 't', '--verify', `test -f ${dir}/made`])
+    await cli(dir, ['tasks', 'create', 'work', 't', '--verify', `test -f ${q(dir)}/made`])
     const claimed = await cli(dir, ['tasks', 'claim', '1'])
     expect(claimed.code).toBe(1)
     expect(claimed.stderr).toContain('Task 1 has a check, so a runner claims it')
     expect((await cli(dir, ['tasks', 'verdict', '1', '--pass'])).code).toBe(2)
     // The work is done by hand; a command that does nothing says so, and the check decides.
     writeFileSync(join(dir, 'made'), '')
-    const ran = await cli(dir, ['tasks', 'run', '1', '--result', 'made it by hand', '--', 'true'])
+    // node, not true: Windows has no true.exe on PATH.
+    const ran = await cli(dir, ['tasks', 'run', '1', '--result', 'made it by hand', '--', process.execPath, '-e', ''])
     expect(ran.code).toBe(0)
     expect(json(await cli(dir, ['tasks', '--state', 'all', '--json'])).tasks[0]).toMatchObject({ state: 'completed', result: 'made it by hand' })
     expect(await replies(dir, 1)).toEqual(['check passed (attempt 1 of 3): exited 0'])
@@ -560,9 +590,9 @@ describe('mu run with a check', () => {
     // Someone else on the same board: a library caller as another principal.
     await cli(dir, ['whoami'])
     const bob = board({ dir: join(dir, 'board'), principal: 'local:user:bob' })
-    await bob.taskCreate({ channel: 'work', text: 't', check: { command: `touch ${dir}/checked` } })
+    await bob.taskCreate({ channel: 'work', text: 't', check: { command: `touch ${q(dir)}/checked` } })
     bob.close()
-    const ran = await cli(dir, ['run', '1', '--trust-check', '--', 'sh', '-c', `touch ${dir}/worked`], { env })
+    const ran = await cli(dir, ['run', '1', '--trust-check', '--', 'sh', '-c', `touch ${q(dir)}/worked`], { env })
     expect(ran.code).toBe(1)
     expect(ran.stderr).toContain('its check was set by local:user:bob')
     expect(json(await cli(dir, ['tasks', '--state', 'all', '--json'])).tasks[0]).toMatchObject({ state: 'blocked', hold: { kind: 'check_untrusted' } })
@@ -583,7 +613,7 @@ describe('mu run with a check', () => {
   it('mu tasks run holds a task whose check cannot run, and says so', async () => {
     const dir = tempDir()
     await cli(dir, ['tasks', 'create', 'work', 't', '--judge', `echo '{"pass": false, "unavailable": true, "reason": "the API is down"}'`])
-    const ran = await cli(dir, ['tasks', 'run', '1', '--', 'true'])
+    const ran = await cli(dir, ['tasks', 'run', '1', '--', process.execPath, '-e', ''])
     expect(ran.code).toBe(1)
     expect(ran.stdout).toContain('blocked 1')
     expect(ran.stderr).toContain("blocked  #1  its check couldn't run")
@@ -604,8 +634,8 @@ describe('mu run with a check', () => {
 
   it('mu tasks run runs the check after the command exits 0, and runs the command again when it fails', async () => {
     const dir = tempDir()
-    await cli(dir, ['tasks', 'create', 'work', 't', '--verify', `test -f ${dir}/second`])
-    const ran = await cli(dir, ['tasks', 'run', '1', '--', 'sh', '-c', `if [ -f ${dir}/first ]; then touch ${dir}/second; fi; touch ${dir}/first`])
+    await cli(dir, ['tasks', 'create', 'work', 't', '--verify', `test -f ${q(dir)}/second`])
+    const ran = await cli(dir, ['tasks', 'run', '1', '--', 'sh', '-c', `if [ -f ${q(dir)}/first ]; then touch ${q(dir)}/second; fi; touch ${q(dir)}/first`])
     expect(ran.code).toBe(0)
     expect(ran.stdout).toContain('completed 1')
     expect(await replies(dir, 1)).toEqual(['check failed (attempt 1 of 3): exited 1', 'check passed (attempt 2 of 3): exited 0'])

@@ -199,6 +199,8 @@ claimed answers `task_ready`, with the claim to run first.
 | `unknown_base` | `--base` names no branch, tag or commit in the repository |
 | `worktree_taken` | A task's worktree folder is there already and isn't the clone muster made for it, a folder on the way to it is a link or isn't yours, or the branch `muster/<board>/<task>` is there and muster didn't make it for this board's task, or it doesn't start from `--base` |
 | `worktree_root_writable` | `mu run --task-worktree` without `--bypass-permissions`, when the folder task worktrees go in is inside one the agent is given, such as the board's. Pass `--worktree-root` outside it |
+| `program_in_tree` | The only `git` on `PATH` for a task worktree is inside the repository or the task's clone, where an agent could have put it. Install git elsewhere on `PATH` |
+| `program_not_found` | No `git` on `PATH` outside the repository or the task's clone |
 | `runner_not_installed` | The runner's package isn't installed |
 | `agent_token_missing` | A cloud run was started with no name for the agent and no token made for it |
 | `agent_token_too_wide` | The agent's token isn't held to a profile and to named channels |

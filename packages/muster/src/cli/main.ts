@@ -61,9 +61,9 @@ import { boardKey, dropRetiredKeys, retiredKeys, rotateKey } from '../serve/toke
 import { loadOidc } from '../serve/oidc.ts'
 import { armInbound } from '../serve/inbound.ts'
 import { actorId, fileName, INVISIBLE, parseCause, profileName, WAKE_REFUSED, type ModelUsage } from '../model.ts'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { homedir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { dirname, isAbsolute, join } from 'node:path'
 
 export type Io = {
   out: (text: string) => void
@@ -2348,6 +2348,7 @@ async function runAgent(run: Run, parsed: Parsed, onKind?: (kind: string) => voi
   if (tree && !checked.stopped) await passImport(run, task, token, verifier, claimed.task.claim!.epoch, refsMoved)
   await refsMoved()
   clearInterval(renewing)
+  if (result.refused) run.io.err(`warning  #${task}  ${agent.name} not started (${result.refused.kind}): ${result.refused.message}`)
   onKind?.(checked.held ? CHECK_UNAVAILABLE : result.kind)
   if (result.parsed.costUsd !== undefined) onCost?.(result.parsed.costUsd)
   // What the judge's model used is the task's spend too: its tokens always, its dollars when the judge knew them.
@@ -2391,8 +2392,8 @@ async function runAgent(run: Run, parsed: Parsed, onKind?: (kind: string) => voi
   // A session the agent no longer has is forgotten, so the next run starts fresh instead of failing the same way.
   if (result.kind === 'bad_resume') await run.team.label({ id: task, unset: ['session', 'agent'] }).catch(() => {})
   if (Object.keys(labels).length) await run.team.label({ id: task, set: labels }).catch(() => {})
-  const document = { task, outcome, kind: result.kind, code: result.code, ...(result.parsed.sessionId ? { session: result.parsed.sessionId } : {}), ...(result.parsed.costUsd !== undefined ? { cost: result.parsed.costUsd } : {}), ...(result.parsed.usage ? { tokens: result.parsed.usage } : {}), ...(checked.used.length ? { judge: checked.used } : {}), log: result.stdoutPath, ...(lost ? { lost: true } : {}) }
-  print(run, document, () => [`${outcome}  #${task}  ${agent.name} ${result.kind}`, ...(spend.cost !== undefined ? [`cost   $${spend.cost.toFixed(4)}`] : []), `log    ${result.stdoutPath}`].join('\n'))
+  const document = { task, outcome, kind: result.kind, code: result.code, ...(result.parsed.sessionId ? { session: result.parsed.sessionId } : {}), ...(result.parsed.costUsd !== undefined ? { cost: result.parsed.costUsd } : {}), ...(result.parsed.usage ? { tokens: result.parsed.usage } : {}), ...(checked.used.length ? { judge: checked.used } : {}), ...(result.refused ? { refused: result.refused.kind } : {}), log: result.stdoutPath, ...(result.refused ? { refused: result.refused.kind } : {}), ...(lost ? { lost: true } : {}) }
+  print(run, document, () => [`${outcome}  #${task}  ${agent.name} ${result.kind}`, ...(labels.cost ? [`cost   $${labels.cost}`] : []), `log    ${result.stdoutPath}`].join('\n'))
   if (result.kind === 'stopped') return stopCode(run.io.stop)
   return outcome === 'completed' ? 0 : 1
 }
@@ -2563,6 +2564,9 @@ async function cloudWorker(run: Run, parsed: Parsed, where: string, agent: (type
   return failed ? 1 : 0
 }
 
+/** A package name as it is, a file path as a file URL: `import('C:\\...')` reads the drive letter as a URL scheme. */
+const specifier = (name: string) => (isAbsolute(name) ? pathToFileURL(name).href : name)
+
 /** The runner a cloud run starts on, from this machine's settings: a misuse or a config error before anything is claimed or started. */
 async function cloudRunner(where: string, env: Run['io']['env'], agent: (typeof AGENTS)[string]): Promise<CloudRunner> {
   if (where === 'cloudflare') {
@@ -2571,7 +2575,7 @@ async function cloudRunner(where: string, env: Run['io']['env'], agent: (typeof 
   } else if (where === 'vercel') {
     let sdk: { Sandbox?: unknown }
     try {
-      sdk = (await import(/* @vite-ignore */ env.MUSTER_VERCEL_SDK ?? '@vercel/sandbox')) as { Sandbox?: unknown }
+      sdk = (await import(/* @vite-ignore */ specifier(env.MUSTER_VERCEL_SDK ?? '@vercel/sandbox'))) as { Sandbox?: unknown }
     } catch {
       throw new Failure('runner_not_installed', "The Vercel runner needs @vercel/sandbox, which isn't installed.", { hint: 'npm i @vercel/sandbox' })
     }
@@ -2582,7 +2586,7 @@ async function cloudRunner(where: string, env: Run['io']['env'], agent: (typeof 
     if (!env.E2B_API_KEY || !env.MUSTER_E2B_TEMPLATE) throw new Failure('runner_not_configured', 'The E2B runner needs E2B_API_KEY and MUSTER_E2B_TEMPLATE (a template with the agent\'s CLI in it).', { hint: 'Build the template in templates/e2b-runner first.' })
     let sdk: { Sandbox?: unknown; Secret?: unknown }
     try {
-      sdk = (await import(/* @vite-ignore */ env.MUSTER_E2B_SDK ?? 'e2b')) as typeof sdk
+      sdk = (await import(/* @vite-ignore */ specifier(env.MUSTER_E2B_SDK ?? 'e2b'))) as typeof sdk
     } catch {
       throw new Failure('runner_not_installed', "The E2B runner needs the e2b package, which isn't installed.", { hint: 'npm i e2b' })
     }

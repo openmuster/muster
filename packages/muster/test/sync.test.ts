@@ -5,7 +5,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { describe, expect, it } from 'vitest'
 import { board, env, file, github, linear, slack } from '../src/index.ts'
 import { envNames, resolveSync } from '../src/sync/declare.ts'
-import { clock, tempDir, unmarked } from './helpers.ts'
+import { clock, tempDir, unmarked, WINDOWS } from './helpers.ts'
 
 const sign = (secret: string, body: string) => createHmac('sha256', secret).update(body).digest('hex')
 const SECRET = 'whsec'
@@ -949,7 +949,8 @@ describe('sync: edits, deletes, filters and catching up', () => {
     expect(sent.at(-1)).toMatchObject({ url: 'https://slack.com/api/chat.update', body: { channel: 'C123', text: 'rolling back' } })
   })
 
-  it("the operator's filter sees text on its way in: it can rewrite it, or drop the event", async () => {
+  // The filter here is a #!/bin/sh script, which Windows can't run by its path.
+  it.skipIf(WINDOWS)("the operator's filter sees text on its way in: it can rewrite it, or drop the event", async () => {
     const { backend, team } = (() => {
       const made = setup()
       return made
@@ -1139,6 +1140,7 @@ describe('sync: GitHub threads the board never saw opened', () => {
     }
   }
 
+  // 1600 issues through a board on disk: about 55 s on a Windows runner, and up to twice that on a slow one.
   it('more changes in one second than a catch-up can read: it goes past that second, says so, and does not read the same page forever', async () => {
     const second = '2026-01-01T00:20:00Z'
     const items = Array.from({ length: 1600 }, (_, index) => openIssue(100 + index, second))
@@ -1162,7 +1164,7 @@ describe('sync: GitHub threads the board never saw opened', () => {
     await backend.syncTick()
     expect(asked.length).toBe(done)
     backend.close()
-  })
+  }, WINDOWS ? 240_000 : undefined)
 
   it('a change made during a catch-up moves to the end of the list, and the page after it is not shifted past anything', async () => {
     const items = Array.from({ length: 250 }, (_, index) => openIssue(100 + index, new Date(Date.UTC(2026, 0, 1, 0, 1) + index * 1000).toISOString()))
