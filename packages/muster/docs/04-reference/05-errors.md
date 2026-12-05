@@ -99,12 +99,15 @@ claimed answers `task_ready`, with the claim to run first.
 | `invalid_check` | A check is `{ "command" }` or `{ "judge" }`, with `attempts` of 1 to 10 and a `timeout` of 1 to 3,600 seconds |
 | `check_not_allowed` | A token held to channels can't set a check: a check is a command a runner starts on its own machine |
 | `invalid_judge` | `mu judge` takes no arguments, a whole number for `--max-tokens` and `--max-input-tokens`, and a variable's name for `--key-env` |
-| `task_verifying` | Its holder said done already, and its check is still to answer |
+| `task_verifying` | Its holder said done already, and its check, or its task worktree's import, is still to answer |
 | `not_verifying` | A verdict answers a task whose holder said done and whose check is still to answer |
-| `verifier_required` | A task with a check is claimed only with a verifier, as `mu run` and `mu tasks run` claim it. Run it through one of them |
+| `workspace_not_allowed` | A token held to channels claimed with `workspace`: the mark decides who may claim the task later, so it is set only by a caller that may set a check |
+| `drop_refused_in_run` | A workspace mark is dropped while your principal holds a live claim, as a run's agent does: a person drops it outside any run |
+| `workspace_required` | The task's work is on a branch in a task worktree that hasn't come into the repository: only `mu run --task-worktree` claims it. A person who manages its channel can drop the mark with `mu tasks drop-workspace` |
+| `verifier_required` | A task with a check, or one whose task worktree's branch is still to come in, is claimed only with a verifier, as `mu run` and `mu tasks run` claim it. Run it through one of them |
 | `not_the_verifier` | The task's check is answered by the runner that claimed it, with its verifier |
 | `invalid_verifier` | A verifier is 32 to 200 characters of base64url |
-| `invalid_verdict` | A verdict passes or fails: give `pass` as true or false |
+| `invalid_verdict` | A verdict passes or fails: give `pass` as true or false. Its `usage`, when given, is `{ model, input, output }` with whole token counts, and `cost` in dollars from 0 to 10,000. A task with no check, waiting only on its import, is never failed: hold it |
 
 ## Files, data, schedules
 

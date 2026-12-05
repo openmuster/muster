@@ -445,6 +445,16 @@ describe('an outgoing webhook and the hop limit', () => {
     expect(sent.map((body) => body.event.seq)).toEqual([root.id])
   })
 
+  it('sends the record of what a triage call used to no hook, as it wakes no watcher', async () => {
+    const { team, sent, pass } = receiving({ hopLimit: 8, hook: { tail: { channel: 'work' } } })
+    await pass()
+    const root = await team.post({ channel: 'work', text: 'the build is red' })
+    await team.backend.deliveries!.used({ name: 'lead', seq: root.id, model: 'claude-haiku-5-5', usage: { input: 10, output: 5 } })
+    expect((await team.events({ after: root.id, filter: { channel: 'work', types: ['model.used'] } })).events).toHaveLength(1)
+    await pass()
+    expect(sent.map((body) => body.event.seq)).toEqual([root.id])
+  })
+
   it('checks a hook\'s own hopLimit', () => {
     for (const hopLimit of [-1, 1.5, Number.NaN]) expect(() => board({ memory: true, hooks: [{ name: 'phone', url: 'https://hooks.example.com/in', secret: env('PHONE_SECRET'), hopLimit }] })).toThrow(/hopLimit/)
   })

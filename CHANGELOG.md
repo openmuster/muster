@@ -76,7 +76,8 @@ Affects no release: task worktrees are new since 0.3.1-alpha.7.
   clone. muster brings the task's branch in with `git fetch` of that one ref
   and every object checked, from a view of the clone muster makes, never
   reading the clone's own config; an object that fails holds the task with
-  kind `import_refused`. A link planted where a task's folder goes is
+  kind `import_refused`, and the task is never shown completed, even one
+  with no check its agent said was done. A link planted where a task's folder goes is
   refused, and the root and board folders are made 0700.
 - One task's agent could change another task's worktree when the board was
   kept in the repository (`--dir ./.muster`). The default folder for task
@@ -172,7 +173,14 @@ run by `mu run`.
   the task; a fail sends the agent back, up to `--verify-attempts` (3), and
   then the board fails the task with kind `verify_failed`. `--judge '<cmd>'`
   is a check that reads the task and the run as JSON on stdin and answers
-  `{ "pass", "reason" }`. Only the runner that claimed the task answers its
+  `{ "pass", "reason" }`, with `"unavailable": true` when it couldn't judge
+  and `"usage"` for what its model call used. A check that couldn't run (its
+  process didn't start, or its judge was unavailable) holds the task with
+  kind `check_unavailable`, uses no attempt and doesn't send the agent back;
+  `mu run --loop` stops there. A judge's usage is recorded as a `model.used`
+  event on the thread, and added to the task's `tokens` label, and to its
+  `cost` label, which budgets count, when it gives a cost. `mu run` counts
+  every run of the agent on the task in `cost` and `tokens`. Only the runner that claimed the task answers its
   check, with a secret it keeps from the agent; a runner runs only its own
   principal's checks, and a token held to channels can't set one. After a
   confined agent, or for a check set from inside a run, it runs the check
@@ -194,7 +202,16 @@ run by `mu run`.
   its check there too. The clone reads your repository's objects as an
   alternate and copies none, and shares no refs, config or hooks with it.
   After each run of the agent, muster brings the branch into your
-  repository with `git fetch` of that one ref, every object checked. When
+  repository with `git fetch` of that one ref, every object checked. The
+  import is part of finishing: the agent's `mu tasks complete` leaves the
+  task `importing` (verifying, with no check), and it completes only once
+  its branch is in, and its check, if it has one, passed after that. A
+  branch that can't come in holds the task with kind `import_refused`,
+  never completed. Until it completes, such a task is claimed again only
+  by `mu run --task-worktree` (`workspace_required`), so neither its agent,
+  letting go of it, nor a runner with no clone finishes it without the
+  import. `mu tasks drop-workspace <id>` lets a person who manages its
+  channel, outside any run, finish it without the branch. When
   the task completes, the branch is kept, the clone removed, and the branch
   and its diff stat posted in the thread; when it fails or is released,
   the clone is kept for a look. `mu worktrees` lists them and
@@ -219,11 +236,16 @@ run by `mu run`.
   call may use; the key is `ANTHROPIC_API_KEY`, or the variable `--key-env`
   names. It is the first time muster calls a model itself, and only a task
   whose check is `mu judge` does. Known secrets are cut out of what is sent,
-  the task's text goes to the model marked as data, and any error, a
-  refusal or an answer that doesn't fit its schema fails the attempt. Each
-  verdict's reply says the tokens used. A model judge can be argued with by
-  the text it reads: it is a second opinion, not a guard. See "Judge work
-  with a model".
+  and the task's text goes to the model marked as data. A refusal or an
+  answer that doesn't fit its schema fails the attempt, as the model ran;
+  when the model couldn't be asked (no key, the input cap, a timeout, the
+  API down or refusing the request) it answers unavailable, and the task is
+  held with `check_unavailable` without using an attempt. Each verdict's
+  reply says the tokens used, and the runner records them as a `model.used`
+  event and adds them to the task's `tokens` label. They are tokens only:
+  muster keeps no price table, so they aren't in `cost` or a budget. A
+  model judge can be argued with by the text it reads: it is a second
+  opinion, not a guard. See "Judge work with a model".
 - A watcher can triage before it wakes: `triage: { instructions, labels? }`
   beside it in the board module. Before each run a cheap model
   (`claude-haiku-5-5` unless `model`) reads the event, or the batch, and
@@ -232,8 +254,10 @@ run by `mu run`.
   `wake.skipped` event on the thread, which wakes nothing; a wake runs with
   `triage` in its context, and a command gets `MUSTER_TRIAGE_PRIORITY` and
   `MUSTER_TRIAGE_LABEL`. An error, a timeout, `maxInputTokens` or the
-  day's `dailyTokens` wakes as if there were no triage. The key is read when
-  the host starts. Off unless declared; it sends the events' text to the
+  day's `dailyTokens` wakes as if there were no triage. Each call's tokens
+  are recorded as a `model.used` event on the triaged thread, a skip or a
+  wake alike, which wakes nothing; `dailyTokens` counts those records, so a
+  host that restarts keeps to it. The key is read when the host starts. Off unless declared; it sends the events' text to the
   Claude API, with known secrets cut out, as data the model is told not to
   obey, and it can still be argued with. The loop template turns it on for
   new reports with `LOOP_TRIAGE=1`. See "Triage wakes with a model".

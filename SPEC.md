@@ -319,11 +319,11 @@ States: `waiting`, `ready`, `claimed`, `blocked`, `completed`, `failed`,
 | Command | From | To |
 | --- | --- | --- |
 | `tasks create` | (new) | `ready`, or `waiting` when it `needs` unfinished tasks; `blocked` with `--hold`, in the same write |
-| `tasks claim` | `ready`; with a check, only with a verifier | `claimed` |
+| `tasks claim` | `ready`; with a check, only with a verifier; with a workspace mark, only with a verifier and `workspace` | `claimed` |
 | `tasks renew` | `claimed` (holder) | `claimed`, lease extended from now |
 | `tasks release` | `claimed` (holder) | `ready` |
-| `tasks complete` | `claimed` (holder) | `completed`; each task that needed it becomes `ready` when all its needs are completed. With a check, `claimed` and verifying instead |
-| `taskVerdict` | `claimed` and verifying (holder, with the claim's verifier) | pass: `completed`, as `complete`; fail: `claimed`, or `failed` with kind `verify_failed` at the check's last attempt |
+| `tasks complete` | `claimed` (holder) | `completed`; each task that needed it becomes `ready` when all its needs are completed. With a check, or claimed for a workspace, `claimed` and verifying instead |
+| `taskVerdict` | `claimed` and verifying (holder, with the claim's verifier) | pass: `completed`, as `complete`; fail: `claimed`, or `failed` with kind `verify_failed` at the check's last attempt; refused with no check |
 | `tasks fail` | `claimed` (holder) | `failed` |
 | `tasks block` | `ready`, `claimed` (holder), `waiting` (owner) | `blocked`, with a `kind` and a reason |
 | `tasks unblock` | `blocked` | `ready` or `waiting` |
@@ -331,6 +331,7 @@ States: `waiting`, `ready`, `claimed`, `blocked`, `completed`, `failed`,
 | `tasks reopen` | `failed` | `ready` or `waiting` |
 | `tasks cancel` | any open | `canceled` |
 | `tasks assign` | any open, unclaimed | same, `for` set or cleared |
+| `tasks drop-workspace` | any open, unclaimed (`manage`) | same, workspace mark cleared |
 | `tasks needs` | `waiting`, `ready`, `blocked` | recomputed |
 
 - **Owner and holder.** The owner is the principal that created the task. A
@@ -391,8 +392,16 @@ States: `waiting`, `ready`, `claimed`, `blocked`, `completed`, `failed`,
   failed) ends its verifying. A judge reads `{ version, task: { id, channel,
   text, result }, check: { attempt, attempts }, run: { kind, log } }` on
   stdin and answers `{ "pass": bool, "reason": text }` as the last JSON line
-  of its stdout; anything else, or a non-zero exit, fails that attempt. A
-  check runs on the runner's machine, so a token held to channels can't set
+  of its stdout; anything else, or a non-zero exit, fails that attempt. Two
+  keys may be added: `unavailable: true`, the judge couldn't judge, and
+  `usage: { model, input, output, cost? }`, what its model call used. A
+  check that couldn't run (its process didn't start, or its judge said
+  `unavailable`, whatever `pass` says) is no verdict: the runner says why on
+  the thread and holds the task with kind `check_unavailable`, using no
+  attempt and not running the agent again. A command that starts and exits
+  non-zero, 127 included, fails as before. A runner passes `usage` with its
+  verdict, and `verdict` records it as a `model.used` event on the task's
+  thread, in the same write. A check runs on the runner's machine, so a token held to channels can't set
   one (`check_not_allowed`), and a runner runs only checks its own principal
   set: any other task is held with kind `check_untrusted`. A check runs the
   code the agent changed, outside the agent's confinement, so a runner runs
@@ -403,6 +412,25 @@ States: `waiting`, `ready`, `claimed`, `blocked`, `completed`, `failed`,
   says `--trust-check`; otherwise it holds the task with kind
   `check_needs_trust` before the agent starts. A runner that loses the claim
   mid-check stops the check and writes no verdict.
+- **A workspace mark** (muster's addition): a runner that works a task in a
+  clone of its own (`mu run --task-worktree`) claims it with a verifier and
+  `workspace`. Its holder's `complete` then makes it verifying, as a check
+  does (shown `importing` when it has no check), until the runner has
+  brought the branch into the repository and answers with `verdict`. With a
+  check too, the runner brings the branch in, runs the check, brings it in
+  again, then answers. A verdict on a task with no check only passes
+  (`invalid_verdict`): a refused import holds the task with kind
+  `import_refused`. The mark is the task's, not the claim's: a released or
+  lapsed task keeps it, and is claimed again only with a verifier and
+  `workspace` (`workspace_required`; a `--ready` claim without both skips
+  it). A token held to channels can't set it (`workspace_not_allowed`).
+  `completed` clears it, and so does `taskDropWorkspace`, which takes
+  `manage`, a task nobody holds, and a caller whose principal holds no live
+  claim, the condition that marks a check `fromRun`
+  (`drop_refused_in_run`); it is closed to sandbox tokens
+  (`task.workspace_dropped`). On a file board the agent can write, an agent
+  that acts outside its claim still gets around both; a served board with
+  claim-scoped tokens is the strong form.
 - **A review that sends work back** (muster's addition): `tasks reopen` also
   accepts a `completed` task from its owner, with `--round`, which counts
   rounds in `board.rounds`.
@@ -691,10 +719,15 @@ Specified as they are built: see `docs/`. Their rules in brief:
   5xx and a dropped connection are tried twice more with backoff (1 s, 2 s,
   or `retry-after` up to 30 s); a timeout isn't. Anything that gives no
   valid answer (no key, the cap, a refusal, an answer cut off or off the
-  schema) is a fail whose reason starts `judge error:`, never a pass. Usage
-  goes to stderr, which the runner posts with the verdict; it isn't a
-  task's `cost`, which the runner writes from the agent's report after the
-  check. A watcher's `triage` (in the board module, off unless declared)
+  schema) is never a pass, and its reason starts `judge error:`. When the
+  model ran and answered off the schema, refused or was cut off, it is a
+  fail; anything else (no key, the cap, a timeout, a dropped connection, a
+  4xx, a 429 or 5xx after retries, a bad stdin) means it never judged, and
+  it answers `unavailable: true`. Usage goes to stderr, which the runner
+  posts with the verdict, and to the verdict's `usage`, in tokens: muster
+  keeps no price table, so it gives no `cost`. `mu run` adds a judge's
+  tokens to the task's `tokens` label, and its `cost`, when a judge gives
+  one, to the `cost` label, which budgets count. A watcher's `triage` (in the board module, off unless declared)
   asks a model (`claude-haiku-5-5` unless `model`) before each wake for
   `{ wake, priority, reason, label? }`, `label` one of the watcher's
   declared `labels`. The events the run would stand for go in the fenced
@@ -706,10 +739,15 @@ Specified as they are built: see `docs/`. Their rules in brief:
   no hook sends it. A wake runs with `triage` in its context, and a
   command gets its priority and label, never its reason. Anything that
   gives no answer (an error, a timeout after one retry, the per-call
-  `maxInputTokens`, or `dailyTokens` used up for the UTC day by this host
-  process) wakes as if there were no triage. Each wake is asked about
-  once, so a retried run isn't asked again. Usage goes to the host's log
-  and the `wake.skipped` event, not to `cost` or a budget.
+  `maxInputTokens`, or `dailyTokens` used up for the UTC day) wakes as if
+  there were no triage. Each wake is asked about once, so a retried run
+  isn't asked again. Each call that reports usage, skip, wake or no answer,
+  is recorded as a `model.used` event by `board` on the triaged event's
+  thread; nothing wakes for it and no hook sends it. `dailyTokens` counts
+  the watcher's `model.used` records since the UTC day began on the board's
+  clock, read when the day or the host starts, so a restart keeps to it.
+  Usage goes to the host's log and those records, in tokens, not to `cost`
+  or a budget: there is no price, and a triage works for no one task.
 
 ## 9. Built, and not yet
 

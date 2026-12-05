@@ -1,6 +1,6 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
 import { Failure, misuse } from '../failure.ts'
-import { actorId, channelPath, channelScope, inScope, KIND, labelFilter, labelKey, labelValue, LIMITS, matchesLabels, messageText, profileName, type By, type Caller, type Message } from '../model.ts'
+import { actorId, channelPath, channelScope, inScope, KIND, labelFilter, labelKey, labelValue, LIMITS, matchesLabels, messageText, MODEL_USED, modelUsage, profileName, type By, type Caller, type Message, type ModelUsage } from '../model.ts'
 import { append, type Draft } from '../store/log.ts'
 import { allowed, appendAs, authorize, byOf, findMessage, fingerprintBy, limitOf, messageFor, once, type Context, type IdempotencyMatch } from './context.ts'
 import { hooks, post, reply, type PostRequest } from './messages.ts'
@@ -67,6 +67,14 @@ export type Task = {
   verifying: { result: string | null } | null
   /** The kind a failed task failed with, when it was given one (`verify_failed`, `idle_timeout`). */
   failKind: string | null
+  /**
+   * Its last runner claimed it for a task workspace (`mu run --task-worktree`): its work is on a branch in a
+   * clone of its own, and the task completes only once that runner has brought the branch into the
+   * repository. Until then its holder's `complete` makes it verifying (shown `importing` with no check), and it
+   * is claimed again only by a runner for a workspace, with a verifier (`workspace_required`). Cleared when it
+   * completes, or by a person who may manage its channel (`taskDropWorkspace`).
+   */
+  workspace: boolean
 }
 
 type TaskRow = {
@@ -95,6 +103,7 @@ type TaskRow = {
   pending_result: string | null
   claim_verifier: string | null
   fail_kind: string | null
+  workspace: number
 }
 
 type Emit = (draft: Draft) => { seq: number }
@@ -139,6 +148,7 @@ function toTask(ctx: Context, row: TaskRow, root: Message): Task {
     check: row.check_spec === null ? null : ({ ...(JSON.parse(row.check_spec) as object), failed: row.check_failed } as TaskCheck),
     verifying: row.state === 'claimed' && !over && row.verifying === 1 ? { result: row.pending_result } : null,
     failKind: row.state === 'failed' ? row.fail_kind : null,
+    workspace: row.workspace === 1,
   }
 }
 
@@ -456,16 +466,40 @@ function chosenToken(token: unknown, what: 'token' | 'verifier' = 'token'): stri
  * Why a task with a check is claimed only with a verifier: its check is answered with the verifier alone, so
  * a claim without one would leave it to the claim's token, which the agent working it holds.
  */
-const verifierRequired = (id: number) =>
-  new Failure('verifier_required', `Task ${id} has a check, so a runner claims it: one that keeps a verifier from its agent and answers the check itself.`, {
-    hint: 'Run it through a runner: mu run, or mu tasks run with a command that does the work (true if it is done).',
-    next: [`mu tasks run ${id} -- <cmd>`],
+const verifierRequired = (id: number, workspace: boolean) =>
+  workspace
+    ? new Failure('verifier_required', `Task ${id}'s work is in a task workspace, and a runner claims it: one that keeps a verifier from its agent and brings the branch into the repository itself.`, {
+        hint: 'Run it through mu run --task-worktree, which picks up the branch already there.',
+        next: [`mu run ${id} --task-worktree --agent claude`],
+      })
+    : new Failure('verifier_required', `Task ${id} has a check, so a runner claims it: one that keeps a verifier from its agent and answers the check itself.`, {
+        hint: 'Run it through a runner: mu run, or mu tasks run with a command that does the work (true if it is done).',
+        next: [`mu tasks run ${id} -- <cmd>`],
+      })
+
+/** Whether a task is for a runner to claim, with a verifier: it has a check, or a workspace's branch still to bring in. */
+const forRunner = (row: TaskRow) => row.check_spec !== null || row.workspace === 1
+
+/**
+ * Why a task with a workspace mark is claimed only for a workspace: its work is on a branch in a clone that
+ * only such a runner brings in. A runner without one has nothing to import, and would complete it without.
+ */
+const workspaceRequired = (id: number) =>
+  new Failure('workspace_required', `Task ${id}'s work is on a branch in a task workspace that hasn't come into the repository, so only a run with --task-worktree claims it.`, {
+    hint: 'Run it with --task-worktree, which picks up the branch already there. To finish it without that branch, a person who manages its channel drops the mark first.',
+    next: [`mu run ${id} --task-worktree --agent claude`, `mu tasks drop-workspace ${id}`],
   })
 
-function claimNow(ctx: Context, caller: Caller, row: TaskRow, root: Message, claim: { lease?: number; pid?: number; pidStart?: string; token?: string; verifier?: string }, emit: Emit): string {
+function claimNow(ctx: Context, caller: Caller, row: TaskRow, root: Message, claim: { lease?: number; pid?: number; pidStart?: string; token?: string; verifier?: string; workspace?: boolean }, emit: Emit): string {
   const token = chosenToken(claim.token) ?? randomBytes(16).toString('base64url')
   const verifier = chosenToken(claim.verifier, 'verifier')
-  if (row.check_spec !== null && verifier === undefined) throw verifierRequired(row.id)
+  const workspace = claim.workspace === true
+  // Who may set a check may mark a task for a workspace, as the mark gates who claims it later: never a token held to channels.
+  if (workspace && caller.can !== undefined) throw new Failure('workspace_not_allowed', "A token held to channels can't claim a task for a task workspace: the mark it sets decides who may claim the task later.", { hint: 'Claim it as the board\'s owner, or with a token that is not held to channels.' })
+  // A claim for a workspace has its runner answer the import, with the verifier alone, as a check is answered.
+  if ((forRunner(row) || workspace) && verifier === undefined) throw verifierRequired(row.id, row.check_spec === null)
+  // The mark is the task's, not the claim's: a claim with no workspace never clears it.
+  if (row.workspace === 1 && !workspace) throw workspaceRequired(row.id)
   const until = new Date(ctx.now().getTime() + leaseMs(claim.lease)).toISOString()
   emit({
     type: 'task.claimed',
@@ -474,7 +508,7 @@ function claimNow(ctx: Context, caller: Caller, row: TaskRow, root: Message, cla
     thread: root.id,
     // Whether the claimer was a token held to channels, such as a sandbox's: a workflow trusts a step's
     // result only from a claim its own worker made, never from one an agent in the run's channel made.
-    data: { id: row.id, epoch: row.epoch + 1, until, token: hashOf(token), pid: claim.pid ?? null, pidStart: claim.pidStart ?? null, from: 'ready', ...(caller.can !== undefined ? { narrowed: true } : {}), ...(verifier ? { verifier: hashOf(verifier) } : {}) },
+    data: { id: row.id, epoch: row.epoch + 1, until, token: hashOf(token), pid: claim.pid ?? null, pidStart: claim.pidStart ?? null, from: 'ready', ...(caller.can !== undefined ? { narrowed: true } : {}), ...(verifier ? { verifier: hashOf(verifier) } : {}), ...(workspace ? { workspace: true } : {}) },
   })
   return token
 }
@@ -765,6 +799,11 @@ export type ClaimRequest = {
    * that brings it answers the task's check, so the agent, which holds the claim's token, can't pass its own work.
    */
   verifier?: string
+  /**
+   * Claimed for a task workspace, by a runner that brings the task's branch into the repository: its holder's
+   * `complete` makes it verifying until that runner answers, and it needs the `verifier`. See `Task.workspace`.
+   */
+  workspace?: boolean
 }
 
 export function claim(ctx: Context, caller: Caller, request: ClaimRequest): { task: Task; token: string } {
@@ -821,9 +860,10 @@ function claimOrRefusal(ctx: Context, caller: Caller, request: ClaimRequest): { 
       const candidates = ctx.db.raw.prepare("select * from tasks where state in ('ready', 'claimed') order by id").all() as TaskRow[]
       let pick: { row: TaskRow; root: Message } | null = null
       let overspent: Failure | null = null
-      // A task with a check is for a runner, which claims with a verifier: anyone else passes it by.
-      let checked: number | null = null
+      // A task with a check, or a workspace's branch to bring in, is for a runner, which claims with a verifier: anyone else passes it by.
+      let checked: TaskRow | null = null
       const verifies = request.verifier !== undefined
+      const imports = verifies && request.workspace === true
       for (const candidate of candidates) {
         if (!owners.has(candidate.owner)) continue
         // Exactly who made it: the same principal under another profile is someone else.
@@ -836,8 +876,8 @@ function claimOrRefusal(ctx: Context, caller: Caller, request: ClaimRequest): { 
         // Not what it already holds under a token it chose: two workers of one run share that token, and
         // each asks for a task of its own. Only a claim by ID is answered again.
         if (row.state !== 'ready') continue
-        if (row.check_spec !== null && !verifies) {
-          checked ??= row.id
+        if ((forRunner(row) && !verifies) || (row.workspace === 1 && !imports)) {
+          checked ??= row
           continue
         }
         const broke = refuseOverBudget(ctx, root.channel)
@@ -855,7 +895,12 @@ function claimOrRefusal(ctx: Context, caller: Caller, request: ClaimRequest): { 
       if (!pick && overspent) return { answer: overspent, ref: null }
       if (!pick) {
         // Still nothing_ready, so a worker or a --wait waits on as it would: but it says what it passed by.
-        if (checked !== null) return { answer: new Failure('nothing_ready', `Nothing is ready in ${request.ready} that you can claim: task ${checked} is ready, but it has a check, so a runner claims it.`, { hint: 'Run it through a runner: mu run, or mu tasks run.', next: [`mu tasks run ${checked} -- <cmd>`] }), ref: null }
+        if (checked !== null) {
+          const branch = checked.workspace === 1
+          const why = branch ? 'its branch is still to come in from a task workspace' : 'it has a check'
+          const next = branch ? `mu run ${checked.id} --task-worktree --agent claude` : `mu tasks run ${checked.id} -- <cmd>`
+          return { answer: new Failure('nothing_ready', `Nothing is ready in ${request.ready} that you can claim: task ${checked.id} is ready, but ${why}, so a runner claims it.`, { hint: 'Run it through a runner: mu run, or mu tasks run.', next: [next] }), ref: null }
+        }
         return { answer: new Failure('nothing_ready', `Nothing is ready in ${request.ready}.`, { hint: "That isn't a failure of the work: there is nothing to take." }), ref: null }
       }
       const token = claimNow(ctx, caller, pick.row, pick.root, request, emit)
@@ -905,9 +950,11 @@ export function complete(ctx: Context, caller: Caller, request: Held & { result?
     const { row, root } = taskFor(ctx, caller, request.id)
     fence(ctx, caller, row, request.token)
     // A task with a check is done once the check passes, not once its holder says so: until then it is verifying.
-    if (row.check_spec !== null) {
-      if (row.verifying === 1) throw new Failure('task_verifying', `Task ${row.id} is waiting on its check.`, { hint: 'Its runner answers the check: wait for it, and read the thread.', next: [`mu read ${row.id}`] })
-      emit({ type: 'task.verifying', by: byOf(caller), channel: root.channel, thread: root.id, data: { id: row.id, epoch: row.epoch, result, attempt: row.check_failed + 1, from: 'claimed' } })
+    // So is one in a task workspace, until its runner has brought the branch into the repository (`import`).
+    if (forRunner(row)) {
+      const waits = row.check_spec !== null ? 'its check' : 'its branch to come into the repository'
+      if (row.verifying === 1) throw new Failure('task_verifying', `Task ${row.id} is waiting on ${waits}.`, { hint: 'Its runner answers that: wait for it, and read the thread.', next: [`mu read ${row.id}`] })
+      emit({ type: 'task.verifying', by: byOf(caller), channel: root.channel, thread: root.id, data: { id: row.id, epoch: row.epoch, result, attempt: row.check_failed + 1, from: 'claimed', ...(row.workspace === 1 ? { import: true } : {}) } })
       return { task: view(ctx, row.id), readied: [] }
     }
     emit({ type: 'task.completed', by: byOf(caller), channel: root.channel, thread: root.id, data: { id: row.id, epoch: row.epoch, result, from: 'claimed' } })
@@ -938,6 +985,8 @@ export type VerdictRequest = Held & {
   reason?: string
   /** The secret the runner claimed with, when it claimed with one. */
   verifier?: string
+  /** What the judge's model call used, when the judge said: recorded beside the verdict as a `model.used` event. */
+  usage?: ModelUsage
 }
 
 /**
@@ -948,6 +997,8 @@ export type VerdictRequest = Held & {
 export function verdict(ctx: Context, caller: Caller, request: VerdictRequest): { task: Task; readied: number[] } {
   const reason = outcome(request.reason, 'reason')
   if (typeof request.pass !== 'boolean') throw misuse('invalid_verdict', 'A verdict passes or fails: give "pass" as true or false.')
+  const usage = request.usage === undefined ? null : modelUsage(request.usage)
+  if (request.usage !== undefined && usage === null) throw misuse('invalid_verdict', 'A verdict\'s "usage" is { model, input, output } with whole token counts, and "cost" in dollars if known.')
   return write(ctx, caller, (emit) => {
     const { row, root } = taskFor(ctx, caller, request.id)
     fence(ctx, caller, row, request.token)
@@ -956,9 +1007,12 @@ export function verdict(ctx: Context, caller: Caller, request: VerdictRequest): 
     if (row.claim_verifier === null || !(typeof request.verifier === 'string' && sameHash(request.verifier, row.claim_verifier))) {
       throw new Failure('not_the_verifier', `Task ${row.id}'s check is answered by the runner that claimed it.`, { hint: 'An agent says the task is done; its runner runs the check and answers it.' })
     }
+    // With no check, it waits only on its import, which isn't failed: a runner whose import is refused holds the task.
+    if (!request.pass && row.check_spec === null) throw misuse('invalid_verdict', `Task ${row.id} has no check to fail: it waits only on its branch coming in.`, 'Hold it instead: a refused import is a person\'s to look at.')
     const by = byOf(caller)
     const attempt = row.check_failed + 1
     emit({ type: 'task.verified', by, channel: root.channel, thread: root.id, data: { id: row.id, epoch: row.epoch, pass: request.pass, reason, attempt } })
+    if (usage) emit({ type: MODEL_USED, by, channel: root.channel, thread: root.id, data: { for: 'judge', id: row.id, attempt, ...usage } })
     if (request.pass) {
       emit({ type: 'task.completed', by, channel: root.channel, thread: root.id, data: { id: row.id, epoch: row.epoch, result: row.pending_result, from: 'claimed' } })
       const before = new Set((ctx.db.raw.prepare("select id from tasks where state = 'ready'").all() as { id: number }[]).map((task) => task.id))
@@ -1127,6 +1181,27 @@ export function assign(ctx: Context, caller: Caller, request: { id: number; for:
     if (row.state === 'claimed') throw new Failure('task_claimed', `Task ${row.id} is claimed; assign it once it's released.`)
     emit({ type: 'task.assigned', by: byOf(caller), channel: found.root.channel, thread: found.root.id, data: { id: row.id, for: assignee } })
     return { task: view(ctx, row.id) }
+  })
+}
+
+/**
+ * Drops a task's workspace mark, so it may be claimed and completed without its branch coming in from its task
+ * workspace: for a person who has looked at that branch and decided. Takes `manage` on its channel, a task
+ * nobody holds, and a caller whose principal holds no live claim (`drop_refused_in_run`). Appends
+ * `task.workspace_dropped`; a task with no mark is left as it is.
+ */
+export function dropWorkspace(ctx: Context, caller: Caller, request: { id: number }): { task: Task; changed: boolean } {
+  return write(ctx, caller, (emit) => {
+    const found = taskFor(ctx, caller, request.id)
+    authorize(caller, found.root.channel, 'manage')
+    // The agent a mark gates shares its runner's principal: while that principal holds a live claim, as during
+    // a run, a drop is taken as the agent's (see `fromRunNow`), and refused.
+    if (fromRunNow(ctx, caller)) throw new Failure('drop_refused_in_run', `Task ${request.id}'s workspace mark isn't dropped from inside a run: your principal holds a claim now, as a run's agent does.`, { hint: 'A person drops it outside any run, once no task of theirs is claimed.' })
+    const row = settleLapse(ctx, found.row, found.root, emit)
+    if (row.workspace !== 1) return { task: view(ctx, row.id), changed: false }
+    if (row.state === 'claimed') throw new Failure('task_claimed', `Task ${row.id} is claimed, and its runner brings the branch in: drop the mark once it's released.`, { next: [`mu read ${row.id}`] })
+    emit({ type: 'task.workspace_dropped', by: byOf(caller), channel: found.root.channel, thread: found.root.id, data: { id: row.id, from: row.state } })
+    return { task: view(ctx, row.id), changed: true }
   })
 }
 

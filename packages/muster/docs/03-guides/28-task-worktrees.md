@@ -90,9 +90,8 @@ verdict, it does two things:
    clone fails, and nothing is taken in. Then it holds the task with kind
    `import_refused`, and the clone is kept.
 
-Either hold comes before the check runs and with no verdict written. A task
-the agent already completed stays completed, and its thread gets the same
-reason.
+Either hold comes before the check runs and with no verdict written, and
+the task is never completed.
 
 muster is the one writer of a task branch in your repository, and records
 each commit it sets one to. So a branch another task's run brought in while
@@ -107,6 +106,63 @@ it makes for the call in your repository's git folder, with its own config,
 the clone's branch, and the clone's objects to read. Your global and system
 config, hooks, fsmonitor, filters, textconv, replace refs and lazy fetches
 are all off in muster's own git calls.
+
+## When the task counts as done
+
+Bringing the branch in is part of finishing. The agent's
+`mu tasks complete` doesn't complete the task: it leaves it claimed and
+verifying, as a [check](./26-verify-until-done.md) does, so nothing that
+needs it is ready yet. With no check, `mu tasks` and `mu read` show it as
+`importing`. Once the agent ends, `mu run` checks the refs and brings the
+branch in, then answers for the task with the verifier it keeps from the
+agent, and the task is completed. The agent's own token can't answer it.
+
+A task with a check goes in this order:
+
+1. The branch is brought in.
+2. The check runs in the clone, on the commit now on the branch in your
+   repository.
+3. The refs are compared and the branch is brought in again, for anything
+   the check committed.
+4. The check's verdict is written: a pass completes the task.
+
+The import goes first because a refused import is for you to look at, not
+the agent's mistake to retry: it uses none of the check's attempts, and
+runs none of the agent's code. The import after the check means a check
+that changes the branch can't complete a task whose branch didn't come in.
+
+When the branch can't come in, the task is held with kind
+`import_refused`, with no attempt counted, and the agent isn't run again.
+
+Until it completes, a task worked in a task worktree is claimed again only
+by `mu run --task-worktree`. `mu tasks claim` is refused with
+`verifier_required`, a runner without `--task-worktree` (`mu run`,
+`mu tasks run`) with `workspace_required`, and `--ready` passes it by. So
+an agent that lets go of its task can't claim it back and complete it
+without the import, and neither can a runner that has no clone to bring in. When a runner dies after its agent
+said done, the task stays `importing` under its claim until the
+[lease](../01-concepts/08-tasks.md#claims) runs out, then goes back to
+`ready`. The next `mu run --task-worktree` picks up the clone and its
+branch, runs the agent again, and brings the branch in.
+
+To complete such a task without its branch, look at the branch, then drop
+the mark and run it through any runner:
+
+```bash
+mu tasks drop-workspace 12
+mu tasks run 12 -- true
+```
+
+Dropping the mark takes `manage` on the task's channel, and no one may hold
+the task. It is refused with `drop_refused_in_run` while any claim of your
+principal's is live, as during a run, so run it when none of your runs is
+working. A token held to channels can neither drop the mark nor set it.
+
+On a board in a file the agent can write, the agent shares your principal.
+This stops its mistakes and casual self-approval, not an agent that sets
+out to act outside its claim: forging its runner's verifier, or dropping
+the mark once no claim of yours is live. A served board, where the agent
+holds only a claim-scoped token held to channels, is the strong form.
 
 ## When the task ends
 
@@ -279,6 +335,7 @@ What it doesn't protect:
   your repository moved since muster last set it, or you have it checked
   out, which muster never moves under you. What git said is on
   `mu run`'s stderr. Look at the clone, then prune it with `--force` or fix
-  it, and `mu tasks unblock` the task.
+  it, and `mu tasks unblock` the task. Its next `mu run --task-worktree`
+  brings the branch in again.
 - **The branch has no commits.** The agent left its work uncommitted. The
   clone is kept: commit there by hand, or tell the agent to commit.

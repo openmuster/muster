@@ -1,9 +1,10 @@
 // `mu judge`: a judge for a task's check (`--judge 'mu judge'`) that asks a model. It speaks the judge
-// contract (runner/verify.ts): a judge input on stdin, one verdict line on stdout. Whatever goes wrong, it
-// answers a fail that says why, so a task never passes because the model couldn't be asked.
+// contract (runner/verify.ts): a judge input on stdin, one verdict line on stdout, with what the call used.
+// Whatever goes wrong, a task never passes because of it: when the model couldn't be asked, it answers
+// unavailable, and the runner holds the task; when the model answered but not with a verdict, it fails.
 import { keepSecret, redact } from '../config/redact.ts'
 import { misuse } from '../failure.ts'
-import { ModelError, usageOf, type Usage } from '../llm/anthropic.ts'
+import { ModelError, usageOf, type ModelErrorKind, type Usage } from '../llm/anthropic.ts'
 import { JUDGE_MAX_INPUT_TOKENS, JUDGE_MAX_TOKENS, JUDGE_MODEL, judgeWithModel } from '../llm/judge.ts'
 import type { Message } from '../model.ts'
 import type { JudgeInput, JudgeVerdict } from '../runner/verify.ts'
@@ -60,6 +61,13 @@ async function threadOf(io: Io, parsed: Parsed, input: JudgeInput): Promise<{ re
   }
 }
 
+/**
+ * The failures where the model ran and answered, but not with a verdict: those fail the check, as any answer
+ * would. Every other kind means it never judged (no key, no network, the API down or refusing the request,
+ * the input over the cap), and is answered unavailable, so the work isn't sent back for it.
+ */
+const ANSWERED: ReadonlySet<ModelErrorKind> = new Set(['declined', 'truncated', 'invalid_answer'])
+
 const usageLine = (asked: string, model: string, usage: Usage) => `judge: ${asked}${model !== asked ? ` (answered by ${model})` : ''}, ${usage.input} input and ${usage.output} output tokens`
 
 export async function judgeCommand(io: Io, parsed: Parsed): Promise<number> {
@@ -72,13 +80,13 @@ export async function judgeCommand(io: Io, parsed: Parsed): Promise<number> {
   const keyEnv = str(parsed.flags, 'key-env')
   if (keyEnv !== undefined && !/^[A-Za-z_][A-Za-z0-9_]*$/.test(keyEnv)) throw misuse('invalid_judge', `--key-env takes the name of an environment variable, and "${keyEnv}" isn't one.`)
   const answer = (verdict: JudgeVerdict) => {
-    io.out(JSON.stringify({ pass: verdict.pass, reason: redact(verdict.reason) }))
+    io.out(JSON.stringify({ pass: verdict.pass, reason: redact(verdict.reason), ...(verdict.unavailable ? { unavailable: true } : {}), ...(verdict.usage ? { usage: verdict.usage } : {}) }))
     return 0
   }
   // The board token it may read the thread with is a secret too, whether or not the thread is read.
   keepSecret(io.env.MUSTER_TOKEN)
   const input = judgeInput(io.stdin())
-  if (!input) return answer({ pass: false, reason: 'judge error: stdin is not a judge input of version 1' })
+  if (!input) return answer({ pass: false, unavailable: true, reason: 'judge error: stdin is not a judge input of version 1' })
   const { replies, note } = await threadOf(io, parsed, input)
   if (note) io.err(`judge: ${note}`)
   try {
@@ -90,12 +98,13 @@ export async function judgeCommand(io: Io, parsed: Parsed): Promise<number> {
     )
     io.err(usageLine(model, judged.model, judged.usage))
     if (judged.leftOut) io.err(`judge: the ${judged.leftOut} oldest ${judged.leftOut === 1 ? 'reply' : 'replies'} didn't fit in --max-input-tokens and were left out`)
-    return answer(judged.answer)
+    // Tokens only: muster keeps no price table, so it never guesses at dollars.
+    return answer({ ...judged.answer, usage: { model: judged.model, ...judged.usage } })
   } catch (error) {
     if (!(error instanceof ModelError)) throw error
     const used = usageOf(error)
     if (used) io.err(usageLine(model, model, used))
     io.err(`judge: ${error.kind}: ${error.message}`)
-    return answer({ pass: false, reason: `judge error: ${error.message}` })
+    return answer({ pass: false, reason: `judge error: ${error.message}`, ...(ANSWERED.has(error.kind) ? {} : { unavailable: true }), ...(used ? { usage: { model, ...used } } : {}) })
   }
 }
