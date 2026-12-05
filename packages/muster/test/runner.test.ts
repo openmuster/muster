@@ -1259,6 +1259,12 @@ describe('mu run with outside text', () => {
       expect(run.code, run.stderr).toBe(0)
       expect(run.stderr).toContain(`sandboxed #${outside.id}`)
       expect(settingsOf(dir).sandbox.filesystem.denyWrite).toEqual(expect.arrayContaining([`/${kept}`, `/${realpathSync(kept)}`]))
+      // Without a task worktree it works in the repository, and the folder task worktrees go in there is locked whole.
+      const inRepo = await board.task('and the signup')
+      await board.comment(inRepo.issue, 'nico', 'please')
+      const there = await cli(dir, ['run', String(inRepo.id), '--agent', 'claude', '--cwd', at, '--bypass-permissions'], { env: notesArgs(dir) })
+      expect(there.code, there.stderr).toBe(0)
+      expect(settingsOf(dir).sandbox.filesystem.denyWrite).toContain(`/${join(at, '.muster', 'worktrees')}`)
     } finally {
       board.close()
     }
