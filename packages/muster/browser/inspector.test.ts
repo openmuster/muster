@@ -4,6 +4,8 @@ import { chromium, type Browser, type BrowserContextOptions, type Page } from 'p
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
 import { board, file } from '../src/index.ts'
 import { inspect } from '../src/inspect/server.ts'
+import { GLYPH } from '../src/inspect/app/store.ts'
+import type { TaskState } from '../src/core/tasks.ts'
 
 const BUNDLE = fileURLToPath(new URL('../dist/inspect/app.js', import.meta.url))
 
@@ -387,6 +389,45 @@ describe('the inspector, in a browser', () => {
       expect(await shifts(page), `the error gone, ${context.viewport.width}px`).toEqual([])
       // The board's answer for the missing thread is the one failed request.
       expect(errors.filter((error) => !error.includes('status of 404'))).toEqual([])
+    }
+  })
+
+  it('marks each task state with a glyph of its own, in the ink of its word, and a task changing state moves nothing', async () => {
+    for (const context of [DESKTOP, PHONE]) {
+      const { page, team, ready, errors } = await open('/?state=all', { context })
+      const lead = team.as('lead')
+      const make = async (text: string) => (await lead.taskCreate({ channel: 'work/api', text })).task
+      await lead.taskCreate({ channel: 'work/api', text: 'Waits for the redirect fix', needs: [ready.id] })
+      await lead.taskBlock({ id: (await make('Held for a decision')).id, reason: 'which origin?' })
+      const done = await make('Done already')
+      await team.as('claude').taskComplete({ id: done.id, token: (await team.as('claude').taskClaim({ id: done.id })).token, result: 'ok' })
+      const broke = await make('Broke on the way')
+      await team.as('claude').taskFail({ id: broke.id, token: (await team.as('claude').taskClaim({ id: broke.id })).token, reason: 'no' })
+      await lead.taskCancel({ id: (await make('Not needed')).id })
+      await expect.poll(() => page.locator('.rows .row').count(), { timeout: 5000 }).toBe(7)
+      // Each state's word comes after its glyph, which a screen reader skips.
+      const states = await page.locator('.rows .row').evaluateAll((els) =>
+        els.map((el) => ({ state: el.className.split(' ')[1] as string, said: el.querySelector('.state')!.textContent, hidden: el.querySelector('.state .glyph')?.getAttribute('aria-hidden') })),
+      )
+      expect(states.map((row) => row.state).sort()).toEqual(['blocked', 'canceled', 'claimed', 'completed', 'failed', 'ready', 'waiting'])
+      for (const row of states) expect(row, row.state).toEqual({ state: row.state, said: `${GLYPH[row.state as TaskState]}${row.state}`, hidden: 'true' })
+      // What needs someone (ready, claimed, failed, held) is in the foreground ink; the rest is dim. No other colour.
+      const ink = await page.evaluate(() => {
+        const colour = (selector: string) => getComputedStyle(document.querySelector(selector)!).color
+        return { fg: colour('.rows .row .text'), dim: colour('.rows .row .meta'), states: Object.fromEntries(Array.from(document.querySelectorAll('.rows .row')).map((el) => [el.className.split(' ')[1], getComputedStyle(el.querySelector('.state .glyph')!).color])) }
+      })
+      for (const state of ['ready', 'claimed', 'failed', 'blocked']) expect(ink.states[state], state).toBe(ink.fg)
+      for (const state of ['waiting', 'completed', 'canceled']) expect(ink.states[state], state).toBe(ink.dim)
+      // The glyph and the longest word fit their column, and whatever a glyph's width in the font, the text
+      // after the state starts in one place on every row.
+      expect(await page.locator('.rows .row .state').evaluateAll((els) => els.filter((el) => el.scrollWidth > el.clientWidth).map((el) => el.textContent))).toEqual([])
+      expect(new Set(await page.locator('.rows .row .text').evaluateAll((els) => els.map((el) => el.getBoundingClientRect().x))).size).toBe(1)
+      await page.evaluate(() => ((window as unknown as { shifts: unknown[] }).shifts.length = 0))
+      await team.as('codex').taskClaim({ id: ready.id })
+      await expect.poll(() => page.locator(`[data-row="task-${ready.id}"] .state`).textContent(), { timeout: 5000 }).toBe(`${GLYPH.claimed}claimed`)
+      await page.waitForTimeout(500)
+      expect(await shifts(page), `a claim, ${context.viewport.width}px`).toEqual([])
+      expect(errors).toEqual([])
     }
   })
 

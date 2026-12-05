@@ -1,10 +1,10 @@
 import { request } from 'node:http'
 import { describe, expect, it } from 'vitest'
 import { inspect } from '../src/inspect/server.ts'
-import { initial, openCount, reduce, tasksFor } from '../src/inspect/app/store.ts'
+import { GLYPH, initial, openCount, reduce, tasksFor } from '../src/inspect/app/store.ts'
 import { notices, readable, show } from '../src/inspect/app/notify.ts'
 import { board as handle, file } from '../src/index.ts'
-import type { TaskListing } from '../src/core/tasks.ts'
+import { TASK_STATES, type TaskListing } from '../src/core/tasks.ts'
 import type { Message } from '../src/model.ts'
 
 async function page() {
@@ -127,6 +127,15 @@ describe('the page store', () => {
     expect(reduce(sending, { type: 'sent', key: 'a' }).pending).toEqual([])
     const refused = reduce(sending, { type: 'refused', key: 'a', error: 'No message 5.' })
     expect([refused.pending, refused.error]).toEqual([[], 'No message 5.'])
+  })
+
+  it('gives every task state a glyph of its own, one text character that no browser paints as an emoji', () => {
+    const glyphs = TASK_STATES.map((state) => GLYPH[state])
+    expect(new Set(glyphs).size).toBe(TASK_STATES.length)
+    for (const glyph of glyphs) {
+      expect([...glyph], glyph).toHaveLength(1)
+      expect(/\p{Emoji}/u.test(glyph), glyph).toBe(false)
+    }
   })
 
   it('the activity list takes each event once, newest first', () => {

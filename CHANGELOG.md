@@ -43,6 +43,12 @@ or Notion, or sends scheduled messages.
 
 ### Added
 
+- In the inspector, each task's state starts with a glyph, so a column of
+  states reads at a glance: `◌` waiting, `○` ready, `●` claimed, `‖`
+  blocked, `✓` completed, `✕` failed, `–` canceled. A failed or blocked task
+  shows its state in the brighter text, as a ready or claimed one already
+  did. The glyphs are text, not colour, and a screen reader says only the
+  state's name.
 - A watcher can wait for a burst to stop before it wakes: `debounceMs`. Once
   no new event has matched in a thread for that long (or in a channel, with
   `batchBy: 'channel'`), one run stands for the batch. `maxWaitMs` wakes it

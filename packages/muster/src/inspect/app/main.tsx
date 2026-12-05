@@ -2,10 +2,10 @@ import { Activity, Bell, Hash, ListTodo, Menu, Paperclip, Tag, UserPlus, X } fro
 import { useEffect, useReducer, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react'
 import { createRoot } from 'react-dom/client'
 import type { FeedEvent, ThreadSummary } from '../../core/reads.ts'
-import type { TaskListing } from '../../core/tasks.ts'
+import type { TaskListing, TaskState } from '../../core/tasks.ts'
 import type { By, Message } from '../../model.ts'
 import type { JoinRecord } from '../../serve/joins.ts'
-import { initial, openCount, reduce, TABS, tasksFor, type Tab } from './store.ts'
+import { GLYPH, initial, openCount, reduce, TABS, tasksFor, type Tab } from './store.ts'
 import { MARK_PATH } from '../mark.ts'
 import { useKeys, type Binding } from './keys.ts'
 import { notices, permission, show, type Permission } from './notify.ts'
@@ -87,6 +87,14 @@ function Link(props: { href: string; go: (href: string) => void; on?: boolean; c
  * What makes a row something to open: a click, or Enter once the keyboard has reached it (by Tab, or by
  * J and K). `key` names the row, so the keyboard can come back to it when its thread is closed.
  */
+/** A task's state: its glyph, then its name. The glyph is for the eye; a screen reader says the name. */
+const State = (props: { state: TaskState }) => (
+  <>
+    <span className="glyph" aria-hidden="true">{GLYPH[props.state]}</span>
+    {props.state}
+  </>
+)
+
 const opens = (key: string, open: () => void) => ({
   tabIndex: 0,
   'data-row': key,
@@ -350,7 +358,7 @@ function App() {
             <div className="rows">
               {tasksFor(state, view.tab).map((task) => (
                 <div key={task.id} className={`row ${task.state}${thread === task.id ? ' on' : ''}`} {...opens(`task-${task.id}`, openRow(`task-${task.id}`, task.id))}>
-                  <span className="state">{task.state}</span>
+                  <span className="state"><State state={task.state} /></span>
                   <span className="id">#{task.id}</span>
                   <span className="text">{task.text.split('\n')[0]}</span>
                   {Object.entries(task.labels).map(([key, value]) => (
@@ -372,7 +380,7 @@ function App() {
           <div className="rows">
             {(state.threads[view.path] ?? []).map((item) => (
               <div key={item.message.id} className={thread === item.message.id ? 'thread on' : 'thread'} {...opens(`thread-${item.message.id}`, openRow(`thread-${item.message.id}`, item.message.id))}>
-                <div className="by" title={when(item.message.at)}>#{item.message.id} {who(item.message.by)} · {ago(item.message.at)} {item.task && <code>{item.task.state}</code>}</div>
+                <div className="by" title={when(item.message.at)}>#{item.message.id} {who(item.message.by)} · {ago(item.message.at)} {item.task && <code className="state"><State state={item.task.state} /></code>}</div>
                 <div className="text">{item.message.text}</div>
                 {item.replies > 0 && <div className="meta">{item.replies} {item.replies === 1 ? 'reply' : 'replies'}</div>}
               </div>
