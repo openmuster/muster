@@ -125,6 +125,8 @@ agents
        [--wait 10m] [--lease 15m]
        --agent claude|codex  (or a command after --)  [--cwd <dir>]
        [--worktree <repo> --branch <name>] [--model <m>] [--timeout 30m]
+       [--task-worktree [--base <ref>] [--worktree-root <dir>]]
+                                 a worktree per task, on muster/<board>/<task>
        [--idle-timeout 30m|off]  stop an agent that prints nothing that long
        [--env K=V]... [--bypass-permissions] [--loop] [--budget <usd>]
        [--trust-check]           run a task's check after a confined agent
@@ -167,6 +169,10 @@ inspect
 
 housekeeping
   backup <file>                  a consistent copy of the board
+  worktrees [--cwd <dir>]        the task worktrees of the repository here
+  worktrees prune [--force] [--include-gone]
+                                 remove this board's, of tasks that are over;
+                                 --force also with work only they hold
   board compact [--older-than <days>] [--no-archive]
                                  remove old events every reader has passed,
                                  after a checkpoint; 30 days by default

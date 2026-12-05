@@ -100,6 +100,24 @@ or Notion, or sends scheduled messages.
   step, and off for any other command; `MUSTER_IDLE_TIMEOUT` sets it for a
   machine, `off` turns it off, and a workflow sets it for its local workers
   with `workers.idleTimeout`. See "Stop an agent that is stuck".
+- `mu run --task-worktree --base main` runs each task in a git worktree of
+  its own, `.muster/worktrees/<board>/<task>` on branch
+  `muster/<board>/<task>`, `<board>` a short hash of the board, and runs
+  its check there too. When the task completes, the branch is kept, the
+  worktree removed, and the branch and its diff stat posted in the thread;
+  when it fails or is released, the worktree is kept for a look.
+  `mu worktrees` lists them and `mu worktrees prune` removes those of tasks
+  that are over. Nothing deletes a branch, removes a worktree with
+  uncommitted changes or commits only its branch has without `--force`, or
+  changes your own checkout. Each worktree is marked with the board it was
+  made for, and `prune` touches only that board's, never a task it couldn't
+  read, and a task the board lacks only with `--include-gone`. muster's own
+  git calls there run no hooks or fsmonitor, Codex may write only what a
+  commit needs in the git folder (no other branch), a branch muster didn't
+  make for this board's task is never taken up (the task is held with kind
+  `worktree_taken`, and a `--loop` worker goes on), and the thread is never
+  told a folder on your machine. `--worktree-root` (or `MUSTER_WORKTREE_ROOT`) puts them
+  elsewhere. See "Give each task a worktree of its own".
 - The inspector has a palette: press `/`, or **jump to or search** in the
   sidebar, to jump to a task by its ID, or to
   a channel, task or thread by a few of its letters, to search every message
