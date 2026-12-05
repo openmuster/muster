@@ -147,7 +147,8 @@ or Notion, or sends scheduled messages.
   kind `check_unavailable`, uses no attempt and doesn't send the agent back;
   `mu run --loop` stops there. A judge's usage is recorded as a `model.used`
   event on the thread, and added to the task's `tokens` label, and to its
-  `cost` label, which budgets count, when it gives a cost. Only the runner that claimed the task answers its
+  `cost` label, which budgets count, when it gives a cost. `mu run` counts
+  every run of the agent on the task in `cost` and `tokens`. Only the runner that claimed the task answers its
   check, with a secret it keeps from the agent; a runner runs only its own
   principal's checks, and a token held to channels can't set one. After a
   confined agent, or for a check set from inside a run, it runs the check
@@ -444,9 +445,6 @@ or Notion, or sends scheduled messages.
 
 ### Fixed
 
-- `mu run`'s `tokens` label counts every run of the agent on a task, as its
-  `cost` label already did, not only the last one. A task sent back by its
-  check had the tokens of its final run alone.
 - `mu serve`, `team.fetch`, the daemon and a module's host opened the board
   in their own thread, and waited there while another process held the file,
   such as a `mu` command upgrading it: for up to about 48 seconds nothing else

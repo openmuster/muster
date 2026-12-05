@@ -180,6 +180,9 @@ as the model ran. Either way, a task never passes because of an error:
 - **Failed: `judge error: the model's answer doesn't fit the schema`.** The
   model answered, but not with `{ pass, reason }`. The attempt is used and
   the agent goes again, as for any fail.
+- **Failed: `the judge exited 127`.** The check couldn't find `mu`, so the
+  judge never ran, but a judge that exits other than 0 fails the attempt.
+  Put `mu` on the `PATH` the agent gets, or give the check its full path.
 - **Failed: `judge error: the model declined to answer`, or its answer ran
   past max tokens.** The model refused, or was cut off. The attempt fails.
   `claude-sonnet-5-5` asks the API to retry some refusals on another model;
