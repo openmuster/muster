@@ -43,6 +43,9 @@ export const OUTPUT_MAX = 6000
 /** How long a check has between being asked to stop and being killed. */
 const GRACE_MS = 5000
 
+/** How long, once a check's process group is gone, what it printed may take to be read to its end. */
+const DRAIN_MS = 2000
+
 /**
  * The shell a check runs in, by its absolute path: `/bin/sh`, and on Windows the one `MUSTER_SH` names, or Git
  * for Windows' from where it installs. Never a bare name: Windows looks for one in the child's folder first, the
@@ -116,6 +119,8 @@ export function runCheck(check: TaskCheck, options: { cwd: string; env: Record<s
     }
     child.stdout!.on('data', take(true))
     child.stderr!.on('data', take(false))
+    // A process's exit can be heard before the last of what it printed is read: the verdict waits for both streams' ends.
+    const drained = Promise.all([child.stdout!, child.stderr!].map((stream) => new Promise<void>((done) => void stream.once('end', done).once('close', done).once('error', () => done()))))
     child.stdin!.on('error', () => {})
     child.stdin!.end(judge && options.input ? JSON.stringify(options.input) : '')
     let timedOut = false
@@ -137,8 +142,13 @@ export function runCheck(check: TaskCheck, options: { cwd: string; env: Record<s
     const finish = (code: number | null, signal: NodeJS.Signals | null, error?: Error) => {
       clearTimeout(timer)
       options.signal?.removeEventListener('abort', onAbort)
-      // Whatever it started goes with it.
-      if (!error) killGroup('SIGKILL')
+      if (error) return decide(code, signal, error)
+      // Whatever it started goes with it, and so do the pipes it held open: then what it printed is read to its end.
+      killGroup('SIGKILL')
+      let bound: ReturnType<typeof setTimeout> | undefined
+      void Promise.race([drained, new Promise((done) => (bound = setTimeout(done, DRAIN_MS)))]).then(() => (clearTimeout(bound), decide(code, signal)))
+    }
+    const decide = (code: number | null, signal: NodeJS.Signals | null, error?: Error) => {
       const output = redact(tail(both))
       if (aborted) return resolve({ pass: false, reason: 'stopped', output, aborted: true })
       // The work was never looked at: that is no verdict on it.
