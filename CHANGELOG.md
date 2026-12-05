@@ -37,8 +37,10 @@ where `PATH` holds `.` or a folder inside the one the agent works in.
   the `.exe` and `.com` that `PATHEXT` lists. When the only match is inside
   the agent's folder it starts nothing, releases the task and says so with
   kind `program_in_tree`. `MUSTER_CLAUDE` and `MUSTER_CODEX` name the CLI by
-  its absolute path instead. The `git` that `--worktree` calls is found the
-  same way.
+  its absolute path instead. The `git` that `--worktree` calls, and every
+  git muster runs on a task worktree, in the repository or in the task's
+  clone, are found the same way, never inside either; a git found only
+  there is refused with `program_in_tree`.
 
 Affects no release: a task's check is new since 0.3.1-alpha.7.
 
