@@ -143,20 +143,21 @@ run by `mu run`.
 ### Added
 
 - `mu run --sandbox` runs Claude Code or Codex in an operating system
-  sandbox on this machine. Claude Code reads no secrets and nothing under
-  your home folder beyond your tools and git's global files,
-  writes only to the working folder, the board's folder, its claims and git,
-  and a network of the board's host and the hosts you name with
-  `--allow-host`. It can't write git's hooks and config files, the hooks
-  folder `core.hooksPath` names, or a config file git includes from a
+  sandbox on this machine. Claude Code reads no secrets. Under your home
+  folder it reads only the folders it writes, your tools, git's global
+  files, muster's own package and, in a task's clone, your repository's
+  objects. It writes only to the working folder, the board's folder, its
+  claims and git. It reaches only the board's host and the hosts you name
+  with `--allow-host`. It can't write git's hooks and config files, the
+  hooks folder `core.hooksPath` names, or a config file git includes from a
   folder it writes. Git config that names a program in the working folder
-  still runs what the agent wrote, as does a `core.hooksPath` git doesn't
+  still runs what the agent wrote. So does a `core.hooksPath` git doesn't
   read now. See
   [Run an agent in a sandbox on this machine](./packages/muster/docs/03-guides/05-running-agents.md#run-an-agent-in-a-sandbox-on-this-machine).
-  Codex gets limited writes and an
-  all-or-nothing network, and still reads your files. On Linux it
-  needs bubblewrap and socat, and on Ubuntu 24.04 and later an AppArmor
-  profile for bwrap. Claude Code needs 2.1.336 or later.
+  Codex gets limited writes and an all-or-nothing network, and still reads
+  your files. On Linux it needs bubblewrap and socat, and on Ubuntu 24.04
+  and later an AppArmor profile for bwrap. Claude Code needs 2.1.336 or
+  later.
 - `mu doctor` has a `sandbox` check: it says whether this machine can run
   `mu run --sandbox`, and what to install when it can't. A
   `sandbox_unavailable` for the machine points to it.

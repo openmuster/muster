@@ -186,7 +186,7 @@ With Claude Code, the sandbox holds the agent to this:
 | --- | --- |
 | Reads and writes | Its working folder (`--cwd`) |
 | Writes | The board's folder when the board is a file, its own claims, and, in a git worktree, the repository's shared objects and refs |
-| Reads | Your tools on `PATH`, with the install folder of each one a version manager keeps, muster's own package, git's global files, and nothing else under your home folder. A `PATH` folder inside a folder the agent writes opens nothing beyond itself. muster checks a `PATH` entry as given and where its links end, not each link between. One that passes through a link in a folder the agent writes opens, in the next run, whatever the agent points that link at. Keep `PATH` folders, and the links to them, out of the working folder |
+| Reads | Your tools on `PATH`, with the install folder of each one a version manager keeps, muster's own package, git's global files, in a task's clone your repository's objects, and nothing else under your home folder. A `PATH` folder inside a folder the agent writes opens nothing beyond itself. muster checks a `PATH` entry as given and where its links end, not each link between. One that passes through a link in a folder the agent writes opens, in the next run, whatever the agent points that link at. Keep `PATH` folders, and the links to them, out of the working folder |
 | Never reads | `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.netrc`, `~/.npmrc`, `~/.docker/config.json`, `~/.config/gh`, `~/.kube`, `~/.claude/.credentials.json`, git and cargo credentials, muster's `keys/` folder, and the `etc/npmrc` of each install folder it reads |
 | Reaches | The board's host, if the board is served, and the hosts you name with `--allow-host` |
 | Sees | An empty model key in the commands it runs |
@@ -335,16 +335,24 @@ board folder (`~/.muster`, or the folder `MUSTER_DIR` names).
   `sandboxed #12  its thread has text from gh:user:nico; --trust-external
   runs it as asked`. The network is the board's host alone, and `--full` is
   dropped, because a sandboxed run is lean.
-- **The task is blocked where it can't be sandboxed.** When the machine
-  can't sandbox it, or the working folder holds secrets (with
-  `--task-worktree`, the folder its worktree would go in, checked before it
-  is made), `mu run` blocks the task with the kind `sandbox_unavailable` and
-  says why, naming the folder on stderr alone, for example
+- **The task is blocked where it can't be sandboxed.** That is when the
+  machine can't sandbox the agent, or the working folder holds secrets.
+  With `--task-worktree`, the folder checked is the one its worktree would
+  go in, and both checks come before the worktree is made. `mu run` blocks
+  the task with the kind `sandbox_unavailable` and says why, for example
   `blocked  #12  its thread has text from gh:user:nico, and this machine
-  can't sandbox claude:` and the cause. A blocked task can't be claimed.
-  Unblock it with `mu tasks unblock <id>`, then run it with
+  can't sandbox claude:` and the cause. It names the folder on stderr
+  alone. A blocked task can't be claimed. Unblock it with
+  `mu tasks unblock <id>`, then run it with
   `--bypass-permissions --trust-external`, or on a machine that can sandbox
   it.
+- **A sandbox plan that fails gives the task back.** muster makes the plan
+  after the claim, once the agent's folder is there. When that fails, for
+  example because git can't read an include in the folder's config, `mu run`
+  stops with `sandbox_unavailable`. It gives the task back instead of
+  blocking it. The task is ready again with its outside text, so the next
+  run that takes it with `--trust-external` runs it unsandboxed, with no
+  person asked first.
 - **The instruction files are locked, for Claude Code.** In a sandboxed run
   on such a task, the agent can't write `CLAUDE.md` or `AGENTS.md` at the
   working folder's root, because the next agent reads them. Codex has no

@@ -287,18 +287,26 @@ What it doesn't protect:
   guards a `.git` inside what it grants. If Codex refuses anyway, the commit
   fails, and the clone is kept with the agent's changes uncommitted, for
   you to commit.
-- A sandboxed Claude Code run (`mu run --sandbox`, or a
+- A sandboxed Claude Code run is `mu run --sandbox`, or a
   `--bypass-permissions` run that
-  [outside text](./05-running-agents.md#text-from-outside) sandboxes) is
-  given its clone to write and your repository's objects to read, and
+  [outside text](./05-running-agents.md#text-from-outside) sandboxes. It
+  is given its clone to write and your repository's objects to read, and
   nothing else of your repository. In a folder it may write, it can't
-  change the folders task worktrees go in (`.muster/worktrees`,
-  `.muster-worktrees` and the one `--worktree-root` names), muster's state
-  in `.git/muster`, another task's clone, or a worktree of your repository
-  that `git worktree add` made. muster finds the clones from what it
-  records in your repository's config, wherever their root is.
-  Codex is guarded only by the refusal before the claim, as muster can't
-  lock files for it.
+  change any of these:
+  - the folders task worktrees go in: `.muster/worktrees`,
+    `.muster-worktrees` and the one `--worktree-root` names
+  - muster's state in `.git/muster`
+  - another task's clone
+  - a worktree of your repository that `git worktree add` made
+
+  muster finds the clones from what it records in your repository's
+  config, wherever their root is.
+- Codex gets no locks, as muster can't lock files for it. It is given the
+  board's folder whole, and all of its working folder. A Codex run whose
+  working folder is your repository can write the folders task clones go in
+  there (`.muster/worktrees` and `.muster-worktrees`), and every clone in
+  them. The refusal before the claim covers only a run with
+  `--task-worktree`.
 - A sandboxed run with `--cwd` set to a task's clone, instead of
   `--task-worktree`, isn't given your repository's objects, so git in the
   clone can fail. muster still locks the other clones once it finds the
