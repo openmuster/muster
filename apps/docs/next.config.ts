@@ -1,16 +1,19 @@
 import { createMDX } from 'fumadocs-mdx/next'
 import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
-import { dirname, join, relative } from 'node:path'
+import { dirname, join, relative, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { NextConfig } from 'next'
 
 const here = fileURLToPath(new URL('.', import.meta.url))
-/** A package's ESM-only entry point, read from its own exports map (Next loads this file as CommonJS). */
+/**
+ * A package's ESM-only entry point, read from its own exports map (Next loads this file as CommonJS).
+ * Turbopack takes an alias as a module specifier, so its separators are `/` on Windows too.
+ */
 function esmEntry(name: string, subpath: string): string {
   const manifest = createRequire(import.meta.url).resolve(`${name}/package.json`)
   const target = JSON.parse(readFileSync(manifest, 'utf8')).exports[subpath].import as string
-  return `./${relative(here, join(dirname(manifest), target))}`
+  return `./${relative(here, join(dirname(manifest), target)).split(sep).join('/')}`
 }
 
 const config: NextConfig = {
