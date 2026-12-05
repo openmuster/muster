@@ -39,17 +39,23 @@ tasks
   tasks create <channel> <text>  [--label k=v]... [--needs <id>]...
        [--for <profile>] [--claim] [--hold <kind> [--reason <text>]]
        [--attach <path>]...
+       [--verify <cmd> | --judge <cmd>] [--verify-attempts 3]
+       [--verify-timeout 10m]    a check it must pass to complete
   tasks create <id>              make a thread a task
   tasks create <channel> --file plan.json
   tasks plan - | <file>          stages of tasks in one write, from JSON:
                                  each stage waits for the one before
   tasks claim <id> | --ready <channel> [--label k=v]... [--from <owner>]...
        [--by <actor>] [--wait 10m] [--lease 15m]
-  tasks run   <id> | --ready <channel> ... [--result <text>] -- <cmd>...
+  tasks run   <id> | --ready <channel> ... [--result <text>]
+       [--trust-check] -- <cmd>...
   tasks renew <id> [--lease 15m]
   tasks release <id>
   tasks complete <id> [<result>]
-  tasks fail <id> <reason>
+                                 with a check, verifying until it passes
+  tasks fail <id> <reason> [--kind <kind>]
+  tasks verdict <id> --pass | --fail [<reason>]
+                                 answer a verifying task's check by hand
   tasks block <id> [<reason>] [--kind needs_input]
   tasks unblock <id>
   tasks answer <id>... <text>    reply in each one's thread and unblock it,
@@ -79,7 +85,11 @@ agents
        [--wait 10m] [--lease 15m]
        --agent claude|codex  (or a command after --)  [--cwd <dir>]
        [--worktree <repo> --branch <name>] [--model <m>] [--timeout 30m]
+       [--task-worktree [--base <ref>] [--worktree-root <dir>]]
+                                 a worktree per task, on muster/<board>/<task>
+       [--idle-timeout 30m|off]  stop an agent that prints nothing that long
        [--env K=V]... [--bypass-permissions] [--loop] [--budget <usd>]
+       [--trust-check]           run a task's check after a confined agent
        [--estimate]              say what the ready tasks may cost; start none
   An agent that worked the task before resumes its session; --fresh won't.
   To pick one up by its ID: --resume <session>.
@@ -119,6 +129,10 @@ inspect
 
 housekeeping
   backup <file>                  a consistent copy of the board
+  worktrees [--cwd <dir>]        the task worktrees of the repository here
+  worktrees prune [--force] [--include-gone]
+                                 remove this board's, of tasks that are over;
+                                 --force also with work only they hold
   board compact [--older-than <days>] [--no-archive]
                                  remove old events every reader has passed,
                                  after a checkpoint; 30 days by default

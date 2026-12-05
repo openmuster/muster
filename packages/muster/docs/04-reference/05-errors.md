@@ -82,7 +82,7 @@ claimed answers `task_ready`, with the claim to run first.
 | `invalid_from` | Not an owner's ID |
 | `invalid_by` | Not an actor's whole ID, or `--by` with a task named by its ID instead of `--ready` |
 | `invalid_kind` | Not a hold kind |
-| `reserved_kind` | A kind only the board uses: `edited`, `failing` |
+| `reserved_kind` | A kind only the board uses: `edited`, `failing` to hold a task, `verify_failed` to fail one |
 | `hold_and_claim` | A task made held can't also be claimed as it is made |
 | `invalid_state` | Not a task state |
 | `invalid_plan` | A plan with a missing or repeated key, a task with no text, a need that isn't a key or an ID, or one that waits for a later task. For a staged plan, `data.errors` lists each problem as `{ path, message }`, with a path such as `stages[1][2].title` |
@@ -96,6 +96,13 @@ claimed answers `task_ready`, with the claim to run first.
 | `missing_command` | `tasks run` needs a command after `--` |
 | `answer_refused` | `tasks answer` couldn't answer some of the tasks it named, so it wrote nothing. `data.errors` has each one's `id`, `reason` and `message` |
 | `too_many_tasks` | `tasks answer` reaches at most 100 tasks |
+| `invalid_check` | A check is `{ "command" }` or `{ "judge" }`, with `attempts` of 1 to 10 and a `timeout` of 1 to 3,600 seconds |
+| `check_not_allowed` | A token held to channels can't set a check: a check is a command a runner starts on its own machine |
+| `task_verifying` | Its holder said done already, and its check is still to answer |
+| `not_verifying` | A verdict answers a task whose holder said done and whose check is still to answer |
+| `not_the_verifier` | The task's check is answered by the runner that claimed it, with its verifier |
+| `invalid_verifier` | A verifier is 32 to 200 characters of base64url |
+| `invalid_verdict` | A verdict passes or fails: `--pass` or `--fail` |
 
 ## Files, data, schedules
 
@@ -183,6 +190,9 @@ claimed answers `task_ready`, with the claim to run first.
 | `method_not_allowed` | Board routes take POST |
 | `unknown_agent` | No agent by that name |
 | `unknown_runner` | No runner by that name |
+| `not_a_repo` | `mu run --task-worktree` or `mu worktrees` in a folder that isn't in a git repository |
+| `unknown_base` | `--base` names no branch, tag or commit in the repository |
+| `worktree_taken` | A task's worktree folder is there already and isn't its worktree, its admin folder was changed, or the branch `muster/<board>/<task>` is there and muster didn't make it for this board's task, or it doesn't start from `--base` |
 | `runner_not_installed` | The runner's package isn't installed |
 | `agent_token_missing` | A cloud run was started with no name for the agent and no token made for it |
 | `agent_token_too_wide` | The agent's token isn't held to a profile and to named channels |
