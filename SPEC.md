@@ -621,16 +621,16 @@ Specified as they are built: see `docs/`. Their rules in brief:
     files, has no file locks, and muster doesn't hide the model key from it.
     `--sandbox` runs only Claude Code and Codex.
   - **The outside rule:** `mu run` reads the task's thread once, when it
-    claims the task. When sync wrote a message or an edit in it, a
-    `--bypass-permissions` run is sandboxed instead (lean, with `--full`
-    dropped, and, for Claude Code, `CLAUDE.md` and `AGENTS.md` locked), or the
-    task is blocked with the kind `sandbox_unavailable` where it can't be.
-    `--trust-external` keeps bypass. `MUSTER_RUNNER` (a cloud runner's own
-    run) and `IS_SANDBOX=1` skip the rule: no thread is read, and bypass
-    stays. Dev containers set `IS_SANDBOX=1` too, so set it only where the
-    container is the boundary. Text synced in after the claim, text a
-    workflow quotes into a task, and label values from a platform don't
-    count.
+    claims the task. When sync wrote a message or an edit in it, or an
+    inbound webhook posted a message, a `--bypass-permissions` run is
+    sandboxed instead (lean, with `--full` dropped, and, for Claude Code,
+    `CLAUDE.md` and `AGENTS.md` locked), or the task is blocked with the kind
+    `sandbox_unavailable` where it can't be. `--trust-external` keeps bypass.
+    `MUSTER_RUNNER` (a cloud runner's own run) and `IS_SANDBOX=1` skip the
+    rule: no thread is read, and bypass stays. Dev containers set
+    `IS_SANDBOX=1` too, so set it only where the container is the boundary.
+    Text synced in after the claim, text a workflow quotes into a task, and
+    label values from a platform don't count.
 - **Known secrets**: a process remembers each secret it reads, 8 characters
   or longer: what an `env()` names, the token it reaches a board with, and
   the tokens a run makes for its agent and pushes with. Text muster writes

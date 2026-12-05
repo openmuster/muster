@@ -287,9 +287,9 @@ error: This machine can't sandbox Claude Code: missing bwrap and socat.
 
 ### Text from outside
 
-Text that sync wrote into a task's thread is instructions that nobody on the
-board wrote. muster calls it outside text, and runs the agent sandboxed
-when it finds some.
+Text that sync or an inbound webhook wrote into a task's thread is
+instructions that nobody on the board wrote. muster calls it outside text,
+and runs the agent sandboxed when it finds some.
 
 **Which runs this covers:** a `mu run` you start yourself, including your
 own `mu run --ready --loop` worker. The daemon's local workers start without
@@ -300,6 +300,8 @@ claims the task. These count as outside text:
 
 - messages that sync posted
 - edits that sync applied, to any message in the thread
+- messages that an inbound webhook posted, the brief of a task it made
+  included
 
 These don't count:
 

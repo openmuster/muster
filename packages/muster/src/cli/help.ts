@@ -86,7 +86,7 @@ agents
   To pick one up by its ID: --resume <session>.
   Claude Code starts lean (a shell and files); --full loads your whole setup.
   --sandbox runs Claude Code or Codex in its own sandbox on this machine.
-  On a task with synced text, bypass runs sandboxed unless --trust-external.
+  On a task with outside text, bypass runs sandboxed unless --trust-external.
   run <id> --runner vercel|cloudflare|e2b --agent <a> [--repo <clone url>]
                                  the same, in a cloud sandbox
        [--safe]                  keep the agent's permission prompts on there

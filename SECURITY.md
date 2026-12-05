@@ -329,9 +329,10 @@ Replace it anyway. Where everything muster keeps lives is on
     task stays claimed until its lease ends. Create the worktree yourself
     and run `mu run --cwd <dir>` in it, or leave the setting off on a
     machine that runs `mu run --worktree` from bare repositories.
-- Text that sync wrote into a task's thread is outside text. `mu run` reads
-  the thread once, when it claims the task, and counts the messages and edits
-  sync wrote. A `--bypass-permissions` run on such a task runs sandboxed, or
+- Text that sync or an inbound webhook wrote into a task's thread is outside
+  text. `mu run` reads the thread once, when it claims the task, and counts
+  the messages and edits sync wrote and the messages an inbound webhook
+  posted. A `--bypass-permissions` run on such a task runs sandboxed, or
   the task is blocked where it can't be. Claude Code can't write `CLAUDE.md`
   or `AGENTS.md` at the working folder's root then; Codex can. Text synced in
   after the claim, text a workflow quotes into a task, and label values from

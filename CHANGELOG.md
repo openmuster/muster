@@ -81,8 +81,8 @@ run by `mu run`.
   `mu run --sandbox`, and what to install when it can't. A
   `sandbox_unavailable` for the machine points to it.
 - `--trust-external` keeps `--bypass-permissions` on a task that has text
-  from another platform, and leaves out the warning for a command after
-  `--`. See
+  from another platform or an inbound webhook, and leaves out the warning
+  for a command after `--`. See
   [Run an agent in a sandbox on this machine](./packages/muster/docs/03-guides/05-running-agents.md#run-an-agent-in-a-sandbox-on-this-machine).
 - The inspector has a palette: press `/`, or **jump to or search** in the
   sidebar, to jump to a task by its ID, or to
@@ -288,10 +288,10 @@ run by `mu run`.
 
 ### Changed
 
-- `--bypass-permissions` on a task whose thread holds text that sync wrote
-  runs sandboxed, with `--full` dropped, or blocks the task as
-  `sandbox_unavailable` where the machine can't sandbox it or the working
-  folder holds secrets. It applies to a
+- `--bypass-permissions` on a task whose thread holds text that sync wrote,
+  or a message an inbound webhook posted, runs sandboxed, with `--full`
+  dropped, or blocks the task as `sandbox_unavailable` where the machine
+  can't sandbox it or the working folder holds secrets. It applies to a
   `mu run` you start yourself, and not to a cloud runner's own run.
 - `mu serve`'s live feed no longer reads the board every 500 ms for each open
   feed. A write the server makes reaches its feeds at once. A write by another
