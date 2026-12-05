@@ -44,6 +44,14 @@ export function judgeVerdict(stdout: string): JudgeVerdict | null {
   return null
 }
 
+/**
+ * How a check's process is started: given `['/bin/sh', '-c', command]`, the argv to run instead. A check
+ * runs code the agent just changed, so a runner that keeps its agent in a sandbox runs the check in the same
+ * one, by wrapping it here. With none, it runs as the runner does, and a runner asks for `--trust-check`
+ * before it runs a check after a confined agent.
+ */
+export type Confine = (argv: string[]) => string[]
+
 const tail = (text: string) => (text.length > OUTPUT_MAX ? `…${text.slice(-OUTPUT_MAX)}` : text)
 
 /**
@@ -52,12 +60,13 @@ const tail = (text: string) => (text.length > OUTPUT_MAX ? `…${text.slice(-OUT
  * answers `{ "pass": true }`; one that answers nothing that parses, or exits other than 0, fails. A check
  * past its timeout is stopped and fails. One stopped by `signal` is aborted: it has no verdict.
  */
-export function runCheck(check: TaskCheck, options: { cwd: string; env: Record<string, string>; input?: JudgeInput; signal?: AbortSignal; graceMs?: number }): Promise<CheckOutcome> {
+export function runCheck(check: TaskCheck, options: { cwd: string; env: Record<string, string>; input?: JudgeInput; signal?: AbortSignal; graceMs?: number; confine?: Confine }): Promise<CheckOutcome> {
   const judge = 'judge' in check
   const command = 'judge' in check ? check.judge : check.command
   return new Promise((resolve) => {
     if (options.signal?.aborted) return resolve({ pass: false, reason: 'stopped before it started', output: '', aborted: true })
-    const child = spawn('/bin/sh', ['-c', command], { cwd: options.cwd, env: options.env, stdio: 'pipe', detached: true })
+    const [bin, ...args] = (options.confine ?? ((argv) => argv))(['/bin/sh', '-c', command])
+    const child = spawn(bin!, args, { cwd: options.cwd, env: options.env, stdio: 'pipe', detached: true })
     let stdout = ''
     let both = ''
     // Both streams in the order they came, for people; stdout alone, for a judge's verdict.
@@ -126,6 +135,8 @@ export type VerifyOptions<R> = {
   env: Record<string, string>
   /** Stops the check: the run was told to stop, or the claim was lost. Either way no verdict is written. */
   signal: AbortSignal
+  /** Runs the check confined: see `Confine`. */
+  confine?: Confine
   /** The run that said the task was done. */
   run: R
   /** What a judge is told of a run. */
@@ -156,7 +167,7 @@ export async function verifyUntilDone<R>(options: VerifyOptions<R>): Promise<{ r
       check: { attempt, attempts: check.attempts },
       run: options.describe(run),
     }
-    const outcome = await runCheck(check, { cwd: options.cwd, env: options.env, input, signal: options.signal })
+    const outcome = await runCheck(check, { cwd: options.cwd, env: options.env, input, signal: options.signal, ...(options.confine ? { confine: options.confine } : {}) })
     if (outcome.aborted || options.signal.aborted) return { run, stopped: true }
     await team.reply({ to: id, text: checkReport(outcome, attempt, check.attempts, 'judge' in check ? 'judge' : 'command') }).catch(() => {})
     const answered = await team.taskVerdict({ id, token: options.token, pass: outcome.pass, reason: outcome.reason.slice(0, 900), ...(options.verifier ? { verifier: options.verifier } : {}) })

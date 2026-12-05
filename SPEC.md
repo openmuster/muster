@@ -387,8 +387,13 @@ States: `waiting`, `ready`, `claimed`, `blocked`, `completed`, `failed`,
   of its stdout; anything else, or a non-zero exit, fails that attempt. A
   check runs on the runner's machine, so a token held to channels can't set
   one (`check_not_allowed`), and a runner runs only checks its own principal
-  set: any other task is held with kind `check_untrusted`. A runner that
-  loses the claim mid-check stops the check and writes no verdict.
+  set: any other task is held with kind `check_untrusted`. A check runs the
+  code the agent changed, outside the agent's confinement, so a runner runs
+  one after a confined agent, or one set from inside a run (`fromRun`,
+  marked by the handle when `MUSTER_TASK` is set), only when its operator
+  says `--trust-check`; otherwise it holds the task with kind
+  `check_needs_trust` before the agent starts. A runner that loses the claim
+  mid-check stops the check and writes no verdict.
 - **A review that sends work back** (muster's addition): `tasks reopen` also
   accepts a `completed` task from its owner, with `--round`, which counts
   rounds in `board.rounds`.

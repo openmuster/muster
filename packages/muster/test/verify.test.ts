@@ -74,7 +74,7 @@ describe('a task with a check', () => {
 
   it('is refused a check that is not one, and a check from a token held to channels', async () => {
     const { team } = memoryBoard()
-    for (const check of [{}, { command: 'a', judge: 'b' }, { command: '' }, { command: 'x', attempts: 0 }, { command: 'x', attempts: 11 }, { command: 'x', timeout: 3601 }, { command: 'x', shell: 'zsh' }]) {
+    for (const check of [{}, { command: 'a', judge: 'b' }, { command: '' }, { command: 'x', attempts: 0 }, { command: 'x', attempts: 11 }, { command: 'x', timeout: 3601 }, { command: 'x', shell: 'zsh' }, { command: 'x', fromRun: false }]) {
       expect(await reason(team.taskCreate({ channel: 'work', text: 't', check: check as never }))).toBe('invalid_check')
     }
     expect(await reason(team.taskPlan({ channel: 'work', tasks: [{ key: 'a', text: 't', check: { attempts: 2 } as never }] }))).toBe('invalid_plan')
@@ -155,6 +155,16 @@ describe('the log of a check', () => {
 })
 
 describe('running a check', () => {
+  it('runs a check through a confinement a runner gives it, the seam a sandbox wraps the check with', async () => {
+    const dir = tempDir()
+    const seen: string[][] = []
+    const confine = (argv: string[]) => (seen.push(argv), ['/usr/bin/env', 'CONFINED=yes', ...argv])
+    const ran = await runCheck({ command: 'echo "inside: $CONFINED"', attempts: 1, timeout: 60, failed: 0 }, { cwd: dir, env, confine })
+    expect(ran).toMatchObject({ pass: true })
+    expect(ran.output).toContain('inside: yes')
+    expect(seen).toEqual([['/bin/sh', '-c', 'echo "inside: $CONFINED"']])
+  })
+
   const check = (command: string, extra: Record<string, unknown> = {}) => ({ command, attempts: 3, timeout: 600, failed: 0, ...extra }) as never
 
   it('a command passes on exit 0 and fails otherwise, with the end of what it printed', async () => {
@@ -299,11 +309,61 @@ const json = (ran: { stdout: string }) => JSON.parse(ran.stdout)
 const replies = async (dir: string, id: number) => json(await cli(dir, ['read', String(id), '--json'])).replies.map((reply: { text: string }) => reply.text.split('\n')[0])
 
 describe('mu run with a check', () => {
+  it("keeps a confined agent's check from running outside it: the task is held as check_needs_trust before any work", async () => {
+    const dir = tempDir()
+    const env = fakes(dir)
+    await cli(dir, ['tasks', 'create', 'work', 't', '--verify', `touch ${dir}/checked`])
+    const ran = await cli(dir, ['run', '1', '--', 'sh', '-c', `touch ${dir}/worked`], { env })
+    expect(ran.code).toBe(1)
+    expect(ran.stderr).toContain('run with --trust-check to run it anyway')
+    expect(existsSync(join(dir, 'worked'))).toBe(false)
+    expect(json(await cli(dir, ['tasks', '--state', 'all', '--json'])).tasks[0]).toMatchObject({ state: 'blocked', hold: { kind: 'check_needs_trust' } })
+    // An agent that wasn't confined runs on code the check may as well: its check runs with no opt-in.
+    await cli(dir, ['tasks', 'unblock', '1'])
+    const free = await cli(dir, ['run', '1', '--bypass-permissions', '--json', '--', 'sh', '-c', 'cat >/dev/null; mu tasks complete $MUSTER_TASK done >/dev/null'], { env })
+    expect(json(free)).toMatchObject({ outcome: 'completed' })
+    expect(existsSync(join(dir, 'checked'))).toBe(true)
+  })
+
+  it('a check an agent set from inside its run is the agent\'s: no runner runs it without --trust-check', async () => {
+    const dir = tempDir()
+    const env = fakes(dir)
+    await cli(dir, ['tasks', 'create', 'work', 'parent'])
+    // The agent makes a task of its own, with a check that would run anything it likes on the runner's machine.
+    const agent = `cat >/dev/null; mu tasks create work child --verify 'touch ${dir}/escaped' --json > ${dir}/child.json; mu tasks complete $MUSTER_TASK done >/dev/null`
+    await cli(dir, ['run', '1', '--bypass-permissions', '--', 'sh', '-c', agent], { env })
+    const child = JSON.parse(readFileSync(join(dir, 'child.json'), 'utf8')).task
+    expect(child.check).toMatchObject({ command: `touch ${dir}/escaped`, fromRun: true })
+    for (const args of [['tasks', 'run', String(child.id), '--', 'true'], ['run', String(child.id), '--bypass-permissions', '--', 'true']]) {
+      const ran = await cli(dir, args, { env })
+      expect(ran.stderr).toContain('its check was set from inside a run')
+      expect(existsSync(join(dir, 'escaped'))).toBe(false)
+      expect(json(await cli(dir, ['tasks', '--state', 'all', '--json'])).tasks.find((task: { id: number }) => task.id === child.id)).toMatchObject({ state: 'blocked', hold: { kind: 'check_needs_trust' } })
+      await cli(dir, ['tasks', 'unblock', String(child.id)])
+    }
+    // The operator who has read it says so.
+    const trusted = await cli(dir, ['tasks', 'run', String(child.id), '--trust-check', '--', 'true'], { env })
+    expect(trusted.code).toBe(0)
+    expect(existsSync(join(dir, 'escaped'))).toBe(true)
+  })
+
+  it('a check set with MUSTER_TASK in the environment is marked from a run, in a task, a plan and a staged plan', async () => {
+    const dir = tempDir()
+    const inRun = { MUSTER_TASK: '7' }
+    await cli(dir, ['tasks', 'create', 'work', 'a', '--verify', 'true'], { env: inRun })
+    await cli(dir, ['tasks', 'create', 'work', 'b', '--verify', 'true'])
+    writeFileSync(join(dir, 'plan.json'), JSON.stringify([{ key: 'c', text: 'c', check: { command: 'true' } }]))
+    await cli(dir, ['tasks', 'create', 'work', '--file', join(dir, 'plan.json')], { env: inRun })
+    const stages = JSON.stringify({ channel: 'work', stages: [[{ title: 'd', check: { command: 'true' } }]] })
+    await cli(dir, ['tasks', 'plan', '-'], { env: inRun, input: stages })
+    const tasks = json(await cli(dir, ['tasks', '--state', 'all', '--json'])).tasks.map((task: { text: string; check: { fromRun?: boolean } }) => [task.text, task.check.fromRun ?? false])
+    expect(tasks.sort()).toEqual([['a', true], ['b', false], ['c', true], ['d', true]])
+  })
   it('passes on the first try: the agent says done, the check passes, the task completes', async () => {
     const dir = tempDir()
     const env = fakes(dir)
     await cli(dir, ['tasks', 'create', 'work', 'make it pass', '--verify', 'echo 12 passed'])
-    const ran = await cli(dir, ['run', '1', '--json', '--', 'sh', '-c', 'cat >/dev/null; mu tasks complete $MUSTER_TASK "it passes" >/dev/null'], { env })
+    const ran = await cli(dir, ['run', '1', '--trust-check', '--json', '--', 'sh', '-c', 'cat >/dev/null; mu tasks complete $MUSTER_TASK "it passes" >/dev/null'], { env })
     expect(ran.code).toBe(0)
     expect(json(ran)).toMatchObject({ task: 1, outcome: 'completed' })
     expect(await replies(dir, 1)).toEqual(['check passed (attempt 1 of 3): exited 0'])
@@ -315,7 +375,7 @@ describe('mu run with a check', () => {
     const env = fakes(dir)
     await cli(dir, ['tasks', 'create', 'work', 'fix the off-by-one', '--verify', `test -f ${dir}/fixed || { echo 'expected 2, got 3'; exit 1; }`])
     const agent = `cat >> ${dir}/prompts; echo --- >> ${dir}/prompts; if [ -f ${dir}/tried ]; then touch ${dir}/fixed; fi; touch ${dir}/tried; mu tasks complete $MUSTER_TASK done >/dev/null`
-    const ran = await cli(dir, ['run', '1', '--json', '--', 'sh', '-c', agent], { env })
+    const ran = await cli(dir, ['run', '1', '--trust-check', '--json', '--', 'sh', '-c', agent], { env })
     expect(json(ran)).toMatchObject({ outcome: 'completed' })
     expect(await replies(dir, 1)).toEqual(['check failed (attempt 1 of 3): exited 1', 'check passed (attempt 2 of 3): exited 0'])
     const thread = json(await cli(dir, ['read', '1', '--json']))
@@ -329,7 +389,7 @@ describe('mu run with a check', () => {
     const dir = tempDir()
     const env = fakes(dir)
     await cli(dir, ['tasks', 'create', 'work', 't', '--verify', 'exit 1', '--verify-attempts', '2'])
-    const ran = await cli(dir, ['run', '1', '--json', '--', 'sh', '-c', 'cat >/dev/null; mu tasks complete $MUSTER_TASK done >/dev/null'], { env })
+    const ran = await cli(dir, ['run', '1', '--trust-check', '--json', '--', 'sh', '-c', 'cat >/dev/null; mu tasks complete $MUSTER_TASK done >/dev/null'], { env })
     expect(ran.code).toBe(1)
     expect(json(ran)).toMatchObject({ outcome: 'failed' })
     expect(json(await cli(dir, ['tasks', '--state', 'all', '--json'])).tasks[0]).toMatchObject({ state: 'failed', failKind: 'verify_failed', check: { failed: 2 } })
@@ -340,7 +400,7 @@ describe('mu run with a check', () => {
     const dir = tempDir()
     const env = fakes(dir)
     await cli(dir, ['tasks', 'create', 'work', 'make it pass', '--verify', `mu tasks > ${dir}/during.txt; mu tasks --json > ${dir}/during.json`])
-    await cli(dir, ['run', '1', '--', 'sh', '-c', 'cat >/dev/null; mu tasks complete $MUSTER_TASK done >/dev/null'], { env })
+    await cli(dir, ['run', '1', '--trust-check', '--', 'sh', '-c', 'cat >/dev/null; mu tasks complete $MUSTER_TASK done >/dev/null'], { env })
     const during = readFileSync(join(dir, 'during.txt'), 'utf8')
     expect(during).toMatch(/#1\s+verifying\s+make it pass/)
     expect(during).toContain('check 1 of 3')
@@ -367,7 +427,7 @@ describe('mu run with a check', () => {
     const bob = board({ dir: join(dir, 'board'), principal: 'local:user:bob' })
     await bob.taskCreate({ channel: 'work', text: 't', check: { command: `touch ${dir}/checked` } })
     bob.close()
-    const ran = await cli(dir, ['run', '1', '--', 'sh', '-c', `touch ${dir}/worked`], { env })
+    const ran = await cli(dir, ['run', '1', '--trust-check', '--', 'sh', '-c', `touch ${dir}/worked`], { env })
     expect(ran.code).toBe(1)
     expect(ran.stderr).toContain('its check was set by local:user:bob')
     expect(json(await cli(dir, ['tasks', '--state', 'all', '--json'])).tasks[0]).toMatchObject({ state: 'blocked', hold: { kind: 'check_untrusted' } })
