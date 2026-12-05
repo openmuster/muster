@@ -27,7 +27,7 @@ describe('mu doctor', () => {
     expect(ran.stderr).toBe('')
     expect(ran.code).toBe(0)
     const lines = ran.stdout.trimEnd().split('\n')
-    const names = ['node', 'board', 'keys', 'claims', 'profile', 'serve', 'agents', 'daemon', 'hops', 'sync', 'inbound', 'cloud']
+    const names = ['node', 'board', 'keys', 'claims', 'profile', 'serve', 'agents', 'daemon', 'hops', 'sync', 'inbound', 'cloud', 'cursors']
     expect(lines.slice(0, names.length).map((line) => line.split(/\s+/).slice(0, 2))).toEqual(names.map((name) => ['ok', name]))
     expect(lines.at(-1)).toBe('every check is ok')
     expect(ran.stdout).toContain(join(dir, 'board', 'main.db'))

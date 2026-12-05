@@ -400,7 +400,54 @@ const cloud: Check = (context) => {
 }
 
 /** Every check, in the order they are printed. */
-export const CHECKS: Check[] = [node, board, keys, claims, profile, serve, agents, daemon, hops, sync, inbound, cloud]
+/** How long a cursor may sit behind before it is said: `mu board compact`'s default age, past which it is what holds that back. */
+const STALE_DAYS = 30
+
+/**
+ * A stored cursor whose first unread event is older than compaction's default age: whatever read it has most
+ * likely gone, and until it is dropped `mu board compact` can't remove anything after it. Read only where the
+ * board's file already is, so a board isn't made here.
+ */
+const cursors: Check = async (context) => {
+  if (str(context.flags, 'url') ?? context.env.MUSTER_URL) return ok('cursors', 'the board is served by the machine at MUSTER_URL: run mu doctor there')
+  let path: string
+  try {
+    path = (await context.who()).where
+  } catch {
+    return ok('cursors', 'no board named: nothing to read')
+  }
+  if (!existsSync(path)) return ok('cursors', 'no board yet')
+  // Opening a board makes its file its owner's alone: one open to others is left as the board check found it.
+  if ([path, `${path}-wal`, `${path}-shm`].flatMap(open).length) return ok('cursors', 'not read: the board check names a file open to others')
+  let listed
+  try {
+    listed = (await context.open().backend.cursors()).cursors
+  } catch (error) {
+    // The board check says why the board doesn't open.
+    return ok('cursors', `not read: ${message(error)}`)
+  }
+  // A watcher, outgoing webhook or sync the board module still declares has a reader: one that is behind is down,
+  // or, for a sync, has had no message to send, and mu daemon status says which. Dropping its cursor would skip
+  // what it hasn't done, so it isn't named here.
+  const found = await context.found()
+  const declared = new Set('team' in found && found.team.backend.where === path ? [...found.team.watchers.map((each) => `watch:${each.name}`), ...found.team.hooks.map((each) => `hook:${each.name}`), ...found.team.sync.map((each) => `sync:${each.key}`)] : [])
+  const cutoff = Date.now() - STALE_DAYS * 86_400_000
+  // Of the cursors that share a declared name, the one furthest on is the reader's; a twin under another owner,
+  // left when the reader's profile changed, is not.
+  const reader = (cursor: (typeof listed)[number]) => declared.has(cursor.name) && !listed.some((other) => other.name === cursor.name && other.seq > cursor.seq)
+  const stale = listed.filter((cursor) => cursor.since !== null && Date.parse(cursor.since) < cutoff && !reader(cursor))
+  if (stale.length === 0) return ok('cursors', listed.length === 0 ? 'no cursors' : `${listed.length} ${listed.length === 1 ? 'cursor' : 'cursors'}, none behind by more than ${STALE_DAYS} days that the board module doesn't declare`)
+  const oldest = stale[0]!
+  const whose = oldest.owner ? ` of ${oldest.owner}` : ''
+  const days = Math.floor((Date.now() - Date.parse(oldest.since!)) / 86_400_000)
+  return problem(
+    'cursors',
+    `cursor ${oldest.name}${whose} has not read past event ${oldest.seq}, behind since ${oldest.since!.slice(0, 10)} (${days} days): mu board compact can't remove anything after it${stale.length > 1 ? `; ${stale.length} cursors are that far behind` : ''}`,
+    `if nothing reads it any more: mu board drop-cursor ${oldest.name}${oldest.owner ? ` --of ${oldest.owner}` : ''}`,
+  )
+}
+
+export const CHECKS: Check[] = [node, board, keys, claims, profile, serve, agents, daemon, hops, sync, inbound, cloud, cursors]
 
 /** Runs every check. A check that throws is a problem it found, said as one. */
 export async function doctor(context: Context): Promise<{ checks: Result[] }> {

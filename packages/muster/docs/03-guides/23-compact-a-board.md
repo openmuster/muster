@@ -47,6 +47,13 @@ removed     nothing
 held by     events from the last 30 days
 ```
 
+A cursor a reader stored holds compaction back until the reader moves it.
+See each one, how far behind it is and since when:
+
+```bash steps
+mu board cursors
+```
+
 To keep more history in the log, give a longer age:
 
 ```bash steps
@@ -81,8 +88,11 @@ holds them.
 
 - **It removes less than you expect.** Read `held by`: it names the cursor,
   watcher, sync or workflow request that still needs the events. A cursor a
-  reader no longer uses holds compaction back until it moves. A board the
-  daemon has run a workflow on keeps everything from its first request on.
+  reader no longer uses holds compaction back until it moves: find it with
+  `mu board cursors`, and if nothing reads it any more, drop it with
+  `mu board drop-cursor <name> --of <actor>` and compact again. `mu doctor`
+  names a cursor behind for more than 30 days. A board the daemon has run a
+  workflow on keeps everything from its first request on.
 - **`archive_failed`.** Something is already at the archive's path, or the
   folder can't be written. Nothing was removed; move it and run the command
   again.

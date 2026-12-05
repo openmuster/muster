@@ -1,7 +1,8 @@
 import { closeSync, fchmodSync, fsyncSync, openSync, renameSync, rmSync, writeSync } from 'node:fs'
 import { Failure, misuse } from '../failure.ts'
+import type { Caller } from '../model.ts'
 import { floorOf, writeCheckpoint } from '../store/checkpoint.ts'
-import type { Context } from './context.ts'
+import { appendAs, byOf, type Context } from './context.ts'
 
 /** How old an event must be, in days, before `mu board compact` removes it, when no `--older-than` is given. */
 export const COMPACT_DAYS = 30
@@ -43,7 +44,7 @@ function holds(ctx: Context, days: number): Hold[] {
   if (young.seq !== null) out.push({ seq: young.seq - 1, by: `events from the last ${days} days` })
   // A reader's stored place: what it has been shown may go, what it hasn't may not.
   const cursor = raw.prepare(`select name, profile, seq from cursors where ${TIMES} order by seq limit 1`).get() as { name: string; profile: string; seq: number } | undefined
-  if (cursor) out.push({ seq: cursor.seq, by: `cursor ${cursor.name}${cursor.profile ? ` of ${cursor.profile.replace(/\+$/, '')}` : ''}` })
+  if (cursor) out.push({ seq: cursor.seq, by: `cursor ${cursor.name}${cursor.profile ? ` of ${ownerOf(cursor.profile)}` : ''}` })
   // A watcher's event not delivered yet, and a sync's message not sent yet, above where each has read to.
   const delivery = raw.prepare('select watcher, seq from deliveries where done = 0 order by seq limit 1').get() as { watcher: string; seq: number } | undefined
   if (delivery) out.push({ seq: delivery.seq - 1, by: `watcher ${delivery.watcher}, which has not delivered event ${delivery.seq}` })
@@ -58,6 +59,75 @@ function holds(ctx: Context, days: number): Hold[] {
   const request = raw.prepare("select min(seq) as seq from events where type = 'workflow.requested'").get() as { seq: number | null }
   if (request.seq !== null) out.push({ seq: request.seq - 1, by: `workflow request ${request.seq}, which the daemon reads back` })
   return out
+}
+
+/** Who keeps a cursor, as an actor ID (`local:user:ada+reader`), or null for sync's own rows, which have no owner. */
+const ownerOf = (profile: string) => (profile ? profile.replace(/\+$/, '') : null)
+
+/** A stored cursor, as `mu board cursors` shows it. */
+export type CursorInfo = {
+  name: string
+  /** Who keeps it, as an actor ID, or null for one the board's sync keeps for itself. */
+  owner: string | null
+  /** Its place: every event up to here has been read. */
+  seq: number
+  /** How many events the log holds after it. */
+  behind: number
+  /** When the first of those was written, or null when it is at the head: how long it has held compaction back. */
+  since: string | null
+}
+
+/** Every cursor that holds compaction back, the furthest behind first, and the board's head. */
+export function cursors(ctx: Context): { head: number; cursors: CursorInfo[] } {
+  const raw = ctx.db.raw
+  const head = (raw.prepare('select coalesce(max(seq), 0) as seq from events').get() as { seq: number }).seq
+  const rows = raw.prepare(`select name, profile, seq from cursors where ${TIMES} order by seq, name, profile`).all() as { name: string; profile: string; seq: number }[]
+  const count = raw.prepare('select count(*) as n from events where seq > ?')
+  const first = raw.prepare('select at from events where seq > ? order by seq limit 1')
+  return {
+    head,
+    cursors: rows.map((row) => {
+      const since = (first.get(row.seq) as { at: string } | undefined)?.at ?? null
+      return { name: row.name, owner: ownerOf(row.profile), seq: row.seq, behind: (count.get(row.seq) as { n: number }).n, since }
+    }),
+  }
+}
+
+/**
+ * Forgets a stored cursor, so compaction may pass where it stood. The log keeps that it was dropped, by whom,
+ * and where it stood, as `cursor.dropped`: a reader that comes back starts from the head, as a new one does,
+ * and the event says why. `of` names the owner when two share the name.
+ */
+export function dropCursor(ctx: Context, caller: Caller, request: { name: string; of?: string }): { dropped: { name: string; owner: string | null; seq: number }; seq: number } {
+  return ctx.db.write(() => {
+    const raw = ctx.db.raw
+    const rows = (raw.prepare(`select name, profile, seq from cursors where name = ? and ${TIMES} order by profile`).all(request.name) as { name: string; profile: string; seq: number }[]).filter(
+      (row) => request.of === undefined || (ownerOf(row.profile) ?? '') === request.of,
+    )
+    if (rows.length === 0) throw new Failure('not_found', `No cursor named "${request.name}"${request.of === undefined ? '' : ` of ${request.of}`}.`, { hint: 'mu board cursors lists them.' })
+    if (rows.length > 1) {
+      const owners = rows.map((row) => ownerOf(row.profile) ?? '')
+      throw new Failure('ambiguous_cursor', `${rows.length} owners keep a cursor named "${request.name}": ${owners.join(', ')}.`, {
+        exit: 2,
+        hint: `Say whose: ${owners.map((owner) => `--of ${owner}`).join(' or ')}.`,
+        data: { owners },
+      })
+    }
+    const row = rows[0]!
+    raw.prepare('delete from cursors where name = ? and profile = ?').run(row.name, row.profile)
+    // A watcher or a sync with no cursor starts from the head, so what it owed from before is never asked for
+    // again: those rows go too, or they would hold compaction where the cursor did.
+    // Deliveries are kept by watcher, not by owner: a twin left under another owner, as when the watcher's `as`
+    // changed, goes alone, and the watcher still reading keeps what it delivered.
+    const twin = raw.prepare(`select 1 from cursors where name = ? and ${TIMES}`).get(row.name)
+    if (row.name.startsWith('watch:') && !twin) raw.prepare('delete from deliveries where watcher = ?').run(row.name.slice('watch:'.length))
+    if (row.profile === '' && row.name.startsWith('sync:')) {
+      for (const table of ['outbox_attempts', 'sending']) raw.prepare(`delete from ${table} where key = ?`).run(row.name.slice('sync:'.length))
+    }
+    const dropped = { name: row.name, owner: ownerOf(row.profile), seq: row.seq }
+    const event = appendAs(ctx, caller, { type: 'cursor.dropped', by: byOf(caller), data: dropped }, ctx.now().toISOString())
+    return { dropped, seq: event.seq }
+  })
 }
 
 /** One event as a line of the archive: its row, with its data as it was written. */
