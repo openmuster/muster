@@ -455,6 +455,17 @@ or Notion, or sends scheduled messages.
 
 ### Fixed
 
+- The inspector no longer drops an action's key that its thread already
+  offers. After an action, the page swallowed every action key until it
+  had read the whole thread again, though it had already drawn the task's
+  new actions: `c` then `!` could do nothing. A key is now swallowed only
+  while the page still shows the task as it was when the action was sent,
+  so a second press still never sends the action twice.
+- The inspector no longer asks the board who a name half typed in the "as"
+  box is. It asked on each key, and the board answered `400` to a name it
+  wouldn't take as a profile, such as one with a `?`, which the browser
+  logged as an error. A name the board wouldn't take is now no one until it
+  is one.
 - A task's `cost` and `tokens` labels now add up over every run of the
   task. Each `mu run` wrote them afresh, so a task run again, after a hold
   such as `check_unavailable` or a failed attempt, kept only its last run's
