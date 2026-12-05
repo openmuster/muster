@@ -186,8 +186,10 @@ describe('mu run --idle-timeout', () => {
   it('an agent that keeps printing lines is never stopped for it', async () => {
     const dir = tempDir()
     await cli(dir, ['tasks', 'create', 'work', 't'])
-    // Twice as long as the idle timeout in all, a line every 0.4s; settling may take a node start, well under 4s.
-    const ran = await cli(dir, ['run', '1', '--idle-timeout', '4s', '--json', '--', 'sh', '-c', 'cat >/dev/null; i=0; while [ $i -lt 20 ]; do echo step $i; i=$((i+1)); sleep 0.4; done; mu tasks complete $MUSTER_TASK done >/dev/null'], { env: { PATH: `${muBin()}${delimiter}${process.env.PATH}` } })
+    // Twice as long as the idle timeout in all, a line every 0.4s, and on while it settles: settling takes a node
+    // start, which a loaded runner can stretch past the warning at 80% of the timeout.
+    const agent = 'cat >/dev/null; i=0; while [ $i -lt 20 ]; do echo step $i; i=$((i+1)); sleep 0.4; done; mu tasks complete $MUSTER_TASK done >/dev/null & while kill -0 $! 2>/dev/null; do echo settling; sleep 0.4; done; wait $!'
+    const ran = await cli(dir, ['run', '1', '--idle-timeout', '4s', '--json', '--', 'sh', '-c', agent], { env: { PATH: `${muBin()}${delimiter}${process.env.PATH}` } })
     expect(JSON.parse(ran.stdout)).toMatchObject({ outcome: 'completed', kind: 'ok' })
     expect(ran.stderr).not.toContain('printed nothing')
   })
