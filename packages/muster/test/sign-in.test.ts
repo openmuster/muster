@@ -13,7 +13,7 @@ async function signedIn(authenticate: Authenticate, options: { hosts?: string[] 
   const backend = file({ memory: true, principal: 'local:user:ada', now: time.now })
   const key = randomBytes(32)
   const lines: string[] = []
-  const server = await listen({ backend, key, now: () => time.now().getTime(), feedInterval: 20, authenticate, log: (line) => lines.push(line), ...(options.hosts ? { hosts: options.hosts } : {}) })
+  const server = await listen({ backend, key, now: () => time.now().getTime(), feedInterval: 20, feedRecheck: 20, authenticate, log: (line) => lines.push(line), ...(options.hosts ? { hosts: options.hosts } : {}) })
   const call = async (route: string, args: unknown[], headers: Record<string, string> = {}) => {
     const response = await fetch(`${server.url}/${route}`, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify({ args }) })
     const body = (await response.json()) as { ok?: any; error?: { reason: string; message: string } }

@@ -52,6 +52,13 @@ export type Db = {
   readonly path: string
   /** Runs `fn` in one write transaction. Only BEGIN and COMMIT are retried when busy: `fn` runs once. */
   write<T>(fn: () => T): T
+  /** Says event `seq` was appended to the log. Inside a write it is told once the write commits, and not at all if it rolls back. */
+  appended(seq: number): void
+  /**
+   * Calls `listener` with the newest seq after each write on this connection that appended to the log commits.
+   * A write that appended nothing (a lease, a cursor) calls nothing. Returns how to stop listening.
+   */
+  onAppend(listener: (seq: number) => void): () => void
   close(): void
 }
 
@@ -134,29 +141,63 @@ export function openDb(path: string, options: { readonly?: boolean } = {}): Db {
     }
   }
 
+  const listeners = new Set<(seq: number) => void>()
+  // The newest seq the open write appended, told once it commits.
+  let writing = false
+  let pending = 0
+  const tell = (seq: number) => {
+    for (const listener of [...listeners]) {
+      try {
+        listener(seq)
+      } catch {
+        // The write has committed: a listener that fails is its own problem, never the writer's.
+      }
+    }
+  }
+
   return {
     raw,
     path,
     write(fn) {
       boundary('begin immediate')
+      writing = true
+      pending = 0
       let result: ReturnType<typeof fn>
       try {
-        result = fn()
-      } catch (error) {
-        raw.exec('rollback')
-        throw error
-      }
-      try {
-        boundary('commit')
-      } catch (error) {
         try {
+          result = fn()
+        } catch (error) {
           raw.exec('rollback')
-        } catch {
-          // The transaction is already gone.
+          throw error
         }
+        try {
+          boundary('commit')
+        } catch (error) {
+          try {
+            raw.exec('rollback')
+          } catch {
+            // The transaction is already gone.
+          }
+          throw error
+        }
+      } catch (error) {
+        writing = false
+        pending = 0
         throw error
       }
+      writing = false
+      const seq = pending
+      pending = 0
+      if (seq > 0) tell(seq)
       return result
+    },
+    appended(seq) {
+      if (writing) pending = Math.max(pending, seq)
+      else tell(seq)
+    },
+    onAppend(listener) {
+      listeners.add(listener)
+      return () => listeners.delete(listener)
     },
     close() {
       raw.close()
