@@ -126,6 +126,8 @@ code { border: var(--hairline) solid var(--line); border-radius: var(--radius-sm
 .text { white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; cursor: text; }
 .row .text { white-space: nowrap; cursor: default; }
 .pending { opacity: var(--faded); }
+/* Said to a screen reader and drawn nowhere: out of the page's flow, so what it says moves nothing. */
+.sr { position: absolute; width: var(--hairline); height: var(--hairline); margin: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 /* A list before the board's first answer: real rows of dim dots, still, that nothing can press. */
 .skeleton, .skeleton .state, .skeleton .text, .skeleton .meta { color: var(--dim); pointer-events: none; user-select: none; }
 .empty { color: var(--dim); padding: ${s(4)}; margin: 0; }
