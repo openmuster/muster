@@ -621,6 +621,8 @@ const db = new DatabaseSync(process.env.MUSTER_DIR + '/main.db')
 db.exec('pragma busy_timeout = 5000')
 if (spec !== 'keep') db.prepare('update tasks set check_spec = ? where id = ?').run(spec === 'null' ? null : spec, Number(id))
 if (state) db.prepare('update tasks set state = ? where id = ?').run(state, Number(id))
+// With a fourth word, an event as a later claim's completion would have left, forged.
+if (process.argv[5]) db.prepare("insert into events (at, type, principal, channel, thread, data) values (?, 'task.completed', 'local:user:ada', 'work', ?, ?)").run(new Date().toISOString(), Number(id), JSON.stringify({ id: Number(id), epoch: Number(process.argv[5]), result: null, from: 'claimed' }))
 `)
   return fakes(dir, { tamper: `exec ${process.execPath} --no-warnings ${script} "$@"` })
 }
@@ -723,12 +725,13 @@ describe('only the check a runner claimed a task with runs', () => {
     expect(json(by)).toMatchObject({ outcome: 'unchecked' })
   })
 
-  it('a task whose state the agent writes as completed in the board file is said to have gone unchecked, check or none', async () => {
+  it('a task whose state the agent writes as completed in the board file is said to have gone unchecked, check or none, whatever events it forges', async () => {
     const dir = tempDir()
     const env = tamperer(dir)
-    for (const spec of ['keep', 'null']) {
-      const id = json(await cli(dir, ['tasks', 'create', 'work', `t ${spec}`, '--verify', `touch ${dir}/checked`, '--json'])).task.id as number
-      const ran = await cli(dir, ['run', String(id), ...trusted, '--json', '--', 'sh', '-c', `cat >/dev/null; tamper $MUSTER_TASK ${spec} completed`], { env })
+    // The last also forges a later claim's completion event, as if someone else had completed it since.
+    for (const [spec, forged] of [['keep', ''], ['null', ''], ['keep', ' 99']]) {
+      const id = json(await cli(dir, ['tasks', 'create', 'work', `t ${spec}${forged}`, '--verify', `touch ${dir}/checked`, '--json'])).task.id as number
+      const ran = await cli(dir, ['run', String(id), ...trusted, '--json', '--', 'sh', '-c', `cat >/dev/null; tamper $MUSTER_TASK ${spec} completed${forged}`], { env })
       expect(ran.code).toBe(1)
       expect(json(ran)).toMatchObject({ outcome: 'unchecked' })
       expect((await replies(dir, id))[0]).toMatch(/^completed without its check/)

@@ -210,16 +210,6 @@ export type Verified<R> = { run: R; stopped: boolean; held: boolean; hold?: stri
 const changedCheck = (what: string) => `${what} after this runner claimed the task, so it wasn't run: a person reads the check, then unblocks the task for a runner`
 
 /**
- * Whether a completed task was completed under this claim, or by a write that left no event (an agent that wrote
- * the board's file), rather than under a later claim: only a later claim's completion is someone else's.
- */
-async function completedUnder(team: Board, id: number, epoch: number): Promise<boolean> {
-  const { events } = await team.events({ after: 0, filter: { re: id, types: ['task.completed'] } })
-  const last = (events.at(-1)?.data as { epoch?: unknown } | undefined)?.epoch
-  return !(typeof last === 'number' && last > epoch)
-}
-
-/**
  * Runs a verifying task's check, says on its thread how it went, and answers it on the board, for as long as
  * the work keeps saying done and the check keeps failing: a fail sends the task back to the work, still
  * claimed, until the board fails it once the check has failed as many times as it allows. A check that
@@ -236,9 +226,11 @@ export async function verifyUntilDone<R>(options: VerifyOptions<R>): Promise<Ver
   const expected = options.expected
   for (;;) {
     const task = await team.task(id)
-    // Completed under this claim with a check this runner never passed: its check was taken away, or the board's
-    // file written, before its holder said done. No claim is left to hold it by: it is said, and not counted as done.
-    if (expected && task?.state === 'completed' && (await completedUnder(team, id, options.epoch).catch(() => true))) {
+    // Completed, with a check this runner never passed: its check was taken away, or the board's file written,
+    // before its holder said done. No claim is left to hold it by: it is said, and not counted as done. Decided
+    // from what this runner saw alone, never from the board's events, which an agent that writes the file can
+    // forge: only a claim this runner was told it lost (the signal) makes the task someone else's.
+    if (expected && task?.state === 'completed' && !options.signal.aborted) {
       await team.reply({ to: id, text: "completed without its check: the check this runner claimed it with was taken away, or the board was written, before it was said done. Nothing checked it: reopen it to have it checked." }).catch(() => {})
       return { ...end(false), unchecked: true }
     }
