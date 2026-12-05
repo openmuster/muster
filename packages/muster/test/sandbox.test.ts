@@ -4,6 +4,7 @@ import { userInfo } from 'node:os'
 import { dirname, join, relative } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { boardHost, claude, claudeSettings, codex, generic, runLocal, sandboxPlan, sandboxSupport, secretIn, type Agent, type SandboxPlan } from '../src/index.ts'
+import { boardMark, openTree } from '../src/runner/worktrees.ts'
 import { reason, tempDir } from './helpers.ts'
 
 const base = { cwd: '/home/ada/dev/app', home: '/home/ada', path: '/usr/bin', config: '/home/ada/.config/muster', writable: ['/home/ada/board'], cache: '/tmp/c' }
@@ -96,6 +97,28 @@ describe('sandboxPlan', () => {
     expect(own.locked).toContain(join(repo, '.git/hooks'))
     expect(own.locked).not.toContain(join(repo, '.git'))
     expect(own.locked).toContain(join(repo, '.git/worktrees'))
+  })
+
+  it("a task worktree's own grants take the place of the common folder's: its branch is writable, no other branch is, and every lock stays", () => {
+    const dir = realpathSync(tempDir())
+    const repo = join(dir, 'repo')
+    mkdirSync(repo)
+    git(repo, 'init', '-q')
+    git(repo, 'commit', '-q', '--allow-empty', '-m', 'x')
+    const tree = openTree({ repo, task: 1, board: boardMark('/boards/main.db') })
+    const common = join(repo, '.git')
+    const admin = join(common, 'worktrees', '1')
+    const home = join(dir, 'home')
+    const granted = sandboxPlan({ ...base, home, cwd: tree.path, worktreeGrants: tree.writable })
+    const wide = sandboxPlan({ ...base, home, cwd: tree.path })
+    expect(granted.writable).toEqual(expect.arrayContaining(tree.writable))
+    expect(granted.writable).toContain(join(common, 'refs', 'heads', tree.branch))
+    // Not the folders that hold every branch and its log, nor the admin folder whole: another task's branch is out of reach.
+    for (const folder of [join(common, 'refs'), join(common, 'reftable'), join(common, 'logs'), admin]) expect(granted.writable).not.toContain(folder)
+    expect(granted.locked).toEqual(wide.locked)
+    expect(granted.locked).toEqual(expect.arrayContaining([join(common, 'hooks'), join(common, 'config'), join(common, 'info'), join(admin, 'config.worktree'), join(admin, 'gitdir'), join(admin, 'commondir'), join(tree.path, '.git')]))
+    // Without them, as for a plain --worktree run, the wide grant is as it was.
+    for (const folder of [join(common, 'objects'), join(common, 'refs'), join(common, 'reftable'), join(common, 'logs'), admin]) expect(wide.writable).toContain(folder)
   })
 
   it("git's own variables can't point it at another repository, and a repository it can't read is locked whole", () => {
