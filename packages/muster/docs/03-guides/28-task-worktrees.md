@@ -127,6 +127,11 @@ It never deletes a branch. Delete one yourself once it is merged:
   the agent left before you run git in it.
 - Codex can't run `git gc` in a task worktree, as that writes
   `packed-refs`. A commit doesn't need it.
+- Whether Codex itself lets its agent commit in a task worktree is
+  untested. A macOS sandbox profile with exactly these paths allows a
+  commit, but Codex guards the git folder of the folder it runs in, and may
+  refuse it anyway. Then the commit fails, and the worktree is kept with the
+  agent's changes uncommitted, for you to commit.
 
 ## What goes wrong
 

@@ -184,7 +184,8 @@ export function openTree(options: { repo: string; task: number; board: string; b
     git(repo, ['config', `branch.${branch}.musterBase`, git(repo, ['rev-parse', `${base}^{commit}`])])
   }
   const tree = adminOf(repo, path)
-  if (tree === null || 'changed' in tree) throw new Failure('worktree_taken', `git made ${path}, but muster can't find its admin folder.`)
+  // muster's own trouble, not the task's: a plain error, so a run gives the task back rather than holding it.
+  if (tree === null || 'changed' in tree) throw new Error(`git made ${path}, but muster can't find its admin folder.`)
   writeFileSync(join(tree.admin, 'muster-board'), `${board}\n`)
   return { path, branch, base, writable: writable(tree, branch), made: true }
 }
