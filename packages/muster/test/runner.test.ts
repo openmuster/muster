@@ -1291,10 +1291,10 @@ describe('mu run with outside text', () => {
       const env = sandboxFakes(dir, [`printf '%s\\n' "$@" > ${dir}/claude.args`, 'cat >/dev/null', complete, ...done])
       const made = await board.task('fix the login redirect', '--verify', `touch ${dir}/checked`)
       await board.comment(made.issue, 'nico', 'please')
-      // Bypass asked for, and the check is the operator's own: only the switch to a sandbox makes the agent confined.
+      // Bypass asked for, and the check is the operator's own: on a board in a file it is held at the claim, before the switch to a sandbox.
       const run = await cli(dir, ['run', String(made.id), '--agent', 'claude', '--cwd', repoOf(dir), '--bypass-permissions'], { env })
       expect(run.code).toBe(1)
-      expect(run.stderr).toContain(`blocked  #${made.id}  this run keeps its agent confined, and its check would run the code the agent changed outside that`)
+      expect(run.stderr).toContain(`blocked  #${made.id}  the board is a file any agent that ran on it could write, so its check may be an agent's`)
       expect(await one(dir, made.id)).toMatchObject({ state: 'blocked', hold: { kind: 'check_needs_trust' } })
       expect(existsSync(join(dir, 'claude.args'))).toBe(false)
       expect(existsSync(join(dir, 'checked'))).toBe(false)
