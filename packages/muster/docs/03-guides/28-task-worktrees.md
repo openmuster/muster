@@ -125,6 +125,11 @@ It never deletes a branch. Delete one yourself once it is merged:
   config, hooks and `info` there, but the agent can move or delete any
   branch and write the objects. Check the repository's branches after the
   run, as for any sandboxed run in a worktree.
+- Keep the task worktrees out of the board's folder. A confined agent may
+  write that folder, so with a board kept in the repository
+  (`--dir ./.muster`), one task's agent could change another's worktree. A
+  run that confines its agent refuses it with `worktree_root_writable`: put
+  the worktrees elsewhere with `--worktree-root <dir>`.
 - muster's own git calls on a task worktree name its git folder outright,
   found from the repository's side, so a `.git` file the agent rewrote is
   never read. They read no config but the repository's own, and run no

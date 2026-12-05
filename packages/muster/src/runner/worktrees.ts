@@ -113,9 +113,12 @@ const bare = (repo: string) => tryGit(repo, ['rev-parse', '--is-bare-repository'
 /** Where a relative root is taken from: the main checkout, or beside a bare repository's folder, as it has none. */
 const home = (repo: string) => (bare(repo) ? dirname(repo) : repo)
 
-/** The folder a task's worktree is in: `<root>/<task>`, the root relative to the repository unless absolute. */
+/** The folder a repository's task worktrees go in: `root`, relative to the repository unless absolute. */
+export const treeRoot = (repo: string, root = DEFAULT_ROOT): string => (isAbsolute(root) ? root : resolve(home(repo), root))
+
+/** The folder a task's worktree is in: `<root>/<board>/<task>`. */
 export function treeFolder(repo: string, board: string, task: number, root = DEFAULT_ROOT): string {
-  return join(isAbsolute(root) ? root : resolve(home(repo), root), short(board), String(task))
+  return join(treeRoot(repo, root), short(board), String(task))
 }
 
 /** Keeps the worktrees' folder out of the repository's status, in its own exclude file: no tracked file changes. */
@@ -268,7 +271,7 @@ const real = (path: string) => {
 
 /** The task worktrees under a repository's root, by task: what `mu worktrees` lists and prunes. */
 export function listTrees(repo: string, root = DEFAULT_ROOT): TreeRow[] {
-  const folder = isAbsolute(root) ? root : resolve(home(repo), root)
+  const folder = treeRoot(repo, root)
   let names: string[] = []
   try {
     names = readdirSync(folder)

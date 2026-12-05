@@ -383,7 +383,7 @@ const repoOf = (dir: string) => {
   return join(dir, 'repo')
 }
 const complete = 'mu tasks complete $MUSTER_TASK "done" >/dev/null'
-const states = async (dir: string) => (JSON.parse((await cli(dir, ['tasks', '--state', 'all', '--json'])).stdout).tasks as { state: string }[]).map((t) => t.state)
+const states = async (dir: string, env: Record<string, string> = {}) => (JSON.parse((await cli(dir, ['tasks', '--state', 'all', '--json'], { env })).stdout).tasks as { state: string }[]).map((t) => t.state)
 
 /** `mu serve` on this machine, as a full-access token: what a run's MUSTER_URL and MUSTER_TOKEN point at. */
 const served = async (dir: string) => {
@@ -881,6 +881,35 @@ describe('mu run --sandbox --task-worktree', () => {
     expect(moved.code, moved.stderr).toBe(0)
     expect(await states(dir)).toEqual(['completed'])
   }, 30_000)
+
+  it('refuses task worktrees in a board folder a confined agent may write, before it claims; elsewhere, or with bypass, the run goes ahead', async () => {
+    const dir = tempDir()
+    const at = gitRepo(dir)
+    // The board kept in the repository, as `--dir ./.muster` does: the task worktrees would go in <repo>/.muster/worktrees. Named as
+    // given, where git names the repository as it really is (on macOS, /var is /private/var).
+    const board = { MUSTER_DIR: join(dir, 'web', '.muster') }
+    const env = { ...sandboxFakes(dir, [`printf '%s\\n' "$@" >> ${dir}/claude.args`, 'cat >/dev/null', complete, ...done]), ...board }
+    const made = async () => JSON.parse((await cli(dir, ['tasks', 'create', 'work', 't', '--json'], { env: board })).stdout).task.id as number
+    const first = await made()
+    const run = await cli(dir, ['run', String(first), '--agent', 'claude', '--sandbox', '--task-worktree', '--cwd', at, '--json'], { env })
+    expect(existsSync(join(dir, 'claude.args'))).toBe(false)
+    expect(run.code, run.stderr).toBe(2)
+    const { error } = JSON.parse(run.stderr)
+    expect(error.reason).toBe('worktree_root_writable')
+    expect(error.message).toBe(`The task worktrees would go in ${join(at, '.muster', 'worktrees')}, inside the board's folder, which a confined agent may write: one task's agent could change another's worktree.`)
+    expect(error.hint).toBe('Put them elsewhere with --worktree-root <dir>, or keep the board outside the repository.')
+    expect(await states(dir, board)).toEqual(['ready'])
+    expect(existsSync(join(at, '.muster', 'worktrees'))).toBe(false)
+    // Elsewhere, it goes ahead.
+    const elsewhere = await cli(dir, ['run', String(first), '--agent', 'claude', '--sandbox', '--task-worktree', '--cwd', at, '--worktree-root', join(dir, 'trees')], { env })
+    expect(elsewhere.code, elsewhere.stderr).toBe(0)
+    // An agent that isn't confined could write the folder anyway: bypass goes ahead in the board's folder.
+    const second = await made()
+    const bypassed = await cli(dir, ['run', String(second), '--agent', 'claude', '--bypass-permissions', '--task-worktree', '--cwd', at], { env })
+    expect(bypassed.code, bypassed.stderr).toBe(0)
+    expect(readFileSync(join(dir, 'claude.args'), 'utf8').split('\n')).toContain('--dangerously-skip-permissions')
+    expect(await states(dir, board)).toEqual(['completed', 'completed'])
+  }, 30_000)
 })
 
 describe('mu run with outside text', () => {
@@ -1086,6 +1115,33 @@ describe('mu run with outside text', () => {
       expect(args).not.toContain('--dangerously-skip-permissions')
       expect(existsSync(join(dir, 'checked'))).toBe(true)
       expect((await one(dir, made.id)).state).toBe('completed')
+    } finally {
+      board.close()
+    }
+  }, 30_000)
+
+  it('--bypass-permissions on a task with synced text holds it when its task worktrees would go in the board folder the sandbox opens; --trust-external runs it as asked', async () => {
+    const dir = tempDir()
+    const at = gitRepo(dir)
+    const board = await synced(dir)
+    try {
+      const env = sandboxFakes(dir, [`printf '%s\\n' "$@" > ${dir}/claude.args`, 'cat >/dev/null', complete, ...done])
+      const made = await board.task('fix the login redirect')
+      await board.comment(made.issue, 'nico', 'please')
+      const inBoard = ['--task-worktree', '--cwd', at, '--bypass-permissions', '--worktree-root', join(dir, 'board', 'trees')]
+      const run = await cli(dir, ['run', String(made.id), '--agent', 'claude', ...inBoard], { env })
+      expect(existsSync(join(dir, 'claude.args'))).toBe(false)
+      expect(run.code).toBe(1)
+      expect(run.stderr).toContain(`blocked  #${made.id}  its thread has text from gh:user:nico, and the task worktrees would go inside the board's folder, which a confined agent may write: one task's agent could change another's worktree.`)
+      expect(run.stderr).toContain(join(dir, 'board', 'trees'))
+      const after = await one(dir, made.id)
+      expect(after).toMatchObject({ state: 'blocked', hold: { kind: 'sandbox_unavailable', reason: expect.stringContaining('--worktree-root <dir>') } })
+      // The thread is synced elsewhere: it names no folder on this machine.
+      for (const path of [dir, realpathSync(dir)]) expect(after.hold!.reason).not.toContain(path)
+      expect((await cli(dir, ['tasks', 'unblock', String(made.id)])).code).toBe(0)
+      const trusted = await cli(dir, ['run', String(made.id), '--agent', 'claude', ...inBoard, '--trust-external'], { env })
+      expect(trusted.code, trusted.stderr).toBe(0)
+      expect(readFileSync(join(dir, 'claude.args'), 'utf8').split('\n')).toContain('--dangerously-skip-permissions')
     } finally {
       board.close()
     }

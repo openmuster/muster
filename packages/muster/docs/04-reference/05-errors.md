@@ -193,6 +193,7 @@ claimed answers `task_ready`, with the claim to run first.
 | `not_a_repo` | `mu run --task-worktree` or `mu worktrees` in a folder that isn't in a git repository |
 | `unknown_base` | `--base` names no branch, tag or commit in the repository |
 | `worktree_taken` | A task's worktree folder is there already and isn't its worktree, its admin folder was changed, or the branch `muster/<board>/<task>` is there and muster didn't make it for this board's task, or it doesn't start from `--base` |
+| `worktree_root_writable` | `mu run --task-worktree` would put the task worktrees in a folder the run lets a confined agent write: the board's folder, as with a board kept in the repository (`--dir ./.muster`), or its claims. One task's agent could change another's worktree. No task was claimed. Put them elsewhere with `--worktree-root <dir>` |
 | `runner_not_installed` | The runner's package isn't installed |
 | `agent_token_missing` | A cloud run was started with no name for the agent and no token made for it |
 | `agent_token_too_wide` | The agent's token isn't held to a profile and to named channels |
@@ -212,12 +213,12 @@ claimed answers `task_ready`, with the claim to run first.
 | `detach_unsupported` | `--detach` was asked of an E2B run, whose stored credentials only `mu run` removes |
 | `timeout_too_long` | The run wouldn't fit in the longest an E2B sandbox lives: an hour, or `MUSTER_E2B_MAX_LIFETIME` |
 | `sandbox_unsupported` | A sandboxed run was asked of an agent muster can't confine, or without a sandbox plan |
-| `sandbox_unavailable` | `--sandbox` was asked on a machine that can't sandbox Claude Code (`mu doctor` says why), or with a Claude Code older than the first that can. No task was claimed. Or git can't list the folder's git config, or expand an include's name in it. The task was given back. Also a hold's kind: `--bypass-permissions` on a task with outside text runs sandboxed, and couldn't here, so the task was blocked with why |
+| `sandbox_unavailable` | `--sandbox` was asked on a machine that can't sandbox Claude Code (`mu doctor` says why), or with a Claude Code older than the first that can. No task was claimed. Or git can't list the folder's git config, or expand an include's name in it. The task was given back. Also a hold's kind: `--bypass-permissions` on a task with outside text runs sandboxed, and couldn't here, or its task worktrees would go in the board's folder, so the task was blocked with why |
 | `sandbox_and_bypass` | `--sandbox` was given with `--bypass-permissions` |
 | `sandbox_and_full` | `--sandbox` was given with `--full` |
 | `allow_host_needs_sandbox` | `--allow-host` was given without `--sandbox`, so nothing limits the agent's network |
 | `invalid_host` | A `--allow-host` value isn't a host name: a name or address, optionally starting `*.`, with no scheme, port or path |
-| `sandbox_cwd_has_secrets` | `--sandbox` was asked in a working folder that is your home folder, or holds or sits inside a folder of your secrets |
+| `sandbox_cwd_has_secrets` | `--sandbox` was asked in a working folder that is your home folder, or holds or sits inside a folder of your secrets. With `--task-worktree`, also when the task's worktree would go in such a folder: the task was given back before its worktree was made |
 | `runner_setup_failed` | A step that prepares the sandbox failed; the sandbox was removed |
 | `push_unsupported` | `--push` was asked of a run that can't push: `--runner local`, `--detach`, `--ready` without `--loop`, or an SDK or runner Worker too old |
 | `push_failed` | Pushing the agent's branch from the sandbox failed |

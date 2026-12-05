@@ -48,11 +48,11 @@ import { inspect } from '../inspect/server.ts'
 import { spawn as spawnProcess } from 'node:child_process'
 import { AGENTS, generic, isSessionId, type Agent, type Unsandboxed } from '../runner/agents.ts'
 import { KEEP_LOGS_MS, agentEnv, ensureWorktree, runLocal } from '../runner/local.ts'
-import { boardHost, isThisMachine, sandboxPlan, secretIn, type SandboxPlan } from '../runner/sandbox.ts'
+import { boardHost, isThisMachine, liesIn, sandboxPlan, secretIn, type SandboxPlan } from '../runner/sandbox.ts'
 import { outsideAuthors } from '../runner/outside.ts'
 import { verifyUntilDone } from '../runner/verify.ts'
 import { failIdle, idleTimeout } from '../runner/idle.ts'
-import { boardMark, closeTree, listTrees, openTreeOr, planTree, pruneTrees, repoOf, treeFolder, type TreePlan, type TreeRow } from '../runner/worktrees.ts'
+import { boardMark, closeTree, listTrees, openTreeOr, planTree, pruneTrees, repoOf, treeFolder, treeRoot, type TreePlan, type TreeRow } from '../runner/worktrees.ts'
 import { resolve as resolvePath } from 'node:path'
 import { http } from '../backend/http.ts'
 import { openBoard, whereOf } from './open.ts'
@@ -2177,6 +2177,9 @@ async function runAgent(run: Run, parsed: Parsed, onKind?: (kind: string) => voi
     for (const host of allowHost) if (!/^(\*\.)?[A-Za-z0-9.-]+$/.test(host)) throw misuse('invalid_host', `"${host}" isn't a host name.`, 'Give a name or address only, such as registry.npmjs.org or *.example.com: no scheme, port or path.')
     if (!agent.sandboxes) throw misuse('sandbox_unsupported', '--sandbox needs an agent muster can sandbox.', 'Use --agent claude or --agent codex.')
   }
+  // A confined agent may write the folders above: task worktrees in one would be every task's agent's to change. Bypassed, it may write anything.
+  const exposed = on(parsed.flags, 'bypass-permissions') ? undefined : exposedRoot(planned, me, writable)
+  if (exposed) throw misuse('worktree_root_writable', `The task worktrees would go in ${exposed.root}, ${exposed.why}.`, 'Put them elsewhere with --worktree-root <dir>, or keep the board outside the repository.')
   // The cache folders a sandboxed run makes: before the claim for --sandbox, or after it when outside text sandboxes a bypassed run. Removed however the run ends.
   const caches: string[] = []
   try {
@@ -2188,6 +2191,19 @@ async function runAgent(run: Run, parsed: Parsed, onKind?: (kind: string) => voi
   } finally {
     for (const cache of caches) rmSync(cache, { recursive: true, force: true })
   }
+}
+
+/**
+ * Where a run's task worktrees go, when that lies in a folder the run lets a confined agent write (the board's folder, as for a board
+ * kept in the repository with `--dir ./.muster`, or its claims): one task's agent could then change another's worktree. And why, with
+ * no path, fit for a thread.
+ */
+function exposedRoot(planned: TreePlan | null, me: Holder, writable: string[] | undefined): { root: string; why: string } | undefined {
+  if (!planned || !writable?.length) return undefined
+  const root = treeRoot(planned.repo, planned.root)
+  if (!liesIn(root, writable)) return undefined
+  const inside = liesIn(root, [claimFolder(me)]) ? 'the folder muster keeps its claims in' : "the board's folder"
+  return { root, why: `inside ${inside}, which a confined agent may write: one task's agent could change another's worktree` }
 }
 
 /** Why a sandboxed run can't start here: its working folder holds a secret, or this machine (or the agent installed on it) can't be sandboxed. */
@@ -2270,6 +2286,16 @@ async function runClaimed(run: Run, parsed: Parsed, agent: Agent, me: Holder, cw
   if (authors.length && !agent.sandboxes) run.io.err(`warning  #${task}  its thread has text from ${authors[0]}, and ${agent.name} runs unsandboxed`)
   else if (authors.length && bypass && !trusted) {
     const from = `${authors[0]}${authors.length > 1 ? ` and ${authors.length - 1} more` : ''}`
+    // Confined now, the agent may write the board's folder: task worktrees there would be every task's agent's to change. Held, as below;
+    // the thread gets why, and this machine where.
+    const exposed = exposedRoot(planned, me, writable)
+    if (exposed) {
+      const why = `its thread has text from ${authors[0]}, and the task worktrees would go ${exposed.why}. Run it with --trust-external, or put them elsewhere with --worktree-root <dir>.`.slice(0, 900)
+      await run.team.taskBlock({ id: task, token, kind: 'sandbox_unavailable', reason: why }).catch(giveBack)
+      dropClaim(me, task)
+      run.io.err(`blocked  #${task}  ${why}\n         ${exposed.root}`)
+      return 1
+    }
     // Its network is the board's host alone: --allow-host is for --sandbox.
     let ready: ReturnType<typeof sandboxFor>
     try {

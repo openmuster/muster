@@ -96,6 +96,12 @@ export function secretIn(cwd: string, home: string, config?: string): string | u
   return secrets.find((secret) => folders.some((folder) => within(secret, folder) || within(folder, secret)))
 }
 
+/** Whether `path` is or lies inside one of `folders`, each as given and as it really is: one that isn't there yet as its nearest folder that is, plus the rest. */
+export function liesIn(path: string, folders: string[]): boolean {
+  const all = folders.flatMap((folder) => forms(resolve(folder)))
+  return forms(resolve(path)).some((one) => all.some((folder) => within(one, folder)))
+}
+
 /** The paths of a list, each as its forms; an entry any of whose forms meets a secret is dropped in all of them. */
 const clear = (paths: string[], secrets: string[]): string[] =>
   [...new Set(paths.map(forms).filter((all) => !all.some((one) => secrets.some((secret) => within(secret, one) || within(one, secret)))).flat())]
