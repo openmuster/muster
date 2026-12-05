@@ -100,4 +100,28 @@ describe('outsideAuthors', () => {
     expect(await outsideAuthors(team, today.id)).toEqual([])
     team.close()
   })
+
+  it("names a compacted thread's remaining outside authors after the label", async () => {
+    const time = clock()
+    const backend = file({ memory: true, now: time.now, alive: () => false, principal: 'local:user:ada', sync: { gh: github({ secret: SECRET, token: 'ghs_token', bot: 'muster[bot]', repos: { 'acme/web': 'web/issues' } }) } })
+    const team = board({ backend })
+    let delivery = 0
+    const gh = (kind: string, payload: unknown) => {
+      const body = JSON.stringify(payload)
+      return backend.syncReceive('gh', { headers: { 'x-github-event': kind, 'x-github-delivery': `d-${++delivery}`, 'x-hub-signature-256': `sha256=${sign(body)}` }, body })
+    }
+    const issue = (number: number) => ({ number, title: 'Login redirects', body: 'Steps: ...' })
+    const repository = { full_name: 'acme/web' }
+    // Issue 7's thread starts at the log's first event, which is read from 0; issue 8's is read from an event below the floor.
+    await gh('issues', { action: 'opened', issue: issue(7), repository, sender: { login: 'maya' } })
+    await gh('issues', { action: 'opened', issue: issue(8), repository, sender: { login: 'maya' } })
+    const roots = (await team.readChannel({ channel: 'web/issues' })).threads.map((thread) => thread.message.id).sort((a, b) => a - b)
+    // A month on, sync brings in a reply to each; compaction removes the threads' starts and keeps the replies.
+    time.advance(31 * 86_400_000)
+    await gh('issue_comment', { action: 'created', issue: issue(7), comment: { id: 501, body: 'still broken' }, repository, sender: { login: 'nico' } })
+    await gh('issue_comment', { action: 'created', issue: issue(8), comment: { id: 502, body: 'same here' }, repository, sender: { login: 'rhea' } })
+    expect((await backend.compact({})).floor).toBeGreaterThanOrEqual(roots[1]!)
+    expect(await Promise.all(roots.map((root) => outsideAuthors(team, root)))).toEqual([[COMPACTED, 'gh:user:nico'], [COMPACTED, 'gh:user:rhea']])
+    backend.close()
+  })
 })

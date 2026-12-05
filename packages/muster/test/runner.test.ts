@@ -945,6 +945,17 @@ describe('mu run --sandbox --task-worktree', () => {
     const locked = (path: string) => denied.some((entry) => path === entry || path.startsWith(`${entry}/`))
     const paths = [linked, join(dir, 'web', '.muster', 'wt-3')].flatMap((tree) => [join(tree, '.git'), join(tree, '.claude')])
     expect(paths.filter((path) => !locked(path))).toEqual([])
+    // A task's clone is an origin repository too: a run started in it locks the repository's linked worktrees as well.
+    const { mark } = await markOf(dir, board)
+    const bypassed = await newTask(dir, board)
+    expect((await cli(dir, ['run', String(bypassed), '--agent', 'claude', '--bypass-permissions', '--task-worktree', '--cwd', at], { env: { ...leavesWork(dir), ...board } })).code).toBe(0)
+    const clone = treeFolder(at, mark, bypassed, '.muster-worktrees')
+    expect(existsSync(clone)).toBe(true)
+    const again = await cli(dir, ['run', String(await newTask(dir, board)), '--agent', 'claude', '--sandbox', '--cwd', clone], { env: { ...notesArgs(dir), ...board } })
+    expect(again.code, again.stderr).toBe(0)
+    const deniedAgain = deniedWrite(dir).map((path) => path.replace(/^\/\//, '/'))
+    const lockedAgain = (path: string) => deniedAgain.some((entry) => path === entry || path.startsWith(`${entry}/`))
+    expect(paths.filter((path) => !lockedAgain(path))).toEqual([])
   }, 30_000)
 
   it('a sandboxed run may not write the folders task worktrees go in, before any is made there', async () => {
@@ -1433,10 +1444,10 @@ describe('mu run with outside text', () => {
     // Made 40 days ago on the board the CLI uses, then compacted today: what the tasks' threads started with is gone from the log.
     const time = clock(new Date(Date.now() - 40 * 86_400_000).toISOString())
     const team = open({ dir: join(dir, 'board'), now: time.now, alive: () => false, principal: 'local:user:ada' })
-    const [first, later] = [(await team.taskCreate({ channel: 'work', text: 'old' })).task.id, (await team.taskCreate({ channel: 'work', text: 'older still' })).task.id]
+    const [first, later, held] = [(await team.taskCreate({ channel: 'work', text: 'old' })).task.id, (await team.taskCreate({ channel: 'work', text: 'older still' })).task.id, (await team.taskCreate({ channel: 'work', text: 'oldest' })).task.id]
     time.advance(40 * 86_400_000)
     await team.post({ channel: 'work', text: 'today' })
-    expect([first, later, (await team.backend.compact({})).floor > later]).toEqual([1, 3, true])
+    expect([first, later, held, (await team.backend.compact({})).floor > held]).toEqual([1, 3, 5, true])
     team.close()
     // Task 1's thread is read from 0, which the board never refuses: it no longer starts with its own first message.
     const sandboxed = await cli(dir, ['run', String(first), '--agent', 'claude', '--cwd', repo, '--sandbox'], { env: notesArgs(dir) })
@@ -1449,7 +1460,14 @@ describe('mu run with outside text', () => {
     const args = readFileSync(join(dir, 'claude.args'), 'utf8').split('\n')
     expect(args).toContain('--restricted')
     expect(args).not.toContain('--dangerously-skip-permissions')
-    expect(await states(dir)).toEqual(['completed', 'completed'])
+    expect(await states(dir)).toEqual(['completed', 'completed', 'ready'])
+    // Where the machine can't sandbox, the same task is held with the fixed label, and no agent starts.
+    rmSync(join(dir, 'claude.args'))
+    const old = sandboxFakes(dir, [`printf '%s\\n' "$@" > ${dir}/claude.args`, 'cat >/dev/null', complete, ...done], '2.1.0')
+    const blocked = await cli(dir, ['run', String(held), '--agent', 'claude', '--cwd', repo, '--bypass-permissions'], { env: old })
+    expect(blocked.code).toBe(1)
+    expect(existsSync(join(dir, 'claude.args'))).toBe(false)
+    expect(await one(dir, held)).toMatchObject({ state: 'blocked', hold: { kind: 'sandbox_unavailable', reason: expect.stringContaining('a part of the thread that was compacted') } })
   }, 30_000)
 
   it('a task with only board-written text runs as asked', async () => {
