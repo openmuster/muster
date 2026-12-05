@@ -51,6 +51,13 @@ export function append(db: Db, draft: Draft, at: string): BoardEvent {
 const json = (value: unknown) => JSON.stringify(value)
 
 /**
+ * Who a posted or edited message mentions, as the event says muster settled it. Kept with the message, so a
+ * read that looks for a mention never reads one from text: text muster didn't settle, such as what sync
+ * imports, can spell out `@[actor-id]` and still mentions nobody.
+ */
+const settled = (data: Record<string, unknown>) => json(Array.isArray(data.mentions) ? data.mentions.filter((id) => typeof id === 'string') : [])
+
+/**
  * Takes a message out of the search index.
  *
  * Writes in this file step their statements with get(), never run(): once the search index has written
@@ -90,8 +97,8 @@ export function apply(db: Db, event: BoardEvent) {
       raw.prepare('insert or ignore into channels (path, created_seq, private) values (?, ?, 0)').get(event.channel, event.seq)
       raw
         .prepare(
-          `insert into messages (id, channel, thread, re, reply_to, principal, profile, text, labels, attachments, no_sync, at, activity)
-           values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          `insert into messages (id, channel, thread, re, reply_to, principal, profile, text, labels, attachments, no_sync, at, activity, mentions)
+           values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .get(
           event.seq,
@@ -107,6 +114,7 @@ export function apply(db: Db, event: BoardEvent) {
           data.noSync ? 1 : 0,
           event.at,
           event.seq,
+          settled(data),
         )
       raw.prepare('insert into messages_fts (rowid, text) values (?, ?)').get(event.seq, data.text)
       if (data.origin) {
@@ -120,14 +128,14 @@ export function apply(db: Db, event: BoardEvent) {
     }
 
     case 'message.edited':
-      raw.prepare('update messages set text = ?, revision = ?, edited_at = ? where id = ?').get(data.text, data.revision, event.at, data.id)
+      raw.prepare('update messages set text = ?, revision = ?, edited_at = ?, mentions = ? where id = ?').get(data.text, data.revision, event.at, settled(data), data.id)
       unindex(db, data.id)
       raw.prepare('insert into messages_fts (rowid, text) values (?, ?)').get(data.id, data.text)
       break
 
     case 'message.deleted':
       raw
-        .prepare("update messages set text = '', labels = '{}', reactions = '{}', attachments = '[]', deleted = 1, revision = revision + 1, edited_at = ? where id = ?")
+        .prepare("update messages set text = '', labels = '{}', reactions = '{}', attachments = '[]', mentions = '[]', deleted = 1, revision = revision + 1, edited_at = ? where id = ?")
         .get(event.at, data.id)
       unindex(db, data.id)
       break

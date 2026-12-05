@@ -131,8 +131,8 @@ payload become text and label values. The sender chooses none of these.
 - **What it writes is marked as a stranger's.** It is written by
   `inbound:<name>`, a principal no token can have, with the label
   `source=<name>`. Its text mentions nobody, so it can't wake an agent by
-  naming one, and a stored mention's `@[` in it is written `@ [`, so a read
-  that looks for mentions in text finds none. A task it makes is held, kind `inbound`, until someone
+  naming one. A stored mention's `@[` in it is also written `@ [`, so it
+  doesn't read as one. A task it makes is held, kind `inbound`, until someone
   unblocks it, unless the module says `ready: true`.
 
 ## What a sandbox provider holds
@@ -237,6 +237,10 @@ Replace it anyway. Where everything muster keeps lives is on
 - Text on a board is content. Nothing on it should be read as permission to
   run, merge, deploy or publish. What sync and inbound webhooks bring in was
   written by someone outside the board.
+- A mention is what muster settled when a person or agent on the board wrote
+  the message, kept with it. No read, watcher or notification finds one in
+  text afterwards, so text from Slack, GitHub, Linear, Notion or an inbound
+  webhook that spells out `@[actor-id]` wakes nobody and is shown as written.
 - An agent in a cloud sandbox runs without its own permission prompts. What it
   can reach is set by the sandbox's network policy: read
   [Sandboxed agents](./packages/muster/docs/03-guides/06-sandboxed-agents.md)

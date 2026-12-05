@@ -82,8 +82,8 @@ function cleanAttachments(attachments: Attachment[] | undefined): Attachment[] {
 }
 
 /**
- * A stranger's text, with a settled mention's `@[` written `@ [`: reads that find mentions in what is stored
- * (`--mentions` on a channel) then see none in it, and a reader sees the text it was sent with one space more.
+ * A stranger's text, with a settled mention's `@[` written `@ [`, so it doesn't look like one to a person reading
+ * it. It mentions nobody either way: who a message mentions is what `settleMentions` returned, kept with it.
  */
 const inert = (text: string) => text.replaceAll('@[', '@ [')
 
@@ -101,8 +101,7 @@ export function post(ctx: Context, caller: Caller, request: PostRequest): Messag
     (emit) => {
       checkBlocks(ctx, text)
       knownFiles(ctx, caller, attachments)
-      // What an inbound webhook posts, a stranger wrote: like a synced platform's text, it wakes nobody by naming them,
-      // and its text holds no `@[` a read could take for a mention.
+      // What an inbound webhook posts, a stranger wrote: like a synced platform's text, it wakes nobody by naming them.
       const settled = caller.inbound === undefined ? settleMentions(ctx, text) : { text, mentions: [] }
       const event = emit({
         type: 'message.posted',

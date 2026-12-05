@@ -24,6 +24,23 @@ daemon logs, or whose outgoing webhooks or watchers give up on an event.
   an earlier release wrote stays as it is. See "Secrets in what muster
   writes" in SECURITY.md.
 
+Affects 0.2.0 to 0.3.1-alpha.7, on a board that syncs GitHub, Slack, Linear
+or Notion, or sends scheduled messages.
+
+- `mu read <channel> --mentions <who>` and `readChannel({ mentions })`, on a
+  served board and over MCP too, found mentions by looking for `@[actor-id]`
+  in a message's text. Anyone who could write on a synced issue or channel
+  could type `@[local:user:ada+claude]` there, and the imported thread was
+  listed as one that mentions that agent, so an agent that reads its
+  mentions this way could take a stranger's words as a request to it. A
+  Slack or GitHub edit of a message could add one the same way. Each message
+  now keeps the mentions muster settled when a person or agent posted or
+  edited it, and the read matches only those. Text muster didn't settle
+  mentions nobody and is shown as written. Watchers, `mu wait`, `mu tail`,
+  `mu inbox` and notifications already matched only settled mentions and
+  were not affected. Upgrading fills in each message's mentions from the
+  log, never from its text.
+
 ### Added
 
 - `mu doctor` checks this machine's setup and says what to run for each

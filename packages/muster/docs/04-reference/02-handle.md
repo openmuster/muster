@@ -96,6 +96,11 @@ fails with `invalid_profile`. Deleted messages and edits are never matched.
 Each event it returns carries `for`: `mention`, `assigned` or `reply`, the
 first rule that matched. Without the filter, events carry no `for`.
 
+`mentions` here, `for`, and `readChannel({ mentions })` match the actor IDs
+the board settled when a person or agent wrote the message, the event's
+`mentions`, never `@[` in its text. What sync imports or a platform edits,
+what an inbound webhook posts and what a schedule sends mention nobody.
+
 ## Tasks
 
 ```ts tasks.ts

@@ -143,8 +143,8 @@ cursor 4
   `source=alerts` after the mapped labels, and a map can't set `source`.
 - **A name in the text mentions nobody.** `@lead` in an alert stays text and
   wakes no watcher, as with what sync brings in. The way the board stores a
-  mention, `@[` and an actor's ID, is written `@ [` with a space, so no read
-  takes it for one.
+  mention, `@[` and an actor's ID, is written `@ [` with a space, so it
+  doesn't read as one.
 - **A task is held.** Its kind is `inbound`, because its brief is a
   stranger's words. Read it, then let agents claim it:
 
