@@ -26,7 +26,7 @@ describe('mu doctor', () => {
     expect(ran.stderr).toBe('')
     expect(ran.code).toBe(0)
     const lines = ran.stdout.trimEnd().split('\n')
-    const names = ['node', 'board', 'keys', 'claims', 'profile', 'serve', 'agents', 'daemon', 'sync', 'cloud']
+    const names = ['node', 'board', 'keys', 'claims', 'profile', 'serve', 'agents', 'daemon', 'sync', 'inbound', 'cloud']
     expect(lines.slice(0, names.length).map((line) => line.split(/\s+/).slice(0, 2))).toEqual(names.map((name) => ['ok', name]))
     expect(lines.at(-1)).toBe('every check is ok')
     expect(ran.stdout).toContain(join(dir, 'board', 'main.db'))
@@ -107,6 +107,76 @@ export default board({
     expect(named(checks, 'cloud').detail).toMatch(/VERCEL_TEAM_ID/)
   })
 
+  it('runs with MUSTER_URL and no MUSTER_TOKEN, and reports the missing token as the board problem', async () => {
+    const dir = tempDir()
+    // board.invalid never resolves: a doctor that went to the network would report something else.
+    const url = 'https://ada:doctor_url_password@board.invalid/team?key=doctor_url_key'
+    for (const args of [[], ['--json']]) {
+      const ran = await doctor(dir, args, { MUSTER_URL: url })
+      expect(ran.stderr).toBe('')
+      expect(ran.code).toBe(1)
+      expect(ran.stdout).not.toMatch(/doctor_url_password|doctor_url_key/)
+    }
+    const { code, checks } = await checksOf(dir, { MUSTER_URL: url })
+    expect(code).toBe(1)
+    expect(checks.filter((check) => !check.ok).map((check) => check.name)).toEqual(['board'])
+    expect(named(checks, 'board').detail).toBe('https://board.invalid/team: MUSTER_TOKEN is not set, and a served board takes a token')
+    expect(named(checks, 'board').fix).toMatch(/^export MUSTER_TOKEN=/)
+    expect(named(checks, 'board').fix).toContain('mu token create')
+  })
+
+  it('still refuses any other command at a URL with no token', async () => {
+    const dir = tempDir()
+    const ran = await cli(dir, ['read', 'dev', '--json'], { env: { MUSTER_URL: 'https://board.invalid' } })
+    expect(ran.code).not.toBe(0)
+    expect(ran.stderr + ran.stdout).toMatch(/needs a token/)
+  })
+
+  it("lists a board module's inbound webhooks and names any whose secret is not set, never a value", async () => {
+    const dir = tempDir()
+    const module = join(dir, 'board.ts')
+    writeFileSync(
+      module,
+      `import { board, env } from '@openmuster/muster'
+export default board({
+  inbound: {
+    alerts: { secret: env('DOCTOR_ALERTS_SECRET'), channel: 'ops/alerts', map: { title: 'title' } },
+    deploys: { secret: env('DOCTOR_DEPLOYS_SECRET'), channel: 'ops/deploys', creates: 'task', map: { title: 'title' } },
+  },
+})
+`,
+    )
+    const set = 'doctor_alerts_secret_value_0123456789'
+    const missing = await checksOf(dir, { MUSTER_MODULE: module, DOCTOR_ALERTS_SECRET: set })
+    expect(missing.code).toBe(1)
+    expect(missing.checks.filter((check) => !check.ok).map((check) => check.name)).toEqual(['inbound'])
+    const inbound = named(missing.checks, 'inbound')
+    expect(inbound.detail).toContain('DOCTOR_DEPLOYS_SECRET (inbound deploys)')
+    expect(inbound.detail).not.toContain('DOCTOR_ALERTS_SECRET')
+    expect(inbound.fix).toContain('export DOCTOR_DEPLOYS_SECRET=')
+    expect(inbound.fix).toContain('mu serve')
+    expect(JSON.stringify(missing.checks)).not.toContain(set)
+
+    const short = await checksOf(dir, { MUSTER_MODULE: module, DOCTOR_ALERTS_SECRET: set, DOCTOR_DEPLOYS_SECRET: 'short' })
+    expect(named(short.checks, 'inbound')).toMatchObject({ ok: false })
+    expect(named(short.checks, 'inbound').detail).toContain('DOCTOR_DEPLOYS_SECRET')
+    expect(JSON.stringify(short.checks)).not.toContain('"short')
+
+    const both = { MUSTER_MODULE: module, DOCTOR_ALERTS_SECRET: set, DOCTOR_DEPLOYS_SECRET: 'doctor_deploys_secret_value_0123456789' }
+    const ran = await doctor(dir, [], both)
+    expect(ran.code).toBe(0)
+    expect(ran.stdout).toMatch(/^ok {7}inbound {2}.*alerts \(ops\/alerts\), deploys \(ops\/deploys\), every secret set$/m)
+    expect(ran.stdout).not.toMatch(/doctor_alerts_secret_value|doctor_deploys_secret_value/)
+  })
+
+  it('says there is no inbound webhook when there is no module, or the module declares none', async () => {
+    const dir = tempDir()
+    expect(named((await checksOf(dir)).checks, 'inbound')).toMatchObject({ ok: true, detail: 'no board module: no inbound webhook' })
+    const module = join(dir, 'board.ts')
+    writeFileSync(module, `import { board } from '@openmuster/muster'\nexport default board({})\n`)
+    expect(named((await checksOf(dir, { MUSTER_MODULE: module })).checks, 'inbound').detail).toBe(`${module} declares no inbound webhook`)
+  })
+
   it('prints no secret it was given, in text or in JSON', async () => {
     const dir = tempDir()
     await cli(dir, ['token', 'create', '--all'])
@@ -116,7 +186,10 @@ export default board({
     writeFileSync(
       module,
       `import { board, env, github } from '@openmuster/muster'
-export default board({ sync: { gh: github({ secret: env('DOCTOR_GH_SECRET'), repos: { 'acme/web': 'web' } }) } })
+export default board({
+  sync: { gh: github({ secret: env('DOCTOR_GH_SECRET'), repos: { 'acme/web': 'web' } }) },
+  inbound: { alerts: { secret: env('DOCTOR_INBOUND_SECRET'), channel: 'ops/alerts', map: { title: 'title' } } },
+})
 `,
     )
     const pem = join(dir, 'app.pem')
@@ -124,6 +197,7 @@ export default board({ sync: { gh: github({ secret: env('DOCTOR_GH_SECRET'), rep
     const secrets = {
       MUSTER_MODULE: module,
       DOCTOR_GH_SECRET: 'gh_sync_secret_value',
+      DOCTOR_INBOUND_SECRET: 'inbound_secret_value_0123456789',
       E2B_API_KEY: 'e2b_secret_value',
       MUSTER_E2B_TEMPLATE: 'template_value_secret',
       VERCEL_TOKEN: 'vercel_secret_value',

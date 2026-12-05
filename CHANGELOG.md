@@ -55,9 +55,12 @@ or Notion, or sends scheduled messages.
   problem: the Node version and `node:sqlite`, the board, the file modes of
   the board, signing keys and claims, the profile, `mu serve`'s settings,
   the agent CLIs on `PATH`, the daemon, the secrets a board module's sync and
-  outgoing webhooks read, and cloud runner settings. It names a secret by its
-  variable and never prints its value, changes nothing, and exits 1 when it
-  finds a problem. `--json` prints one document that lists every check.
+  outgoing webhooks read, the inbound webhooks it declares and whether each
+  one's secret is set, and cloud runner settings. A `MUSTER_URL` with no
+  `MUSTER_TOKEN` is reported as a problem with its fix, and the other checks
+  still run. It names a secret by its variable and never prints its value,
+  changes nothing, and exits 1 when it finds a problem. `--json` prints one
+  document that lists every check.
 - At a terminal, `mu` colours a task's state word (ready, claimed, blocked,
   failed, completed) and dims IDs and times. Piped output and `--json` are
   unchanged and carry no colour. `NO_COLOR` turns colour off and
