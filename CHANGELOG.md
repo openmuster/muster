@@ -5,44 +5,6 @@ versions are affected.
 
 ## Unreleased
 
-### Added
-
-- `mu run --sandbox` runs Claude Code or Codex in an operating system
-  sandbox on this machine. Claude Code gets no home folder or secrets,
-  writes only to the working folder, the board's folder, its claims and git,
-  and a network of the board's host and the hosts you name with
-  `--allow-host`. It can't write git's hooks or config, a hooks folder
-  `core.hooksPath` names and a config file git includes from a folder it
-  writes included. Codex gets limited writes and an
-  all-or-nothing network, and still reads your files. On Linux it
-  needs bubblewrap and socat, and on Ubuntu 24.04 and later an AppArmor
-  profile for bwrap. Claude Code needs 2.1.336 or later.
-- `mu doctor` has a `sandbox` check: it says whether this machine can run
-  `mu run --sandbox`, and what to install when it can't. A
-  `sandbox_unavailable` for the machine points to it.
-- `--trust-external` keeps `--bypass-permissions` on a task that has text
-  from another platform, and leaves out the warning for a command after
-  `--`. See
-  [Run an agent in a sandbox on this machine](./packages/muster/docs/03-guides/05-running-agents.md#run-an-agent-in-a-sandbox-on-this-machine).
-
-### Changed
-
-- `--bypass-permissions` on a task whose thread holds text that sync wrote
-  runs sandboxed, with `--full` dropped, or blocks the task as
-  `sandbox_unavailable` where the machine can't sandbox it or the working
-  folder holds secrets. It applies to a
-  `mu run` you start yourself, and not to a cloud runner's own run.
-
-### Security
-
-Affects every release up to 0.3.1-alpha.7, for a board on a file, with Codex
-run by `mu run`.
-
-- The agent could write the whole config folder, including `board.ts`,
-  `workflows.json` and `keys/`, so it could change what the board runs or
-  read and replace its keys. It now writes only the board's folder and, in
-  the config folder, the claim folder for this board and principal, which
-  `mu run` creates before the agent starts.
 ### Security
 
 Affects every release up to 0.3.1-alpha.7, for anyone who keeps run logs or
@@ -94,8 +56,34 @@ or Notion, or sends scheduled messages.
   were not affected. Upgrading fills in each message's mentions from the
   log, never from its text.
 
+Affects every release up to 0.3.1-alpha.7, for a board on a file, with Codex
+run by `mu run`.
+
+- The agent could write the whole config folder, including `board.ts`,
+  `workflows.json` and `keys/`, so it could change what the board runs or
+  read and replace its keys. It now writes only the board's folder and, in
+  the config folder, the claim folder for this board and principal, which
+  `mu run` creates before the agent starts.
+
 ### Added
 
+- `mu run --sandbox` runs Claude Code or Codex in an operating system
+  sandbox on this machine. Claude Code gets no home folder or secrets,
+  writes only to the working folder, the board's folder, its claims and git,
+  and a network of the board's host and the hosts you name with
+  `--allow-host`. It can't write git's hooks or config, a hooks folder
+  `core.hooksPath` names and a config file git includes from a folder it
+  writes included. Codex gets limited writes and an
+  all-or-nothing network, and still reads your files. On Linux it
+  needs bubblewrap and socat, and on Ubuntu 24.04 and later an AppArmor
+  profile for bwrap. Claude Code needs 2.1.336 or later.
+- `mu doctor` has a `sandbox` check: it says whether this machine can run
+  `mu run --sandbox`, and what to install when it can't. A
+  `sandbox_unavailable` for the machine points to it.
+- `--trust-external` keeps `--bypass-permissions` on a task that has text
+  from another platform, and leaves out the warning for a command after
+  `--`. See
+  [Run an agent in a sandbox on this machine](./packages/muster/docs/03-guides/05-running-agents.md#run-an-agent-in-a-sandbox-on-this-machine).
 - The inspector has a palette: press `/`, or **jump to or search** in the
   sidebar, to jump to a task by its ID, or to
   a channel, task or thread by a few of its letters, to search every message
@@ -300,6 +288,11 @@ or Notion, or sends scheduled messages.
 
 ### Changed
 
+- `--bypass-permissions` on a task whose thread holds text that sync wrote
+  runs sandboxed, with `--full` dropped, or blocks the task as
+  `sandbox_unavailable` where the machine can't sandbox it or the working
+  folder holds secrets. It applies to a
+  `mu run` you start yourself, and not to a cloud runner's own run.
 - `mu serve`'s live feed no longer reads the board every 500 ms for each open
   feed. A write the server makes reaches its feeds at once. A write by another
   process arrives within 2 seconds: one look at the board's head, shared by
