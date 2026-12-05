@@ -38,6 +38,7 @@ a tunnel with a name in front and pass that name with `--allow-host`.
 | `--allow-host <name>` | A name the board answers for, as a proxy or tunnel sends it. Also `MUSTER_ALLOW_HOSTS`, comma-separated |
 | `--host <address>` | Where it listens. Default `127.0.0.1`. Anything else needs `--allow-host`. Also `MUSTER_HOST` |
 | `--no-token` | Prints no token, even in a terminal |
+| `--trust-proxy <address>` | A reverse proxy, or a range such as `10.0.0.0/8`, whose `X-Forwarded-For` names the client for the [limits on the routes with no token](../04-reference/03-http.md#limits-on-the-routes-with-no-token). Off by default. Also `MUSTER_TRUST_PROXIES`, comma-separated |
 | `--print-token` | Prints a token when the output isn't a terminal. It is then in whatever keeps that output |
 
 To keep a board running on a server, see
