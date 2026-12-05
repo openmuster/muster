@@ -20,8 +20,8 @@ import * as workflows from '../core/workflows.ts'
 import { Failure, misuse } from '../failure.ts'
 import { profileName, type Caller } from '../model.ts'
 import { sameProcess } from '../process.ts'
-import { ensureSchema } from '../store/schema.ts'
-import { openDb, ownerOnly, type Db } from '../store/sqlite.ts'
+import { ensureSchema, settle } from '../store/schema.ts'
+import { isBusyFailure, openDb, ownerOnly, type Db } from '../store/sqlite.ts'
 import { catchUp, deliverPending, holdCatchUp, importPending, outages, readPending, receive, type Sync } from '../sync/engine.ts'
 import { workingPending } from '../sync/working.ts'
 import { resolveSync } from '../sync/declare.ts'
@@ -39,6 +39,8 @@ export type FileOptions = {
   /** The key tokens are signed with, and the list of tokens made. Default: the ones kept for this board in the config folder. */
   key?: Buffer
   tokens?: Registry
+  /** How a long-lived process pauses between tries to open a board another process holds. For tests. */
+  wait?: (ms: number) => Promise<void>
   /** Keeps the board in memory: nothing is written, and it's gone with the process. For tests. */
   memory?: boolean
   now?: () => Date
@@ -99,6 +101,26 @@ export function file(options: FileOptions = {}): Backend {
     db = opened
     return opened
   }
+  // A long-lived process waits for a busy file without blocking its thread, then opens it as above.
+  let readying: Promise<void> | null = null
+  const ready = (): Promise<void> => {
+    if (db || options.memory) return Promise.resolve()
+    readying ??= settle(where(), options.wait ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms))))
+      .then(
+        () => void open(),
+        (error) => {
+          // Still busy: the next caller tries again. Anything else is said as opening it says it.
+          if (isBusyFailure(error)) throw error
+          open()
+        },
+      )
+      .catch((error) => {
+        // Whatever failed, the next caller starts again rather than being handed this failure for good.
+        readying = null
+        throw error
+      })
+    return readying
+  }
   const ctx = (): Context => ({ db: open(), now: options.now ?? (() => new Date()), alive: options.alive ?? sameProcess, causeKey, causeKeys, ...(options.files ? { files: options.files } : {}) })
   // Cause handles are made and checked with a key of their own, from the board's signing key, so the processes a
   // host wakes on this machine check them too. It is read each time, never kept, so a host and what it wakes
@@ -149,6 +171,7 @@ export function file(options: FileOptions = {}): Backend {
     get where() {
       return where()
     },
+    ready,
     async self(profile) {
       return { principal, profile: profile === null ? null : profileName(profile) }
     },

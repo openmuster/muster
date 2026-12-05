@@ -1,6 +1,6 @@
 import { Failure } from '../failure.ts'
 import type { Board } from '../handle.ts'
-import { holdLease, type Held } from './lease.ts'
+import { boardOpened, holdLease, type Held } from './lease.ts'
 import { syncLoop } from '../sync/host.ts'
 import { openRuns, runWorkflows, spawnWorker, type Ran, type RunDeps } from './runs.ts'
 import { loadWorkflows, workflowsPath, type Workflow } from './workflows.ts'
@@ -99,6 +99,7 @@ export async function runDaemon(options: DaemonOptions): Promise<'stopped' | 'he
   // Taken before the first tick, and failing like opening the board would: a board that can't be opened
   // is a start that failed, as it was with a lock file. A holder that is alive means another process
   // ticks; one that has died (this daemon, before launchd restarted it) is waited out, then replaced.
+  if (!(await boardOpened(options.team.backend, options.stop))) return 'stopped'
   const lease: Held | null = await holdLease(leases, 'tick', { ...options.lease, sleep, stop: options.stop })
   // Told to stop while it waited is a stop, not another process ticking.
   if (!lease) return options.stop.aborted ? 'stopped' : 'held'

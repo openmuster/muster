@@ -79,6 +79,14 @@ folder beside the file, named like it.
   `wal_autocheckpoint=100`, `journal_size_limit=8 MiB`, `foreign_keys=ON`.
   `BEGIN IMMEDIATE` and `COMMIT` are retried with jitter when busy; nothing
   inside a transaction is ever replayed.
+- **Opening waits for a busy file.** A CLI command opens its board in its own
+  thread, waiting as above: it has nothing else to do. A long-lived process
+  (`mu serve`, `team.fetch`, the daemon, a module's host) opens it without
+  blocking its thread: each try waits for no lock, the pauses between are
+  awaited, and after 60 tries the waiting request gets `busy` and the next
+  one tries again. The server answers `health` meanwhile. Once the file is
+  open, a write that finds it busy still waits in the thread, up to
+  `busy_timeout`.
 - **A corrupt file is quarantined, never recreated.** Opening runs a quick
   integrity check on first use per process when the file changed size
   unexpectedly; failure copies the file aside and refuses with `store_corrupt`.

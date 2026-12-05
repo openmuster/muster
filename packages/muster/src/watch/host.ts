@@ -5,7 +5,7 @@ import type { Board } from '../handle.ts'
 import { DELIVERY_ATTEMPTS, RETRY_MOST, type Fence } from '../core/deliveries.ts'
 import { hopsOf, hopsText, WAKE_REFUSED } from '../model.ts'
 import { armHooks, hostHooks, IN_CODE, type Hook } from '../daemon/hooks.ts'
-import { holderId, holdLease, LEASE_TTL, type Held, type Leases } from '../daemon/lease.ts'
+import { boardOpened, holderId, holdLease, LEASE_TTL, type Held, type Leases } from '../daemon/lease.ts'
 import { MAX_BATCH, type Batch, type Watcher, type WatchEvent } from './watch.ts'
 import { syncLoop } from '../sync/host.ts'
 
@@ -561,14 +561,17 @@ export function start(team: Board, watchers: Watcher[], states: Map<string, Watc
   }
   if (options.signal?.aborted) controller.abort()
   options.signal?.addEventListener('abort', stopNow, { once: true })
+  // Every role starts once the board's file is open, waited for without blocking this thread.
+  const opened = watchers.length > 0 || sync || armed.length > 0 ? boardOpened(backend, controller.signal) : Promise.resolve(false)
+  const once = (run: () => Promise<unknown>) => opened.then((open) => (open ? run() : undefined))
   const loops = watchers.map((watcher) =>
     // A loop doesn't throw; if one ever did, the host says so rather than leave a rejection nobody awaits.
-    loop(team, watcher, controller.signal, options, stateOf(states, watcher.name), log).catch((error) => log(`stopped   ${watcher.name}  ${(error as Error).message}`)),
+    once(() => loop(team, watcher, controller.signal, options, stateOf(states, watcher.name), log)).catch((error) => log(`stopped   ${watcher.name}  ${(error as Error).message}`)),
   )
   // The board's sync, under its own `sync` lease: one host sends to the platforms, whichever runs the watchers.
-  if (sync) loops.push(syncLoop(team, leasesOf(team), controller.signal, options, log).catch((error) => log(`stopped   sync  ${(error as Error).message}`)))
+  if (sync) loops.push(once(() => syncLoop(team, leasesOf(team), controller.signal, options, log)).catch((error) => log(`stopped   sync  ${(error as Error).message}`)))
   // The module's hooks, all on one lease: one host sends them, in order.
-  if (armed.length > 0) loops.push(hostHooks(team, armed, controller.signal, { log, ...(options.lease ? { lease: options.lease } : {}) }).catch((error) => log(`stopped   hooks  ${(error as Error).message}`)))
+  if (armed.length > 0) loops.push(once(() => hostHooks(team, armed, controller.signal, { log, ...(options.lease ? { lease: options.lease } : {}) })).catch((error) => log(`stopped   hooks  ${(error as Error).message}`)))
   const done = Promise.all(loops).then(() => {
     options.signal?.removeEventListener('abort', stopNow)
     if (hosts().get(key)?.host === host) hosts().delete(key)
