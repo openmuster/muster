@@ -1120,6 +1120,39 @@ describe('mu run with outside text', () => {
     }
   }, 30_000)
 
+  it('--bypass-permissions --task-worktree on a task with synced text runs sandboxed in the task worktree, and checks that folder for secrets', async () => {
+    const dir = tempDir()
+    const at = gitRepo(dir)
+    mkdirSync(join(dir, '.ssh'))
+    const board = await synced(dir)
+    try {
+      const env = sandboxFakes(dir, [`printf '%s\\n' "$@" > ${dir}/claude.args`, `pwd -P > ${dir}/where`, 'cat >/dev/null', complete, ...done])
+      const { mark } = await markOf(dir)
+      const made = await board.task('fix the login redirect')
+      await board.comment(made.issue, 'nico', 'please')
+      const run = await cli(dir, ['run', String(made.id), '--agent', 'claude', '--task-worktree', '--cwd', at, '--bypass-permissions'], { env })
+      expect(run.code, run.stderr).toBe(0)
+      expect(run.stderr).toContain(`sandboxed #${made.id}  its thread has text from gh:user:nico;`)
+      const tree = treeFolder(at, mark, made.id)
+      expect(readFileSync(join(dir, 'where'), 'utf8').trim()).toBe(tree)
+      // Made for the task worktree, with the synced text's locks on its instruction files.
+      const { filesystem } = settingsOf(dir).sandbox
+      expect(filesystem.allowRead).toContain(`/${tree}`)
+      expect(filesystem.denyWrite).toEqual(expect.arrayContaining([`/${join(tree, 'CLAUDE.md')}`, `/${join(tree, '.claude')}`, `/${join(tree, '.git')}`]))
+      expect((await one(dir, made.id)).state).toBe('completed')
+      // Its worktree in ~/.ssh, under a repository that holds no secret: the switch checks the folder the agent would work in.
+      const hidden = await board.task('and the logout')
+      await board.comment(hidden.issue, 'nico', 'please')
+      rmSync(join(dir, 'where'))
+      const held = await cli(dir, ['run', String(hidden.id), '--agent', 'claude', '--task-worktree', '--cwd', at, '--bypass-permissions', '--worktree-root', join(dir, '.ssh', 'trees')], { env })
+      expect(existsSync(join(dir, 'where'))).toBe(false)
+      expect(held.code).toBe(1)
+      expect(await one(dir, hidden.id)).toMatchObject({ state: 'blocked', hold: { kind: 'sandbox_unavailable', reason: expect.stringMatching(/a sandbox can't open a working folder that holds your secrets \(\S+\/\.ssh\)/) } })
+    } finally {
+      board.close()
+    }
+  }, 30_000)
+
   it('--bypass-permissions on a task with synced text holds it when its task worktrees would go in the board folder the sandbox opens; --trust-external runs it as asked', async () => {
     const dir = tempDir()
     const at = gitRepo(dir)
