@@ -242,8 +242,11 @@ whatever kept the agent confined. So a runner asks you first:
 | Any run, on a check set from inside a run | Only with `--trust-check` | Only with `--trust-check` |
 
 `MUSTER_TRUST_CHECKS=1`, set in the runner's own environment, counts as
-`--trust-check`: for a daemon's workers, set it where the daemon starts. The
-runner reads it from its own environment only. What it gives its agent
+`--trust-check`: for a daemon's workers, set it where the daemon starts. It
+is a standing yes: on a board in a file it trusts whatever check is in the
+file at each claim, one an earlier confined agent wrote included. Where
+that matters, serve the board instead. The runner reads it from its own
+environment only. What it gives its agent
 (`--env`), what the agent sets, and anything on the board never count.
 Without either, the task is held with kind `check_needs_trust`, and the
 agent doesn't start. `mu tasks unblock` readies it again.
