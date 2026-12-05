@@ -16,7 +16,7 @@ small scripts. The guide is
 | `workflows.json` | The `card` workflow: spec, work and review, one Vercel worker, `--push` for the work step only |
 | `start.sh` | Marks the card `started` and asks for the `card` workflow, once |
 | `notify.sh` | Tells you a task is blocked: `NOTIFY_CMD`, or a macOS notification |
-| `answer.sh` | Unblocks a blocked task, posts your answer, and starts a worker on the rest of its run |
+| `answer.sh` | Unblocks a blocked task, posts your answer, and starts a worker on the rest of its run, unless one of this board's is still going on it (`mu workflow lock`) |
 
 ```bash
 cp workflows.json ~/.config/muster/

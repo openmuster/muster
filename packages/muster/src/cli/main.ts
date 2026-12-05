@@ -23,6 +23,7 @@ import { DESCRIPTION_READ_MAX, descriptionFile, FillRefused, fillResults, imageP
 import { DROPPED, HOOKS_LEASE, armHooks, ping, why } from '../daemon/hooks.ts'
 import { GAVE_UP, checkWrite } from '../daemon/check.ts'
 import * as guard from '../daemon/guard.ts'
+import { hasFolder, releaseLock, takeLock } from '../daemon/worker-lock.ts'
 import { answer as answerMcp, headerProblem as mcpHeaders } from './mcp.ts'
 import { stopAll as stopMcpTasks } from './mcp-tasks.ts'
 import * as launchd from '../daemon/launchd.ts'
@@ -599,7 +600,7 @@ const commands: Record<string, Command> = {
   },
 
   workflow: {
-    spec: { value: ['on'], many: ['arg'] },
+    spec: { value: ['on', 'pid'], many: ['arg'] },
     async run(run, parsed) {
       const verb = parsed.positionals[0]
       if (verb === 'list') {
@@ -617,7 +618,23 @@ const commands: Record<string, Command> = {
         const sent = await run.team.workflowRequest({ name, on: target, args: pairs(list(parsed.flags, 'arg'), 'arg') })
         return print(run, sent, () => `requested  ${name}  on #${target}  (seq ${sent.seq})`)
       }
-      throw misuse('invalid_workflow', 'Use: mu workflow list, or mu workflow run <name> --on <id> [--arg k=v]...')
+      if (verb === 'lock' || verb === 'unlock') {
+        const channel = parsed.positionals[1]
+        if (channel === undefined) throw misuse('invalid_channel', `Name the run's channel: mu workflow ${verb} cards/card-12 --pid $$.`)
+        const pid = Number(str(parsed.flags, 'pid'))
+        if (!Number.isInteger(pid) || pid <= 0) throw misuse('invalid_pid', `mu workflow ${verb} needs --pid: the process that holds the lock while it runs.`, 'In a shell script, --pid $$.')
+        // Kept beside the board's file: what works a run on this machine, of this board and no other.
+        const where = run.team.backend.where
+        if (run.team.backend.kind !== 'file' || !hasFolder(where)) throw new Failure('board_elsewhere', `The board at ${where} keeps no worker locks here.`, { hint: 'Run it on the machine the board\'s file is on, as mu serve does.' })
+        if (verb === 'unlock') {
+          releaseLock(where, channel, pid)
+          return print(run, { channel, pid, held: false }, () => `unlocked  ${channel}`)
+        }
+        const other = takeLock(where, channel, pid)
+        if (other !== null) throw new Failure('worker_running', `A worker of ${channel} is still going on this board: pid ${other.pid}.`, { hint: 'It takes the run\'s ready tasks: leave them to it.', data: { pid: other.pid } })
+        return print(run, { channel, pid, held: true }, () => `locked  ${channel}  for pid ${pid}`)
+      }
+      throw misuse('invalid_workflow', 'Use: mu workflow list, mu workflow run <name> --on <id> [--arg k=v]..., or mu workflow lock|unlock <channel> --pid <pid>')
     },
   },
 

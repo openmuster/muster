@@ -1,0 +1,163 @@
+import { spawn, execFileSync } from 'node:child_process'
+import { chmodSync, existsSync, readdirSync, statSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { describe, expect, it, vi } from 'vitest'
+import { spawnWorker } from '../src/daemon/runs.ts'
+import { workersDir } from '../src/daemon/worker-lock.ts'
+import { cli, tempDir } from './helpers.ts'
+
+/** A process of the test's own that runs until it is told to end: what holds a lock while it runs. */
+function holder() {
+  const child = spawn(process.execPath, ['-e', 'process.stdin.resume(); process.stdin.on("end", () => process.exit(0))'], { stdio: ['pipe', 'ignore', 'ignore'] })
+  const ended = new Promise<void>((resolve) => child.once('exit', () => resolve()))
+  const started = new Promise<void>((resolve) => child.once('spawn', () => resolve()))
+  return {
+    pid: () => child.pid!,
+    started,
+    /** Ends it, and settles once it has. */
+    end: async () => {
+      child.stdin!.end()
+      await ended
+    },
+  }
+}
+
+const lock = (dir: string, channel: string, pid: number, env: Record<string, string> = {}) => cli(dir, ['workflow', 'lock', channel, '--pid', String(pid), '--json'], { env })
+const reasonOf = (stderr: string) => JSON.parse(stderr).error.reason as string
+
+describe("a run's worker lock", () => {
+  it('two boards on one host with the same channel each hold their own', async () => {
+    const [a, b] = [holder(), holder()]
+    await Promise.all([a.started, b.started])
+    try {
+      const one = tempDir()
+      const two = tempDir()
+      expect((await lock(one, 'cards/card-7', a.pid())).code).toBe(0)
+      expect((await lock(two, 'cards/card-7', b.pid())).code).toBe(0)
+      // Two boards in one folder are two boards too.
+      const other = await cli(one, ['workflow', 'lock', 'cards/card-7', '--pid', String(b.pid()), '--board', 'other', '--json'])
+      expect(other.code).toBe(0)
+    } finally {
+      await Promise.all([a.end(), b.end()])
+    }
+  })
+
+  it('refuses a second holder on the same board and channel while the first runs, and takes it once the first lets go', async () => {
+    const [a, b] = [holder(), holder()]
+    await Promise.all([a.started, b.started])
+    try {
+      const dir = tempDir()
+      const first = await lock(dir, 'cards/card-7', a.pid())
+      expect(first.code).toBe(0)
+      expect(JSON.parse(first.stdout)).toEqual({ channel: 'cards/card-7', pid: a.pid(), held: true })
+      const second = await lock(dir, 'cards/card-7', b.pid())
+      expect(second.code).toBe(1)
+      expect(JSON.parse(second.stderr).error).toMatchObject({ reason: 'worker_running', data: { pid: a.pid() } })
+      // Another channel of the same board is free.
+      expect((await lock(dir, 'cards/card-8', b.pid())).code).toBe(0)
+      // Taken again by its own holder, it is still held.
+      expect((await lock(dir, 'cards/card-7', a.pid())).code).toBe(0)
+      // Only its holder lets it go.
+      expect((await cli(dir, ['workflow', 'unlock', 'cards/card-7', '--pid', String(b.pid())])).code).toBe(0)
+      expect(reasonOf((await lock(dir, 'cards/card-7', b.pid())).stderr)).toBe('worker_running')
+      expect((await cli(dir, ['workflow', 'unlock', 'cards/card-7', '--pid', String(a.pid())])).stdout).toBe('unlocked  cards/card-7\n')
+      expect((await lock(dir, 'cards/card-7', b.pid())).code).toBe(0)
+    } finally {
+      await Promise.all([a.end(), b.end()])
+    }
+  })
+
+  it('takes over a lock whose holder ended without letting it go', async () => {
+    const [gone, next] = [holder(), holder()]
+    await Promise.all([gone.started, next.started])
+    try {
+      const dir = tempDir()
+      expect((await lock(dir, 'cards/card-7', gone.pid())).code).toBe(0)
+      await gone.end()
+      const taken = await lock(dir, 'cards/card-7', next.pid())
+      expect([taken.code, taken.stderr]).toEqual([0, ''])
+    } finally {
+      await next.end()
+    }
+  })
+
+  it('takes over a lock whose pid the system has given to another process since', async () => {
+    const next = holder()
+    await next.started
+    try {
+      const dir = tempDir()
+      const channel = workersDir(join(dir, 'board', 'main.db'), 'cards/card-7')
+      expect((await lock(dir, 'cards/card-7', next.pid())).code).toBe(0)
+      expect((await cli(dir, ['workflow', 'unlock', 'cards/card-7', '--pid', String(next.pid())])).code).toBe(0)
+      // This test's own pid, alive, but recorded with a start time that isn't its own: some earlier process's.
+      writeFileSync(join(channel, 'lock'), `${JSON.stringify({ pid: process.pid, start: 'Thu Jan  1 00:00:00 1970' })}\n`)
+      expect((await lock(dir, 'cards/card-7', next.pid())).code).toBe(0)
+    } finally {
+      await next.end()
+    }
+  })
+
+  it("keeps the lock in an owner-only folder beside the board's file", async () => {
+    const a = holder()
+    await a.started
+    try {
+      const dir = tempDir()
+      expect((await lock(dir, 'cards/card-7', a.pid())).code).toBe(0)
+      const channel = workersDir(join(dir, 'board', 'main.db'), 'cards/card-7')
+      expect(existsSync(join(dir, 'board', 'main.workers'))).toBe(true)
+      for (const path of [join(dir, 'board', 'main.workers'), channel]) expect((statSync(path).mode & 0o777).toString(8)).toBe('700')
+      expect(readdirSync(channel)).toEqual(['lock'])
+      expect((statSync(join(channel, 'lock')).mode & 0o777).toString(8)).toBe('600')
+    } finally {
+      await a.end()
+    }
+  })
+
+  it('refuses a pid that is no process, and a board at a URL', async () => {
+    const dir = tempDir()
+    const gone = holder()
+    await gone.started
+    const pid = gone.pid()
+    await gone.end()
+    expect(reasonOf((await lock(dir, 'cards/card-7', pid)).stderr)).toBe('invalid_pid')
+    expect(reasonOf((await cli(dir, ['workflow', 'lock', 'cards/card-7', '--json'])).stderr)).toBe('invalid_pid')
+    const remote = await lock(dir, 'cards/card-7', process.pid, { MUSTER_URL: 'http://127.0.0.1:9', MUSTER_TOKEN: 'a_token' })
+    expect(reasonOf(remote.stderr)).toBe('board_elsewhere')
+  })
+
+  it("the workers the daemon started hold their run while they run, and only their own board's", async () => {
+    const dir = tempDir()
+    const where = join(dir, 'board', 'main.db')
+    // The worker: a program that runs until the test writes to its pipe.
+    const pipe = join(dir, 'go')
+    execFileSync('mkfifo', [pipe])
+    const bin = join(dir, 'worker')
+    writeFileSync(bin, `#!/bin/sh\nread line < ${pipe}\n`)
+    chmodSync(bin, 0o755)
+    const a = holder()
+    await a.started
+    const saved = process.env.MUSTER_BIN
+    process.env.MUSTER_BIN = bin
+    try {
+      // A crew of two on one run: neither waits on the other.
+      for (const name of ['agent-1', 'agent-2']) await spawnWorker({ name, argv: ['run', '--ready', 'cards/card-7', '--loop'], lock: { where, channel: 'cards/card-7' } })
+    } finally {
+      if (saved === undefined) delete process.env.MUSTER_BIN
+      else process.env.MUSTER_BIN = saved
+    }
+    try {
+      expect(readdirSync(workersDir(where, 'cards/card-7')).filter((name) => name.startsWith('worker-'))).toHaveLength(2)
+      // Checked from a shell in another time zone and language than the daemon's.
+      const refused = await lock(dir, 'cards/card-7', a.pid(), { TZ: 'Pacific/Auckland', LANG: 'de_DE.UTF-8', LC_ALL: 'de_DE.UTF-8' })
+      expect(reasonOf(refused.stderr)).toBe('worker_running')
+      // Another board on this machine, with a run of the same name, isn't held up by it.
+      expect((await lock(tempDir(), 'cards/card-7', a.pid())).code).toBe(0)
+      // The workers end: the daemon takes them off the run, and the run is free.
+      writeFileSync(pipe, 'done\n')
+      await vi.waitFor(() => expect(readdirSync(workersDir(where, 'cards/card-7'))).toEqual([]), { timeout: 10_000 })
+      expect((await lock(dir, 'cards/card-7', a.pid())).code).toBe(0)
+    } finally {
+      await a.end()
+    }
+  })
+})

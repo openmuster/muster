@@ -69,18 +69,27 @@ if ! printf '%s' "$answer" | mu reply "$task" --file - >/dev/null; then
   exit 1
 fi
 
-# One worker per run: none while a worker of the run is still going, the daemon's or another answer's.
-lock="${TMPDIR:-/tmp}/muster-queue-$(printf '%s' "$channel" | tr '/' '-').lock"
-if pgrep -f "run --ready $channel --loop" >/dev/null 2>&1 || ! mkdir "$lock" 2>/dev/null; then
-  echo "answered #$task; a worker of $channel is still going and takes it (if none is, remove $lock)"
-  exit 0
+set -- $worker
+set -- run --ready "$channel" --loop --wait 2m "$@" --by "$owner+workflows" --label workflow=card --label "request=$request"
+
+# One worker per run: none while a worker of the run is still going, the daemon's or another answer's. The
+# lock is this board's run's alone, held for this script ($$) while it stays: another board on this machine
+# with a run of the same name neither holds it nor waits on it, and a holder that died holds nothing.
+if ! said=$(mu workflow lock "$channel" --pid $$ --json 2>&1); then
+  case "$said" in
+    *'"worker_running"'*)
+      echo "answered #$task; a worker of $channel is still going and takes it"
+      exit 0
+      ;;
+  esac
+  printf '%s\n' "$said" >&2
+  echo "answer.sh: #$task is answered, but no worker was started. To run what is left of $channel: mu $*" >&2
+  exit 1
 fi
-trap 'rmdir "$lock"' EXIT
+trap 'mu workflow unlock "$channel" --pid $$ >/dev/null 2>&1 || true' EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-set -- $worker
-set -- run --ready "$channel" --loop --wait 2m "$@" --by "$owner+workflows" --label workflow=card --label "request=$request"
 echo "answered #$task; starting a worker on $channel"
 if ! mu "$@"; then
   echo "answer.sh: #$task is answered, but the worker didn't finish cleanly. To run what is left of $channel: mu $*" >&2
