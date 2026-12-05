@@ -405,13 +405,31 @@ States: `waiting`, `ready`, `claimed`, `blocked`, `completed`, `failed`,
   one (`check_not_allowed`), and a runner runs only checks its own principal
   set: any other task is held with kind `check_untrusted`. A check runs the
   code the agent changed, outside the agent's confinement, so a runner runs
-  one after a confined agent, or one set from inside a run (`fromRun`,
+  one after a confined agent, one set from inside a run (`fromRun`,
   marked by the board when the setter's principal holds a live claim, and
   by the handle when `MUSTER_TASK` is set; a client can add the mark but
-  never clear it), only when its operator
-  says `--trust-check`; otherwise it holds the task with kind
-  `check_needs_trust` before the agent starts. A runner that loses the claim
-  mid-check stops the check and writes no verdict.
+  never clear it), and any check on a board in a file, only when its
+  operator says `--trust-check` or sets `MUSTER_TRUST_CHECKS=1` in the
+  runner's own environment; otherwise it holds the task with kind
+  `check_needs_trust` before the agent starts. A board in a file is only as
+  trusted as the least confined agent that could write it: a confined agent
+  is granted its folder, and writes no `fromRun` mark when it writes the
+  tables directly. A served board, where agents hold claim-scoped tokens, is
+  the strong form, and keeps the rules above. A runner keeps the check it
+  claimed the task with and runs only that one: a check the board shows
+  changed, added or taken away since is not run, and the task is held with
+  kind `check_needs_trust`, using no attempt. A task with a check or a
+  workspace mark that is completed without the passing verdict its runner
+  posted itself (its check taken away before its holder said done, or its
+  state written in the board's file) is never taken as done. The runner
+  decides this from its own state, never the board's events. A run that
+  lost its claim is never done either, since an agent that writes the file
+  can take its own claim away: it reports `claim_lost`, or
+  `completed_unverified` when the board shows the task completed. In each
+  case it brings no branch in, keeps the clone, says so on the thread and
+  exits non-zero. On a
+  board in a file the completion itself can't be undone. A runner that loses the claim mid-check stops
+  the check and writes no verdict.
 - **A workspace mark** (muster's addition): a runner that works a task in a
   clone of its own (`mu run --task-worktree`) claims it with a verifier and
   `workspace`. Its holder's `complete` then makes it verifying, as a check

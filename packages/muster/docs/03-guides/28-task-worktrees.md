@@ -164,6 +164,13 @@ out to act outside its claim: forging its runner's verifier, or dropping
 the mark once no claim of yours is live. A served board, where the agent
 holds only a claim-scoped token held to channels, is the strong form.
 
+An agent that writes the board's file can also set its task to `completed`
+itself, past the import. The runner takes a task as done only once it has
+passed the task itself. Otherwise the run brings nothing in, keeps the
+clone, says so in the thread, reports `completed_unverified` and exits 1.
+The task stays completed on the board, since nothing on a file the agent
+can write undoes it: reopen it, or bring its branch in by hand.
+
 ## When the task ends
 
 | The task | Its branch | Its clone | Its thread |

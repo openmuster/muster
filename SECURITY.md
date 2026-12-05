@@ -264,6 +264,17 @@ Replace it anyway. Where everything muster keeps lives is on
 - A board on a file trusts every process of your OS user. Profiles sort your
   agents; they are not a security boundary. Use `mu serve` and tokens for
   agents you don't trust with the file.
+- A board on a file is only as trusted as the least confined agent that
+  could write it. A confined agent is given the board's folder, so whatever
+  is in the file, a task's check included, may be an agent's. A check is a
+  command that runs on your machine, outside any agent's confinement, so on
+  a board in a file a runner runs one only when you opt in, each run, with
+  `--trust-check` or `MUSTER_TRUST_CHECKS=1` in the runner's own
+  environment. Read the check first. A runner also runs only the check it
+  claimed the task with, and holds a task whose check changed during the
+  run. A board served with `mu serve`, where each agent holds a token held
+  to its channels, is the strong form: such a token can't set a check. See
+  [Make a task pass a check](./packages/muster/docs/03-guides/26-verify-until-done.md#what-a-check-runs).
 - Text on a board is content. Nothing on it should be read as permission to
   run, merge, deploy or publish. What sync and inbound webhooks bring in was
   written by someone outside the board.

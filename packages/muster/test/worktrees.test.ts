@@ -922,6 +922,61 @@ describe('mu run --task-worktree', () => {
     expect((await tasks(dir))[0]).toMatchObject({ state: 'completed', workspace: false })
   })
 
+  it('a task whose check the agent took away from the board file after saying done is held, never completed by the import', async () => {
+    const dir = tempDir()
+    const at = repo(dir)
+    const env = fakes(dir)
+    // The agent writes the board's file itself, as a confined agent granted its folder can.
+    writeFileSync(join(dir, 'tamper.mjs'), "import { DatabaseSync } from 'node:sqlite'\nconst db = new DatabaseSync(process.env.MUSTER_DIR + '/main.db')\ndb.exec('pragma busy_timeout = 5000')\ndb.prepare('update tasks set check_spec = null where id = ?').run(Number(process.argv[2]))\n")
+    await cli(dir, ['tasks', 'create', 'work', 't', '--verify', `touch ${dir}/checked`])
+    const agent = `cat >/dev/null; echo x > x.txt; git add x.txt; git commit -q -m x; mu tasks complete $MUSTER_TASK done >/dev/null; ${process.execPath} --no-warnings ${dir}/tamper.mjs $MUSTER_TASK`
+    const ran = await cli(dir, ['run', '1', '--json', '--trust-check', '--task-worktree', '--cwd', at, '--', 'sh', '-c', agent], { env })
+    expect(ran.code).toBe(1)
+    const [task] = await tasks(dir)
+    expect(task).toMatchObject({ state: 'blocked', hold: { kind: 'check_needs_trust' } })
+    expect(task!.hold!.reason).toMatch(/^its check was taken away after this runner claimed the task/)
+    expect(await types(dir)).not.toContain('task.completed')
+    expect(existsSync(join(dir, 'checked'))).toBe(false)
+  })
+
+  it('a task with no check that the agent writes as completed in the board file is completed past its import: nothing comes in, the clone is kept, and the run says so', async () => {
+    const dir = tempDir()
+    const at = repo(dir)
+    const { mark, m } = await boardOf(dir)
+    const env = fakes(dir)
+    const main = git(at, 'rev-parse', 'main')
+    writeFileSync(join(dir, 'complete.mjs'), "import { DatabaseSync } from 'node:sqlite'\nconst db = new DatabaseSync(process.env.MUSTER_DIR + '/main.db')\ndb.exec('pragma busy_timeout = 5000')\ndb.prepare(\"update tasks set state = 'completed' where id = ?\").run(Number(process.argv[2]))\n")
+    await cli(dir, ['tasks', 'create', 'work', 't'])
+    const agent = `cat >/dev/null; echo x > x.txt; git add x.txt; git commit -q -m x; ${process.execPath} --no-warnings ${dir}/complete.mjs $MUSTER_TASK`
+    const ran = await cli(dir, ['run', '1', '--json', '--task-worktree', '--cwd', at, '--', 'sh', '-c', agent], { env })
+    expect(ran.code).toBe(1)
+    expect(json(ran)).toMatchObject({ outcome: 'completed_unverified' })
+    expect(ran.stderr).toContain("completed without this runner's verdict")
+    expect(existsSync(treeFolder(at, mark, 1))).toBe(true)
+    expect(git(at, 'rev-parse', `muster/${m}/1`)).toBe(main)
+    expect((await replies(dir, 1)).some((text) => text.startsWith("completed without this runner's verdict"))).toBe(true)
+    expect(await types(dir)).not.toContain('task.verified')
+  })
+
+  it('a run whose agent takes its claim away in the board file and completes the task is never done: nothing comes in, the clone is kept, and it exits 1', async () => {
+    const dir = tempDir()
+    const at = repo(dir)
+    const { mark, m } = await boardOf(dir)
+    const env = fakes(dir)
+    const main = git(at, 'rev-parse', 'main')
+    // The agent swaps the claim's token, so the runner's next renewal finds the claim lost, then completes the task.
+    writeFileSync(join(dir, 'steal.mjs'), "import { DatabaseSync } from 'node:sqlite'\nconst db = new DatabaseSync(process.env.MUSTER_DIR + '/main.db')\ndb.exec('pragma busy_timeout = 5000')\ndb.prepare(\"update tasks set claim_token = 'stolen' where id = ?\").run(Number(process.argv[2]))\n")
+    writeFileSync(join(dir, 'complete.mjs'), "import { DatabaseSync } from 'node:sqlite'\nconst db = new DatabaseSync(process.env.MUSTER_DIR + '/main.db')\ndb.exec('pragma busy_timeout = 5000')\ndb.prepare(\"update tasks set state = 'completed' where id = ?\").run(Number(process.argv[2]))\n")
+    await cli(dir, ['tasks', 'create', 'work', 't'])
+    const node = `${process.execPath} --no-warnings`
+    const agent = `cat >/dev/null; echo x > x.txt; git add x.txt; git commit -q -m x; ${node} ${dir}/steal.mjs $MUSTER_TASK; sleep 12; ${node} ${dir}/complete.mjs $MUSTER_TASK`
+    const ran = await cli(dir, ['run', '1', '--json', '--lease', '30s', '--task-worktree', '--cwd', at, '--', 'sh', '-c', agent], { env })
+    expect(ran.code).toBe(1)
+    expect(json(ran)).toMatchObject({ outcome: 'completed_unverified', lost: true })
+    expect(existsSync(treeFolder(at, mark, 1))).toBe(true)
+    expect(git(at, 'rev-parse', `muster/${m}/1`)).toBe(main)
+  }, 60_000)
+
   it("refuses a confined run whose task worktrees would go inside the board's folder, before it claims anything", async () => {
     const dir = tempDir()
     const at = repo(dir)
