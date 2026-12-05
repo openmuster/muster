@@ -38,10 +38,67 @@ compaction goes, and the output names it under `held by`:
 | A sync's unsent message | That event and every one after it |
 | A workflow request | The board's first `workflow.requested` event and every one after it |
 
-A cursor that nothing reads from any more still holds compaction back. A
+A cursor that nothing reads from any more still holds compaction back, until
+you drop it: see [Stale cursors](#stale-cursors). A
 board the daemon has run a workflow on never compacts past its first
 request: the daemon reads a run back from its request and from the events
 that made its tasks, and a task of any run may be reopened later.
+
+## Stale cursors
+
+A cursor stays where its reader left it. A script that stopped, a watcher
+removed from the board module, or a profile nobody uses keeps its cursor,
+and compaction never passes it.
+
+```text
+mu board cursors
+mu board drop-cursor <name> [--of <actor>]
+```
+
+`mu board cursors` lists every stored cursor that holds compaction, the
+furthest behind first:
+
+```text
+triage        local:user:ada+reader  1180  352 behind  since 2026-01-04 (45 days)
+watch:deploy  local:user:ada         1532  at the head
+```
+
+| Column | JSON | Meaning |
+| --- | --- | --- |
+| Name | `name` | The cursor's name, as its reader stores it |
+| Owner | `owner` | The actor that keeps it, such as `local:user:ada+reader`; `board` in text and `null` in JSON for sync's own |
+| Place | `seq` | Every event up to this one has been read |
+| Behind | `behind` | How many events the log holds after it |
+| Since | `since` | When the first of those was written, or `null` at the head: how long it has stopped compaction going further |
+
+With `--json` it prints `{ "head": <seq>, "cursors": [...] }`. Sync's rows
+that hold a time, not a place (`catchup:*`, `catchup-wait:*`,
+`sync:*:applied:*`), are not listed: they hold nothing.
+
+`mu board drop-cursor <name>` forgets one. When more than one actor keeps a
+cursor of that name, it is refused with `ambiguous_cursor` and `data.owners`:
+name the owner with `--of <actor>`. A name nobody keeps is `not_found`.
+Dropping is recorded in the log as a `cursor.dropped` event, by you, with the
+cursor's name, owner and place: see [Events](./04-events.md#the-rest).
+
+A reader that comes back after its cursor was dropped starts again as a new
+one does. A watcher, an outgoing webhook, sync and the daemon's workflows
+start from the board's head, so they never get what they hadn't read.
+Dropping a watcher's cursor (`watch:<name>`) also forgets the events it
+hadn't delivered, unless another owner still keeps a cursor of that name.
+Dropping a sync's (`sync:<name>`) forgets the messages it hadn't sent. Either
+way, those don't hold compaction any more. `mu inbox` and
+`--cursor` readers start from the oldest event the log still holds.
+
+`mu doctor`'s `cursors` check names a cursor that has been behind for more
+than 30 days, compaction's default age, and the `mu board drop-cursor` that
+drops it. It leaves out the cursors of watchers, outgoing webhooks and syncs
+the board module still declares: one of those that is behind is down, and
+`mu daemon status` says so. Of two cursors with a declared name, it leaves
+out only the one further on: the other was left under an earlier owner.
+
+Both commands run on the machine the board is on: against a board at a URL
+they are refused with `forbidden`.
 
 ## The checkpoint
 
@@ -131,6 +188,8 @@ events grow old.
 | Reason | Means |
 | --- | --- |
 | `invalid_days` | `--older-than` isn't a whole number of days, at least 1 |
+| `ambiguous_cursor` | `mu board drop-cursor` names a cursor more than one actor keeps: give `--of <actor>` |
+| `not_found` | `mu board drop-cursor` names a cursor nobody keeps |
 | `archive_failed` | The archive couldn't be written. Nothing was removed |
 | `forbidden` | The board is at a URL: compact it on its own machine |
 | `busy` | Other writers held the board too long: run it again |

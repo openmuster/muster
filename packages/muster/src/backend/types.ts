@@ -169,5 +169,11 @@ export type Backend = {
    */
   compact(request: { days?: number; archive?: boolean }): Promise<compaction.Compacted>
 
+  /** Every stored cursor that holds compaction back: its owner, its place, and how long it has been behind. File boards only. */
+  cursors(): Promise<ReturnType<typeof compaction.cursors>>
+
+  /** Forgets a stored cursor, and records that in the log as `cursor.dropped`. File boards only. */
+  dropCursor(caller: Caller, request: { name: string; of?: string }): Promise<ReturnType<typeof compaction.dropCursor>>
+
   close(): void
 }

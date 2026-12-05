@@ -29,6 +29,7 @@ ok       hops     no wake-up refused at the hop limit in the last day
 ok       sync     no board module: nothing syncs
 ok       inbound  no board module: no inbound webhook
 ok       cloud    no cloud runner set up: mu run runs agents on this machine
+ok       cursors  2 cursors, none behind by more than 30 days
 
 1 problem
 ```
@@ -60,6 +61,7 @@ machine's, not the board's.
 | `sync` | Every variable the [board module](../01-concepts/17-board-module.md)'s sync and outgoing webhooks name with `env()` is set, or there is no module | One isn't set, or the module doesn't load |
 | `inbound` | Every [inbound webhook](../03-guides/24-inbound-webhooks.md) the board module declares has its secret set, 16 characters or more, or there is none. It lists each webhook and its channel | A secret isn't set or is shorter, so `mu serve` refuses to start |
 | `cloud` | Each cloud runner and the GitHub App is set up whole, or not at all | One is set up halfway, the App's key file is open to others, or a runner is set up and the board has no URL a sandbox reaches |
+| `cursors` | No stored cursor has been behind for more than 30 days, the age `mu board compact` removes by default, or the board is at a URL or not made yet. A watcher's, outgoing webhook's or sync's cursor the board module still declares isn't counted: `mu daemon status` shows how far behind those are | A cursor's first unread event is older than that: `mu board compact` can't remove anything after it. The fix names `mu board drop-cursor` for the one furthest behind |
 
 The file checks are the files on [Files muster keeps](./08-files.md). File
 modes aren't checked on Windows.

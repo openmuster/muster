@@ -108,6 +108,20 @@ const tailText = (tail: Filter) => {
   return parts.length ? parts.join(' ') : 'everything'
 }
 
+/** `mu board cursors` as text: a line per cursor, in columns, the furthest behind first. */
+function cursorLines(cursors: { name: string; owner: string | null; seq: number; behind: number; since: string | null }[], now: number): string {
+  if (cursors.length === 0) return 'no cursors'
+  const rows = cursors.map((cursor) => [
+    cursor.name,
+    cursor.owner ?? 'board',
+    String(cursor.seq),
+    cursor.since === null ? 'at the head' : `${cursor.behind} behind`,
+    cursor.since === null ? '' : `since ${cursor.since.slice(0, 10)} (${Math.max(0, Math.floor((now - Date.parse(cursor.since)) / 86_400_000))} days)`,
+  ])
+  const widths = rows[0]!.map((_, at) => Math.max(...rows.map((row) => row[at]!.length)))
+  return rows.map((row) => row.map((cell, at) => (at === row.length - 1 ? cell : cell.padEnd(widths[at]!))).join('  ').trimEnd()).join('\n')
+}
+
 /**
  * Each watcher a module declares, as `mu daemon status` shows it: what it listens for, which host holds
  * its lease now, and how far its place (the cursor `watch:<name>`, kept as its profile) is behind the
@@ -779,10 +793,22 @@ const commands: Record<string, Command> = {
   },
 
   board: {
-    spec: { value: ['older-than'], bool: ['no-archive'] },
+    spec: { value: ['older-than', 'of'], bool: ['no-archive'] },
     async run(run, parsed) {
       const verb = parsed.positionals[0]
-      if (verb !== 'compact') throw misuse('unknown_command', verb === undefined ? 'Say what to do with the board: mu board compact.' : `Unknown board command "${verb}".`, 'One of: compact.')
+      if (verb === 'cursors') {
+        const listed = await run.team.backend.cursors()
+        return print(run, listed, () => cursorLines(listed.cursors, Date.now()))
+      }
+      if (verb === 'drop-cursor') {
+        const name = parsed.positionals[1]
+        if (name === undefined) throw misuse('missing_cursor', 'Name the cursor to drop: mu board drop-cursor <name>. mu board cursors lists them.')
+        const of = str(parsed.flags, 'of')
+        const profile = str(parsed.flags, 'as') ?? (run.io.env.MUSTER_PROFILE || undefined)
+        const done = await run.team.backend.dropCursor(await run.team.backend.self(profile ?? null), { name, ...(of !== undefined ? { of } : {}) })
+        return print(run, done, () => `dropped  cursor ${done.dropped.name}${done.dropped.owner ? ` of ${done.dropped.owner}` : ''}, at ${done.dropped.seq} (event ${done.seq})`)
+      }
+      if (verb !== 'compact') throw misuse('unknown_command', verb === undefined ? 'Say what to do with the board: mu board compact.' : `Unknown board command "${verb}".`, 'One of: compact, cursors, drop-cursor.')
       const given = str(parsed.flags, 'older-than')
       const days = given === undefined ? undefined : /^[0-9]+d?$/.test(given) ? Number(given.replace(/d$/, '')) : NaN
       if (days !== undefined && !(Number.isInteger(days) && days >= 1)) throw misuse('invalid_days', '--older-than takes a whole number of days, at least 1: --older-than 30.')

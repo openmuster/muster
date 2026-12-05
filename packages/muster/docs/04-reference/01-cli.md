@@ -162,6 +162,10 @@ housekeeping
   board compact [--older-than <days>] [--no-archive]
                                  remove old events every reader has passed,
                                  after a checkpoint; 30 days by default
+  board cursors                  the stored cursors compaction can't pass,
+                                 how far behind each is, and since when
+  board drop-cursor <name> [--of <actor>]
+                                 forget a cursor nothing reads any more
   conformance                    check a board behaves like one (it writes)
   doctor [--module <file>] [--no-module]
                                  check this machine's setup, and say what

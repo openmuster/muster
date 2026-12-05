@@ -137,6 +137,19 @@ anywhere, the archive's included, leaves the board as it was:
 A fold restores the checkpoint, copies every event still in the log, and
 applies only those after the checkpoint's `seq`.
 
+A cursor whose reader has gone holds the floor for good, so the owner can
+see and drop one: `mu board cursors` lists each cursor that is a hold, with
+its owner, its seq, how many events follow it and when the first of those
+was written; `mu board drop-cursor <name> [--of <actor>]` deletes it and
+appends `cursor.dropped` (`name`, `owner`, `seq`), by the caller, in no
+channel, in the same transaction. Dropping `watch:<name>` also deletes that
+watcher's `deliveries`, and sync's `sync:<key>` that key's `outbox_attempts`
+and `sending`: a reader with no cursor starts at the head and never asks for
+them. Cursors stay bookkeeping: a fold neither makes nor removes one. A
+reader whose cursor is gone starts as a new one does. `mu doctor` names a
+cursor whose first unread event is older than 30 days, except a watcher's,
+hook's or sync's that the board module still declares.
+
 What read old events before compaction existed now reads tables kept from
 the log, so the board shows the same afterwards: the report (`task_holds`,
 `tasks.updated_at`), the actors a caller held to channels sees

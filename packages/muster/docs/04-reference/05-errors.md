@@ -147,6 +147,8 @@ claimed answers `task_ready`, with the claim to run first.
 | `exists` | A backup or a download won't write over a file |
 | `invalid_days` | `mu board compact --older-than` is a whole number of days, at least 1 |
 | `archive_failed` | `mu board compact` couldn't write the removed events to their file beside the board. Nothing was removed; the message says why |
+| `missing_cursor` | `mu board drop-cursor` needs the name of the cursor to drop: `mu board cursors` lists them |
+| `ambiguous_cursor` | `mu board drop-cursor` names a cursor more than one actor keeps. `data.owners` lists them; say which with `--of <actor>` |
 | `missing_path` | A command needs a path |
 | `no_skills` | This install doesn't carry the skills |
 | `no_docs` | This install doesn't carry the docs |
