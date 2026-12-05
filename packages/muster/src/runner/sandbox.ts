@@ -137,7 +137,8 @@ function configFiles(cwd: string, base: string, home: string): string[] {
     for (const file of next) {
       if (!isFileAt(file)) continue
       // git expands each name as it does for an include (`~`, `~user/`, `%(prefix)/`): one left relative is the naming file's folder's.
-      const named = git(['config', '-z', '--file', file, '--type=path', '--get-regexp', INCLUDE_KEYS])
+      // In the working folder: git started in a repository it can't read fails there, whatever the file.
+      const named = git(['-C', cwd, 'config', '-z', '--file', file, '--type=path', '--get-regexp', INCLUDE_KEYS])
       if (named.status === 1) continue
       if (named.status !== 0) {
         const why = named.stderr?.toString().trim().split('\n')[0] || 'git gave no reason'

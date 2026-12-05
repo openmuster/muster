@@ -273,6 +273,29 @@ describe('sandboxPlan', () => {
     expect(() => sandboxPlan({ ...base, home: join(dir, 'home'), cwd: repo })).toThrow(expect.objectContaining({ reason: 'sandbox_unavailable', message: expect.stringContaining(join(repo, '.git/config')) }))
   })
 
+  it('each config file is read from the working folder, not the folder mu was started in', () => {
+    const dir = realpathSync(tempDir())
+    const broken = join(dir, 'broken')
+    mkdirSync(broken)
+    git(broken, 'init', '-q')
+    writeFileSync(join(broken, '.git/config'), '[core]\n\tbad line\n')
+    const repo = join(dir, 'repo')
+    mkdirSync(join(repo, 'conf'), { recursive: true })
+    git(repo, 'init', '-q')
+    git(repo, 'config', 'include.path', '../conf/git.inc')
+    const plan = () => sandboxPlan({ ...base, home: join(dir, 'home'), cwd: repo })
+    const before = plan().locked
+    expect(before).toContain(join(repo, 'conf/git.inc'))
+    // Started inside a repository git can't read: the plan for a working folder it can is the same.
+    const was = process.cwd()
+    process.chdir(broken)
+    try {
+      expect(plan().locked).toEqual(before)
+    } finally {
+      process.chdir(was)
+    }
+  })
+
   it('the config folder is never writable, only its claims; keys are a secret', () => {
     const plan = sandboxPlan({ ...base, writable: ['/home/ada/board', '/home/ada/.config/muster/claims'] })
     expect(plan.writable).toContain('/home/ada/.config/muster/claims')
