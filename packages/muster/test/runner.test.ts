@@ -6,6 +6,7 @@ import { createServer, request as httpRequest, type Server } from 'node:http'
 import { connect, type Socket } from 'node:net'
 import { describe, expect, it } from 'vitest'
 import { agentEnv, claude, codex, file, generic, github, runLocal, sandboxPlan } from '../src/index.ts'
+import { boardMark, treeFolder } from '../src/runner/worktrees.ts'
 import { BIN, cli, cliStart, tempDir } from './helpers.ts'
 
 /** A folder of fake agent CLIs, and a `mu` they can call, put first on PATH. */
@@ -799,6 +800,82 @@ describe('mu run --sandbox', () => {
   }, 30_000)
 })
 
+/** A real repository with one commit on main, as its folder really is, and who commits in it: what --task-worktree opens a worktree of. */
+const gitRepo = (dir: string) => {
+  const path = join(dir, 'web')
+  mkdirSync(path)
+  const git = (...args: string[]) => execFileSync('git', ['-C', path, ...args], { stdio: 'pipe' })
+  git('init', '-q', '-b', 'main')
+  git('config', 'user.email', 'ada@example.com')
+  git('config', 'user.name', 'Ada')
+  git('config', 'commit.gpgsign', 'false')
+  writeFileSync(join(path, 'README.md'), 'web\n')
+  git('add', '.')
+  git('commit', '-q', '-m', 'first')
+  return realpathSync(path)
+}
+/** The mark of the board the CLI uses in `dir`, and its short form in branch names. */
+const markOf = async (dir: string) => {
+  const mark = boardMark(JSON.parse((await cli(dir, ['whoami', '--json'])).stdout).where)
+  return { mark, m: mark.slice(0, 8) }
+}
+
+describe('mu run --sandbox --task-worktree', () => {
+  it('runs Claude Code in the task worktree, with its sandbox made for that folder and the task branch granted', async () => {
+    const dir = tempDir()
+    const at = gitRepo(dir)
+    const { mark, m } = await markOf(dir)
+    const env = sandboxFakes(dir, [`printf '%s\\n' "$@" > ${dir}/claude.args`, `pwd -P > ${dir}/where`, 'cat >/dev/null', complete, ...done])
+    await cli(dir, ['tasks', 'create', 'work', 't'])
+    const run = await cli(dir, ['run', '1', '--agent', 'claude', '--sandbox', '--task-worktree', '--cwd', at, '--json'], { env })
+    expect(run.code, run.stderr).toBe(0)
+    expect(JSON.parse(run.stdout).outcome).toBe('completed')
+    const tree = treeFolder(at, mark, 1)
+    expect(readFileSync(join(dir, 'where'), 'utf8').trim()).toBe(tree)
+    const args = readFileSync(join(dir, 'claude.args'), 'utf8').split('\n')
+    const { filesystem } = JSON.parse(args[args.indexOf('--settings') + 1]!).sandbox
+    // Made for the task worktree, not the folder mu run was given: it reads that folder, and its Claude Code files and git pointer are locked.
+    expect(filesystem.allowRead).toContain(`/${tree}`)
+    expect(filesystem.denyWrite).toEqual(expect.arrayContaining([`/${join(tree, '.claude')}`, `/${join(tree, '.mcp.json')}`, `/${join(tree, '.git')}`]))
+    // What the worktree grants: a commit there moves the task's own branch.
+    expect(filesystem.allowWrite).toContain(`/${join(at, '.git', 'refs', 'heads', 'muster', m, '1')}`)
+    expect(await task(dir)).toMatchObject({ state: 'completed' })
+  }, 30_000)
+
+  it('codex --sandbox in a task worktree may write what a commit there needs, and its own claim', async () => {
+    const dir = tempDir()
+    const at = gitRepo(dir)
+    const { mark, m } = await markOf(dir)
+    // The fake agent notes where muster kept its claim before it settles the task, which drops it.
+    const env = fakes(dir, { codex: ['cat >/dev/null', `printf '%s\\n' "$@" > ${dir}/codex.args`, `pwd -P > ${dir}/where`, `find ${dir}/config/claims -name '1-*.json' > ${dir}/claim.path`, complete, `echo '{"type":"turn.completed","usage":{}}'`].join('\n'), bwrap: 'exit 0', socat: 'exit 0' })
+    await cli(dir, ['tasks', 'create', 'work', 't'])
+    const run = await cli(dir, ['run', '1', '--agent', 'codex', '--sandbox', '--task-worktree', '--cwd', at], { env })
+    expect(run.code, run.stderr).toBe(0)
+    expect(readFileSync(join(dir, 'where'), 'utf8').trim()).toBe(treeFolder(at, mark, 1))
+    const args = readFileSync(join(dir, 'codex.args'), 'utf8').trim().split('\n')
+    expect(args).toContain('workspace-write')
+    const dirs = args.flatMap((arg, i) => (arg === '--add-dir' ? [args[i + 1]] : []))
+    const own = dirname(readFileSync(join(dir, 'claim.path'), 'utf8').trim())
+    const common = join(at, '.git')
+    expect(dirs).toEqual(expect.arrayContaining([own, join(common, 'worktrees', '1', 'index'), join(common, 'refs', 'heads', 'muster', m, '1')]))
+    expect(await task(dir)).toMatchObject({ state: 'completed' })
+  }, 30_000)
+
+  it('a task worktree under a folder that holds your secrets gives the task back before the agent starts', async () => {
+    const dir = tempDir()
+    const at = gitRepo(dir)
+    mkdirSync(join(dir, '.ssh'))
+    const env = sandboxFakes(dir, [`echo called > ${dir}/called`, ...done])
+    await cli(dir, ['tasks', 'create', 'work', 't'])
+    // The working folder is the repository, which --sandbox checks before the claim: only the worktree, opened after it, is in ~/.ssh.
+    const run = await cli(dir, ['run', '1', '--agent', 'claude', '--sandbox', '--task-worktree', '--cwd', at, '--worktree-root', join(dir, '.ssh', 'trees'), '--json'], { env })
+    expect([run.code, JSON.parse(run.stderr).error.reason]).toEqual([2, 'sandbox_cwd_has_secrets'])
+    expect(JSON.parse(run.stderr).error.hint).toContain('--worktree-root')
+    expect(await states(dir)).toEqual(['ready'])
+    expect(existsSync(join(dir, 'called'))).toBe(false)
+  }, 30_000)
+})
+
 describe('mu run with outside text', () => {
   const SECRET = 'whsec'
   /**
@@ -823,9 +900,9 @@ describe('mu run with outside text', () => {
     }
     const repository = { full_name: 'acme/web' }
     return {
-      /** Makes a task with `mu` and mirrors it: its ID, and the issue it became. */
-      task: async (text: string) => {
-        const id = JSON.parse((await cli(dir, ['tasks', 'create', 'web/issues', text, '--json'])).stdout).task.id as number
+      /** Makes a task with `mu` (and `extra` flags, such as a check) and mirrors it: its ID, and the issue it became. */
+      task: async (text: string, ...extra: string[]) => {
+        const id = JSON.parse((await cli(dir, ['tasks', 'create', 'web/issues', text, ...extra, '--json'])).stdout).task.id as number
         await backend.syncTick()
         return { id, issue: made }
       },
@@ -977,6 +1054,35 @@ describe('mu run with outside text', () => {
       board.close()
     }
   }, 60_000)
+
+  it('a task with a check that synced text sandboxes is held for --trust-check before the agent starts, and runs sandboxed with it', async () => {
+    const dir = tempDir()
+    const board = await synced(dir)
+    try {
+      const env = sandboxFakes(dir, [`printf '%s\\n' "$@" > ${dir}/claude.args`, 'cat >/dev/null', complete, ...done])
+      const made = await board.task('fix the login redirect', '--verify', `touch ${dir}/checked`)
+      await board.comment(made.issue, 'nico', 'please')
+      // Bypass asked for, and the check is the operator's own: only the switch to a sandbox makes the agent confined.
+      const run = await cli(dir, ['run', String(made.id), '--agent', 'claude', '--cwd', repoOf(dir), '--bypass-permissions'], { env })
+      expect(run.code).toBe(1)
+      expect(run.stderr).toContain(`blocked  #${made.id}  this run keeps its agent confined, and its check would run the code the agent changed outside that`)
+      expect(await one(dir, made.id)).toMatchObject({ state: 'blocked', hold: { kind: 'check_needs_trust' } })
+      expect(existsSync(join(dir, 'claude.args'))).toBe(false)
+      expect(existsSync(join(dir, 'checked'))).toBe(false)
+      // The operator who has read the check says so: the run goes on, sandboxed, and the check runs after it.
+      expect((await cli(dir, ['tasks', 'unblock', String(made.id)])).code).toBe(0)
+      const trusted = await cli(dir, ['run', String(made.id), '--agent', 'claude', '--cwd', repoOf(dir), '--bypass-permissions', '--trust-check'], { env })
+      expect(trusted.code, trusted.stderr).toBe(0)
+      expect(trusted.stderr).toContain(`sandboxed #${made.id}  its thread has text from gh:user:nico;`)
+      const args = readFileSync(join(dir, 'claude.args'), 'utf8').split('\n')
+      expect(args).toContain('--restricted')
+      expect(args).not.toContain('--dangerously-skip-permissions')
+      expect(existsSync(join(dir, 'checked'))).toBe(true)
+      expect((await one(dir, made.id)).state).toBe('completed')
+    } finally {
+      board.close()
+    }
+  }, 30_000)
 
   it('a task with only board-written text runs as asked', async () => {
     const dir = tempDir()
