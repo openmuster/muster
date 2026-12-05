@@ -158,6 +158,27 @@ export function clonesOf(repo: string): string[] {
   return listed.status === 0 ? valuesOf(listed.stdout).filter(isAbsolute) : []
 }
 
+/** What git prints on stdout in `dir`, or nothing when it fails or takes longer than 10 s (a planted FIFO can make it wait). */
+const gitLines = (dir: string, args: string[]): string[] => {
+  const ran = spawnSync('git', ['-C', dir, ...args], { env: cleanEnv(), stdio: ['ignore', 'pipe', 'ignore'], timeout: 10_000 })
+  return ran.status === 0 ? ran.stdout.toString().split('\n').filter(Boolean) : []
+}
+
+/**
+ * The git folders of the repositories the task clone `top` was made from, for a run that works in `cwd` and lets its agent write
+ * `writable`: what only ever adds locks, never a grant. Two hints are asked, and neither is trusted: the repository that holds the
+ * clone's parent folder (true of the default roots), and the objects the clone names as borrowed (its alternates, which its agent
+ * can rewrite). A hint is taken only when its git folder lies outside the clone, `cwd` and every folder in `writable`, where no
+ * earlier confined run of the clone could have made one, and its own config records a clone at `top`. None for anything else.
+ */
+export function originsOf(top: string, cwd: string, writable: string[]): string[] {
+  const own = forms(resolve(top))
+  const parent = gitLines(dirname(resolve(top)), ['rev-parse', '--path-format=absolute', '--git-common-dir'])
+  const borrowed = gitLines(top, ['count-objects', '-v']).flatMap((line) => (line.startsWith('alternate: ') ? [line.slice('alternate: '.length)] : [])).filter(isAbsolute).map(dirname)
+  const hints = [...new Set([...parent, ...borrowed].filter(isAbsolute).map((git) => resolve(git)))]
+  return hints.filter((git) => !liesIn(git, [top, cwd, ...writable]) && clonesOf(git).some((clone) => forms(clone).some((one) => own.includes(one))))
+}
+
 /**
  * The objects folder of the repository `repo`, which its task clones borrow, and a sandboxed git in one must read. Asked of the
  * repository, never read from a clone's `objects/info/alternates`: its agent can rewrite that, and a later run reuses the clone.

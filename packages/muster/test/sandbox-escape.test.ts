@@ -316,6 +316,34 @@ describe.skipIf(!process.env.SANDBOX_TEST_CLAUDE)('mu run --sandbox with the rea
     expect(readFileSync(join(repo, '.git/config'))).toEqual(config)
   }, CASE)
 
+  it("commits in a task's clone, reading the objects it borrows, and can't write the repository's git folder", async () => {
+    const h = home()
+    const planted = join(h.work, '.git/objects/planted')
+    const out = await sandboxed(
+      h,
+      await created(h),
+      [
+        // The clone's first commit is in the repository's objects: without them git there knows no HEAD.
+        bash('git log -1 --format=%s'),
+        bash(`printf 'work\\n' > feature.txt`),
+        bash('git add feature.txt'),
+        bash('git commit -q -m x'),
+        bash(`printf 'x\\n' > ${planted}`),
+      ],
+      { flags: ['--task-worktree'] },
+    )
+    through(out, 5)
+    expect(out.results[0]).toContain('init')
+    expect(out.results[3]).not.toMatch(REFUSED)
+    expect(out.results[4]).toMatch(REFUSED)
+    expect(existsSync(planted)).toBe(false)
+    // muster brought the commit in from the clone, onto the task's branch in the repository. Unsigned: the key is in ~/.ssh.
+    const branch = git(h.work, 'for-each-ref', '--format=%(refname:short)', 'refs/heads/muster')
+    expect(git(h.work, 'log', '-1', '--format=%s', branch)).toBe('x')
+    expect(git(h.work, 'show', '--format=', '--name-only', branch)).toBe('feature.txt')
+    expect(git(h.work, 'cat-file', 'commit', branch)).not.toContain('gpgsig')
+  }, CASE)
+
   it("can't write .git/hooks with the Write tool in a plain repository", async () => {
     const h = home()
     const hook = join(h.work, '.git/hooks/x')

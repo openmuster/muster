@@ -233,13 +233,23 @@ What it doesn't protect:
 - A sandboxed Claude Code run (`mu run --sandbox`, or a
   `--bypass-permissions` run that
   [outside text](./05-running-agents.md#text-from-outside) sandboxes) is
-  given its clone to write and nothing of your repository. A sandboxed run
-  in your repository's own folder can't write the folders task worktrees go
-  in (`.muster/worktrees`, `.muster-worktrees` and the one `--worktree-root`
-  names) or muster's state in `.git/muster`. Nor can it write the
-  repository's linked worktrees that lie in a folder it may write, as long
-  as git still lists them. Codex is guarded only by the refusal before the
-  claim, as muster can't lock files for it.
+  given its clone to write and your repository's objects to read, and
+  nothing else of your repository. In a folder it may write, it can't
+  change the folders task worktrees go in (`.muster/worktrees`,
+  `.muster-worktrees` and the one `--worktree-root` names), muster's state
+  in `.git/muster`, or another task's clone. muster finds the clones from
+  what it records in your repository's config, wherever their root is.
+  Codex is guarded only by the refusal before the claim, as muster can't
+  lock files for it.
+- A sandboxed run with `--cwd` set to a task's clone, instead of
+  `--task-worktree`, isn't given your repository's objects, so git in the
+  clone can fail. muster still locks the other clones once it finds the
+  repository the clone came from: through the folder that holds the clone,
+  or the objects the clone borrows. It can't tell for a clone whose root is
+  outside your repository and the folders the run may write, and whose
+  borrowed objects an earlier run changed. Other clones in the board's
+  folder aren't locked then. Run the task with `--task-worktree` from your
+  repository instead.
 
 ## What goes wrong
 

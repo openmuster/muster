@@ -1,10 +1,12 @@
 import { execFileSync, spawnSync } from 'node:child_process'
-import { appendFileSync, existsSync, linkSync, mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, linkSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { userInfo } from 'node:os'
 import { dirname, join, relative } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { boardHost, claude, claudeSettings, codex, generic, runLocal, sandboxPlan, sandboxSupport, secretIn, type Agent, type SandboxPlan } from '../src/index.ts'
 import { reason, tempDir } from './helpers.ts'
+import { originsOf } from '../src/runner/sandbox.ts'
+import { openTree } from '../src/runner/worktrees.ts'
 
 const base = { cwd: '/home/ada/dev/app', home: '/home/ada', path: '/usr/bin', config: '/home/ada/.config/muster', writable: ['/home/ada/board'], cache: '/tmp/c' }
 const git = (cwd: string, ...args: string[]) => execFileSync('git', ['-C', cwd, '-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], { stdio: 'pipe' })
@@ -145,6 +147,68 @@ describe('sandboxPlan', () => {
     git(repo, 'init', '-q')
     expect(existsSync(join(repo, '.git', 'muster'))).toBe(false)
     expect(sandboxPlan({ ...base, home: join(dir, 'home'), cwd: repo }).locked).toContain(join(repo, '.git', 'muster'))
+  })
+
+  describe("a task clone's repository, found only to add locks", () => {
+    const BOARD = 'ab'.repeat(8)
+    /** A repository with one commit, as its folder really is. */
+    const repoIn = (dir: string, name: string) => {
+      const repo = join(dir, name)
+      mkdirSync(repo)
+      git(repo, 'init', '-q', '-b', 'main')
+      git(repo, 'commit', '-q', '--allow-empty', '-m', 'x')
+      return repo
+    }
+    const alternatesOf = (clone: string) => join(clone, '.git', 'objects', 'info', 'alternates')
+
+    it('is found from the folder that holds the clone, under a default root, with its alternates stripped or rewritten', () => {
+      const dir = realpathSync(tempDir())
+      const repo = repoIn(dir, 'repo')
+      const tree = openTree({ repo, board: BOARD, task: 1 })
+      expect(originsOf(tree.path, tree.path, [])).toEqual([join(repo, '.git')])
+      rmSync(alternatesOf(tree.path))
+      expect(originsOf(tree.path, tree.path, [])).toEqual([join(repo, '.git')])
+      // Rewritten to name another repository's objects, one with a clone of its own and no record of this one: not taken.
+      const other = repoIn(dir, 'other')
+      openTree({ repo: other, board: BOARD, task: 2 })
+      writeFileSync(alternatesOf(tree.path), `${join(other, '.git', 'objects')}\n`)
+      expect(originsOf(tree.path, tree.path, [])).toEqual([join(repo, '.git')])
+      // A repository that is no task's clone has none.
+      expect(originsOf(repo, repo, [])).toEqual([])
+    })
+
+    it('is never one the clone could have made: a repository nested in it, its own git folder, or one in a folder the run writes, each recording it', () => {
+      const dir = realpathSync(tempDir())
+      const repo = repoIn(dir, 'repo')
+      const board = join(dir, 'board')
+      const tree = openTree({ repo, board: BOARD, task: 1 })
+      const forged = (git: string) => {
+        execFileSync('git', ['-C', git, 'config', `branch.muster/${BOARD.slice(0, 8)}/9.musterClone`, tree.path], { stdio: 'pipe' })
+        writeFileSync(alternatesOf(tree.path), `${join(git, 'objects')}\n`)
+        return originsOf(tree.path, tree.path, [board])
+      }
+      mkdirSync(board)
+      // Each records the clone and is named by its alternates: only the repository that holds it is taken.
+      expect(forged(join(repoIn(tree.path, 'nested'), '.git'))).toEqual([join(repo, '.git')])
+      expect(forged(join(tree.path, '.git'))).toEqual([join(repo, '.git')])
+      expect(forged(join(repoIn(board, 'planted'), '.git'))).toEqual([join(repo, '.git')])
+    })
+
+    it('is found for a bare repository with worktrees, with or without a .git file naming it', () => {
+      const dir = realpathSync(tempDir())
+      const source = repoIn(dir, 'source')
+      const [x, bare] = [join(dir, 'x'), join(dir, 'x', '.bare')]
+      git(dir, 'clone', '-q', '--bare', source, bare)
+      git(bare, 'worktree', 'add', '-q', join(x, 'main'), 'main')
+      const tree = openTree({ repo: bare, board: BOARD, task: 1 })
+      expect(tree.path.startsWith(join(x, '.muster', 'worktrees') + '/')).toBe(true)
+      // No .git in x: the folder that holds the clone is in no repository, and the alternates name it.
+      expect(originsOf(tree.path, tree.path, [])).toEqual([bare])
+      // With x/.git naming it, the folder that holds the clone finds it, alternates or not.
+      writeFileSync(join(x, '.git'), 'gitdir: ./.bare\n')
+      rmSync(alternatesOf(tree.path))
+      expect(originsOf(tree.path, tree.path, [])).toEqual([bare])
+    })
   })
 
   it("git's own variables can't point it at another repository, and a repository it can't read is locked whole", () => {

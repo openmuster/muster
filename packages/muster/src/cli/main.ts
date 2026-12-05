@@ -49,7 +49,7 @@ import { inspect } from '../inspect/server.ts'
 import { spawn as spawnProcess } from 'node:child_process'
 import { AGENTS, generic, isSessionId, type Agent, type Unsandboxed } from '../runner/agents.ts'
 import { KEEP_LOGS_MS, agentEnv, ensureWorktree, runLocal } from '../runner/local.ts'
-import { boardHost, clonesOf, isThisMachine, liesIn, objectsOf, sandboxPlan, secretIn, type SandboxPlan } from '../runner/sandbox.ts'
+import { boardHost, clonesOf, isThisMachine, liesIn, objectsOf, originsOf, sandboxPlan, secretIn, type SandboxPlan } from '../runner/sandbox.ts'
 import { outsideAuthors } from '../runner/outside.ts'
 import { verifyUntilDone } from '../runner/verify.ts'
 import { failIdle, idleTimeout } from '../runner/idle.ts'
@@ -2216,7 +2216,7 @@ async function runAgent(run: Run, parsed: Parsed, onKind?: (kind: string) => voi
   if (planned && !on(parsed.flags, 'bypass-permissions')) refuseWritableRoot(planned, writable)
   // Where task worktrees go in this repository, which a sandbox locks where its agent may write: the default folders, this run's,
   // and every task clone made from it. Only a sandbox needs them: --sandbox, or a bypassed run outside text sandboxes.
-  const roots = sandboxed || on(parsed.flags, 'bypass-permissions') ? treeRoots(cwd, treeRootFlag) : []
+  const roots = sandboxed || on(parsed.flags, 'bypass-permissions') ? treeRoots(cwd, treeRootFlag, writable) : []
   // The cache folders a sandboxed run makes: before the claim for --sandbox, or after it when outside text sandboxes a bypassed run. Removed however the run ends.
   const caches: string[] = []
   try {
@@ -2246,16 +2246,38 @@ function exposedRoot(planned: TreePlan | null, me: Holder, writable: string[] | 
 /**
  * The folders task worktrees go in for the repository `cwd` is in: both defaults, as which one a run takes depends on where its board
  * is, and `root` when it is named; and each task clone made from the repository, wherever it went, as an earlier run may have named
- * another root. Only `cwd`'s own repository: in a task's clone, that is the clone, as nothing in it an agent can't rewrite names the
- * repository it was made from. None outside a repository but an absolute `root`.
+ * another root. In a task's clone, a repository of its own, those of the repository it was made from too, when that one confirms it
+ * (`originsOf`): they only ever add locks. Each repository is asked on its own, so one that fails costs only its own folders. None
+ * outside a repository but an absolute `root`.
  */
-function treeRoots(cwd: string, root: string | undefined): string[] {
+function treeRoots(cwd: string, root: string | undefined, writable: string[]): string[] {
+  let here: string
   try {
-    const repo = repoOf(cwd)
-    return [...new Set([...[DEFAULT_ROOT, SIBLING_ROOT, ...(root ? [root] : [])].map((one) => workspaceRoot({ repo, boardDir: null, root: one })), ...clonesOf(repo)])]
+    here = repoOf(cwd)
   } catch {
     return root && isAbsolute(root) ? [root] : []
   }
+  const of = (repo: string): string[] => {
+    try {
+      return [...[DEFAULT_ROOT, SIBLING_ROOT, ...(root ? [root] : [])].map((one) => workspaceRoot({ repo, boardDir: null, root: one })), ...clonesOf(repo)]
+    } catch {
+      return []
+    }
+  }
+  const origin = (git: string): string[] => {
+    try {
+      return of(repoOf(git))
+    } catch {
+      return []
+    }
+  }
+  let origins: string[] = []
+  try {
+    origins = originsOf(here, cwd, writable)
+  } catch {
+    // A hint that can't be read is no origin: the repository here keeps its own folders.
+  }
+  return [...new Set([...of(here), ...origins.flatMap(origin)])]
 }
 
 /** Why a sandboxed run can't start here: its working folder holds a secret, or this machine (or the agent installed on it) can't be sandboxed. */

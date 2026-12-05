@@ -921,11 +921,13 @@ describe('mu run --sandbox --task-worktree', () => {
     const args = readFileSync(join(dir, 'claude.args'), 'utf8').split('\n')
     expect(JSON.parse(args[args.indexOf('--settings') + 1]!).sandbox.filesystem.allowWrite).toContain(`/${join(at, '.muster')}`)
     expect(deniedWrite(dir)).toEqual(expect.arrayContaining([`/${one}`, `/${two}`]))
-    // Run with --cwd in one of them, nothing that is its own folder or holds it is locked. A clone is a repository of its own, and
-    // nothing in it an agent can't rewrite names the repository it was made from, so the other clones aren't looked up from there.
+    // Run with --cwd in one of them, the other is locked, and nothing that is its own folder or holds it. The clone is a repository of
+    // its own: the one it was made from is found, and confirms it, outside the clone and the folders the run writes.
     const inside = await cli(dir, ['run', String(await newTask(dir, board)), '--agent', 'claude', '--sandbox', '--cwd', one], { env: { ...notesArgs(dir), ...board } })
     expect(inside.code, inside.stderr).toBe(0)
-    expect(deniedWrite(dir).filter((path) => one === path.slice(1) || one.startsWith(`${path.slice(1)}/`))).toEqual([])
+    const denied = deniedWrite(dir)
+    expect(denied).toContain(`/${two}`)
+    expect(denied.filter((path) => one === path.slice(1) || one.startsWith(`${path.slice(1)}/`))).toEqual([])
   }, 30_000)
 
   it('a sandboxed run may not write the folders task worktrees go in, before any is made there', async () => {
