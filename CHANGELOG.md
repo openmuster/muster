@@ -78,6 +78,14 @@ or Notion, or sends scheduled messages.
   address, stops `mu serve` with `invalid_proxy`, and `mu doctor` checks
   `MUSTER_TRUST_PROXIES`. See "Give each client behind the proxy its own
   allowance" in the server guide.
+- `mu board cursors` lists every stored cursor that holds compaction back:
+  its owner, its place, how many events follow it, and since when it has
+  been behind. `mu board drop-cursor <name> [--of <actor>]` forgets one
+  whose reader has gone, so `mu board compact` can pass it, and records the
+  drop in the log as a `cursor.dropped` event with who dropped it and where
+  the cursor stood. `mu doctor` has a `cursors` check that names a cursor
+  behind for more than 30 days and the command that drops it. See "Stale
+  cursors" in the compaction reference.
 - In the inspector, each task's state starts with a glyph, so a column of
   states reads at a glance: `◌` waiting, `○` ready, `●` claimed, `‖`
   blocked, `✓` completed, `✕` failed, `–` canceled. A failed or blocked task

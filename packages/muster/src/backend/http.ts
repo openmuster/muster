@@ -116,6 +116,12 @@ export function http(options: HttpOptions): Backend {
     compact: async () => {
       throw new Failure('forbidden', 'A board is compacted on the machine the board is on.')
     },
+    cursors: async () => {
+      throw new Failure('forbidden', "A board's cursors are listed on the machine the board is on.")
+    },
+    dropCursor: async () => {
+      throw new Failure('forbidden', "A board's cursors are dropped on the machine the board is on.")
+    },
     close() {},
   } as Record<string, unknown>
   for (const route of ROUTES) backend[route] = (caller: Caller, ...args: unknown[]) => call(route, caller, { method: 'POST', args })
