@@ -99,6 +99,7 @@ describe('serve', () => {
       taskFail: [{ id: task.id }],
       taskBlock: [{ id: task.id }],
       taskUnblock: [{ id: task.id }],
+      taskAnswer: [{ ids: [task.id], text: 'x' }],
       taskReopen: [{ id: task.id }],
       taskCancel: [{ id: task.id }],
       taskAssign: [{ id: task.id, for: 'fixer' }],
@@ -127,7 +128,9 @@ describe('serve', () => {
         answer = await backend[route]!(me, ...cases[route])
       } catch (error) {
         // Refused because of where it was aimed, not because the case was malformed: that would prove nothing.
-        const reason = (error as { reason?: string }).reason
+        // An answer to many tasks is refused as a whole, and says each task's reason in its data.
+        const refusal = error as { reason?: string; data?: { errors?: { reason: string }[] } }
+        const reason = refusal.reason === 'answer_refused' ? refusal.data?.errors?.[0]?.reason : refusal.reason
         if (reason !== 'not_found' && reason !== 'forbidden') refusedOtherwise.push(`${route}: ${reason}`)
         continue
       }
@@ -330,6 +333,10 @@ describe('serve', () => {
     expect(await reason(reader.taskNeeds({ id: task.id, needs: [held.id] }))).toBe('forbidden')
     expect(await reason(reader.taskBlock({ id: task.id, reason: 'mine now' }))).toBe('forbidden')
     expect(await reason(reader.taskUnblock({ id: held.id }))).toBe('forbidden')
+    // Answering many at once takes what each reply and unblock takes: refused as a whole, with each task's reason.
+    const answered = await reader.taskAnswer({ ids: [held.id], text: 'go' }).catch((error: { reason: string; data: { errors: { reason: string }[] } }) => error)
+    expect(answered).toMatchObject({ reason: 'answer_refused', data: { errors: [{ id: held.id, reason: 'forbidden' }] } })
+    expect((await owner.readThread({ id: held.id })).replies).toEqual([])
     expect(await reason(reader.taskReopen({ id: failed.task.id }))).toBe('forbidden')
     const standup = await owner.scheduleCreate({ channel: 'work', text: 'standup', every: 600 })
     expect(await reason(reader.scheduleCancel({ id: standup.id }))).toBe('forbidden')

@@ -51,6 +51,36 @@ mu tasks unblock 1
 mu tasks --state ready
 ```
 
+## Answer several questions at once
+
+When agents ask the same thing, or you have answers for a channel's worth of
+questions, answer them in one command. Here two tasks are made already held
+with kind `needs_input`, as an agent's block leaves them:
+
+```bash steps
+mu tasks create work/billing "Pick the currency for invoices." --hold needs_input --reason "EUR or USD?"
+mu tasks create work/billing "Write the invoice footer." --hold needs_input --reason "legal name or brand name?"
+mu tasks answer --channel work/billing "EUR, and the legal name. Finance confirms both on Friday."
+```
+
+`mu tasks answer` posts your text as a reply in each task's thread, then
+unblocks it, in one write:
+
+```text
+answered  #8  ready
+answered  #11  ready
+```
+
+With `--channel` it answers every task in that channel blocked with kind
+`needs_input`; `work/` takes the channels under `work` too, and `--kind`
+picks another kind. To answer only some, name them:
+`mu tasks answer 8 11 "<text>"`. The last argument is the text. A task you
+name that isn't blocked with that kind is skipped, and the output says why.
+
+It answers all of them or none. If one task can't be answered, because it
+isn't yours or doesn't exist, nothing is written and the error names each
+such task. Leave those out and run it again.
+
 ## Have the agent wait for your answer
 
 For a question you can answer within the timeout, the agent can wait inside
@@ -113,10 +143,10 @@ mu tasks claim --ready work/payments --as claude || echo "nothing to take"
 The claim finds nothing: a `--ready` claim never takes a blocked task.
 `--hold` creates and blocks the task in one write, so no agent can claim it in
 between. When its time comes, unblock it like any other, with the ID `create`
-printed (8 here):
+printed (18 here):
 
 ```bash steps
-mu tasks unblock 8
+mu tasks unblock 18
 mu tasks --state ready
 ```
 

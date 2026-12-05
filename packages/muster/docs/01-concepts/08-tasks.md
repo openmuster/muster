@@ -184,6 +184,8 @@ mu tasks block 12 "which redirect is the bug?" --kind needs_input
 A result or a reason holds 1,000 characters and is final. Completing readies
 every task that waited only for this one, and names them. Blocking ends the
 claim; the task's owner answers in the thread and runs `tasks unblock`.
+`tasks answer` does both for up to 100 held tasks in one write, all or none: see
+[Answer several questions at once](../03-guides/11-person-in-the-loop.md#answer-several-questions-at-once).
 
 Run the work, read its output, then settle, in a command of its own.
 

@@ -1,9 +1,9 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
 import { Failure, misuse } from '../failure.ts'
-import { actorId, channelScope, inScope, KIND, labelFilter, matchesLabels, profileName, type By, type Caller, type Message } from '../model.ts'
+import { actorId, channelScope, inScope, KIND, labelFilter, matchesLabels, messageText, profileName, type By, type Caller, type Message } from '../model.ts'
 import { append, type Draft } from '../store/log.ts'
 import { allowed, appendAs, authorize, byOf, findMessage, fingerprintBy, limitOf, messageFor, once, type Context, type IdempotencyMatch } from './context.ts'
-import { hooks, post, type PostRequest } from './messages.ts'
+import { hooks, post, reply, type PostRequest } from './messages.ts'
 
 export const LEASE_MIN_S = 30
 export const LEASE_DEFAULT_S = 900
@@ -694,6 +694,98 @@ export function unblock(ctx: Context, caller: Caller, request: { id: number }): 
     emit({ type: `task.${restingState(ctx, needs)}`, by: byOf(caller), channel: root.channel, thread: root.id, data: { id: row.id, from: 'blocked' } })
     return { task: view(ctx, row.id), changed: true }
   })
+}
+
+/** The most tasks one answer reaches: as many as a plan makes. */
+const ANSWER_MAX = PLAN_MAX
+
+export type AnswerRequest = {
+  /** The tasks to answer, by ID. Give these or `channel`. */
+  ids?: number[]
+  /** Every task blocked with `kind` in this channel, or under it with a trailing `/`, that the caller may read. */
+  channel?: string
+  /** The hold kind a task must be blocked with to be answered. Default `needs_input`. */
+  kind?: string
+  /** The answer, posted as a reply in each task's thread. */
+  text: string
+  idempotencyKey?: string
+}
+
+/** A task an answer left alone, and why: it isn't blocked, or it is blocked for something other than the kind asked about. */
+export type AnswerSkip = { id: number; reason: 'not_blocked' | 'other_kind'; message: string }
+export type Answered = { answered: { task: Task; reply: Message }[]; skipped: AnswerSkip[] }
+
+/**
+ * Answers many held tasks in one write: a reply in each one's thread with the same text, then an unblock,
+ * each with the checks it takes on its own. A task that isn't blocked with the kind asked about is skipped,
+ * and said so. Any other refusal is about the task it names, and they are all returned together: then
+ * nothing is written, so an answer never reaches some of the tasks it was meant for and not the rest.
+ */
+export function answer(ctx: Context, caller: Caller, request: AnswerRequest): Answered {
+  const text = messageText(request.text)
+  const kind = request.kind ?? 'needs_input'
+  if (!KIND.test(kind)) throw misuse('invalid_kind', `"${kind}" isn't a kind.`, 'A kind is lowercase letters, numbers, ".", "_" and "-".')
+  const byIds = request.ids !== undefined
+  if (byIds === (request.channel !== undefined)) throw misuse('invalid_args', 'Name the tasks to answer, or a channel, not both.', 'mu tasks answer <id>... "<text>", or mu tasks answer --channel <channel> "<text>".')
+  if (byIds && (!Array.isArray(request.ids) || request.ids.length === 0 || !request.ids.every(isId))) throw misuse('invalid_id', 'Name the tasks to answer by their IDs.')
+  const ids = byIds ? [...new Set(request.ids)] : []
+  if (ids.length > ANSWER_MAX) throw misuse('too_many_tasks', `An answer reaches at most ${ANSWER_MAX} tasks.`, 'Answer them in several writes.')
+  const scope = byIds ? null : channelScope(request.channel!)
+  const nested: Context = { ...ctx, db: { ...ctx.db, write: (fn) => fn() } }
+  const recall = (ref: { answered: [number, number][]; skipped: AnswerSkip[] }): Answered => ({
+    answered: ref.answered.map(([id, replyId]) => ({ task: view(ctx, id), reply: findMessage(ctx.db, replyId)! })),
+    skipped: ref.skipped,
+  })
+  return once(
+    ctx,
+    caller,
+    request.idempotencyKey,
+    { op: 'tasks.answer', ids, channel: scope, kind, text },
+    () => {
+      // The tasks a channel holds that are waiting on this kind of answer, oldest first: one the caller can't read isn't there for it.
+      const targets = byIds
+        ? ids
+        : (ctx.db.raw.prepare("select id from tasks where state = 'blocked' and hold_kind = ? order by id").all(kind) as { id: number }[])
+            .map((row) => ({ id: row.id, root: findMessage(ctx.db, row.id) }))
+            .filter(({ root }) => root !== null && !root.deleted && inScope(root.channel, scope!) && allowed(caller, root.channel, 'read'))
+            .map(({ id }) => id)
+      if (targets.length > ANSWER_MAX) throw new Failure('too_many_tasks', `${targets.length} tasks in ${request.channel} wait on ${kind}, and an answer reaches at most ${ANSWER_MAX}.`, { hint: 'Narrow it to a channel under this one, or name the tasks by ID.' })
+      const answered: [number, number][] = []
+      const skipped: AnswerSkip[] = []
+      const errors: { id: number; reason: string; message: string }[] = []
+      for (const id of targets) {
+        try {
+          const { row } = taskFor(ctx, caller, id)
+          if (row.state !== 'blocked') {
+            skipped.push({ id, reason: 'not_blocked', message: `Task ${id} is ${row.state}, not blocked.` })
+            continue
+          }
+          if (row.hold_kind !== kind) {
+            skipped.push({ id, reason: 'other_kind', message: `Task ${id} is blocked as ${row.hold_kind}, not ${kind}.` })
+            continue
+          }
+          // The same two writes, with the same checks, as answering it on its own: the reply first, so whoever
+          // takes the task next finds the answer in its thread.
+          const posted = reply(nested, caller, { to: id, text })
+          unblock(nested, caller, { id })
+          answered.push([id, posted.id])
+        } catch (error) {
+          if (!(error instanceof Failure)) throw error
+          errors.push({ id, reason: error.reason, message: error.message })
+        }
+      }
+      if (errors.length) {
+        const named = errors.map((error) => `#${error.id} ${error.reason}`).join(', ')
+        throw new Failure('answer_refused', `${errors.length} of ${targets.length} ${targets.length === 1 ? 'task' : 'tasks'} can't be answered (${named}), so none was.`, {
+          hint: 'Leave those out, or have their owner answer them.',
+          data: { errors },
+        })
+      }
+      const ref = { answered, skipped }
+      return { answer: recall(ref), ref }
+    },
+    recall,
+  )
 }
 
 export function reopen(ctx: Context, caller: Caller, request: { id: number; round?: boolean }): { task: Task; changed: boolean } {

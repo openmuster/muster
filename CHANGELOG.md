@@ -50,6 +50,16 @@ or Notion, or sends scheduled messages.
   with the count and the first and last seq, as `MUSTER_BATCH_*` for a
   command: a pointer, not the events' text. A `coalesce` run gets `batch`
   too. A restart mid-batch loses nothing and wakes nothing twice.
+- `mu tasks answer <id>... "<text>"` answers several held tasks at once: it
+  posts the text as a reply in each task's thread and unblocks it, all in one
+  write. `--channel <channel>` answers every task there blocked with kind
+  `needs_input`, and `--kind` picks another kind. A task that isn't blocked
+  with that kind is skipped, and the output says why. Each task is checked as
+  `mu reply` and `mu tasks unblock` check it, and if one can't be answered
+  nothing is written: the error, `answer_refused`, names each such task. On
+  the handle and over HTTP it is `taskAnswer`, and `mu mcp` takes it as
+  `tasks answer`. `answer` is now a verb of `mu tasks`, so `mu tasks answer`
+  no longer lists a channel named `answer`: `mu tasks '#answer'` does.
 - `mu daemon install` works on Linux. It writes a systemd user unit,
   `~/.config/systemd/user/muster-daemon-<board>.service`, then runs
   `systemctl --user daemon-reload` and `enable --now`. Like the LaunchAgent,

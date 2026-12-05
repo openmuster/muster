@@ -305,6 +305,7 @@ States: `waiting`, `ready`, `claimed`, `blocked`, `completed`, `failed`,
 | `tasks fail` | `claimed` (holder) | `failed` |
 | `tasks block` | `ready`, `claimed` (holder), `waiting` (owner) | `blocked`, with a `kind` and a reason |
 | `tasks unblock` | `blocked` | `ready` or `waiting` |
+| `tasks answer` | `blocked` with a kind, `needs_input` by default | `ready` or `waiting`, after a reply in its thread |
 | `tasks reopen` | `failed` | `ready` or `waiting` |
 | `tasks cancel` | any open | `canceled` |
 | `tasks assign` | any open, unclaimed | same, `for` set or cleared |
@@ -329,6 +330,13 @@ States: `waiting`, `ready`, `claimed`, `blocked`, `completed`, `failed`,
   A hold is not always a question: `backlog` is the convention for work parked
   for later (`tasks create --hold backlog`). The board treats every kind
   alike; readers tell them apart with a kind filter (section 6).
+- **Answering several at once.** `tasks answer` takes up to 100 tasks, by ID or
+  every task in a channel (or subtree) held with a kind, and gives each a reply
+  with the same text and an unblock, in one write. Each is checked as `reply`
+  and `unblock` check it alone. A task that isn't blocked with that kind is
+  skipped and said so (`not_blocked`, `other_kind`). Any other refusal refuses
+  the whole answer (`answer_refused`, each task's reason in `data.errors`), and
+  nothing is written.
 - **Results and reasons** are text of at most 1,000 characters and final.
 - **Second-level status** is not a state. "Awaiting approval" is `blocked` with
   kind `awaiting_approval`. "Tests failed" is `failed` with its reason, or a

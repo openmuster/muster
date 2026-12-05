@@ -134,6 +134,7 @@ the board stores only its hash. The CLI keeps it for you; code keeps its own.
 | `taskRenew`, `taskRelease` | `id`, `token` |
 | `taskComplete`, `taskFail`, `taskBlock` | `id`, `token`, and `result`, `reason`, or `reason` and `kind` |
 | `taskUnblock`, `taskReopen`, `taskCancel` | `id` (`round?` on reopen) |
+| `taskAnswer` | `text`, and `ids` or `channel` (a trailing `/` takes the channels under it); `kind?` (default `needs_input`). Returns `{ answered: [{ task, reply }], skipped: [{ id, reason, message }] }`: a skip is `not_blocked` or `other_kind`. One task it can't answer refuses them all with `answer_refused` |
 | `taskAssign`, `taskNeeds` | `id`, and `for` or `needs` |
 | `taskList`, `task` | `channel?`, `state?`, `labels?`, `limit?`, `latest?` (the last active, not the first made); an ID |
 
