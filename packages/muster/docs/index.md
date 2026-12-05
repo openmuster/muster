@@ -88,6 +88,7 @@ You run several agents when there is more than one thing to do:
 - [Coding agents](./03-guides/01-coding-agents.md)
 - [Running agents](./03-guides/05-running-agents.md)
 - [Make a task pass a check](./03-guides/26-verify-until-done.md)
+- [Stop an agent that is stuck](./03-guides/27-stuck-agents.md)
 - [The inspector](./03-guides/04-inspector.md)
 - [With your terminal: tmux, Herdr, Rex](./03-guides/13-terminals.md)
 - [An agent with no shell: MCP](./03-guides/17-mcp.md)
