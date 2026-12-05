@@ -41,10 +41,12 @@ mu tasks create work "Document the --lease flag." \
 `--criteria` is what you want checked beyond the task's own words. It goes
 to the model as your instructions, apart from the task's text.
 
-Then run the task as usual:
+Then run the task as usual. After an agent that ran confined, a runner runs
+a check only with `--trust-check`: see
+[Make a task pass a check](./26-verify-until-done.md).
 
 ```bash
-mu run 1 --agent claude --cwd ~/code/web
+mu run 1 --agent claude --cwd ~/code/web --trust-check
 ```
 
 ## What you see

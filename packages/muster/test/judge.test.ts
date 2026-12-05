@@ -274,7 +274,7 @@ describe('mu judge as a task check', () => {
     // A check runs with the agent's environment: the key reaches it, and the agent, only when named.
     const env = { PATH: muOnPath(dir), ANTHROPIC_API_KEY: key(), ANTHROPIC_BASE_URL: api.url, MUSTER_AGENT_ENV: 'ANTHROPIC_API_KEY,ANTHROPIC_BASE_URL' }
     await cli(dir, ['tasks', 'create', 'work', 'Write the release notes.', '--judge', 'mu judge'])
-    const ran = await cli(dir, ['run', '1', '--json', '--', 'sh', '-c', 'cat >/dev/null; mu tasks complete $MUSTER_TASK "notes in NOTES.md" >/dev/null'], { env })
+    const ran = await cli(dir, ['run', '1', '--trust-check', '--json', '--', 'sh', '-c', 'cat >/dev/null; mu tasks complete $MUSTER_TASK "notes in NOTES.md" >/dev/null'], { env })
     expect([ran.code, ran.stderr]).toEqual([0, ''])
     expect(JSON.parse(ran.stdout)).toMatchObject({ task: 1, outcome: 'completed' })
     const thread = JSON.parse((await cli(dir, ['read', '1', '--json'])).stdout) as { replies: { text: string }[] }
