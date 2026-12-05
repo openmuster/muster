@@ -190,7 +190,7 @@ process.once('SIGTERM', () => {
 | Key | What it does |
 | --- | --- |
 | `tail` | What to listen for: the filter `events` takes |
-| `run` | Called with `{ event, board, signal, watcher, attempt, cause, batch }` for each event that matches. `cause` is the run's cause handle. `batch` is there for a gathered run: `{ by, key, count, first, last }`. A throw is a failed delivery |
+| `run` | Called with `{ event, board, signal, watcher, attempt, cause, batch, triage }` for each event that matches. `cause` is the run's cause handle. `batch` is there for a gathered run: `{ by, key, count, first, last }`. `triage` is there when the watcher's triage said to wake. A throw is a failed delivery |
 | `as` | The profile it writes as. Its own writes never wake it; a message it scheduled does |
 | `timeout` | How long one run may take: `'60s'` unless given. Then `signal` aborts, the run counts as failed, and the `board` it was given refuses to write |
 | `coalesce` | Gathers a thread's events: once its oldest undelivered one is this old (`'30s'`), one run gets the newest, standing for the rest |
@@ -199,6 +199,7 @@ process.once('SIGTERM', () => {
 | `batchMax` | The most events one gathered run stands for, 1 to 500. A batch this full wakes at once. Default 500 |
 | `maxWaitMs` | With `debounceMs`: once a batch's oldest event is this old it wakes, however steady the stream. From `debounceMs` to 24 hours; default ten times `debounceMs` |
 | `hopLimit` | This watcher's own [hop limit](../01-concepts/09-watchers.md#loops-stop-at-the-hop-limit), in place of the board's. `Infinity` wakes it for every event, for a watcher that only tells a person or keeps a record |
+| `triage` | A cheap model's look before each run: `{ instructions, key?, model?, labels?, maxTokens?, maxInputTokens?, dailyTokens?, timeout? }`. Off unless given. A skip runs nothing and is recorded as a `wake.skipped` event; a wake runs with `triage: { priority, reason, label }`; no answer wakes as if there were none. See [Triage wakes with a model](../03-guides/30-triage-wakes-with-a-model.md) |
 
 A length of time is milliseconds, or text such as `'500ms'`, `'30s'`, `'5m'`,
 `'1h'`. `event` is exactly what `mu tail --json` prints for it, typed by
@@ -282,6 +283,14 @@ refuses `causedBy`. An event more hops from a person than the watcher's
 `wake.refused` event on its thread, once. A `wake.refused` event wakes no
 watcher. `deliver()` counts them as `refused`, when there were any.
 
+A watcher with `triage` asks its model before each run, once for each wake:
+a run tried again isn't asked about again. The host reads each triage's key
+when it starts, and fails with `invalid_config`, naming the variable, if it
+isn't set. A skip is marked delivered, logged as `triage ... skip`, and
+recorded as a `wake.skipped` event by `board` on the thread, once; a
+`wake.skipped` event wakes no watcher and goes to no outgoing webhook.
+`deliver()` counts skips as `skipped`, when there were any.
+
 ### Waking a command
 
 `command()` is a `run` that starts a command: the way to wake an agent.
@@ -307,7 +316,8 @@ nothing of this process's environment but `PATH`, `HOME` and the like, the
 names `env` lists, and a pointer to what happened: `MUSTER_THREAD`,
 `MUSTER_CHANNEL`, `MUSTER_EVENT`, `MUSTER_EVENT_TYPE`, `MUSTER_WATCHER`,
 `MUSTER_ATTEMPT`, `MUSTER_PROFILE` (the watcher's `as`), `MUSTER_CAUSE` (the
-run's cause handle), for a gathered run `MUSTER_BATCH_BY`, `MUSTER_BATCH_KEY`,
+run's cause handle), with triage `MUSTER_TRIAGE_PRIORITY` and
+`MUSTER_TRIAGE_LABEL` (never its reason), for a gathered run `MUSTER_BATCH_BY`, `MUSTER_BATCH_KEY`,
 `MUSTER_BATCH_COUNT`, `MUSTER_BATCH_FIRST` and `MUSTER_BATCH_LAST`, and
 `MUSTER_DIR` and
 `MUSTER_BOARD` for the board the handle has; `MUSTER_URL` and
