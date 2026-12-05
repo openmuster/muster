@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process'
 import { redact } from '../config/redact.ts'
 import type { TaskCheck } from '../core/tasks.ts'
 import type { Board } from '../handle.ts'
+import { modelUsage, type ModelUsage } from '../model.ts'
 
 /**
  * What a judge reads on stdin, as one JSON document: the task, what its holder said when it said done, and
@@ -15,11 +16,23 @@ export type JudgeInput = {
   run: { kind: string; log: string | null }
 }
 
-/** What a judge answers on stdout: one JSON object, the last line of its output that is one. */
-export type JudgeVerdict = { pass: boolean; reason: string }
+/**
+ * What a judge answers on stdout: one JSON object, the last line of its output that is one. Two keys may be
+ * added beside `pass` and `reason`. `unavailable: true` says the judge couldn't judge (no key, no network, the
+ * API down): the runner holds the task and uses no attempt, whatever `pass` says. `usage` says what its model
+ * call used: `{ model, input, output }` in tokens, and `cost` in dollars when the judge knows the price.
+ */
+export type JudgeVerdict = { pass: boolean; reason: string; unavailable?: boolean; usage?: ModelUsage }
 
-/** How a check ended: its verdict, why, and the end of what it printed, with every known secret cut out. */
-export type CheckOutcome = { pass: boolean; reason: string; output: string; aborted: boolean }
+/**
+ * How a check ended: its verdict, why, and the end of what it printed, with every known secret cut out.
+ * `unavailable` when it couldn't run at all (its process couldn't start, or its judge said so): no verdict.
+ * `usage`, what its judge's model call used, when the judge said.
+ */
+export type CheckOutcome = { pass: boolean; reason: string; output: string; aborted: boolean; unavailable?: boolean; usage?: ModelUsage }
+
+/** The hold a task gets when its check couldn't run: no attempt is used, and a person unblocks it once it can. */
+export const CHECK_UNAVAILABLE = 'check_unavailable'
 
 /** How much of a check's output is kept and posted: its last part, where a failure says what failed. */
 export const OUTPUT_MAX = 6000
@@ -34,8 +47,10 @@ export function judgeVerdict(stdout: string): JudgeVerdict | null {
     try {
       const parsed = JSON.parse(line) as unknown
       if (parsed && typeof parsed === 'object' && typeof (parsed as { pass?: unknown }).pass === 'boolean') {
-        const reason = (parsed as { reason?: unknown }).reason
-        return { pass: (parsed as { pass: boolean }).pass, reason: typeof reason === 'string' ? reason : '' }
+        const { pass, reason, unavailable, usage } = parsed as { pass: boolean; reason?: unknown; unavailable?: unknown; usage?: unknown }
+        // Usage that isn't exactly the shape is left out: it is a record, never a reason to doubt the verdict.
+        const used = modelUsage(usage)
+        return { pass, reason: typeof reason === 'string' ? reason : '', ...(unavailable === true ? { unavailable: true } : {}), ...(used ? { usage: used } : {}) }
       }
     } catch {
       // Not the verdict: a judge may print what it did before it answers.
@@ -58,7 +73,8 @@ const tail = (text: string) => (text.length > OUTPUT_MAX ? `…${text.slice(-OUT
  * Runs a task's check in its own process group, in `cwd`, with only `env`: what the agent had, never this
  * process's own secrets. A command passes when it exits 0. A judge reads `input` on stdin and passes when it
  * answers `{ "pass": true }`; one that answers nothing that parses, or exits other than 0, fails. A check
- * past its timeout is stopped and fails. One stopped by `signal` is aborted: it has no verdict.
+ * past its timeout is stopped and fails. One stopped by `signal` is aborted: it has no verdict. One whose
+ * process couldn't start, or whose judge answers `"unavailable": true`, is unavailable: it has no verdict either.
  */
 export function runCheck(check: TaskCheck, options: { cwd: string; env: Record<string, string>; input?: JudgeInput; signal?: AbortSignal; graceMs?: number; confine?: Confine }): Promise<CheckOutcome> {
   const judge = 'judge' in check
@@ -102,14 +118,18 @@ export function runCheck(check: TaskCheck, options: { cwd: string; env: Record<s
       if (!error) killGroup('SIGKILL')
       const output = redact(tail(both))
       if (aborted) return resolve({ pass: false, reason: 'stopped', output, aborted: true })
-      if (error) return resolve({ pass: false, reason: `couldn't start: ${redact(error.message)}`, output, aborted: false })
+      // The work was never looked at: that is no verdict on it.
+      if (error) return resolve({ pass: false, reason: `couldn't start: ${redact(error.message)}`, output, aborted: false, unavailable: true })
       if (timedOut) return resolve({ pass: false, reason: `ran past its timeout of ${check.timeout}s and was stopped`, output, aborted: false })
       const ended = signal ? `killed by ${signal}` : `exited ${code}`
       if (!judge) return resolve({ pass: code === 0, reason: code === 0 ? 'exited 0' : ended, output, aborted: false })
       if (code !== 0) return resolve({ pass: false, reason: `the judge ${ended}`, output, aborted: false })
       const verdict = judgeVerdict(stdout)
       if (!verdict) return resolve({ pass: false, reason: 'the judge answered no verdict: it prints { "pass": true|false, "reason": "..." }', output, aborted: false })
-      resolve({ pass: verdict.pass, reason: redact(verdict.reason).slice(0, 500) || (verdict.pass ? 'passed' : 'failed'), output, aborted: false })
+      const usage = verdict.usage ? { usage: verdict.usage } : {}
+      // A judge that couldn't judge passes nothing, whatever its `pass` says.
+      if (verdict.unavailable) return resolve({ pass: false, reason: redact(verdict.reason).slice(0, 500) || 'the judge said it was unavailable', output, aborted: false, unavailable: true, ...usage })
+      resolve({ pass: verdict.pass, reason: redact(verdict.reason).slice(0, 500) || (verdict.pass ? 'passed' : 'failed'), output, aborted: false, ...usage })
     }
     child.on('error', (error) => finish(null, null, error))
     child.on('exit', (code, signal) => finish(code, signal))
@@ -118,7 +138,9 @@ export function runCheck(check: TaskCheck, options: { cwd: string; env: Record<s
 
 /** What a check's verdict says on the task's thread: one line, then the end of its output. */
 export function checkReport(outcome: CheckOutcome, attempt: number, attempts: number, kind: 'command' | 'judge'): string {
-  const head = `${kind === 'judge' ? 'judge' : 'check'} ${outcome.pass ? 'passed' : 'failed'} (attempt ${attempt} of ${attempts}): ${outcome.reason}`
+  const head = outcome.unavailable
+    ? `${kind === 'judge' ? 'judge' : 'check'} couldn't run (attempt ${attempt} of ${attempts} not used): ${outcome.reason}`
+    : `${kind === 'judge' ? 'judge' : 'check'} ${outcome.pass ? 'passed' : 'failed'} (attempt ${attempt} of ${attempts}): ${outcome.reason}`
   const body = outcome.output.trim()
   return body ? `${head}\n\n\`\`\`\n${body.replaceAll('```', "'''")}\n\`\`\`` : head
 }
@@ -151,20 +173,26 @@ export type VerifyOptions<R> = {
   guard?: () => Promise<boolean>
 }
 
+/** How verifying ended: the last run, whether the check was stopped (no verdict written), whether it was held as `check_unavailable`, and what each judge's model call used, when it said. */
+export type Verified<R> = { run: R; stopped: boolean; held: boolean; used: ModelUsage[] }
+
 /**
  * Runs a verifying task's check, says on its thread how it went, and answers it on the board, for as long as
  * the work keeps saying done and the check keeps failing: a fail sends the task back to the work, still
- * claimed, until the board fails it once the check has failed as many times as it allows. Returns the last
- * run, and whether the check was stopped (no verdict written). A task that isn't verifying under this claim
- * is left as it is: the caller settles it as it would have without a check.
+ * claimed, until the board fails it once the check has failed as many times as it allows. A check that
+ * couldn't run holds the task as `check_unavailable` instead: no attempt is used, and the work isn't run
+ * again. A task that isn't verifying under this claim is left as it is: the caller settles it as it would
+ * have without a check. What a judge says its model used goes with its verdict, so the board records it.
  */
-export async function verifyUntilDone<R>(options: VerifyOptions<R>): Promise<{ run: R; stopped: boolean }> {
+export async function verifyUntilDone<R>(options: VerifyOptions<R>): Promise<Verified<R>> {
   const { team, task: id } = options
   let run = options.run
+  const used: ModelUsage[] = []
+  const end = (stopped: boolean, held = false): Verified<R> => ({ run, stopped, held, used })
   for (;;) {
     const task = await team.task(id)
-    if (!task || task.state !== 'claimed' || !task.verifying || task.check === null || task.claim?.epoch !== options.epoch) return { run, stopped: false }
-    if (options.guard && !(await options.guard())) return { run, stopped: false }
+    if (!task || task.state !== 'claimed' || !task.verifying || task.check === null || task.claim?.epoch !== options.epoch) return end(false)
+    if (options.guard && !(await options.guard())) return end(false)
     const check = task.check
     const attempt = check.failed + 1
     const root = (await team.readThread({ id })).message
@@ -175,11 +203,19 @@ export async function verifyUntilDone<R>(options: VerifyOptions<R>): Promise<{ r
       run: options.describe(run),
     }
     const outcome = await runCheck(check, { cwd: options.cwd, env: options.env, input, signal: options.signal, ...(options.confine ? { confine: options.confine } : {}) })
-    if (outcome.aborted || options.signal.aborted) return { run, stopped: true }
-    if (options.guard && !(await options.guard())) return { run, stopped: false }
-    await team.reply({ to: id, text: checkReport(outcome, attempt, check.attempts, 'judge' in check ? 'judge' : 'command') }).catch(() => {})
-    const answered = await team.taskVerdict({ id, token: options.token, pass: outcome.pass, reason: outcome.reason.slice(0, 900), ...(options.verifier ? { verifier: options.verifier } : {}) })
-    if (outcome.pass || answered.task.state !== 'claimed') return { run, stopped: false }
+    if (outcome.usage) used.push(outcome.usage)
+    if (outcome.aborted || options.signal.aborted) return end(true)
+    if (options.guard && !(await options.guard())) return end(false)
+    const kind = 'judge' in check ? 'judge' : 'command'
+    await team.reply({ to: id, text: checkReport(outcome, attempt, check.attempts, kind) }).catch(() => {})
+    // No verdict on work nobody looked at: running the agent again wouldn't bring the check back, so a person decides.
+    if (outcome.unavailable) {
+      const reason = `${kind === 'judge' ? 'its judge' : 'its check'} couldn't run, so no attempt was used: ${outcome.reason}`.slice(0, 900)
+      const held = await team.taskBlock({ id, token: options.token, kind: CHECK_UNAVAILABLE, reason }).then(() => true, () => false)
+      return end(false, held)
+    }
+    const answered = await team.taskVerdict({ id, token: options.token, pass: outcome.pass, reason: outcome.reason.slice(0, 900), ...(options.verifier ? { verifier: options.verifier } : {}), ...(outcome.usage ? { usage: outcome.usage } : {}) })
+    if (outcome.pass || answered.task.state !== 'claimed') return end(false)
     run = await options.again(attempt, check.attempts)
   }
 }

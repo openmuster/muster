@@ -252,6 +252,34 @@ describe('running a check', () => {
     expect(judgeVerdict('{\n  "pass": true,\n  "reason": "pretty"\n}')).toEqual({ pass: true, reason: 'pretty' })
     expect(judgeVerdict('{"pass": "yes"}')).toBeNull()
   })
+
+  it('reads unavailable and usage beside a verdict, and leaves out usage that is not exactly one', () => {
+    const usage = { model: 'claude-sonnet-5-5', input: 900, output: 40, cost: 0.0042 }
+    expect(judgeVerdict(JSON.stringify({ pass: false, reason: 'no key', unavailable: true, usage }))).toEqual({ pass: false, reason: 'no key', unavailable: true, usage })
+    expect(judgeVerdict('{"pass": false, "reason": "x", "unavailable": "yes"}')).toEqual({ pass: false, reason: 'x' })
+    for (const bad of [{ ...usage, input: -1 }, { ...usage, output: 1.5 }, { ...usage, cost: -1 }, { ...usage, extra: 1 }, { input: 1, output: 1 }, { ...usage, model: 'two words' }]) {
+      expect(judgeVerdict(JSON.stringify({ pass: true, reason: 'ok', usage: bad }))).toEqual({ pass: true, reason: 'ok' })
+    }
+  })
+
+  it('a check that cannot start is unavailable, not failed; one that starts and exits non-zero fails, 127 too', async () => {
+    const dir = tempDir()
+    const gone = await runCheck(check('true'), { cwd: join(dir, 'gone'), env })
+    expect(gone).toMatchObject({ pass: false, unavailable: true, reason: expect.stringContaining("couldn't start") })
+    const unconfined = await runCheck(check('true'), { cwd: dir, env, confine: () => [join(dir, 'no-such-sandbox')] })
+    expect(unconfined).toMatchObject({ pass: false, unavailable: true })
+    const missing = await runCheck(check('no-such-command-anywhere'), { cwd: dir, env })
+    expect(missing).toMatchObject({ pass: false, reason: 'exited 127' })
+    expect(missing.unavailable).toBeUndefined()
+  })
+
+  it('a judge that says it is unavailable passes nothing, even when it says pass', async () => {
+    const dir = tempDir()
+    const judge = (script: string) => ({ judge: script, attempts: 3, timeout: 600, failed: 0 }) as never
+    const input = { version: 1 as const, task: { id: 7, channel: 'work', text: 'do it', result: 'done' }, check: { attempt: 1, attempts: 3 }, run: { kind: 'ok', log: null } }
+    const out = await runCheck(judge(`echo '{"pass": true, "unavailable": true, "reason": "the API is down"}'`), { cwd: dir, env, input })
+    expect(out).toMatchObject({ pass: false, unavailable: true, reason: 'the API is down' })
+  })
 })
 
 describe('verify until done', () => {
@@ -299,8 +327,37 @@ describe('verify until done', () => {
     const { task } = await team.taskCreate({ channel: 'work', text: 't', check: { command: 'true' } })
     const claimed = await team.taskClaim({ id: task.id, verifier: verifier() })
     const done = await verifyUntilDone({ team, task: task.id, token: claimed.token, epoch: claimed.task.claim!.epoch, cwd: tempDir(), env, signal: new AbortController().signal, run: { kind: 'crash' }, describe: describeRun, again: async () => ({ kind: 'ok' }) })
-    expect(done).toEqual({ run: { kind: 'crash' }, stopped: false })
+    expect(done).toEqual({ run: { kind: 'crash' }, stopped: false, held: false, used: [] })
     expect((await team.task(task.id))?.state).toBe('claimed')
+  })
+
+  it('holds a task whose check cannot run as check_unavailable: no attempt is used, and the work is not run again', async () => {
+    const { team, id, token, key, epoch } = await verifying({ command: 'true' })
+    let runs = 0
+    const done = await verifyUntilDone({ team, task: id, token, verifier: key, epoch, cwd: join(tempDir(), 'gone'), env, signal: new AbortController().signal, run: { kind: 'ok' }, describe: describeRun, again: async () => (runs++, { kind: 'ok' }) })
+    expect(done).toMatchObject({ stopped: false, held: true, used: [] })
+    expect(runs).toBe(0)
+    expect(await team.task(id)).toMatchObject({ state: 'blocked', hold: { kind: 'check_unavailable', reason: expect.stringMatching(/^its check couldn't run, so no attempt was used: couldn't start/) }, check: { failed: 0 }, attempts: 0 })
+    const [said] = (await team.readThread({ id })).replies.map((reply) => reply.text)
+    expect(said).toMatch(/^check couldn't run \(attempt 1 of 3 not used\): couldn't start/)
+    expect((await team.events({ after: 0 })).events.map((event) => event.type)).not.toContain('task.verified')
+  })
+
+  it("records what a judge's model call used beside its verdict, as a model.used event on the task's thread", async () => {
+    const usage = { model: 'claude-sonnet-5-5', input: 900, output: 40 }
+    const { team, id, token, key, epoch } = await verifying({ judge: `cat >/dev/null; echo '${JSON.stringify({ pass: true, reason: 'ok', usage })}'` })
+    const done = await verifyUntilDone({ team, task: id, token, verifier: key, epoch, cwd: tempDir(), env, signal: new AbortController().signal, run: { kind: 'ok' }, describe: describeRun, again: async () => ({ kind: 'ok' }) })
+    expect(done.used).toEqual([usage])
+    const events = (await team.events({ after: 0, filter: { types: ['task.verified', 'model.used', 'task.completed'] } })).events
+    expect(events.map((event) => event.type)).toEqual(['task.verified', 'model.used', 'task.completed'])
+    expect(events[1]).toMatchObject({ channel: 'work', thread: id, data: { for: 'judge', id, attempt: 1, ...usage } })
+  })
+
+  it('takes usage on a verdict only when it is exactly one', async () => {
+    const { team, id, token, key } = await verifying({ command: 'true' })
+    expect(await reason(team.taskVerdict({ id, token, verifier: key, pass: true, usage: { model: 'm', input: -5, output: 0 } }))).toBe('invalid_verdict')
+    expect(await reason(team.taskVerdict({ id, token, verifier: key, pass: true, usage: { model: 'm', input: 1, output: 1, cost: Number.POSITIVE_INFINITY } }))).toBe('invalid_verdict')
+    expect((await team.taskVerdict({ id, token, verifier: key, pass: true, usage: { model: 'm', input: 1, output: 1, cost: 0.01 } })).task.state).toBe('completed')
   })
 
   it('a lease lost mid-check stops the check and writes nothing: whoever holds the task now has it', async () => {
@@ -510,6 +567,39 @@ describe('mu run with a check', () => {
     expect(ran.stderr).toContain('its check was set by local:user:bob')
     expect(json(await cli(dir, ['tasks', '--state', 'all', '--json'])).tasks[0]).toMatchObject({ state: 'blocked', hold: { kind: 'check_untrusted' } })
     expect(existsSync(join(dir, 'worked')) || existsSync(join(dir, 'checked'))).toBe(false)
+  })
+
+  it("adds what a judge says its model cost to the task's cost and tokens labels, and so to the channel's budget", async () => {
+    const dir = tempDir()
+    const env = fakes(dir, { judge: `cat >/dev/null; echo '{"pass": true, "reason": "ok", "usage": {"model": "judge-model-1", "input": 1000, "output": 200, "cost": 0.25}}'` })
+    await cli(dir, ['tasks', 'create', 'work', 'make it pass', '--judge', 'judge'])
+    await cli(dir, ['budget', 'work', '10'])
+    const ran = await cli(dir, ['run', '1', '--trust-check', '--json', '--', 'sh', '-c', 'cat >/dev/null; mu tasks complete $MUSTER_TASK done >/dev/null'], { env })
+    expect(json(ran)).toMatchObject({ outcome: 'completed', judge: [{ model: 'judge-model-1', input: 1000, output: 200, cost: 0.25 }] })
+    expect(json(await cli(dir, ['read', '1', '--json'])).message.labels).toMatchObject({ cost: '0.2500', tokens: '1200' })
+    expect(json(await cli(dir, ['budget', '--json'])).budgets).toEqual([{ channel: 'work', usd: 10, spent: 0.25 }])
+  })
+
+  it('mu tasks run holds a task whose check cannot run, and says so', async () => {
+    const dir = tempDir()
+    await cli(dir, ['tasks', 'create', 'work', 't', '--judge', `echo '{"pass": false, "unavailable": true, "reason": "the API is down"}'`])
+    const ran = await cli(dir, ['tasks', 'run', '1', '--', 'true'])
+    expect(ran.code).toBe(1)
+    expect(ran.stdout).toContain('blocked 1')
+    expect(ran.stderr).toContain("blocked  #1  its check couldn't run")
+    expect(json(await cli(dir, ['tasks', '--state', 'all', '--json'])).tasks[0]).toMatchObject({ state: 'blocked', hold: { kind: 'check_unavailable' }, check: { failed: 0 } })
+  })
+
+  it('mu run --loop stops once a check cannot run, as it would meet the next task too', async () => {
+    const dir = tempDir()
+    const env = fakes(dir)
+    const down = `echo '{"pass": false, "unavailable": true, "reason": "no key"}'`
+    await cli(dir, ['tasks', 'create', 'work', 'first', '--judge', down])
+    await cli(dir, ['tasks', 'create', 'work', 'second', '--judge', down])
+    const ran = await cli(dir, ['run', '--loop', '--ready', 'work', '--trust-check', '--', 'sh', '-c', 'cat >/dev/null; mu tasks complete $MUSTER_TASK done >/dev/null'], { env })
+    expect(ran.code).toBe(1)
+    expect(ran.stdout).toContain("stopped: a task's check couldn't run after 1 task, and the task is held")
+    expect(json(await cli(dir, ['tasks', '--state', 'all', '--json'])).tasks.map((task: { state: string }) => task.state)).toEqual(['blocked', 'ready'])
   })
 
   it('mu tasks run runs the check after the command exits 0, and runs the command again when it fails', async () => {

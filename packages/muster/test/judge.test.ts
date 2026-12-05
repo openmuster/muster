@@ -1,10 +1,11 @@
 import { randomBytes } from 'node:crypto'
-import { chmodSync, mkdirSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { createServer, type IncomingHttpHeaders } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { join } from 'node:path'
 import { afterAll, describe, expect, it } from 'vitest'
 import { keepSecret } from '../src/config/redact.ts'
+import { board } from '../src/index.ts'
 import { ModelError, askModel, type Ask } from '../src/llm/anthropic.ts'
 import { BIN, cli, tempDir } from './helpers.ts'
 
@@ -52,7 +53,8 @@ const message = (answer: unknown, extra: Record<string, unknown> = {}) => ({
 
 const key = () => `test-key-${randomBytes(12).toString('hex')}`
 const input = (text = 'Write the release notes.', result: string | null = 'notes in NOTES.md') => ({ version: 1, task: { id: 1, channel: 'work', text, result }, check: { attempt: 1, attempts: 3 }, run: { kind: 'ok', log: null } })
-const verdict = (ran: { stdout: string }) => JSON.parse(ran.stdout.trim().split('\n').at(-1)!) as { pass: boolean; reason: string }
+const verdict = (ran: { stdout: string }) => JSON.parse(ran.stdout.trim().split('\n').at(-1)!) as { pass: boolean; reason: string; unavailable?: true; usage?: Record<string, unknown> }
+const used = { usage: { model: 'claude-sonnet-5-5', input: 812, output: 64 } }
 const userTurn = (seen: Seen) => ((seen.body.messages as { content: string }[])[0]!).content
 
 const ask = (extra: Partial<Ask> = {}): Ask => ({
@@ -198,7 +200,8 @@ describe('mu judge', () => {
     const ran = await cli(tempDir(), ['judge', '--criteria', 'The notes must name every breaking change.'], { input: JSON.stringify(input()), env: { ANTHROPIC_API_KEY: key(), ANTHROPIC_BASE_URL: api.url } })
     expect(ran.code).toBe(0)
     expect(ran.stdout.trim().split('\n')).toHaveLength(1)
-    expect(verdict(ran)).toEqual({ pass: true, reason: 'NOTES.md covers every change' })
+    // What the call used goes with the verdict, in tokens: muster keeps no price table, so there is no cost.
+    expect(verdict(ran)).toEqual({ pass: true, reason: 'NOTES.md covers every change', ...used })
     expect(ran.stderr).toContain('judge: claude-sonnet-5-5, 812 input and 64 output tokens')
     const [seen] = api.seen
     expect(seen!.body).toMatchObject({ model: 'claude-sonnet-5-5', max_tokens: 16000 })
@@ -212,24 +215,35 @@ describe('mu judge', () => {
   it('takes the model, the token caps and the key variable from its flags', async () => {
     const api = await fakeApi({ body: message({ pass: false, reason: 'no notes' }) })
     const ran = await cli(tempDir(), ['judge', '--model', 'claude-opus-5-5', '--max-tokens', '2000', '--key-env', 'JUDGE_KEY'], { input: JSON.stringify(input()), env: { JUDGE_KEY: key(), ANTHROPIC_BASE_URL: api.url } })
-    expect(verdict(ran)).toEqual({ pass: false, reason: 'no notes' })
+    expect(verdict(ran)).toEqual({ pass: false, reason: 'no notes', ...used })
     expect(api.seen[0]!.body).toMatchObject({ model: 'claude-opus-5-5', max_tokens: 2000 })
     expect(ran.stderr).toContain('(answered by claude-sonnet-5-5)')
   })
 
-  it('fails closed: a malformed answer, a missing key, an input over the cap and a bad stdin each fail the check, saying why', async () => {
+  it('fails a malformed answer, which the model gave, and answers unavailable when it never judged: no key, the cap, a bad stdin', async () => {
     const api = await fakeApi({ body: message('{"pass": "maybe"}') })
     const env = { ANTHROPIC_API_KEY: key(), ANTHROPIC_BASE_URL: api.url }
     const malformed = await cli(tempDir(), ['judge'], { input: JSON.stringify(input()), env })
-    expect([malformed.code, verdict(malformed)]).toEqual([0, { pass: false, reason: "judge error: the model's answer doesn't fit the schema." }])
+    expect([malformed.code, verdict(malformed)]).toEqual([0, { pass: false, reason: "judge error: the model's answer doesn't fit the schema.", ...used }])
     const keyless = await cli(tempDir(), ['judge'], { input: JSON.stringify(input()), env: { ANTHROPIC_BASE_URL: api.url } })
-    expect(verdict(keyless)).toEqual({ pass: false, reason: "judge error: ANTHROPIC_API_KEY isn't set, so there is no key to call the model with." })
+    expect(verdict(keyless)).toEqual({ pass: false, unavailable: true, reason: "judge error: ANTHROPIC_API_KEY isn't set, so there is no key to call the model with." })
     const large = await cli(tempDir(), ['judge', '--max-input-tokens', '100'], { input: JSON.stringify(input('x'.repeat(2000))), env })
-    expect(verdict(large)).toMatchObject({ pass: false, reason: expect.stringContaining('over the cap of 100') })
+    expect(verdict(large)).toMatchObject({ pass: false, unavailable: true, reason: expect.stringContaining('over the cap of 100') })
     const garbage = await cli(tempDir(), ['judge'], { input: 'pass me', env })
-    expect(verdict(garbage)).toEqual({ pass: false, reason: 'judge error: stdin is not a judge input of version 1' })
+    expect(verdict(garbage)).toEqual({ pass: false, unavailable: true, reason: 'judge error: stdin is not a judge input of version 1' })
     // Only the first one reached the model.
     expect(api.seen).toHaveLength(1)
+  })
+
+  it('answers unavailable when the API keeps failing or refuses the request, and a fail when the model declines', async () => {
+    const down = await fakeApi({ status: 529, headers: { 'retry-after': '0' }, body: { type: 'error', error: { type: 'overloaded_error', message: 'Overloaded' } } })
+    const failing = await cli(tempDir(), ['judge'], { input: JSON.stringify(input()), env: { ANTHROPIC_API_KEY: key(), ANTHROPIC_BASE_URL: down.url } })
+    expect(verdict(failing)).toEqual({ pass: false, unavailable: true, reason: 'judge error: the model API answered 529 (Overloaded) after 3 tries.' })
+    expect(down.seen).toHaveLength(3)
+    const refused = await fakeApi({ status: 401, body: { type: 'error', error: { type: 'authentication_error', message: 'invalid x-api-key' } } })
+    expect(verdict(await cli(tempDir(), ['judge'], { input: JSON.stringify(input()), env: { ANTHROPIC_API_KEY: key(), ANTHROPIC_BASE_URL: refused.url } }))).toMatchObject({ pass: false, unavailable: true })
+    const declined = await fakeApi({ body: message('', { stop_reason: 'refusal', content: [] }) })
+    expect(verdict(await cli(tempDir(), ['judge'], { input: JSON.stringify(input()), env: { ANTHROPIC_API_KEY: key(), ANTHROPIC_BASE_URL: declined.url } }))).toEqual({ pass: false, reason: 'judge error: the model declined to answer.', ...used })
   })
 
   it('puts text that tries to close its block or give orders inside the block, where the model is told it is data', async () => {
@@ -289,5 +303,54 @@ describe('mu judge as a task check', () => {
     expect(said[1]).toMatch(/^judge passed \(attempt 2 of 3\): NOTES\.md lists the changes/)
     // The second ask read the first verdict in the thread.
     expect(userTurn(api.seen[1]!)).toContain('judge failed (attempt 1 of 3): NOTES.md is empty')
+    // Each call is on the board beside its verdict, and both are in the task's tokens. There is no cost: no price is known.
+    const team = board({ dir: join(dir, 'board'), principal: 'local:user:ada' })
+    const records = await team.events({ after: 0, filter: { types: ['model.used'] } })
+    team.close()
+    expect(records.events.map((event) => event.data)).toEqual([1, 2].map((attempt) => ({ for: 'judge', id: 1, attempt, model: 'claude-sonnet-5-5', input: 812, output: 64 })))
+    const labels = JSON.parse((await cli(dir, ['read', '1', '--json'])).stdout).message.labels as Record<string, string>
+    expect(labels.tokens).toBe(String(2 * (812 + 64)))
+    expect(labels.cost).toBeUndefined()
+  })
+
+  /** An agent that counts its runs in `runs`, then says the task is done. */
+  const counted = (dir: string) => `cat >/dev/null; echo run >> ${dir}/runs; mu tasks complete $MUSTER_TASK "notes in NOTES.md" >/dev/null`
+  const runs = (dir: string) => readFileSync(join(dir, 'runs'), 'utf8').trim().split('\n').length
+  const taskOf = async (dir: string) => JSON.parse((await cli(dir, ['tasks', '--state', 'all', '--json'])).stdout).tasks[0]
+
+  it('holds the task as check_unavailable when there is no key: no attempt is used, and the agent is not run again', async () => {
+    const dir = tempDir()
+    const api = await fakeApi({ body: message({ pass: true, reason: 'ok' }) })
+    await cli(dir, ['tasks', 'create', 'work', 'Write the release notes.', '--judge', 'mu judge'])
+    const ran = await cli(dir, ['run', '1', '--trust-check', '--json', '--', 'sh', '-c', counted(dir)], { env: { PATH: muOnPath(dir), ANTHROPIC_BASE_URL: api.url, ANTHROPIC_API_KEY: '', MUSTER_AGENT_ENV: 'ANTHROPIC_BASE_URL' } })
+    expect(ran.code).toBe(1)
+    expect(JSON.parse(ran.stdout)).toMatchObject({ task: 1, outcome: 'blocked' })
+    expect(await taskOf(dir)).toMatchObject({ state: 'blocked', hold: { kind: 'check_unavailable', reason: expect.stringContaining("its judge couldn't run, so no attempt was used: judge error: ANTHROPIC_API_KEY isn't set") }, check: { failed: 0 } })
+    expect(runs(dir)).toBe(1)
+    expect(api.seen).toHaveLength(0)
+    const said = (JSON.parse((await cli(dir, ['read', '1', '--json'])).stdout) as { replies: { text: string }[] }).replies.map((reply) => reply.text)
+    expect(said[0]).toMatch(/^judge couldn't run \(attempt 1 of 3 not used\): judge error: ANTHROPIC_API_KEY isn't set/)
+  })
+
+  it('holds the task the same way when the API answers 5xx after its retries', async () => {
+    const dir = tempDir()
+    const api = await fakeApi({ status: 500, headers: { 'retry-after': '0' }, body: { type: 'error', error: { type: 'api_error', message: 'Internal server error' } } })
+    await cli(dir, ['tasks', 'create', 'work', 'Write the release notes.', '--judge', 'mu judge'])
+    const env = { PATH: muOnPath(dir), ANTHROPIC_API_KEY: key(), ANTHROPIC_BASE_URL: api.url, MUSTER_AGENT_ENV: 'ANTHROPIC_API_KEY,ANTHROPIC_BASE_URL' }
+    const ran = await cli(dir, ['run', '1', '--trust-check', '--json', '--', 'sh', '-c', counted(dir)], { env })
+    expect(JSON.parse(ran.stdout)).toMatchObject({ outcome: 'blocked' })
+    expect(await taskOf(dir)).toMatchObject({ state: 'blocked', hold: { kind: 'check_unavailable', reason: expect.stringContaining('answered 500') }, check: { failed: 0 } })
+    expect([runs(dir), api.seen.length]).toEqual([1, 3])
+  })
+
+  it('uses an attempt on a malformed answer, as the model ran: the agent goes again, and the next answer settles it', async () => {
+    const dir = tempDir()
+    const api = await fakeApi({ body: message('{"pass": "maybe"}') }, { body: message({ pass: true, reason: 'NOTES.md lists the changes' }) })
+    await cli(dir, ['tasks', 'create', 'work', 'Write the release notes.', '--judge', 'mu judge'])
+    const env = { PATH: muOnPath(dir), ANTHROPIC_API_KEY: key(), ANTHROPIC_BASE_URL: api.url, MUSTER_AGENT_ENV: 'ANTHROPIC_API_KEY,ANTHROPIC_BASE_URL' }
+    const ran = await cli(dir, ['run', '1', '--trust-check', '--json', '--', 'sh', '-c', counted(dir)], { env })
+    expect(JSON.parse(ran.stdout)).toMatchObject({ outcome: 'completed' })
+    expect(await taskOf(dir)).toMatchObject({ state: 'completed', check: { failed: 1 } })
+    expect(runs(dir)).toBe(2)
   })
 })

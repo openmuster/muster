@@ -25,8 +25,14 @@ export function armTriage(watchers: readonly Watcher[], from: NodeJS.ProcessEnv 
   return armed
 }
 
-/** What a triage remembers between passes in this process: its answers by wake, and its spend today. */
+/**
+ * What a triage remembers between passes in this process: its answers by wake, and its spend today, read from
+ * the board's `model.used` records when the day (or this process) starts, then added to as it calls.
+ */
 export type TriageState = { answers: Map<string, Said>; day: string; spent: number; capped: string }
+
+/** Where a triage records what each call used, and reads back what it used today. */
+export type UsageStore = Pick<NonNullable<Board['backend']['deliveries']>, 'used' | 'usedSince'>
 
 export const triageState = (): TriageState => ({ answers: new Map(), day: '', spent: 0, capped: '' })
 
@@ -53,10 +59,13 @@ async function eventsOf(me: Board, watcher: Watcher, event: FeedEvent, seqs: num
 
 /**
  * Asks the model about one wake, once: an answer, or no answer, is kept for the wake, so a run that fails and is
- * tried again doesn't pay for the same question. Past the day's cap it asks nothing. Never throws.
+ * tried again doesn't pay for the same question. Each call that says what it used is recorded on the board as a
+ * `model.used` event, a skip, a wake or no answer alike. Past the day's cap, counted from those records, it asks
+ * nothing. Never throws.
  */
 export async function triageOnce(
   me: Board,
+  store: UsageStore,
   watcher: Watcher,
   unit: { event: FeedEvent; key: FeedEvent; seqs: number[]; batch?: Batch },
   env: NodeJS.ProcessEnv,
@@ -70,8 +79,14 @@ export async function triageOnce(
   if (state.answers.has(id)) return state.answers.get(id)!
   const day = new Date(now).toISOString().slice(0, 10)
   if (state.day !== day) {
+    // What this watcher used today, by the board's records: a host that restarts doesn't start the count again.
+    const read = await store.usedSince({ name: watcher.name, since: `${day}T00:00:00.000Z` }).catch(() => null)
     state.day = day
-    state.spent = 0
+    state.spent = read?.tokens ?? 0
+  }
+  const record = async (model: string, usage: { input: number; output: number }) => {
+    state.spent += usage.input + usage.output
+    await store.used({ name: watcher.name, seq: unit.key.seq, model, usage }).catch(() => {})
   }
   const keep = (said: Said) => {
     if (state.answers.size >= KEPT) state.answers.clear()
@@ -87,7 +102,7 @@ export async function triageOnce(
     const events = await eventsOf(me, watcher, unit.event, unit.seqs, unit.batch)
     const options = { model: triage.model, instructions: triage.instructions, maxTokens: triage.maxTokens, maxInputTokens: triage.maxInputTokens, ...(triage.labels ? { labels: triage.labels } : {}) }
     const got = await triageWake(watcher.name, events, options, { env, keyEnv: triage.key, timeoutMs: triage.timeout, retries: 1, signal: halt })
-    state.spent += got.usage.input + got.usage.output
+    await record(got.model, got.usage)
     // A skip stands for every event in the wake: one the model didn't read, past the cap, wakes it.
     if (!got.answer.wake && got.leftOut > 0) {
       log(`triage    ${watcher.name}  at ${unit.key.seq}  said skip without reading the ${got.leftOut} oldest events, which didn't fit: waking without triage`)
@@ -98,7 +113,7 @@ export async function triageOnce(
     return keep({ decision: got.answer, model: got.model, usage: got.usage })
   } catch (error) {
     const used = usageOf(error)
-    if (used) state.spent += used.input + used.output
+    if (used) await record(triage.model, used)
     if (halt.aborted) return null
     const kind = error instanceof ModelError ? error.kind : 'error'
     log(`triage    ${watcher.name}  at ${unit.key.seq}  no answer (${kind}: ${(error as Error).message}): waking without triage`)

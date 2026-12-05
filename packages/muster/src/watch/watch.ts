@@ -41,7 +41,7 @@ export type Triage = {
   maxTokens?: number
   /** The most input tokens one call may send, estimated before it is sent. Default 20000. */
   maxInputTokens?: number
-  /** The most tokens this watcher's triage may use in a day (UTC, on the board's clock), counted by this host process. Unset, no cap. */
+  /** The most tokens this watcher's triage may use in a day (UTC, on the board's clock), counted from its `model.used` records, so a restart keeps to it. Unset, no cap. */
   dailyTokens?: number
   /** How long one try may take. Default `30s`. */
   timeout?: Duration

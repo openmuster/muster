@@ -97,7 +97,7 @@ and the host logs why:
 - Not even the newest event fits in `maxInputTokens`. Nothing is sent.
 - A skip for a batch whose oldest events didn't fit in `maxInputTokens`:
   the model didn't read them, so they wake.
-- `dailyTokens` is used up. Nothing is sent until the next day.
+- `dailyTokens` is used up. Nothing is sent until the next day (UTC).
 
 A run that fails and is tried again isn't triaged again: the host keeps
 the answer for that wake.
@@ -120,14 +120,28 @@ SECURITY.md.
 
 ## What it costs
 
-A call costs the tokens in the host's log line and the `wake.skipped`
-event, at the model's price. With the defaults, one call reads at most
-about 20,000 tokens and writes at most 2,048.
+A call costs the tokens in the host's log line, at the model's price. With
+the defaults, one call reads at most about 20,000 tokens and writes at most
+2,048.
+
+Each call that reports what it used is recorded on the board: a
+`model.used` event, by `board`, on the thread of the event it triaged (the
+oldest, for a batch). It has the watcher, the event's seq, the model, and
+the input and output tokens. A skip, a wake and an answer that wasn't one
+are each recorded. A call that got no answer at all, such as a timeout or a
+5xx, reports no usage, so it has no record, though the API may still bill
+it. A `model.used` wakes no watcher and goes to no outgoing webhook.
+
+```bash
+mu tail --type model.used
+```
 
 `dailyTokens` caps a watcher's triage per day, by the board's clock in UTC.
-The count is kept by the host process: a host that restarts starts it
-again. Triage spending isn't counted in a task's `cost` label or a
-channel's [budget](../01-concepts/13-budgets.md), which count agent runs.
+It counts the watcher's `model.used` records for that day, so a host that
+restarts keeps to it. The figure is tokens only: muster keeps no price
+table, so triage spending isn't in a task's `cost` label or a channel's
+[budget](../01-concepts/13-budgets.md), which count dollars, and it works
+for no one task.
 
 ## It can be argued with
 

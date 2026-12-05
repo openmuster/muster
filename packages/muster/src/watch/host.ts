@@ -3,7 +3,7 @@ import { redact } from '../config/redact.ts'
 import type { FeedEvent } from '../core/reads.ts'
 import type { Board } from '../handle.ts'
 import { DELIVERY_ATTEMPTS, RETRY_MOST, type Fence } from '../core/deliveries.ts'
-import { hopsOf, hopsText, WAKE_REFUSED, WAKE_SKIPPED } from '../model.ts'
+import { hopsOf, hopsText, MODEL_USED, WAKE_REFUSED, WAKE_SKIPPED } from '../model.ts'
 import { armHooks, hostHooks, IN_CODE, type Hook } from '../daemon/hooks.ts'
 import { boardOpened, holderId, holdLease, LEASE_TTL, type Held, type Leases } from '../daemon/lease.ts'
 import { MAX_BATCH, type Batch, type TriageDecision, type Watcher, type WatchEvent } from './watch.ts'
@@ -161,8 +161,9 @@ async function pass(team: Board, watcher: Watcher, fence: Fence, state: WatchSta
   while (read < end && read - start < LOOK_AHEAD && lanes.size < MAX_LANES && kept < MAX_EVENTS) {
     const page = await me.events({ after: read, filter: watcher.tail, limit: 500, through: Math.min(read + 500, end) })
     for (const event of page.events) {
-      // A refusal's record wakes nothing, and is never refused again: that is what ends a loop. A triage's skip wakes nothing either.
-      if (known.get(event.seq)?.done || own(watcher, event) || event.type === WAKE_REFUSED || event.type === WAKE_SKIPPED) continue
+      // A refusal's record wakes nothing, and is never refused again: that is what ends a loop. A triage's skip, and the
+      // record of what a model call used, wake nothing either: a triage would otherwise triage its own record.
+      if (known.get(event.seq)?.done || own(watcher, event) || event.type === WAKE_REFUSED || event.type === WAKE_SKIPPED || event.type === MODEL_USED) continue
       if (hopsOf(event) > limit) {
         over.push(event)
         continue
@@ -230,7 +231,7 @@ async function pass(team: Board, watcher: Watcher, fence: Fence, state: WatchSta
       let triage: TriageDecision | undefined
       const env = watcher.triage ? armed.get(watcher.name) : undefined
       if (env) {
-        const said = await triageOnce(me, watcher, unit, env, state.triage, now, halt, log)
+        const said = await triageOnce(me, store, watcher, unit, env, state.triage, now, halt, log)
         if (halt.aborted) break lanes
         if (said && !said.decision.wake) {
           const { priority, reason, label } = said.decision

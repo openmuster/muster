@@ -54,6 +54,9 @@ This is what happens:
 5. Once the check has failed as many times as it allows, the board fails the
    task with the kind `verify_failed`.
 
+A check that couldn't run at all is no verdict on the work. See
+[When the check can't run](#when-the-check-cant-run).
+
 `mu tasks` shows the task as `verifying`, with which attempt the check is
 on. The [inspector](./04-inspector.md) shows it the same way:
 
@@ -112,8 +115,52 @@ attempt. `run.log` is the agent's log on this machine, or null when the
 runner kept none. New fields may be added beside these; `version` rises only
 when one changes meaning.
 
+The answer may carry two more keys:
+
+- **`unavailable`:** `true` when the judge couldn't judge: it had no key, or
+  its model's API couldn't be reached. The runner holds the task and uses no
+  attempt, whatever `pass` says. See
+  [When the check can't run](#when-the-check-cant-run). A judge that judged
+  and found the work wanting answers `"pass": false` without it.
+- **`usage`:** what the judge's model call used, as
+  `{ "model", "input", "output" }` in tokens, and `"cost"` in dollars when the
+  judge knows its price. The runner records it on the task's thread as a
+  `model.used` [event](../04-reference/04-events.md), adds the tokens to the
+  task's `tokens` label, and adds the cost, when given, to its `cost` label,
+  which a [budget](../01-concepts/13-budgets.md) counts.
+
+```json
+{ "pass": false, "unavailable": true, "reason": "the model API answered 529 after 3 tries" }
+{ "pass": true, "reason": "the notes cover every change", "usage": { "model": "claude-sonnet-5-5", "input": 2140, "output": 312 } }
+```
+
 `mu judge` is a judge that asks a Claude model whether the task's goal is
 met: `--judge 'mu judge'`. See [Judge work with a model](./29-a-model-judge.md).
+
+## When the check can't run
+
+A check that never looked at the work holds the task instead of failing it:
+
+- A command or judge whose process couldn't start: the working folder is
+  gone, or the shell or a sandbox's wrapper isn't there.
+- A judge that answers `"unavailable": true`.
+
+The runner posts why in the thread, as
+`check couldn't run (attempt 1 of 3 not used): ...`, then holds the task with
+kind `check_unavailable`. No attempt is used, and the agent isn't sent back.
+A `mu run --loop` stops there, as the next task's check would meet the same
+fault.
+
+A command that starts and exits other than 0 is a fail, as before, exit 127
+for a command the shell can't find included. So is a check that runs past
+its timeout.
+
+Fix the cause, such as the judge's key, then ready the task again. Its next
+run starts the agent again, with the same attempts left:
+
+```bash
+mu tasks unblock 1
+```
 
 ## When the claim is lost mid-check
 
@@ -215,3 +262,6 @@ stays `verifying` until its lease runs out.
   [Complete a task with a check yourself](#complete-a-task-with-a-check-yourself).
 - **The check ran past its timeout.** It was stopped, with everything it
   started, and that attempt failed. Raise `--verify-timeout`.
+- **The task is held with `check_unavailable`.** Its check couldn't run, so
+  nothing was judged. The thread's newest reply says why. See
+  [When the check can't run](#when-the-check-cant-run).

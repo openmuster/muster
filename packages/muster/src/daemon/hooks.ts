@@ -6,7 +6,7 @@ import { isEnv, nameOf, type Env } from '../config/env.ts'
 import { keepSecret, redact } from '../config/redact.ts'
 import { checkFilter } from '../watch/watch.ts'
 import { holdLease, LEASE_TTL, type Held } from './lease.ts'
-import { hopsOf, WAKE_REFUSED, WAKE_SKIPPED } from '../model.ts'
+import { hopsOf, MODEL_USED, WAKE_REFUSED, WAKE_SKIPPED } from '../model.ts'
 
 /**
  * An outgoing webhook, as a board module declares it: what to listen for and where to send it. Like a
@@ -196,8 +196,8 @@ export async function runHook(team: Board, hook: ArmedHook, state: HookState, de
   const started = Date.now()
   for (const event of page.events) {
     if (event.type === 'message.posted' && notes.has(event.seq)) continue
-    // A refusal's record goes nowhere, nor does a triage's skip; an event past this hook's limit is refused, and that is recorded once.
-    if (event.type === WAKE_REFUSED || event.type === WAKE_SKIPPED) continue
+    // A refusal's record goes nowhere, nor does a triage's skip or a model call's record; an event past this hook's limit is refused, and that is recorded once.
+    if (event.type === WAKE_REFUSED || event.type === WAKE_SKIPPED || event.type === MODEL_USED) continue
     const hops = hopsOf(event)
     if (hops > limit && team.backend.deliveries) {
       await team.backend.deliveries.refuse({ waker: 'hook', name: hook.name, seq: event.seq, limit })

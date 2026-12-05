@@ -104,7 +104,7 @@ claimed answers `task_ready`, with the claim to run first.
 | `verifier_required` | A task with a check is claimed only with a verifier, as `mu run` and `mu tasks run` claim it. Run it through one of them |
 | `not_the_verifier` | The task's check is answered by the runner that claimed it, with its verifier |
 | `invalid_verifier` | A verifier is 32 to 200 characters of base64url |
-| `invalid_verdict` | A verdict passes or fails: give `pass` as true or false |
+| `invalid_verdict` | A verdict passes or fails: give `pass` as true or false. Its `usage`, when given, is `{ model, input, output }` with whole token counts, and `cost` in dollars from 0 to 10,000 |
 
 ## Files, data, schedules
 

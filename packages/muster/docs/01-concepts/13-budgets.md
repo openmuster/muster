@@ -22,6 +22,15 @@ A task's cost is its `cost` label, in dollars. `mu run` writes it from what
 the agent reported, along with `tokens`. Anything else that runs agents can
 write the same label.
 
+A task's [judge](../03-guides/26-verify-until-done.md#use-a-judge) that
+reports what its model call used adds its tokens to `tokens`, and its cost
+to `cost` when it gives one. `mu judge` gives tokens only: muster keeps no
+price table, so it never guesses at dollars, and a budget doesn't count
+it. Nor does a budget count a watcher's
+[triage](../03-guides/30-triage-wakes-with-a-model.md), which works for no
+one task. Both are recorded as `model.used`
+[events](../04-reference/04-events.md), in tokens.
+
 Once the tasks under a channel have cost as much as its budget, the board
 gives no new claim there: `claim` and `run` fail with `over_budget`. Work
 already claimed carries on, so a run can go over by what its agents spend on
