@@ -26,6 +26,7 @@ ok       serve    not served from this machine: mu serve serves it
 ok       agents   claude at /opt/homebrew/bin/claude, codex not on PATH
 ok       daemon   not installed: mu daemon run runs it here, mu daemon install at login
 ok       sync     no board module: nothing syncs
+ok       inbound  no board module: no inbound webhook
 ok       cloud    no cloud runner set up: mu run runs agents on this machine
 
 1 problem
@@ -55,6 +56,7 @@ machine's, not the board's.
 | `agents` | Always: which agent CLIs `mu run --agent` can start are on `PATH` | Never |
 | `daemon` | The daemon hasn't stopped restarting, and no file from before board modules is left | Its restart guard stopped it, or `watchers.json`, `sync.json` or `hooks.json` is still in the config folder |
 | `sync` | Every variable the [board module](../01-concepts/17-board-module.md)'s sync and outgoing webhooks name with `env()` is set, or there is no module | One isn't set, or the module doesn't load |
+| `inbound` | Every [inbound webhook](../03-guides/24-inbound-webhooks.md) the board module declares has its secret set, 16 characters or more, or there is none. It lists each webhook and its channel | A secret isn't set or is shorter, so `mu serve` refuses to start |
 | `cloud` | Each cloud runner and the GitHub App is set up whole, or not at all | One is set up halfway, the App's key file is open to others, or a runner is set up and the board has no URL a sandbox reaches |
 
 The file checks are the files on [Files muster keeps](./08-files.md). File
@@ -87,6 +89,8 @@ that install's `mu doctor`.
 Branch on `name` and `ok`. `detail` and `fix` are for people and may change.
 Only a check that isn't ok has a `fix`.
 
-A command line `mu doctor` can't run at all, such as a `MUSTER_URL` with no
-`MUSTER_TOKEN`, is an error like any other command's: see
+A board `mu doctor` can't open is a `board` problem, not an error: a
+`MUSTER_URL` or `--url` with no `MUSTER_TOKEN` is reported with the fix, and
+the other checks still run. A command line it can't read at all, such as a
+flag it doesn't take, is an error like any other command's: see
 [Errors](./05-errors.md).

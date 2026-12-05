@@ -46,7 +46,7 @@ import { AGENTS, generic, isSessionId } from '../runner/agents.ts'
 import { KEEP_LOGS_MS, runLocal } from '../runner/local.ts'
 import { resolve as resolvePath } from 'node:path'
 import { http } from '../backend/http.ts'
-import { openBoard } from './open.ts'
+import { openBoard, whereOf } from './open.ts'
 import { isLoopback, listen, type Authenticate } from '../serve/server.ts'
 import { boardKey, dropRetiredKeys, retiredKeys, rotateKey } from '../serve/token.ts'
 import { loadOidc } from '../serve/oidc.ts'
@@ -706,10 +706,23 @@ const commands: Record<string, Command> = {
 
   doctor: {
     spec: DOCTOR_SPEC,
+    // It opens the board itself: a board it can't open, such as a URL with no token, is a problem it reports.
+    board: false,
     async run(run, parsed) {
-      const report = await doctor({ team: run.team, flags: parsed.flags, env: run.io.env, service: (module) => (module ? serviceOf(module) : guardOf(parsed.flags, run.io.env)) })
-      print(run, report, () => doctorText(report))
-      return report.checks.every((check) => check.ok) ? 0 : 1
+      let team: Board | Failure
+      try {
+        team = openBoard(whereOf(parsed.flags, run.io.env))
+      } catch (error) {
+        if (!(error instanceof Failure)) throw error
+        team = error
+      }
+      try {
+        const report = await doctor({ team, flags: parsed.flags, env: run.io.env, service: (module) => (module ? serviceOf(module) : guardOf(parsed.flags, run.io.env)) })
+        print(run, report, () => doctorText(report))
+        return report.checks.every((check) => check.ok) ? 0 : 1
+      } finally {
+        if (!(team instanceof Failure)) team.close()
+      }
     },
   },
 
@@ -2740,9 +2753,6 @@ async function dispatch(name: string, command: (typeof commands)[string], parsed
       const code = await command.run({ team: NO_BOARD, json, io, now: () => Date.now(), paint: io.paint ?? PLAIN }, parsed)
       return typeof code === 'number' ? code : 0
     }
-    const as = str(parsed.flags, 'as') ?? (io.env.MUSTER_PROFILE || undefined)
-    const dir = str(parsed.flags, 'dir') ?? io.env.MUSTER_DIR
-    const boardName = str(parsed.flags, 'board') ?? io.env.MUSTER_BOARD
     const url = str(parsed.flags, 'url') ?? io.env.MUSTER_URL
     // Asking to join a board at a URL is done with no token: that is what the asker is after.
     const joining = name === 'join' && /^https?:\/\//.test(parsed.positionals[0] ?? '')
@@ -2805,7 +2815,7 @@ async function dispatch(name: string, command: (typeof commands)[string], parsed
       // It carries the job's own token, which is for this board and nowhere else: never over plain http, whatever is set.
       team = board({ backend: http({ url, token: '', insecure: false }), as: null })
     } else {
-      team = openBoard({ url, token: io.env.MUSTER_TOKEN, insecure, dir, name: boardName, as })
+      team = openBoard(whereOf(parsed.flags, io.env))
     }
     const go = async () => {
       const code = await command.run({ team: team!, json: on(parsed.flags, 'json'), io, now: () => Date.now(), paint: io.paint ?? PLAIN, ...(module ? { module } : {}) }, parsed)
