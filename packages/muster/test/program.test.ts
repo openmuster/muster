@@ -1,8 +1,10 @@
+import { execFileSync } from 'node:child_process'
 import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { delimiter, join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { generic, runLocal } from '../src/index.ts'
 import { findProgram, programFor } from '../src/runner/program.ts'
+import { boardMark, listTrees, openTree, removeTree, repoOf } from '../src/runner/worktrees.ts'
 import { cli, tempDir, WINDOWS } from './helpers.ts'
 
 const NAME = 'fakeagent'
@@ -10,10 +12,10 @@ const FILE = WINDOWS ? `${NAME}.exe` : NAME
 // Each program leaves `<itself>.ran` beside it, so the test sees which one ran. On Windows each is a copy of node.
 const ARGS = ['-e', "require('fs').writeFileSync(process.execPath + '.ran', '')"]
 
-/** A program called `fakeagent` in `dir`, that marks that it ran. */
-function program(dir: string): string {
+/** A program called `name` (`fakeagent` unless named) in `dir`, that marks that it ran. */
+function program(dir: string, name = NAME): string {
   mkdirSync(dir, { recursive: true })
-  const path = join(dir, FILE)
+  const path = join(dir, WINDOWS ? `${name}.exe` : name)
   if (WINDOWS) copyFileSync(process.execPath, path)
   else writeFileSync(path, '#!/bin/sh\ncat >/dev/null\ntouch "$0.ran"\n')
   chmodSync(path, 0o755)
@@ -104,5 +106,28 @@ describe('a program muster starts by name, with its cwd in the agent\'s tree', (
     writeFileSync(join(dir, 'claude.com'), '')
     expect(findProgram('claude', [], { Path: dir, PATHEXT: '.CMD;.EXE;.COM' })).toEqual({ found: join(dir, 'claude.exe') })
     expect(findProgram('claude', [], { PATH: `"${dir}"`, PATHEXT: '.COM;.EXE' })).toEqual({ found: join(dir, 'claude.com') })
+  })
+
+  it("is never a git the repository or a task's clone holds, for the git muster runs on task worktrees", () => {
+    const real = programFor('git', [])
+    if (!('path' in real)) throw new Error('these tests need git on PATH')
+    const git = (cwd: string, ...args: string[]) => execFileSync(real.path, ['-C', cwd, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
+    const repo = join(tempDir(), 'web')
+    mkdirSync(repo)
+    git(repo, 'init', '-q', '-b', 'main')
+    git(repo, '-c', 'user.email=ada@example.com', '-c', 'user.name=Ada', '-c', 'commit.gpgsign=false', 'commit', '-q', '--allow-empty', '-m', 'first')
+    const at = repoOf(repo)
+    const tree = openTree({ repo: at, board: boardMark('/boards/main.db'), task: 1, base: 'main' })
+    // A git the agent left in its clone and in the repository, each first on PATH.
+    const planted = [program(tree.path, 'git'), program(repo, 'git')]
+    process.env.PATH = [tree.path, repo, PATH].join(delimiter)
+    expect(listTrees(at).map((row) => row.task)).toEqual([1])
+    // The real git read the clone's status: the planted program is the uncommitted work that keeps the clone.
+    expect(removeTree(at, tree.path)).toMatchObject({ removed: false, dirty: true })
+    expect(planted.filter((path) => existsSync(`${path}.ran`))).toEqual([])
+    // With no git on PATH but the repository's own, muster runs none, and says why.
+    process.env.PATH = repo
+    expect(() => repoOf(repo)).toThrow(expect.objectContaining({ reason: 'program_in_tree' }))
+    expect(planted.filter((path) => existsSync(`${path}.ran`))).toEqual([])
   })
 })

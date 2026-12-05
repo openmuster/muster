@@ -1,13 +1,13 @@
 import { execFileSync } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { delimiter, dirname, join, sep } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { boardMark, closeTree, defaultRoot, importBranch, listTrees, movedRefs, openTree, pruneTrees, refsOf, refuseWritableRoot, removeTree, repoOf, treeFolder, unpushed, workspaceRoot } from '../src/runner/worktrees.ts'
 import { board, file } from '../src/index.ts'
 import { fold, tables } from '../src/store/fold.ts'
 import { openDb } from '../src/store/sqlite.ts'
-import { BIN, cli, cliStart, clock, memoryBoard, reason, tempDir, WINDOWS } from './helpers.ts'
+import { BIN, cli, cliStart, clock, memoryBoard, reason, tempDir } from './helpers.ts'
 
 /** The board the library tests make task clones for, and another one. */
 const BOARD = '/boards/main.db'
@@ -61,10 +61,7 @@ const swap = (clone: string, id: string, text: string) => {
 /** Brings a task's branch in, as `mu run` does after each run of its agent. */
 const bring = (at: string, tree: { path: string; branch: string }) => expect(importBranch(at, tree)).toEqual({ imported: true })
 
-// Windows: task worktrees aren't tested there yet. As linked worktrees, 17 of these tests failed on Windows: git
-// spells a folder by its long path with forward slashes where the test and muster hold the temp folder's short
-// (8.3) one, and these tests compare the two. The fake agents below are POSIX scripts on a colon-joined PATH.
-describe.skipIf(WINDOWS)('task worktrees', () => {
+describe('task worktrees', () => {
   it("a task gets a clone of its own on muster/<board>/<task> from a base, borrowing the repository's objects read-only, and the main checkout is left as it was", () => {
     const at = repo()
     const before = checkout(at)
@@ -669,9 +666,11 @@ describe('a task worked in a task workspace', () => {
 function fakes(dir: string) {
   const bin = join(dir, 'bin')
   mkdirSync(bin, { recursive: true })
-  writeFileSync(join(bin, 'mu'), `#!/bin/sh\nexec ${process.execPath} ${BIN} "$@"\n`)
+  // Quoted, with forward slashes, so a Windows path reaches sh (Git's, there) as it is.
+  const posix = (path: string) => `'${path.split(sep).join('/')}'`
+  writeFileSync(join(bin, 'mu'), `#!/bin/sh\nexec ${posix(process.execPath)} ${posix(BIN)} "$@"\n`)
   chmodSync(join(bin, 'mu'), 0o755)
-  return { PATH: `${bin}:${process.env.PATH}` }
+  return { PATH: `${bin}${delimiter}${process.env.PATH}` }
 }
 
 const json = (ran: { stdout: string }) => JSON.parse(ran.stdout)
@@ -695,8 +694,7 @@ const swapIn = (file: string) =>
 /** An agent that swaps an object in its clone, then says done. */
 const SWAPS = `cat >/dev/null; ${swapIn('fix.txt')}; mu tasks complete $MUSTER_TASK done >/dev/null`
 
-// Windows: as above.
-describe.skipIf(WINDOWS)('mu run --task-worktree', () => {
+describe('mu run --task-worktree', () => {
   it('runs the agent in its clone; on completion brings the branch in, removes the clone and posts the diff stat', async () => {
     const dir = tempDir()
     const at = repo(dir)
