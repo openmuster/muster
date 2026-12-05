@@ -439,6 +439,24 @@ create table if not exists sync_outages (
 ) without rowid;
 `),
   },
+  {
+    // A task's check, and where it stands: the check as it was set (JSON), how many times it has failed, whether
+    // the holder said done and the check is still to answer (`verifying`) and the result it said done with, the
+    // verifier a runner claimed with (hashed), so only that runner answers the check, and the kind a task failed with.
+    version: 15,
+    up: (raw) => {
+      const columns = (raw.prepare('pragma table_info(tasks)').all() as { name: string }[]).map((column) => column.name)
+      const add = (name: string, type: string) => {
+        if (!columns.includes(name)) raw.exec(`alter table tasks add column ${name} ${type}`)
+      }
+      add('check_spec', 'text')
+      add('check_failed', 'integer not null default 0')
+      add('verifying', 'integer not null default 0')
+      add('pending_result', 'text')
+      add('claim_verifier', 'text')
+      add('fail_kind', 'text')
+    },
+  },
 ]
 
 /** The version of the tables this muster uses: the last step's. A file with a newer one is refused. */
