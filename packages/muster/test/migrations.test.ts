@@ -34,8 +34,21 @@ const BEFORE_FILES = [...AFTER_7, 'sync_files']
 const AFTER_6 = [...BEFORE_FILES, 'sending']
 const AFTER_5 = [...AFTER_6, 'joins']
 
+/** A board made by this muster, taken back to version 12's tables: schedules without cron and tz. */
+async function atTwelve(path: string) {
+  const dir = join(path, '..', 'made')
+  const team = board({ dir, principal: 'local:user:ada' })
+  await team.scheduleCreate({ channel: 'dev', text: 'standup', every: 3600 })
+  team.close()
+  cpSync(join(dir, 'main.db'), path)
+  const raw = new DatabaseSync(path)
+  raw.exec('alter table schedules drop column cron; alter table schedules drop column tz; pragma user_version = 12')
+  raw.close()
+}
+
 /** Every board shape this muster upgrades, by the store version it says it is at. */
-const SHAPES: [string, (path: string) => void][] = [
+const SHAPES: [string, (path: string) => void | Promise<void>][] = [
+  ['12, before cron schedules', atTwelve],
   ['10, written by 0.3.1-alpha.7', released(V10, 10)],
   ['9', released(V10, 9, AFTER_9)],
   ['8', released(V10, 8, AFTER_8)],
@@ -152,7 +165,7 @@ describe('migrations', () => {
     const raw = new DatabaseSync(path)
     raw.exec("drop trigger events_no_delete; create trigger events_no_delete before delete on events begin select raise(abort, 'events are append-only'); end")
     raw.exec('drop table task_holds; drop table actor_channels; drop table label_times; drop table checkpoint_rows; drop table checkpoints')
-    raw.exec('alter table tasks drop column updated_at; alter table schedules drop column jti; alter table schedules drop column no_sync; alter table messages drop column mentions')
+    raw.exec('alter table tasks drop column updated_at; alter table schedules drop column jti; alter table schedules drop column no_sync; alter table messages drop column mentions; alter table schedules drop column cron; alter table schedules drop column tz')
     raw.exec('pragma user_version = 10')
     raw.close()
   }

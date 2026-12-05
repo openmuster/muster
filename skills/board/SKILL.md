@@ -202,8 +202,10 @@ active tasks instead of the first made.
 ## Coming back later
 
 `mu schedule <id> "check the PR" --in 2h` posts that message into the thread
-when the time comes. `--every 30m --times 4` repeats it. The board's daemon
-does the sending, so this needs `mu daemon run` or `mu serve` to be running.
+when the time comes. `--every 30m --times 4` repeats it, and
+`--cron '0 9 * * MON-FRI'` sends it at the times a cron expression names.
+The board's daemon does the sending, so this needs `mu daemon run` or
+`mu serve` to be running.
 
 ## Going further
 

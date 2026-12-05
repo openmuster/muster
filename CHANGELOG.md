@@ -43,6 +43,14 @@ or Notion, or sends scheduled messages.
 
 ### Added
 
+- `mu schedule --cron '<expression>' [--tz <zone>]` sends a message at the
+  times a five-field cron expression names, in place of `--every`. It reads
+  ranges, steps, lists, month and weekday names, and `@hourly`, `@daily`,
+  `@weekly` and `@monthly`, in an IANA zone that defaults to the machine's.
+  A time the clocks skip fires once at the first minute after the gap, and a
+  time they pass twice fires once. An expression or zone that isn't one, or
+  an expression that never fires, is refused as `invalid_schedule`. Opening a
+  board with this release adds two columns to its `schedules` table.
 - `mu doctor` checks this machine's setup and says what to run for each
   problem: the Node version and `node:sqlite`, the board, the file modes of
   the board, signing keys and claims, the profile, `mu serve`'s settings,

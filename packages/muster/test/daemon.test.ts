@@ -145,6 +145,84 @@ describe('schedules', () => {
     expect(await reason(team.scheduleCreate({ text: 'x', every: 600 }))).toBe('invalid_schedule')
   })
 
+  it('a cron schedule sends at each time its expression names, in its zone, and only then', async () => {
+    const { team, time } = memoryBoard()
+    // 2026-01-01 is a Thursday; 09:00 in Bucharest is 07:00 UTC in winter.
+    const schedule = await team.scheduleCreate({ channel: 'work', text: 'standup', cron: '0 9 * * MON-FRI', tz: 'Europe/Bucharest' })
+    expect(schedule).toMatchObject({ cron: '0 9 * * MON-FRI', tz: 'Europe/Bucharest', every: null, times: null, next: '2026-01-01T07:00:00.000Z' })
+    const sent: string[] = []
+    for (let i = 0; i < 4 * 24; i++) {
+      time.advance(60 * MIN)
+      if ((await team.scheduleTick()).sent.length) sent.push(time.now().toISOString())
+    }
+    expect(sent).toEqual(['2026-01-01T07:00:00.000Z', '2026-01-02T07:00:00.000Z'])
+    expect((await team.scheduleList()).schedules).toMatchObject([{ id: schedule.id, cron: '0 9 * * MON-FRI', next: '2026-01-05T07:00:00.000Z' }])
+  })
+
+  it('a cron schedule after downtime sends one message for the slots missed, skips one past its grace, and stays in step', async () => {
+    const { team, time } = memoryBoard()
+    await team.scheduleCreate({ channel: 'work', text: 'tick', cron: '*/10 * * * *', tz: 'UTC' })
+    time.advance(53 * MIN)
+    expect((await team.scheduleTick()).sent).toHaveLength(1)
+    expect(await texts(team, 'work')).toEqual(['tick'])
+    expect((await team.scheduleList()).schedules[0]!.next).toBe('2026-01-01T01:00:00.000Z')
+    time.advance(13 * MIN)
+    expect(await team.scheduleTick()).toMatchObject({ sent: [], skipped: [expect.any(Number)] })
+    expect((await team.scheduleList()).schedules[0]!.next).toBe('2026-01-01T01:10:00.000Z')
+    // A day asleep: the slot is a day late, so it is skipped, and the next is the next ten minutes, not every one missed.
+    time.advance(24 * 60 * MIN)
+    expect(await team.scheduleTick()).toMatchObject({ sent: [], skipped: [expect.any(Number)] })
+    expect((await team.scheduleList()).schedules[0]!.next).toBe('2026-01-02T01:10:00.000Z')
+  })
+
+  it('a daily cron schedule asleep for days is skipped, not sent late, and waits for its next day', async () => {
+    const { team, time } = memoryBoard()
+    await team.scheduleCreate({ channel: 'work', text: 'daily', cron: '@daily', tz: 'UTC' })
+    time.advance((3 * 24 + 5) * 60 * MIN)
+    expect(await team.scheduleTick()).toMatchObject({ sent: [], skipped: [expect.any(Number)] })
+    expect(await texts(team, 'work')).toEqual([])
+    expect((await team.scheduleList()).schedules[0]!.next).toBe('2026-01-05T00:00:00.000Z')
+  })
+
+  it('a cron schedule stops after --times and at --until', async () => {
+    const { team, time } = memoryBoard()
+    await team.scheduleCreate({ channel: 'work', text: 'counted', cron: '@hourly', tz: 'UTC', times: 2 })
+    await team.scheduleCreate({ channel: 'work', text: 'until', cron: '@hourly', tz: 'UTC', until: '2026-01-01T03:30:00.000Z' })
+    for (let i = 0; i < 6; i++) {
+      time.advance(60 * MIN)
+      await team.scheduleTick()
+    }
+    expect((await texts(team, 'work')).sort()).toEqual(['counted', 'counted', 'until', 'until', 'until'])
+    expect((await team.scheduleList()).schedules).toEqual([])
+  })
+
+  it('refuses a cron schedule that is not one, as data that says why', async () => {
+    const { team } = memoryBoard()
+    const refusal = async (request: Record<string, unknown>) => {
+      const error = await team.scheduleCreate({ channel: 'work', text: 'x', ...request } as never).then(() => undefined, (failure: { reason: string; message: string; hint?: string }) => failure)
+      return error && { reason: error.reason, message: error.message, hint: error.hint }
+    }
+    expect(await refusal({ cron: '0 9 * * MOM' })).toMatchObject({ reason: 'invalid_schedule', hint: 'Did you mean MON?' })
+    expect(await refusal({ cron: '61 * * * *' })).toMatchObject({ reason: 'invalid_schedule', message: expect.stringContaining('61') })
+    expect(await refusal({ cron: '0 0 31 2 *' })).toMatchObject({ reason: 'invalid_schedule', message: expect.stringContaining('never') })
+    expect(await refusal({ cron: '@daily', tz: 'Mars/Olympus_Mons' })).toMatchObject({ reason: 'invalid_schedule', message: expect.stringContaining('Mars/Olympus_Mons') })
+    expect(await refusal({ cron: '@daily', every: 600 })).toMatchObject({ reason: 'invalid_schedule' })
+    expect(await refusal({ cron: '@daily', at: '2026-01-02T00:00:00.000Z' })).toMatchObject({ reason: 'invalid_schedule' })
+    expect(await refusal({ every: 600, tz: 'UTC' })).toMatchObject({ reason: 'invalid_schedule' })
+    // Its first send is more than a year out: the next 29 February is in 2028.
+    expect(await refusal({ cron: '0 0 29 2 *', tz: 'UTC' })).toMatchObject({ reason: 'invalid_schedule', message: expect.stringContaining('year') })
+    expect((await team.scheduleList()).schedules).toEqual([])
+  })
+
+  it('a caller who may not post in the channel is refused for that before its cron or zone is read', async () => {
+    const time = clock()
+    const backend = file({ memory: true, principal: 'local:user:ada', now: time.now })
+    const held = { principal: 'local:user:ada', profile: 'bot', can: { dev: ['read', 'post'] }, token: 'jti-1' } as Parameters<typeof backend.scheduleCreate>[0]
+    expect(await backend.scheduleCreate(held, { channel: 'work', text: 'x', cron: '@bogus', tz: 'x'.repeat(65) }).catch((error: { reason: string }) => error.reason)).toBe('not_found')
+    expect(await backend.scheduleCreate(held, { channel: 'dev', text: 'x', cron: '@daily', tz: 'x'.repeat(65) }).catch((error: { reason: string }) => error.reason)).toBe('invalid_schedule')
+    expect(await backend.scheduleCreate(held, { channel: 'dev', text: 'x', cron: 5 as never }).catch((error: { reason: string }) => error.reason)).toBe('invalid_schedule')
+  })
+
   it('two tickers on one board file send each slot once', async () => {
     const dir = tempDir()
     const time = clock()
@@ -159,6 +237,26 @@ describe('schedules', () => {
     a.close()
     b.close()
   })
+})
+
+describe('mu schedule --cron', () => {
+  it('makes a cron schedule read in --tz, or in the zone of the machine that makes it, lists it, and refuses a bad one as data', async () => {
+    const dir = tempDir()
+    const made = await cli(dir, ['schedule', 'work', 'standup', '--cron', '0 9 * * MON-FRI', '--tz', 'Europe/Bucharest', '--json'])
+    expect(made.code).toBe(0)
+    expect(JSON.parse(made.stdout).schedule).toMatchObject({ cron: '0 9 * * MON-FRI', tz: 'Europe/Bucharest', every: null })
+    const here = await cli(dir, ['schedule', 'work', 'nightly', '--cron', '@daily', '--json'], { env: { TZ: 'America/New_York' } })
+    expect(JSON.parse(here.stdout).schedule).toMatchObject({ cron: '@daily', tz: 'America/New_York' })
+    const listed = await cli(dir, ['schedule', 'list'])
+    expect(listed.stdout).toMatch(/^\d+ +next \S+ {2}cron '0 9 \* \* MON-FRI' Europe\/Bucharest {2}#work$/m)
+    expect(listed.stdout).toMatch(/^\d+ +next \S+ {2}cron '@daily' America\/New_York {2}#work$/m)
+    const wrong = await cli(dir, ['schedule', 'work', 'x', '--cron', '0 9 * * MOM', '--json'])
+    expect(wrong.code).toBe(2)
+    expect(wrong.stdout).toBe('')
+    expect(JSON.parse(wrong.stderr).error).toMatchObject({ reason: 'invalid_schedule', hint: 'Did you mean MON?' })
+    const plain = await cli(dir, ['schedule', 'work', 'x', '--every', '1h', '--cron', '@daily'])
+    expect([plain.code, plain.stderr]).toEqual([2, expect.stringContaining('not both')])
+  }, 60_000)
 })
 
 describe('the daemon', () => {
@@ -265,6 +363,30 @@ describe('the daemon', () => {
     expect(await after.leases!.holder('tick')).toBeNull()
     after.close()
   }, 40_000)
+
+  it('the daemon sends a cron schedule at its time, once, however often it ticks after', async () => {
+    const { team, time } = memoryBoard()
+    time.advance(7 * 60 * MIN)
+    // 09:30 in Bucharest is 07:30 UTC in winter.
+    const schedule = await team.scheduleCreate({ channel: 'work', text: 'standup', cron: '30 9 * * *', tz: 'Europe/Bucharest' })
+    const stop = new AbortController()
+    const log: string[] = []
+    let ticks = 0
+    // Each pause between ticks is a minute on the test's clock: an hour of ticking.
+    await runDaemon({
+      team,
+      stop: stop.signal,
+      log: (line) => log.push(`${time.now().toISOString()} ${line}`),
+      deps: { now: () => time.now().getTime() },
+      sleep: async () => {
+        time.advance(MIN)
+        if (++ticks >= 60) stop.abort()
+      },
+    })
+    expect(log).toEqual([`2026-01-01T07:30:00.000Z sent      schedule ${schedule.id}`])
+    const sent = (await team.readChannel({ channel: 'work' })).threads.map((thread) => [thread.message.text, thread.message.at])
+    expect(sent).toEqual([['standup', '2026-01-01T07:30:00.000Z']])
+  })
 
   it.each(RETIRED)('a %s left from before board modules makes mu daemon run and mu serve refuse, with the module that does what it did', async (name) => {
     const dir = tempDir()
