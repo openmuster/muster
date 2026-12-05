@@ -44,6 +44,31 @@ never works on a branch it didn't make.
 `--worktree-root <dir>` (or `MUSTER_WORKTREE_ROOT`) puts them somewhere
 else: a path relative to the repository, or an absolute one.
 
+When the board's own folder would hold `.muster/worktrees`, as with a board
+kept in the repository (`--dir ./.muster`), the default is
+`.muster-worktrees` beside it instead. A sandboxed agent is given the
+board's folder to write the board, and one task's agent must not reach
+another task's worktree. For the same reason, a run whose agent is confined
+(no `--bypass-permissions`) is refused with `worktree_root_writable`, before
+it claims anything, when the root you name is inside a folder its agent is
+given: the board's folder or muster's config folder.
+
+## What muster checks after the run
+
+Before the agent starts, `mu run` notes every ref in the repository
+(branches, tags, remotes, notes, replace refs) and what your checkout has
+out. It compares them after each run of the agent, and before each run of
+the check and each verdict. If anything but the task's own branch was made,
+moved or deleted, it holds the task with kind `refs_changed`, before the
+check runs and with no verdict written, and names the refs in the hold's
+reason, never a folder. It puts nothing back: look at what moved, then
+`mu tasks unblock` it. A task the run already completed stays completed,
+and its thread gets the same names.
+
+This holds whatever the agent's own sandbox allowed. Another task's branch
+counts too, unless that task is claimed when the change is seen, as its own
+run moves it then.
+
 ## When the task ends
 
 | The task | Its branch | Its worktree | Its thread |
@@ -117,6 +142,20 @@ It never deletes a branch. Delete one yourself once it is merged:
   what it reads, nor the repository's config, hooks, `info` or
   `packed-refs`. A task's agent can add objects to the repository, but can't
   move or delete any other branch, another task's included.
+- Those grants hold only for an agent whose own sandbox honours them. One
+  whose sandbox lets it write the repository's git folder anyway can move
+  any ref, which the check after the run catches, and write the shared
+  `objects` folder, which it doesn't: git doesn't check a loose object's
+  bytes against its name when it reads one, so such an agent could change
+  what another branch holds. Even under Codex's grants, `objects` is shared
+  and writable. Run agents you don't trust with task worktrees on a copy of
+  the repository.
+- A ref you change yourself while a task runs, such as a commit on `main`
+  in your checkout or a `git fetch` that moves a remote branch, holds that
+  task too: unblock it after a look. In a bare clone with worktrees, the
+  `HEAD` noted is the bare folder's, not any checkout's.
+- muster's own git calls honour no replace ref (`GIT_NO_REPLACE_OBJECTS`),
+  which an agent could write to swap one object for another.
 - muster's own git calls on a task worktree name its git folder outright,
   found from the repository's side, so a `.git` file the agent rewrote is
   never read. They read no config but the repository's own, and run no
@@ -147,5 +186,11 @@ It never deletes a branch. Delete one yourself once it is merged:
   goes only to `mu run`'s stderr. A `--loop` worker goes on to the next
   task. Run `mu worktrees` to see what is there, then move the folder away,
   or rename the branch, then `mu tasks unblock` it.
+- **`worktree_root_writable`.** The folder task worktrees go in is inside
+  one the agent is given. Pass `--worktree-root <dir>` outside the board's
+  folder.
+- **`refs_changed`.** The run made, moved or deleted a ref other than its
+  own branch. Look at the refs the hold names, put back what you want with
+  `git update-ref`, then `mu tasks unblock` the task.
 - **The branch has no commits.** The agent left its work uncommitted. The
   worktree is kept: commit there by hand, or tell the agent to commit.

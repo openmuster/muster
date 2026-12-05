@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
-import { dirname, isAbsolute, join, resolve } from 'node:path'
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs'
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import { Failure, misuse } from '../failure.ts'
 
 /**
@@ -13,6 +13,8 @@ const short = (board: string) => board.slice(0, 8)
 
 /** Where task worktrees go in a repository, unless the run names another folder. */
 export const DEFAULT_ROOT = join('.muster', 'worktrees')
+/** Where they go instead when the board's own folder would hold `DEFAULT_ROOT`, as with `--dir ./.muster`. */
+export const SIBLING_ROOT = '.muster-worktrees'
 
 /**
  * Git as muster runs it. An agent can write its worktree, and with Codex, what a commit needs in the git
@@ -23,6 +25,8 @@ export const DEFAULT_ROOT = join('.muster', 'worktrees')
 const SAFE = ['-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false', '-c', 'core.sshCommand=', '-c', 'diff.external=', '-c', 'core.pager=cat', '-c', 'core.askPass=', '-c', 'credential.helper=']
 const gitEnv = (extra: Record<string, string> = {}) => ({
   ...Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith('GIT_'))),
+  // A replace ref, which an agent may have written, would swap one object for another in what muster reads.
+  GIT_NO_REPLACE_OBJECTS: '1',
   GIT_CONFIG_NOSYSTEM: '1',
   GIT_ATTR_NOSYSTEM: '1',
   GIT_TERMINAL_PROMPT: '0',
@@ -315,15 +319,74 @@ export function closeTree(repo: string, tree: { path: string; branch: string; ba
   return { text: `${head}\n\nIts worktree is kept on the runner's machine: ${removed.dirty ? `it has ${removed.why}, which aren't on the branch` : removed.why}.`, ...(removed.detail ? { detail: removed.detail } : {}) }
 }
 
+/** A path with its links resolved, in its on-disk case, as far as it exists, and the rest as given. */
+function realish(path: string): string {
+  const parent = dirname(path)
+  if (existsSync(path) || parent === path) return realpathSync.native(path)
+  return join(realish(parent), basename(path))
+}
+
+/**
+ * Whether `path`, or the folder it would be made in, is `folder` or inside it, failing closed. Both are
+ * resolved through their links first, then compared by name and, from `path` up through each folder above it
+ * that exists, by device and inode: a name in another case on a case-insensitive disk, or a link, is the same
+ * folder. A `folder` with no inode to compare (not made yet) counts as holding it, unless `missing` is false.
+ */
+function within(path: string, folder: string, missing = true): boolean {
+  const [at, around] = [realish(resolve(path)), realish(resolve(folder))]
+  if (at === around || at.startsWith(around.endsWith('/') ? around : `${around}/`)) return true
+  const target = statOf(around)
+  if (target === null) return missing
+  for (let here = at; ; here = dirname(here)) {
+    const found = statOf(here)
+    if (found !== null && found.dev === target.dev && found.ino === target.ino) return true
+    if (dirname(here) === here) return false
+  }
+}
+const statOf = (path: string) => {
+  try {
+    return statSync(path)
+  } catch {
+    return null
+  }
+}
+
+/**
+ * The folder task worktrees go in when the run names none: `.muster/worktrees`, or `.muster-worktrees` beside
+ * it when the board's own folder (`boardDir`, for a board in a file) would hold that one. An agent may write
+ * its board's folder, and one task's agent must not reach another task's worktree.
+ */
+export function defaultRoot(repo: string, boardDir: string | null): string {
+  // Where they go must not change once the board's folder is made: one not made yet is compared by name.
+  return boardDir !== null && within(resolve(home(repo), DEFAULT_ROOT), boardDir, false) ? SIBLING_ROOT : DEFAULT_ROOT
+}
+
+/** The folder a plan's worktrees go in, as an absolute path. */
+const rootOf = (plan: { repo: string; root: string }) => (isAbsolute(plan.root) ? plan.root : resolve(home(plan.repo), plan.root))
+
+/**
+ * Refuses, before anything is claimed, a run whose agent could write the folder task worktrees go in: one of
+ * the folders it is granted (the board's, the claims') holds it. There, one task's agent could put
+ * instructions, settings or a `.git` file in another task's worktree.
+ */
+export function refuseWritableRoot(plan: { repo: string; root: string }, granted: readonly string[]): void {
+  // Made first, as muster would make them, so each has an inode to compare.
+  for (const folder of granted) mkdirSync(folder, { recursive: true, mode: 0o700 })
+  const root = rootOf(plan)
+  const holder = granted.find((folder) => within(root, folder))
+  if (holder === undefined) return
+  throw new Failure('worktree_root_writable', `Task worktrees would go in ${root}, inside ${holder}, which the agent may write: one task's agent could change another task's worktree.`, { hint: "Pass --worktree-root <dir> (or set MUSTER_WORKTREE_ROOT) outside the board's folder.", exit: 2 })
+}
+
 /** What a run asked of a task worktree, checked before anything is claimed. */
-export type TreePlan = { repo: string; base: string; explicit: boolean; root?: string }
+export type TreePlan = { repo: string; base: string; explicit: boolean; root: string }
 
 /**
  * Checks `--task-worktree` before the claim: a run on this machine, not with `--worktree`, in a folder of a
  * repository that has `base`. Null when it wasn't asked for. With no `base`, it is the commit checked out
  * in that folder (which may be a worktree of its own), by its short hash, so the thread can say which.
  */
-export function planTree(options: { on: boolean; cwd: string; where: string; worktree?: string | undefined; base?: string | undefined; root?: string | undefined }): TreePlan | null {
+export function planTree(options: { on: boolean; cwd: string; where: string; worktree?: string | undefined; base?: string | undefined; root?: string | undefined; boardDir?: string | null }): TreePlan | null {
   if (!options.on) {
     if (options.base !== undefined) throw misuse('invalid_args', '--base is where a task worktree starts: give --task-worktree with it.')
     return null
@@ -333,7 +396,39 @@ export function planTree(options: { on: boolean; cwd: string; where: string; wor
   const repo = repoOf(options.cwd)
   const base = options.base ?? tryGit(options.cwd, ['rev-parse', '--short', 'HEAD']) ?? 'HEAD'
   if (tryGit(repo, ['rev-parse', '--verify', '--quiet', `${base}^{commit}`]) === null) throw new Failure('unknown_base', `There is no "${base}" in ${repo} to start a task's branch from.`, { hint: 'Name a branch, tag or commit: --base main.', exit: 2 })
-  return { repo, base, explicit: options.base !== undefined, ...(options.root !== undefined ? { root: options.root } : {}) }
+  return { repo, base, explicit: options.base !== undefined, root: options.root ?? defaultRoot(repo, options.boardDir ?? null) }
+}
+
+/**
+ * The repository's refs, every one (branches, tags, remotes, notes, replace refs, stash), and what its own
+ * checkout has out: what a task's run must leave as it was. Read by name and ID alone.
+ */
+export function refsOf(repo: string): Map<string, string> {
+  const refs = new Map<string, string>()
+  for (const line of (tryGit(repo, ['for-each-ref', '--format=%(refname) %(objectname)']) ?? '').split('\n')) {
+    const [name, id] = line.split(' ')
+    if (name && id) refs.set(name, id)
+  }
+  refs.set('HEAD', tryGit(repo, ['symbolic-ref', '--quiet', 'HEAD']) ?? tryGit(repo, ['rev-parse', '--verify', '--quiet', 'HEAD']) ?? '')
+  return refs
+}
+
+/** The refs a run made, moved or deleted, by name: any but its own task's branch. */
+export function movedRefs(before: Map<string, string>, after: Map<string, string>, branch: string): string[] {
+  return [...new Set([...before.keys(), ...after.keys()])].filter((name) => name !== `refs/heads/${branch}` && before.get(name) !== after.get(name)).sort()
+}
+
+/** The task of this board a task branch is for, from its name: null for any other ref. */
+export function taskOfRef(ref: string, board: string): number | null {
+  const match = /^refs\/heads\/muster\/([0-9a-f]{8})\/([1-9][0-9]*)$/.exec(ref)
+  return match && match[1] === short(board) ? Number(match[2]) : null
+}
+
+/** What a task's run moved, for its hold or its thread: the refs' names only, never a folder on this machine. */
+export function movedReason(moved: readonly string[], held: boolean): string {
+  const shown = moved.slice(0, 10).join(', ') + (moved.length > 10 ? `, and ${moved.length - 10} more` : '')
+  const said = `run changed refs other than its own branch: ${shown}. muster changed nothing back`
+  return (held ? `its ${said}: look at them, then unblock it` : `This task's ${said}: look at them.`).slice(0, 900)
 }
 
 /** Why a task is held when its worktree or branch is taken: fixed, as the thread mustn't name folders on this machine. */
@@ -347,7 +442,7 @@ export const TAKEN = "its worktree or branch on the runner's machine is taken, s
  */
 export async function openTreeOr(plan: TreePlan, task: number, board: string, on: { hold: (reason: string, detail: string) => Promise<unknown>; release: () => Promise<unknown> }) {
   try {
-    return openTree({ repo: plan.repo, task, board: boardMark(board), base: plan.base, explicit: plan.explicit, ...(plan.root !== undefined ? { root: plan.root } : {}) })
+    return openTree({ repo: plan.repo, task, board: boardMark(board), base: plan.base, explicit: plan.explicit, root: plan.root })
   } catch (error) {
     if (error instanceof Failure && error.reason === 'worktree_taken') {
       await on.hold(TAKEN, error.message).catch(() => {})

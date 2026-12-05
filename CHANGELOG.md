@@ -62,6 +62,26 @@ Affects no release: a task's check is new since 0.3.1-alpha.7.
   runner's answer; a served board, where the agent holds only a token held
   to channels, is the strong form.
 
+Affects no release: task worktrees are new since 0.3.1-alpha.7.
+
+- One task's agent could change another task's worktree when the board was
+  kept in the repository (`--dir ./.muster`). The default folder for task
+  worktrees, `.muster/worktrees`, was then inside the board's folder, which
+  a sandboxed agent is given to write the board, so the agent could put
+  instructions, settings or a `.git` file in another task's worktree. The
+  default is now `.muster-worktrees` beside it in that case, and a confined
+  run whose `--worktree-root` is inside a folder its agent is given is
+  refused with `worktree_root_writable` before it claims anything.
+- muster now checks, after each run of the agent and before each check and
+  verdict, that every ref in the repository but the task's own branch, and
+  your checkout's `HEAD`, are as they were, whatever the agent's own sandbox
+  allowed. A run that made, moved or deleted one, another task's branch
+  included unless that task is claimed, is held with kind `refs_changed`
+  with the refs' names, and no verdict is written. Nothing is put back.
+- muster's own git calls on a task worktree no longer honour replace refs,
+  which an agent could write to swap one object for another in what muster
+  reads.
+
 Affects no release: inbound webhooks are new since 0.3.1-alpha.7.
 
 - An inbound webhook no longer tells a caller without its secret which
@@ -138,7 +158,8 @@ or Notion, or sends scheduled messages.
   make for this board's task is never taken up (the task is held with kind
   `worktree_taken`, and a `--loop` worker goes on), and the thread is never
   told a folder on your machine. `--worktree-root` (or `MUSTER_WORKTREE_ROOT`) puts them
-  elsewhere. See "Give each task a worktree of its own".
+  elsewhere, and with the board kept in the repository (`--dir ./.muster`)
+  they go in `.muster-worktrees`. See "Give each task a worktree of its own".
 - `mu judge` is a judge for a task's check that asks a Claude model whether
   the task's goal is met: `--judge 'mu judge'`. It reads the task, the
   agent's result and the task's thread, and answers pass or fail with a
