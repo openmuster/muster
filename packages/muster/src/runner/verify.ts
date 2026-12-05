@@ -143,6 +143,12 @@ export type VerifyOptions<R> = {
   describe: (run: R) => JudgeInput['run']
   /** Starts the work again after a failed check, and resolves with how that run ended. */
   again: (attempt: number, attempts: number) => Promise<R>
+  /**
+   * Asked before each check runs and before each verdict is written: false when the run did something that
+   * puts the task on hold (it moved a ref, say), and then nothing more is run or answered. The caller has held
+   * the task.
+   */
+  guard?: () => Promise<boolean>
 }
 
 /**
@@ -158,6 +164,7 @@ export async function verifyUntilDone<R>(options: VerifyOptions<R>): Promise<{ r
   for (;;) {
     const task = await team.task(id)
     if (!task || task.state !== 'claimed' || !task.verifying || task.check === null || task.claim?.epoch !== options.epoch) return { run, stopped: false }
+    if (options.guard && !(await options.guard())) return { run, stopped: false }
     const check = task.check
     const attempt = check.failed + 1
     const root = (await team.readThread({ id })).message
@@ -169,6 +176,7 @@ export async function verifyUntilDone<R>(options: VerifyOptions<R>): Promise<{ r
     }
     const outcome = await runCheck(check, { cwd: options.cwd, env: options.env, input, signal: options.signal, ...(options.confine ? { confine: options.confine } : {}) })
     if (outcome.aborted || options.signal.aborted) return { run, stopped: true }
+    if (options.guard && !(await options.guard())) return { run, stopped: false }
     await team.reply({ to: id, text: checkReport(outcome, attempt, check.attempts, 'judge' in check ? 'judge' : 'command') }).catch(() => {})
     const answered = await team.taskVerdict({ id, token: options.token, pass: outcome.pass, reason: outcome.reason.slice(0, 900), ...(options.verifier ? { verifier: options.verifier } : {}) })
     if (outcome.pass || answered.task.state !== 'claimed') return { run, stopped: false }
