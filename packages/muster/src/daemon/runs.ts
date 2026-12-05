@@ -234,6 +234,7 @@ export function workerArgv(workflow: Workflow, run: string, seq: number, i: numb
     // Any task may push: a step that mustn't is labelled so by the daemon, and the worker reads only that.
     ...(pushes(workflow) ? ['--push'] : []),
     ...(workers.timeout ? ['--timeout', workers.timeout] : []),
+    ...(workers.idleTimeout ? ['--idle-timeout', workers.idleTimeout] : []),
     ...(workers.template ? ['--template', workers.template] : []),
     ...(workers.model ? ['--model', workers.model] : []),
     '--by', `${owner}+${WORKFLOWS_PROFILE}`, '--label', `workflow=${workflow.name}`, '--label', `request=${seq}`,

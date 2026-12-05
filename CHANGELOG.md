@@ -92,6 +92,14 @@ or Notion, or sends scheduled messages.
   only with `--trust-check`. `mu tasks
   verdict` answers a check by hand, and `mu tasks fail --kind` fails a task
   with a kind. See "Make a task pass a check".
+- `mu run --idle-timeout 30m` stops an agent that has printed nothing that
+  shows progress for that long, as `--timeout` stops one, and fails its
+  task with kind `idle_timeout`, said in its thread. It warns once on
+  stderr at 80%. A spinner that only redraws its line isn't progress. It is
+  30 minutes for Claude Code and Codex, which print an event for every
+  step, and off for any other command; `MUSTER_IDLE_TIMEOUT` sets it for a
+  machine, `off` turns it off, and a workflow sets it for its local workers
+  with `workers.idleTimeout`. See "Stop an agent that is stuck".
 - The inspector has a palette: press `/`, or **jump to or search** in the
   sidebar, to jump to a task by its ID, or to
   a channel, task or thread by a few of its letters, to search every message

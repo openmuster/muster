@@ -71,7 +71,7 @@ Each carries the task's `id` and, where it moved, the state it came `from`.
 | `task.verifying` | `epoch`, `result`, `attempt` | Its holder said done, and its check is to run: still claimed |
 | `task.verified` | `epoch`, `pass`, `reason`, `attempt` | Its check answered. A pass is followed by `task.completed`, a fail sends it back to its holder |
 | `task.completed` | `result` | Done |
-| `task.failed` | `reason`, `counts`; `kind` when it was given one | Given up on. `verify_failed`, by the board, once its check failed as many times as it allows |
+| `task.failed` | `reason`, `counts`; `kind` when it was given one | Given up on. `verify_failed`, by the board, once its check failed as many times as it allows; `idle_timeout`, by `mu run`, once its agent printed nothing for its idle timeout |
 | `task.canceled` | | Called off |
 | `task.reopened` | `state`, `round` | Back in the queue |
 | `task.assigned` | `for` | Given to a profile, or back to the pool |

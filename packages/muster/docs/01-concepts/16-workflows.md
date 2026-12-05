@@ -89,6 +89,7 @@ second workflow, is
 | `repo` | The repository each task works on |
 | `push` | Push each task's changes and open a pull request. Needs `runner` set to `vercel`, `cloudflare` or `e2b`, and a `repo` on github.com. A step's own `push` wins over it |
 | `timeout` | A limit on each task, as `mu run --timeout` takes it |
+| `idleTimeout` | How long a local worker's agent may print nothing before it is stopped, as `mu run --idle-timeout` takes it, or `off`. Only with `runner` set to `local` |
 | `template` | The E2B template each task's sandbox is made from, in place of `MUSTER_E2B_TEMPLATE`, as `mu run --template` takes it. Only with `runner` set to `e2b`. Two workflows can then work on repositories that need different tools |
 | `model` | The model the agent uses, as `mu run --model` takes it |
 

@@ -125,6 +125,7 @@ agents
        [--wait 10m] [--lease 15m]
        --agent claude|codex  (or a command after --)  [--cwd <dir>]
        [--worktree <repo> --branch <name>] [--model <m>] [--timeout 30m]
+       [--idle-timeout 30m|off]  stop an agent that prints nothing that long
        [--env K=V]... [--bypass-permissions] [--loop] [--budget <usd>]
        [--trust-check]           run a task's check after a confined agent
        [--estimate]              say what the ready tasks may cost; start none
