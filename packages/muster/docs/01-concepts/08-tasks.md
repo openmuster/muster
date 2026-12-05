@@ -232,6 +232,32 @@ task's key or the ID of a task already on the board: `{ "key": "limiter" }` or
 when the plan has that key, and otherwise an ID. With the same idempotency key
 a retry makes nothing twice. A plan holds up to 100 tasks.
 
+### In stages, with a note
+
+```bash
+mu tasks plan - < stages.json
+```
+
+```json
+{
+  "channel": "work/checkout",
+  "note": "Goal: rate-limit checkout at 100 requests a second per customer.",
+  "stages": [
+    [{ "title": "Write the design", "labels": { "role": "worker" } }],
+    [{ "title": "Build the API side", "body": "You own apps/api/checkout/." }, { "title": "Build the UI side", "assignee": "worker-2" }]
+  ]
+}
+```
+
+Each task in a stage needs every task in the stage before, so a stage starts
+when the one before has completed. The note is posted once, as a message in
+the plan's channel, and each task has the label `note` with its ID. A
+task takes `title`, an optional `body` (its text is the title, a blank line
+and the body), `labels`, and `assignee`, the profile it is for. Everything is
+checked before anything is written, and each problem is named by its path,
+such as `stages[1][0].title`. A stage that another follows holds at most 20
+tasks.
+
 ## A review that sends work back
 
 ```bash

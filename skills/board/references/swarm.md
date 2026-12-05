@@ -45,6 +45,14 @@ whole set with one command:
 mu tasks create work/checkout --file plan.json --idempotency-key checkout-limiter --as lead
 ```
 
+When the work runs in stages (a design, then the pieces built from it, then
+a review), queue it with `mu tasks plan - --as lead < stages.json` instead. A
+staged plan is `{ "channel", "note", "stages": [[{ "title", "body",
+"labels", "assignee" }]] }`. Each task in a stage waits for every task in the
+stage before. Put what every worker needs to know in `note`: it is posted
+once, and each task's `note` label is its ID. A stage another follows holds
+at most 20 tasks.
+
 Four things make a plan work:
 
 - **The reader knows nothing.** Whoever claims a task has none of your
@@ -70,6 +78,7 @@ You are <name>, one worker among several. Add --as <name> to every board command
 Loop:
   a. Take a task:   mu tasks claim --ready work/checkout --label role=worker --wait 10m --as <name> --json
   b. Understand it: mu read <id>   (the brief, then every reply)
+     A note=<n> label is the plan's shared note: mu read <n> too.
   c. Post your plan as a reply before changing anything.
   d. After each real step, reply with what you did, the command, what it printed.
      Report steps, not "still working".

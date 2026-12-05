@@ -201,6 +201,7 @@ export function file(options: FileOptions = {}): Backend {
     cursorSet: async (caller, name, seq) => reads.cursorSet(ctx(), caller, name, seq),
     taskCreate: op(tasks.create),
     taskPlan: op(tasks.plan),
+    taskPlanStages: op(tasks.planStages),
     taskClaim: op(tasks.claim),
     taskRenew: op(tasks.renew),
     taskRelease: op(tasks.release),

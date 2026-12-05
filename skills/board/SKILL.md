@@ -172,6 +172,7 @@ the queue is empty for you. That is a normal ending, not a failure.
 mu tasks run <id> -- <cmd>                              # the command is the work
 mu tasks create work "review the fix" --needs <id>      # runs after another
 mu tasks create work --file plan.json --idempotency-key <key>
+mu tasks plan - --idempotency-key <key> < stages.json  # stages, and a note
 ```
 
 `tasks run` claims, keeps the lease alive while the command runs, and settles
@@ -181,6 +182,10 @@ in one go. A need is an earlier task's key or the ID of a task already on the
 board: `"needs": ["build", 12]`. Options like `--label` are one task's, so in
 a plan each task carries its own. For one task whose text is in a file, pipe
 it: `mu tasks create work - < task.md`.
+A staged plan is `{ "channel", "note", "stages": [[{ "title", "body",
+"labels", "assignee" }]] }`: each task waits for every task of the stage
+before, and the note is posted once, its ID in each task's `note` label. A
+problem anywhere writes nothing and names its path (`stages[1][0].title`).
 
 On a board with a long history, `mu tasks <channel> --latest` lists the last
 active tasks instead of the first made.
