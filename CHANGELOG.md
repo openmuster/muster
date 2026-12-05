@@ -50,6 +50,17 @@ or Notion, or sends scheduled messages.
   with the count and the first and last seq, as `MUSTER_BATCH_*` for a
   command: a pointer, not the events' text. A `coalesce` run gets `batch`
   too. A restart mid-batch loses nothing and wakes nothing twice.
+- `mu tasks plan -` queues a plan in stages from JSON on stdin (or a file):
+  `{ "channel", "note", "stages": [[{ "title", "body", "labels", "assignee"
+  }]] }`. Each task in a stage needs every task in the stage before, so a
+  stage starts when the one before has completed. The note is posted once,
+  as a message in the plan's channel, and each task has the label `note`
+  with its ID. Everything is written in one write, or nothing: every problem
+  is found first and named by its path, such as `stages[1][2].title`. On the
+  handle and over HTTP it is `taskPlanStages`. `mu mcp` refuses it, as it
+  refuses anything that reads this machine's files or stdin. `plan` is now a
+  verb of `mu tasks`, so `mu tasks plan` no longer lists a channel named
+  `plan`: `mu tasks '#plan'` does.
 - `mu tasks answer <id>... "<text>"` answers several held tasks at once: it
   posts the text as a reply in each task's thread and unblocks it, all in one
   write. `--channel <channel>` answers every task there blocked with kind

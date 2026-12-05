@@ -255,6 +255,21 @@ describe('cli', () => {
     expect(JSON.parse((await cli(dir, ['tasks', 'work', '--json'])).stdout).tasks.map((task: { state: string }) => task.state)).toEqual(['blocked', 'blocked'])
   })
 
+  it('tasks plan queues stages from JSON on stdin, says what it made, and refuses a bad plan by its path', async () => {
+    const dir = tempDir()
+    const plan = { channel: 'work', note: 'Rate limits for checkout.', stages: [[{ title: 'Design it' }], [{ title: 'Build it', assignee: 'worker' }, { title: 'Test it' }]] }
+    const run = await cli(dir, ['tasks', 'plan', '-', '--idempotency-key', 'p1'], { input: JSON.stringify(plan) })
+    expect([run.code, lines(run.stdout)]).toEqual([0, ['note     #1  #work', 'created  #2  ready    stage 1', 'created  #4  waiting  stage 2', 'created  #6  waiting  stage 2']])
+    const again = await cli(dir, ['tasks', 'plan', '-', '--idempotency-key', 'p1', '--json'], { input: JSON.stringify(plan) })
+    expect(JSON.parse(again.stdout).stages.map((stage: { id: number }[]) => stage.map((task) => task.id))).toEqual([[2], [4, 6]])
+    const bad = await cli(dir, ['tasks', 'plan', '-', '--json'], { input: JSON.stringify({ channel: 'work', stages: [[{ title: 'a' }], [{ body: 'no title' }]] }) })
+    expect([bad.code, JSON.parse(bad.stderr).error.data.errors]).toEqual([2, [{ path: 'stages[1][0].title', message: 'A task needs a title.' }]])
+    expect((await cli(dir, ['tasks', 'plan', '-'], { input: 'not json' })).code).toBe(2)
+    // A keyed plan, a list, is pointed at the command that takes it.
+    const keyed = await cli(dir, ['tasks', 'plan', '-', '--json'], { input: JSON.stringify([{ key: 'a', text: 'a' }]) })
+    expect([keyed.code, JSON.parse(keyed.stderr).error.reason, JSON.parse(keyed.stderr).error.hint]).toEqual([2, 'invalid_plan', expect.stringContaining('mu tasks create <channel> --file -')])
+  })
+
   it('queues a plan from a file', async () => {
     const dir = tempDir()
     writeFileSync(join(dir, 'plan.json'), JSON.stringify([{ key: 'limiter', text: 'Add a rate limiter' }, { key: 'review', text: 'Review it', needs: [{ key: 'limiter' }] }]))

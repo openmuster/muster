@@ -324,6 +324,8 @@ describe('mu mcp', () => {
   it('gives no shell and no way to the machine\'s files, and answers a bad request without dying', async () => {
     expect(refusal(['tasks', 'run', '1', '--', 'sh'])).toMatch(/after "--"|starts a command/)
     expect(refusal(['tasks', 'run', '1'])).toMatch(/starts a command/)
+    expect(refusal(['tasks', 'plan', '/etc/hosts'])).toMatch(/reads a plan from this machine/)
+    expect(refusal(['tasks', 'plan', '-'])).toMatch(/reads a plan from this machine/)
     // The verb is found wherever it sits: a flag put before it doesn't hide it.
     expect(refusal(['tasks', '--json', 'run', '1'])).toMatch(/starts a command/)
     expect(refusal(['tasks', '--label', 'a=b', 'run', '--ready', 'work'])).toMatch(/starts a command/)

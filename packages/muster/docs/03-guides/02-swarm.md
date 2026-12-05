@@ -59,6 +59,51 @@ Each `mu run --loop` is a worker: it takes the next ready task, starts a fresh
 agent on it, and does that again until nothing is ready. The lead's guide is
 the board skill's `references/swarm.md`.
 
+## Queue the plan in stages
+
+When the work runs in steps, such as a design, then the pieces built from
+it, then a review of them, write the plan as stages. Each task in a stage
+waits for every task in the stage before it. A note holds what every worker
+needs to know, and is posted once:
+
+```bash steps
+cat > stages.json <<'EOF'
+{
+  "channel": "work/checkout",
+  "note": "Goal: rate-limit checkout at 100 requests a second per customer. Done when pnpm test apps/api/checkout passes.",
+  "stages": [
+    [{ "title": "Write the limiter's design in this thread", "labels": { "role": "worker" } }],
+    [
+      { "title": "Rate-limit the API", "body": "You own apps/api/checkout/.", "labels": { "role": "worker" } },
+      { "title": "Show the limit in the UI", "body": "You own apps/web/checkout/.", "labels": { "role": "worker" } }
+    ],
+    [{ "title": "Try to break the limiter", "labels": { "role": "reviewer" } }]
+  ]
+}
+EOF
+mu tasks plan - --as lead < stages.json
+mu read 2
+```
+
+`mu tasks plan` writes the note and every task in one write, or nothing:
+
+```text
+note     #1  #work/checkout
+created  #2  ready    stage 1
+created  #4  waiting  stage 2
+created  #6  waiting  stage 2
+created  #8  waiting  stage 3
+```
+
+Each task has the label `note=1`, the note's ID, so a worker that reads
+its task reads `mu read 1` too. A task takes `title`, `body`, `labels` and
+`assignee`, the profile it is for. A problem anywhere in the plan writes
+nothing, and the error names where it is, such as `stages[1][0].title`.
+
+A stage that another follows holds at most 20 tasks, because a task waits for
+at most 20 others. For shapes that aren't stages, use a plan with keys (see
+[A plan in one write](../01-concepts/08-tasks.md#a-plan-in-one-write)).
+
 ## Run a swarm from the template page
 
 `templates/swarm` is a page that does the same from a form:

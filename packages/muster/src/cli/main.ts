@@ -4,7 +4,7 @@ import { RELEASE_HOSTS, VERSION, releaseTarball } from '../version.ts'
 import { ask as askForUpdate, checkPath, readChecked, updateNotice } from './update.ts'
 import { readFileSync } from 'node:fs'
 import type { Filter } from '../core/reads.ts'
-import type { PlanTask, Task, TaskState } from '../core/tasks.ts'
+import type { PlanTask, StagedPlan, Task, TaskState } from '../core/tasks.ts'
 import { cursorAhead, Failure, misuse } from '../failure.ts'
 import { ROOT, board, type Board } from '../handle.ts'
 import type { Host } from '../watch/host.ts'
@@ -1503,7 +1503,7 @@ const commands: Record<string, Command> = {
   },
 }
 
-const TASK_VERBS = ['create', 'claim', 'renew', 'release', 'complete', 'fail', 'block', 'unblock', 'answer', 'reopen', 'cancel', 'assign', 'needs', 'run'] as const
+const TASK_VERBS = ['create', 'claim', 'renew', 'release', 'complete', 'fail', 'block', 'unblock', 'answer', 'reopen', 'cancel', 'assign', 'needs', 'run', 'plan'] as const
 
 /**
  * The flags each verb takes. `tasks` parses the flags of all of them, so without this a flag only another
@@ -1526,6 +1526,7 @@ const TASK_FLAGS: Record<(typeof TASK_VERBS)[number] | 'list', readonly string[]
   assign: ['for', 'pool'],
   needs: ['none'],
   run: [...CLAIM_FLAGS, 'result'],
+  plan: ['idempotency-key'],
 }
 
 function refuseOtherVerbsFlags(verb: keyof typeof TASK_FLAGS, flags: Flags) {
@@ -1784,6 +1785,30 @@ async function tasks(run: Run, parsed: Parsed): Promise<number | void> {
     }
     case 'run':
       return runTask(run, parsed, target, me)
+    case 'plan': {
+      if (target === undefined || parsed.positionals.length > 2) throw misuse('invalid_plan', 'Give one staged plan: mu tasks plan - with its JSON on stdin, or mu tasks plan <file>.')
+      let source: string
+      try {
+        source = target === '-' ? run.io.stdin() : readFileSync(target, 'utf8')
+      } catch (error) {
+        throw misuse('invalid_plan', `Couldn't read the plan at ${target}: ${(error as NodeJS.ErrnoException).code === 'ENOENT' ? 'no such file' : (error as Error).message}.`)
+      }
+      let staged: StagedPlan
+      try {
+        staged = JSON.parse(source) as StagedPlan
+      } catch {
+        throw misuse('invalid_plan', `${target === '-' ? 'What came on stdin' : target} isn't JSON, so it isn't a staged plan.`, 'A staged plan is { "channel", "note", "stages": [[{ "title", "body", "labels", "assignee" }]] }.')
+      }
+      // A keyed plan is a list; a staged one is an object. Each has its own command.
+      if (Array.isArray(staged)) throw misuse('invalid_plan', 'That is a plan of keyed tasks, not of stages.', `Queue it with mu tasks create <channel> --file ${target === '-' ? '-' : target}, or write { "channel", "note", "stages" }.`)
+      const made = await run.team.taskPlanStages({ ...staged, ...key(parsed.flags) })
+      return print(run, made, () =>
+        [
+          ...(made.note ? [`note     ${run.paint.dim(`#${made.note.id}`)}  #${made.note.channel}`] : []),
+          ...made.stages.flatMap((stage, at) => stage.map((task) => `created  ${run.paint.dim(`#${task.id}`)}  ${run.paint.state(task.state)}${' '.repeat(Math.max(1, 9 - task.state.length))}stage ${at + 1}`)),
+        ].join('\n'),
+      )
+    }
   }
 }
 

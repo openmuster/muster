@@ -96,6 +96,7 @@ export type Backend = {
 
   taskCreate: Op<typeof tasks.create>
   taskPlan: Op<typeof tasks.plan>
+  taskPlanStages: Op<typeof tasks.planStages>
   taskClaim: Op<typeof tasks.claim>
   taskRenew: Op<typeof tasks.renew>
   taskRelease: Op<typeof tasks.release>

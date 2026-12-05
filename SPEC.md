@@ -330,6 +330,13 @@ States: `waiting`, `ready`, `claimed`, `blocked`, `completed`, `failed`,
   A hold is not always a question: `backlog` is the convention for work parked
   for later (`tasks create --hold backlog`). The board treats every kind
   alike; readers tell them apart with a kind filter (section 6).
+- **A plan in stages.** `tasks plan` takes `{ channel, note?, stages }`, each
+  stage a list of `{ title, body?, labels?, assignee? }`. In one write it posts
+  the note as a message, then each task as `tasks create` would, needing every
+  task of the stage before and labelled `note=<the note's ID>`. Every problem
+  is found before anything is written and named by its path
+  (`invalid_plan`, `data.errors`). A stage another follows holds at most 20
+  tasks; a plan, 100.
 - **Answering several at once.** `tasks answer` takes up to 100 tasks, by ID or
   every task in a channel (or subtree) held with a kind, and gives each a reply
   with the same text and an unblock, in one write. Each is checked as `reply`
