@@ -3,8 +3,8 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import { describe, expect, it } from 'vitest'
 import { file, listen } from '../src/index.ts'
 import { createHandler } from '../src/serve/server.ts'
-import { clientOf, LIMITS, limiter } from '../src/serve/limits.ts'
-import { clock } from './helpers.ts'
+import { clientOf, LIMITS, limiter, trustProxies } from '../src/serve/limits.ts'
+import { cli, cliStart, clock, tempDir } from './helpers.ts'
 
 const OIDC = [{ name: 'ci', issuer: 'https://issuer.example', audience: 'https://board.example', sub: 'repo:acme/api:ref:refs/heads/main', as: 'ci', can: { 'ci/': ['read' as const] }, ttl: 900 }]
 
@@ -64,16 +64,16 @@ describe('the routes that take no token limit how often one address is refused',
   })
 
   /** The handler `mu serve` runs, answering a request to join from `address`, as a socket would say it. */
-  function handlerFrom() {
+  function handlerFrom(options: { proxies?: string[] } = {}) {
     const time = clock()
     const backend = file({ memory: true, principal: 'local:user:ada', now: time.now })
-    const handle = createHandler({ backend, key: randomBytes(32), now: () => time.now().getTime(), allowJoins: true })
-    return Object.assign(async (address: string | undefined, profile = 'Not A Name!') => {
+    const handle = createHandler({ backend, key: randomBytes(32), now: () => time.now().getTime(), allowJoins: true, ...options })
+    return Object.assign(async (address: string | undefined, profile = 'Not A Name!', forwarded?: string | string[]) => {
       const text = JSON.stringify({ args: [{ profile }] })
       const req = {
         method: 'POST',
         url: '/api/board/joinAsk',
-        headers: { host: '127.0.0.1', 'content-type': 'application/json' },
+        headers: { host: '127.0.0.1', 'content-type': 'application/json', ...(forwarded === undefined ? {} : { 'x-forwarded-for': forwarded }) },
         ...(address === undefined ? {} : { socket: { remoteAddress: address } }),
         async *[Symbol.asyncIterator]() {
           yield Buffer.from(text)
@@ -122,6 +122,154 @@ describe('the routes that take no token limit how often one address is refused',
     const from = handlerFrom()
     for (let i = 0; i < LIMITS.joinAsk.burst * 3; i++) expect(await from(undefined)).toBe(400)
   })
+
+  describe('behind a proxy the owner trusts', () => {
+    const PROXY = '10.0.0.5'
+    /** Uses up the allowance of whoever `forwarded` names through `peer`, and says whether the next one is refused. */
+    async function spent(from: ReturnType<typeof handlerFrom>, peer: string, forwarded?: string | string[]) {
+      for (let i = 0; i < LIMITS.joinAsk.burst; i++) expect(await from(peer, 'Not A Name!', forwarded)).toBe(400)
+      return (await from(peer, 'Not A Name!', forwarded)) === 429
+    }
+
+    it('with no proxy trusted, X-Forwarded-For is ignored: a client can not name itself someone new', async () => {
+      const from = handlerFrom()
+      expect(await spent(from, '203.0.113.7', '198.51.100.1')).toBe(true)
+      expect(await from('203.0.113.7', 'Not A Name!', '198.51.100.2')).toBe(429)
+      expect(await from('203.0.113.7', 'Not A Name!')).toBe(429)
+    })
+
+    it('a header from a peer that is not trusted is ignored, even with other proxies trusted', async () => {
+      const from = handlerFrom({ proxies: [PROXY, '192.168.0.0/16'] })
+      expect(await spent(from, '203.0.113.7', '198.51.100.1')).toBe(true)
+      // A spoofed header naming another client, or a trusted proxy, gets no fresh allowance.
+      expect(await from('203.0.113.7', 'Not A Name!', '198.51.100.2')).toBe(429)
+      expect(await from('203.0.113.7', 'Not A Name!', PROXY)).toBe(429)
+    })
+
+    it("a trusted proxy's clients each get an allowance of their own, and the proxy's own requests one more", async () => {
+      const from = handlerFrom({ proxies: [PROXY] })
+      expect(await spent(from, PROXY, '198.51.100.1')).toBe(true)
+      expect(await from(PROXY, 'Not A Name!', '198.51.100.2')).toBe(400)
+      // The proxy asking for itself, with no header, is its own client.
+      expect(await from(PROXY, 'Not A Name!')).toBe(400)
+      // The same client written as IPv6 is the same client.
+      expect(await from(PROXY, 'Not A Name!', '::ffff:198.51.100.1')).toBe(429)
+      expect(await from(PROXY, 'Not A Name!', '::ffff:c633:6401')).toBe(429)
+    })
+
+    it('reads the header right to left: what a client wrote to the left of what the proxy added gets it nothing', async () => {
+      const from = handlerFrom({ proxies: [PROXY] })
+      expect(await spent(from, PROXY, '1.1.1.1, 198.51.100.1')).toBe(true)
+      for (let i = 0; i < 10; i++) expect(await from(PROXY, 'Not A Name!', `192.0.2.${i}, 198.51.100.1`)).toBe(429)
+      // A header given twice is read as one list, the later one to the right.
+      expect(await from(PROXY, 'Not A Name!', ['192.0.2.77', '198.51.100.1'])).toBe(429)
+    })
+
+    it('walks past every trusted hop, and stops at the first address it does not trust', async () => {
+      const from = handlerFrom({ proxies: [PROXY, '172.16.0.0/12'] })
+      // client, then an edge proxy, then an inner one: the client is the first one from the right not trusted.
+      expect(await spent(from, PROXY, '198.51.100.1, 172.16.4.4, 172.20.0.9')).toBe(true)
+      expect(await from(PROXY, 'Not A Name!', '6.6.6.6, 198.51.100.1, 172.16.4.4, 172.20.0.9')).toBe(429)
+      expect(await from(PROXY, 'Not A Name!', '198.51.100.1')).toBe(429)
+      expect(await from(PROXY, 'Not A Name!', '198.51.100.2, 172.16.4.4')).toBe(400)
+      // Every hop trusted: the one furthest away is the client.
+      expect(await spent(from, PROXY, '172.16.9.9, 172.20.0.9')).toBe(true)
+      expect(await from(PROXY, 'Not A Name!', '172.16.9.9')).toBe(429)
+    })
+
+    it('a malformed entry stops the walk at the hop that wrote it, so garbage never buys a fresh allowance', async () => {
+      const from = handlerFrom({ proxies: [PROXY] })
+      // Garbage counts against the proxy that passed it on, as if it sent no header.
+      expect(await spent(from, PROXY, 'not-an-address')).toBe(true)
+      for (const garbage of ['also garbage', '', ' , ', '999.1.1.1', 'unknown', '198.51.100.1, ', '198.51.100.1,,', '2001:db8::zz', 'example.com']) {
+        expect([garbage, await from(PROXY, 'Not A Name!', garbage)]).toEqual([garbage, 429])
+      }
+      expect(await from(PROXY, 'Not A Name!')).toBe(429)
+      // An address with a port, as some proxies write it, is the address.
+      expect(await from(PROXY, 'Not A Name!', '198.51.100.1:51234')).toBe(400)
+      expect(await from(PROXY, 'Not A Name!', '[2001:db8:5::1]:443')).toBe(400)
+    })
+
+    it('matches IPv6 ranges, and IPv4 written inside IPv6 either way round', async () => {
+      const from = handlerFrom({ proxies: ['fd00::/8', '10.0.0.0/8', '::ffff:192.168.7.1'] })
+      // An IPv6 proxy, and IPv6 clients by their /64.
+      expect(await spent(from, 'fd12::1', '2001:db8:1:2::1')).toBe(true)
+      expect(await from('fd12::1', 'Not A Name!', '2001:db8:1:2::ffff')).toBe(429)
+      expect(await from('fd12::1', 'Not A Name!', '2001:db8:1:3::1')).toBe(400)
+      // A server listening on :: sees an IPv4 proxy as ::ffff:10.0.0.5, dotted or not: an IPv4 range trusts it.
+      expect(await spent(from, '::ffff:10.0.0.5', '198.51.100.40')).toBe(true)
+      expect(await from('::ffff:a00:5', 'Not A Name!', '198.51.100.41')).toBe(400)
+      expect(await from('::ffff:a00:5', 'Not A Name!', '198.51.100.40')).toBe(429)
+      // A rule written inside IPv6 trusts the plain IPv4 address, and nothing beside it.
+      expect(await spent(from, '192.168.7.1', '198.51.100.42')).toBe(true)
+      expect(await from('192.168.7.1', 'Not A Name!', '198.51.100.43')).toBe(400)
+      expect(await spent(from, '192.168.7.2', '198.51.100.44')).toBe(true)
+      expect(await from('192.168.7.2', 'Not A Name!', '198.51.100.45')).toBe(429)
+      // A scoped link-local proxy.
+      const scoped = handlerFrom({ proxies: ['fe80::1'] })
+      expect(await spent(scoped, 'fe80::1%en0', '198.51.100.50')).toBe(true)
+      expect(await scoped('fe80::1%en0', 'Not A Name!', '198.51.100.51')).toBe(400)
+    })
+
+    it('a request with no address stays unlimited with proxies trusted', async () => {
+      const from = handlerFrom({ proxies: [PROXY] })
+      for (let i = 0; i < LIMITS.joinAsk.burst * 3; i++) expect(await from(undefined, 'Not A Name!', '198.51.100.1')).toBe(400)
+    })
+  })
+})
+
+describe('the proxies an owner trusts', () => {
+  it('are addresses or ranges, IPv4 or IPv6, and anything else is refused before the board listens', () => {
+    expect(trustProxies(['10.0.0.1', ' 10.0.0.0/8 ', '2001:db8::/32', '::1', '::ffff:10.1.0.0/112', '']).size).toBe(5)
+    for (const wrong of ['proxy.example.com', '10.0.0.0/33', '10.0.0.0/-1', '10.0.0.0/8/8', '2001:db8::/129', '10.0.0.0/', '/8', '10.0.0.0/08x', '::ffff:10.0.0.0/95']) {
+      expect([wrong, (() => { try { trustProxies([wrong]); return 'taken' } catch (error) { return (error as { reason?: string }).reason } })()]).toEqual([wrong, 'invalid_proxy'])
+    }
+  })
+
+  it('never trust every address: that hands each client its choice of allowance', () => {
+    for (const all of ['0.0.0.0/0', '::/0']) expect(() => trustProxies([all])).toThrow(/every address/)
+  })
+})
+
+describe('mu serve --trust-proxy', () => {
+  /** Asks to join through the server at `url` as `forwarded` says, until refused, and counts the answers. */
+  const ask = async (url: string, forwarded: string) => (await fetch(`${url}/joinAsk`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-forwarded-for': forwarded }, body: JSON.stringify({ args: [{ profile: 'Not A Name!' }] }) })).status
+  async function serving(args: string[], env: Record<string, string> = {}) {
+    const dir = tempDir()
+    await cli(dir, ['post', 'general', 'hello'])
+    const served = cliStart(dir, ['serve', '--port', '0', '--no-token', '--allow-joins', ...args], env)
+    for (let i = 0; i < 200 && !served.output().includes('token  '); i++) await new Promise((resolve) => setTimeout(resolve, 50))
+    const url = /url {4}(\S+)/.exec(served.output())?.[1]
+    if (!url) throw new Error(`mu serve did not start: ${served.errors()}`)
+    return { url, output: served.output(), stop: async () => (served.child.kill('SIGTERM'), await served.done) }
+  }
+
+  for (const [how, args, env] of [['the flag', ['--trust-proxy', '127.0.0.1'], {}], ['MUSTER_TRUST_PROXIES', [], { MUSTER_TRUST_PROXIES: '10.0.0.0/8, 127.0.0.0/8' }]] as const) {
+    it(`takes the client from X-Forwarded-For of a proxy named by ${how}`, async () => {
+      const board = await serving([...args], { ...env })
+      expect(board.output).toMatch(/proxies .*127\.0\.0/)
+      for (let i = 0; i < LIMITS.joinAsk.burst; i++) expect(await ask(board.url, '198.51.100.1')).toBe(400)
+      expect(await ask(board.url, '198.51.100.1')).toBe(429)
+      expect(await ask(board.url, '198.51.100.2')).toBe(400)
+      await board.stop()
+    }, 30_000)
+  }
+
+  it('without it, the header is ignored', async () => {
+    const board = await serving([])
+    expect(board.output).not.toContain('proxies')
+    for (let i = 0; i < LIMITS.joinAsk.burst; i++) expect(await ask(board.url, `198.51.100.${i}`)).toBe(400)
+    expect(await ask(board.url, '198.51.100.99')).toBe(429)
+    await board.stop()
+  }, 30_000)
+
+  it('refuses to start with a proxy that is not an address or a range', async () => {
+    const dir = tempDir()
+    const flag = await cli(dir, ['serve', '--port', '0', '--trust-proxy', 'proxy.example.com', '--json'])
+    expect([flag.code, JSON.parse(flag.stderr).error.reason]).toEqual([2, 'invalid_proxy'])
+    const env = await cli(dir, ['serve', '--port', '0', '--json'], { env: { MUSTER_TRUST_PROXIES: '10.0.0.0/8, 0.0.0.0/0' } })
+    expect([env.code, JSON.parse(env.stderr).error.reason]).toEqual([2, 'invalid_proxy'])
+  }, 30_000)
 })
 
 describe('what the limiter keeps', () => {

@@ -119,10 +119,36 @@ doesn't count.
 
 The address is the one the connection came from. An IPv6 address counts by
 its first 64 bits, and an IPv4 address written as IPv6 counts as the IPv4
-one. `X-Forwarded-For` is not read, so behind a proxy every client shares
-the proxy's address and one allowance. Allowances are kept in memory, and a
-restart gives every address its full allowance again. `team.fetch` hands
-the board no address, and limits nothing.
+one. Allowances are kept in memory, and a restart gives every address its
+full allowance again. `team.fetch` hands the board no address, and limits
+nothing.
+
+By default `X-Forwarded-For` is not read, so behind a proxy every client
+shares the proxy's address and one allowance. `mu serve --trust-proxy
+<address>` (also `MUSTER_TRUST_PROXIES`, comma-separated) names the proxies
+whose header the board believes: an address, such as `10.0.0.5`, or a range,
+such as `10.0.0.0/8` or `fd00::/8`. Only for a connection from one of them
+does the board read the header, and then it reads it this way:
+
+1. It takes the entries from right to left, with a header sent twice read as
+   one list.
+2. It skips each entry that is a proxy it trusts.
+3. The first entry that isn't one is the client.
+4. An entry that isn't an IP address stops it: the proxy that passed it on is
+   the client. An entry may have a port (`203.0.113.7:51234`,
+   `[2001:db8::1]:443`).
+5. A header that names only trusted proxies gives the leftmost; no header
+   gives the proxy itself.
+
+A client can write its own `X-Forwarded-For`, but a proxy adds the address
+it saw to the right of it, so what the client wrote is never reached. The
+`Forwarded` header is not read.
+
+Trust only the addresses your proxies connect from. Each address in a range
+you trust can name any client it likes, and so spend any allowance, or a new
+one for every request. A range of every address (`0.0.0.0/0`, `::/0`) is
+refused, and `mu serve` doesn't start with an entry that isn't an address or
+a range: `invalid_proxy`.
 
 Routes that take a token, a sync's webhook, and `GET health` have no limit.
 

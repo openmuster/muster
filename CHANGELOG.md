@@ -66,6 +66,18 @@ or Notion, or sends scheduled messages.
   and points to a watcher's or hook's own `hopLimit`. Before, a chain the
   limit stopped looked like one that broke, unless you ran
   `mu daemon status`.
+- `mu serve --trust-proxy <address>`, or `MUSTER_TRUST_PROXIES`
+  (comma-separated), names the reverse proxies whose `X-Forwarded-For` the
+  board believes, as addresses or ranges such as `10.0.0.0/8` or `fd00::/8`.
+  Behind them each client gets its own allowance on the routes with no
+  token, where before every client shared the proxy's. On a connection from
+  a trusted proxy the header is read right to left, past every trusted
+  proxy, and the first other address is the client. From any other address
+  the header is ignored, which stays the default. Trust only your proxies'
+  addresses: each one can name any client. A host name, or a range of every
+  address, stops `mu serve` with `invalid_proxy`, and `mu doctor` checks
+  `MUSTER_TRUST_PROXIES`. See "Give each client behind the proxy its own
+  allowance" in the server guide.
 - In the inspector, each task's state starts with a glyph, so a column of
   states reads at a glance: `◌` waiting, `○` ready, `●` claimed, `‖`
   blocked, `✓` completed, `✕` failed, `–` canceled. A failed or blocked task

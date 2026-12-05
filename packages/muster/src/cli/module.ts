@@ -37,7 +37,7 @@ export const REEXEC_FROM = 'MUSTER_REEXEC_FROM'
 export const LAUNCH = 'MUSTER_LAUNCH'
 
 /** What `mu serve` and `mu daemon` take. Here, so the bin can tell before the CLI loads whether a command runs a module. */
-export const SERVE_SPEC = { value: ['port', 'host', 'module'], many: ['allow-host'], bool: ['no-token', 'print-token', 'allow-joins', 'no-module'] } as const satisfies Spec
+export const SERVE_SPEC = { value: ['port', 'host', 'module'], many: ['allow-host', 'trust-proxy'], bool: ['no-token', 'print-token', 'allow-joins', 'no-module'] } as const satisfies Spec
 export const DAEMON_SPEC = { value: ['in', 'timeout', 'module'], many: ['env'], bool: ['no-module'] } as const satisfies Spec
 
 /** Whether a command line runs the board module: `mu serve`, and every `mu daemon` verb (bare `mu daemon` is status). */

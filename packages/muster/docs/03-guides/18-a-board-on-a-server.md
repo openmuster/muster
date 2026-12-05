@@ -75,10 +75,50 @@ address. The board limits each address's requests to join, and its refused
 pickups, sign-ins as a workload and deliveries to
 [inbound webhooks](./24-inbound-webhooks.md), so all your clients share one
 allowance for those. A good pickup, sign-in or delivery is answered whatever
-is left of it. If
-strangers can reach the board, limit each client at the proxy as well.
-See
+is left of it. See
 [the limits](../04-reference/03-http.md#limits-on-the-routes-with-no-token).
+
+## Give each client behind the proxy its own allowance
+
+Tell the board which address the proxy connects from, and it reads the
+client's address from the `X-Forwarded-For` header the proxy writes. Caddy
+sets it to the address it saw. nginx, with `$proxy_add_x_forwarded_for`,
+adds that address to the right of what the client sent. With the proxy on
+the host and the port published as above, the board sees the proxy connect
+from the Docker bridge's gateway, which `docker network inspect bridge`
+prints:
+
+```bash
+docker run -d --name board --restart unless-stopped \
+  -p 127.0.0.1:4100:4100 -v muster-data:/data \
+  -e MUSTER_ALLOW_HOSTS=board.example.com \
+  -e MUSTER_TRUST_PROXIES=172.17.0.1 muster
+```
+
+`MUSTER_TRUST_PROXIES` takes addresses and ranges, comma-separated, such as
+`10.0.0.0/8, fd00::/8`. Without a container it is `--trust-proxy <address>`.
+The board reads the header only on a connection from one of them, from right
+to left, skipping each proxy it trusts: the first other address is the
+client. From any other address the header is ignored, so a client that sends
+its own gets nothing for it. `mu serve` prints a `proxies` line naming them.
+
+Keep the list to your proxies:
+
+- **Each trusted address can name any client.** One that isn't a proxy, or a
+  range wider than your proxies, lets whoever holds an address in it send a
+  new `X-Forwarded-For` with every request and never run out of allowance.
+  The board refuses `0.0.0.0/0` and `::/0`.
+- **Everything else on that machine connects from the same address.** A
+  published port is reached through the bridge's gateway by every process
+  on the host, and a tunnel such as a Cloudflare Tunnel connects from
+  `127.0.0.1`. Trust that address only if nothing but the proxy reaches the
+  port.
+- **The proxy must write the header.** Caddy's `reverse_proxy` does; with
+  nginx, set `proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for`.
+  A proxy that passes on the client's header without adding to it lets the
+  client choose.
+
+If strangers can reach the board, limit each client at the proxy as well.
 
 ## Create tokens for agents
 
@@ -183,7 +223,8 @@ unit whose `ExecStart` is that line.
 ## What goes wrong
 
 Run `mu doctor` on the server first. It checks the `MUSTER_HOST`,
-`MUSTER_PORT` and `MUSTER_ALLOW_HOSTS` the board is served with, the signing
+`MUSTER_PORT`, `MUSTER_ALLOW_HOSTS` and `MUSTER_TRUST_PROXIES` the board is
+served with, the signing
 key's file mode, and the secrets the board module reads, and says what to run
 for each problem: see [mu doctor](../04-reference/09-doctor.md).
 
@@ -196,7 +237,12 @@ Each entry starts with what you see:
 - **`rate_limited` from `mu join` or `mu token exchange`:** the clients
   behind the proxy, together, asked to join more than 5 times, or were
   refused more than 20 times. Wait as long as the error says. From
-  `mu token exchange`, the job's token would have been refused too.
+  `mu token exchange`, the job's token would have been refused too. To give
+  each client its own allowance, see
+  [Give each client behind the proxy its own allowance](#give-each-client-behind-the-proxy-its-own-allowance).
+- **`invalid_proxy`:** `MUSTER_TRUST_PROXIES` or `--trust-proxy` names a
+  host name or a range of every address. Name each proxy by its IP address
+  or a range of them.
 - **Tokens stop working after a rebuild:** the container had no volume, so
   the key was made again. Mount `/data`.
 - **The published image is for x86 servers.** On an ARM server, build it

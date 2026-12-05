@@ -561,7 +561,12 @@ Specified as they are built: see `docs/`. Their rules in brief:
   request that would be refused gets 429 `rate_limited` with `Retry-After`,
   and one that is good is still answered. Inbound webhooks spend the same
   kind of bucket on a refusal. A sync's webhooks and `health` are not
-  limited.
+  limited. The client address is the connection's, unless the owner names
+  that peer as a proxy (`--trust-proxy`, `MUSTER_TRUST_PROXIES`: addresses
+  or ranges, never every address): then `X-Forwarded-For` is read right to
+  left past every trusted proxy, the first other address is the client, and
+  an entry that isn't an address stops the walk at the proxy that sent it.
+  From any other peer the header is ignored.
 - **Sync**: platform webhooks land in an inbox before they are answered.
   An answer that says the platform is down (5xx, 429, no answer) uses none of
   an event's tries: the platform is paused, from 1 s doubling to 5 minutes,
