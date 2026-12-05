@@ -85,6 +85,13 @@ export const who = (by: By) => {
  */
 export type Viewer = { principal: string; profile: string | null; can: Record<string, readonly Permission[]> | null }
 
+/**
+ * Whether the board would take `name` as a profile: lowercase letters, numbers, ".", "_" and "-", as
+ * `profileName` has it. The "as" box holds a name half typed, and the page asks the board only about one it
+ * would take; the board refuses anything else with a 400.
+ */
+export const isProfile = (name: string) => /^[a-z0-9][a-z0-9_.-]{0,63}$/.test(name)
+
 /** A claim this page made: the token the board answered it with, which only its holder settles a task with. */
 export type Kept = { token: string; epoch: number }
 

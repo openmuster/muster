@@ -1,11 +1,12 @@
 import { request } from 'node:http'
 import { describe, expect, it } from 'vitest'
 import { inspect } from '../src/inspect/server.ts'
-import { ACTIONS, actionsFor, announcements, may, staleClaims, FIRST_RUN, firstRun, GLYPH, heldHere, initial, link, openCount, reduce, refusal, requestFor, tasksFor, unchanged, type Kept, type State, type TaskAction, type Viewer } from '../src/inspect/app/store.ts'
+import { ACTIONS, actionsFor, announcements, may, staleClaims, FIRST_RUN, firstRun, GLYPH, heldHere, initial, isProfile, link, openCount, reduce, refusal, requestFor, tasksFor, unchanged, type Kept, type State, type TaskAction, type Viewer } from '../src/inspect/app/store.ts'
 import { notices, readable, show } from '../src/inspect/app/notify.ts'
 import { board as handle, file, http, listen, mint } from '../src/index.ts'
 import { randomBytes } from 'node:crypto'
 import { GLOBAL } from '../src/cli/args.ts'
+import { profileName } from '../src/model.ts'
 import { SPECS } from '../src/cli/main.ts'
 import { cli, tempDir } from './helpers.ts'
 import { TASK_STATES, type TaskListing } from '../src/core/tasks.ts'
@@ -509,5 +510,18 @@ describe("the actions in a task's thread", () => {
     expect(announcements(at('ready'), at('claimed'), { view: 'tasks', channel: null, thread: 4 }, new Set())).toEqual(['#4 claimed: the work'])
     expect(announcements(at('ready'), at('claimed'), { view: 'channel', channel: 'work/api', thread: null }, new Set())).toEqual([])
     expect(announcements(initial, at('claimed'), { view: 'channel', channel: 'work/api', thread: 4 }, new Set())).toEqual([])
+  })
+})
+
+describe('the "as" box', () => {
+  it('takes a name as a profile exactly when the board would', () => {
+    const board = (name: string) => {
+      try {
+        return profileName(name) === name
+      } catch {
+        return false
+      }
+    }
+    for (const name of ['reviewer', 'j', 'jk', 'jk?', 'Ada', 'worker-2', 'a.b_c', '-lead', '.x', '', 'a b', 'x'.repeat(64), 'x'.repeat(65), 'café', 'ada+1', 'local:user:ada']) expect(isProfile(name), name).toBe(board(name))
   })
 })

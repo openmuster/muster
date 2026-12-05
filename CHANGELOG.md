@@ -495,6 +495,26 @@ run by `mu run`.
 
 ### Fixed
 
+- The inspector no longer drops an action's key that its thread already
+  offers. After an action, the page swallowed every action key until it
+  had read the whole thread again, though it had already drawn the task's
+  new actions: `c` then `!` could do nothing. A key is now swallowed only
+  while the page still shows the task as it was when the action was sent,
+  so a second press still never sends the action twice.
+- The inspector no longer asks the board who a name half typed in the "as"
+  box is. It asked on each key, and the board answered `400` to a name it
+  wouldn't take as a profile, such as one with a `?`, which the browser
+  logged as an error. A name the board wouldn't take is now no one until it
+  is one.
+- A task's `cost` and `tokens` labels now add up over every run of the
+  task. Each `mu run` wrote them afresh, so a task run again, after a hold
+  such as `check_unavailable` or a failed attempt, kept only its last run's
+  spend: channel budgets, `mu report` and `--estimate` counted less than the
+  task had cost. `mu run` now adds its run's spend, the judge's included, to
+  what the labels held, and writes them back only if nobody changed them
+  meanwhile, under a key of its own, so a write sent again is counted once.
+  A run that could not resume a remembered session is counted too. A runner
+  killed before it wrote its labels still adds nothing for that run.
 - `mu serve`, `team.fetch`, the daemon and a module's host opened the board
   in their own thread, and waited there while another process held the file,
   such as a `mu` command upgrading it: for up to about 48 seconds nothing else
