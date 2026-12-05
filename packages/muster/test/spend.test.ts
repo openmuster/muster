@@ -3,11 +3,14 @@ import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { addSpend } from '../src/cli/spend.ts'
 import type { Board } from '../src/index.ts'
-import { BIN, cli, memoryBoard, tempDir } from './helpers.ts'
+import { BIN, cli, memoryBoard, tempDir, WINDOWS } from './helpers.ts'
 
-/** Commands on the agent's PATH, `mu` among them, written as shell scripts. */
+/**
+ * Commands on the agent's PATH, `mu` among them, written as shell scripts: beside `dir`, never in it, as `mu run`
+ * won't start an agent's CLI from inside the folder the agent works in.
+ */
 function fakes(dir: string, scripts: Record<string, string>) {
-  const bin = join(dir, 'bin')
+  const bin = `${dir}-bin`
   mkdirSync(bin, { recursive: true })
   for (const [name, body] of Object.entries({ mu: `exec ${process.execPath} ${BIN} "$@"`, ...scripts })) {
     writeFileSync(join(bin, name), `#!/bin/sh\n${body}\n`)
@@ -72,7 +75,8 @@ describe("a task's cost and tokens labels", () => {
   })
 })
 
-describe('mu run, run again', () => {
+// Windows: the agents here are #!/bin/sh scripts started by name, which Windows can't start without a shell.
+describe.skipIf(WINDOWS)('mu run, run again', () => {
   it("adds up a task's spend over a run that was held and the run after it, the judge's included, and the budget sees the total", async () => {
     const dir = tempDir()
     const env = fakes(dir, { claude: agent, judge: judge(dir) })
@@ -97,7 +101,7 @@ describe('mu run, run again', () => {
     await cli(dir, ['run', '1', '--agent', 'claude', '--cwd', dir, '--trust-check'], { env })
     await cli(dir, ['tasks', 'unblock', '1'])
     // The agent kills the runner that started it, as a crash would: the task is left claimed by a process that is gone.
-    const crash = fakes(join(dir, 'crash'), { claude: 'cat >/dev/null; kill -9 $PPID' })
+    const crash = fakes(`${dir}-crash`, { claude: 'cat >/dev/null; kill -9 $PPID' })
     const killed = await cli(dir, ['run', '1', '--agent', 'claude', '--cwd', dir, '--trust-check', '--bypass-permissions'], { env: crash })
     expect(killed.signal).toBe('SIGKILL')
     expect(await labelsOf(dir)).toMatchObject({ cost: '0.1000', tokens: '100' })
