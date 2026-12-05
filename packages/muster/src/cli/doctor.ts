@@ -113,6 +113,9 @@ function onPath(bin: string, env: NodeJS.ProcessEnv): string | null {
   return null
 }
 
+/** A board's file and what sits beside it: what must be its owner's alone before it is opened. */
+const boardFiles = (path: string) => [path, `${path}-wal`, `${path}-shm`, path.replace(/\.db$/, '.files')]
+
 const node: Check = () => {
   const version = process.versions.node
   const sqlite = (() => {
@@ -150,7 +153,7 @@ const board: Check = async (context) => {
   if (!existsSync(path)) return ok('board', `no board yet at ${path}: the first command that writes makes it`)
   if (modesChecked) {
     // Opening a board would make its file its owner's alone, so it is looked at before it is opened.
-    const loose = [path, `${path}-wal`, `${path}-shm`, path.replace(/\.db$/, '.files')].flatMap(open)
+    const loose = boardFiles(path).flatMap(open)
     if (loose.length) {
       const files = loose.filter((each) => !each.dir).map((each) => each.path)
       const dirs = loose.filter((each) => each.dir).map((each) => each.path)
@@ -254,11 +257,17 @@ const hops: Check = async (context) => {
     const where = (await context.who().catch(() => null))?.where
     // A board not made yet refused nothing, and opening it would make it. One open to others is left shut, as the board check leaves it.
     if (!where || !existsSync(where)) return ok('hops', 'no board yet: nothing refused')
-    if (modesChecked && [where, `${where}-wal`, `${where}-shm`].flatMap(open).length) return ok('hops', 'not checked: the board check says why the board was not opened')
+    if (modesChecked && boardFiles(where).flatMap(open).length) return ok('hops', 'not checked: the board check says why the board was not opened')
   }
   const team = context.open()
   const root = (team as unknown as Record<symbol, (() => Board) | undefined>)[ROOT]?.() ?? team
-  const head = await root.head()
+  let head: number
+  try {
+    head = await root.head()
+  } catch {
+    // Said once, by the board check.
+    return ok('hops', 'not checked: the board check says why the board does not answer')
+  }
   const read = (after: number) => root.events({ after, filter: { types: [WAKE_REFUSED] }, limit: 1000, through: head })
   // A board compacted past that stretch reads what it holds.
   let page = await read(Math.max(0, head - HOPS_LOOK)).catch((error: unknown) => {

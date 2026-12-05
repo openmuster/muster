@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { NODE_RANGE } from '../src/cli/doctor.ts'
@@ -301,6 +301,23 @@ describe('mu doctor hops', () => {
     expect([shown.code, (JSON.parse(shown.stdout) as { event: { seq: number } }).event.seq]).toEqual([0, refused.seq])
     const docs = await cli(dir, ['docs', 'watchers'])
     expect([docs.code, docs.stdout]).toEqual([0, expect.stringContaining('## Loops stop at the hop limit')])
+  })
+
+  it('opens no board whose files are open to others, and leaves a board that does not answer to the board check', async () => {
+    const dir = tempDir()
+    await cli(dir, ['post', 'dev', 'hello'])
+    const files = join(dir, 'board', 'main.files')
+    mkdirSync(files, { recursive: true })
+    chmodSync(files, 0o755)
+    const { checks } = await checksOf(dir)
+    expect(named(checks, 'hops')).toEqual({ name: 'hops', ok: true, detail: 'not checked: the board check says why the board was not opened' })
+    expect(checks.filter((check) => !check.ok).map((check) => check.name)).toEqual(['board'])
+    expect(mode(files)).toBe('755')
+
+    // Nothing listens on port 9: the board check reports it, once.
+    const served = await checksOf(tempDir(), { MUSTER_URL: 'http://127.0.0.1:9', MUSTER_TOKEN: 'your_board_token' })
+    expect(served.checks.filter((check) => !check.ok).map((check) => check.name)).toEqual(['board'])
+    expect(named(served.checks, 'hops')).toEqual({ name: 'hops', ok: true, detail: 'not checked: the board check says why the board does not answer' })
   })
 
   it('reads no board that is not there, and makes none', async () => {
