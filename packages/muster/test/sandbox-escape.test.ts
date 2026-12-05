@@ -87,7 +87,7 @@ const stateOf = async (h: Home, id: number, env: Record<string, string> = {}) =>
 
 /**
  * What a stuck agent gets before muster stops it and all it started; a case takes a few seconds. `mu run` itself is killed 30 s after
- * that, and the case gives up 30 s after that: CI's `sandbox` job allows 18 cases at the most of this, and its install.
+ * that, and the case gives up 30 s after that: CI's `sandbox` job allows 19 cases at the most of this, and its install.
  */
 const AGENT_TIMEOUT = '60s'
 const RUN = 90_000

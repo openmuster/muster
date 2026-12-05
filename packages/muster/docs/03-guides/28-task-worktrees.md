@@ -42,8 +42,9 @@ After it claims the task, `mu run`:
 - adds `/.muster/worktrees/` to the repository's `.git/info/exclude`, so the
   folder doesn't show in `git status`. No tracked file changes
 - runs the agent there, gives a sandboxed agent that clone's folder to
-  write, `.git` included, and nothing in your repository's git folder, and
-  tells it to commit its work on that branch
+  write, `.git` included, and your repository's objects to read, and
+  nothing else in your repository's git folder, and tells it to commit its
+  work on that branch
 - runs the task's [check](./26-verify-until-done.md), if it has one, there
   too
 
@@ -245,9 +246,9 @@ What it doesn't protect:
   `--task-worktree`, isn't given your repository's objects, so git in the
   clone can fail. muster still locks the other clones once it finds the
   repository the clone came from: through the folder that holds the clone,
-  or the objects the clone borrows. It can't tell for a clone whose root is
-  outside your repository and the folders the run may write, and whose
-  borrowed objects an earlier run changed. Other clones in the board's
+  or the objects the clone borrows. It can't tell for a clone whose folder
+  isn't inside your repository, once an earlier run, sandboxed or not,
+  changed which objects the clone borrows. Other clones in the board's
   folder aren't locked then. Run the task with `--task-worktree` from your
   repository instead.
 
