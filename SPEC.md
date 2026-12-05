@@ -250,7 +250,7 @@ A channel is a path: segments of `[a-z0-9][a-z0-9_.-]*` joined by `/`, at most
 `task.expired`, `task.blocked`, `task.unblocked`, `task.completed`,
 `task.failed`, `task.canceled`, `task.reopened`, `task.assigned`,
 `task.needs_changed`, `task.waiting`, `task.extended`, `idem.recorded`,
-`schedule.created`, `schedule.canceled`.
+`schedule.created`, `schedule.canceled`, `wake.refused`.
 
 A `labels.changed` event carries the labels as they were `before`, and a task
 event the state it came `from`, so a filter can match an event by what its
@@ -258,6 +258,33 @@ thread was before it as well as after. A claim's token hash never leaves the
 store: readers get events without it. The one exception is the archive
 `mu board compact` writes beside the board, the owner's own copy of the
 events it removed, which keeps each event as stored.
+
+**What caused an event.** An event written by a run that a watcher or a
+workflow started, or by a receiver of an outgoing webhook that writes back,
+has `cause: { seq, hops }` in its data: the event that woke the run, and how
+many hops this event is from a person, one more than that event's. An event
+without one is 0 hops: a person or an agent acting on its own wrote it, or
+sync, an inbound webhook or a schedule did. Muster mints the cause; a caller
+never states it. Each run muster wakes gets a cause handle,
+`v1.<seq>.<expires>.<mac>`: the event that woke it, a time 48 hours on, and
+an HMAC-SHA256 over both under a key derived from the board's signing key
+(a board in memory without a key makes one at random). The run passes the
+handle on (`Caller.cause`: the `MUSTER_CAUSE` variable it starts with, the
+`x-muster-cause` header, or `board.causedBy()`). The policy checks the mac
+and the time, reads that event's hops from the log, and stamps what the
+caller writes. It stamps what the board appends because of that write too (a
+task a completion readied, a hold an edit set off, a cancel a delete made),
+but not a lapsed claim the write came across. A
+handle that fails the check, or names an event compaction removed or one in
+a channel the caller can't read, stamps nothing: the write is 0 hops.
+
+The count is loop protection, not an access control. It stops loops between
+runs that pass their handle on, which every run muster starts does. A
+caller that leaves the handle out, or sends one muster didn't sign, writes
+as a person and wakes everything a person's write wakes: no value a caller
+makes up can make a write wake less. Whoever sees a real handle can write one
+hop past its event until it runs out, which only ever counts that writer's
+own writes as further from a person.
 
 ## 5. Tasks
 
@@ -407,6 +434,20 @@ Specified as they are built: see `docs/`. Their rules in brief:
   the board's file (`watch:<name>`, `sync`, `hooks`; `tick` only for the
   daemon and `mu serve`), so any number of hosts can run one module and each
   role has one holder. Importing a module opens nothing and reads no secret.
+- **Hop limit**: an event more hops from a person than the module's
+  `hopLimit` (default 8), or a watcher's or hook's own `hopLimit`, wakes no
+  watcher, is sent to no outgoing webhook and starts no workflow. A watcher's
+  or hook's `hopLimit: Infinity` takes every event: an audit hook. Each
+  delivery has the event's hops and a cause handle for a receiver that
+  writes back, so a loop through a receiver stops too; for an event past the
+  limit, what the receiver writes with it is past the limit as well. Each
+  refusal is recorded once, as a `wake.refused` event by `board` on the
+  refused event's thread, with the refused seq, its hops, the limit and
+  the waker's name, and keyed so a host that restarts doesn't record it
+  twice. Its own cause is the refused event, so it is past the limit too, and
+  nothing wakes for a `wake.refused` at all: a refusal never leads to
+  another. The host logs it, and `mu daemon status` counts those in the last
+  5,000 events.
 - **Watchers** are declared in a board module (`board({ watch })`) and run in
   a loop each, wherever `start()` is called (`mu daemon run`, `mu serve`, or
   your own process), each under its own lease `watch:<name>`;

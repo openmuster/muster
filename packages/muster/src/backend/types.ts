@@ -59,6 +59,10 @@ export type Backend = {
     begin(request: Parameters<typeof deliveries.begin>[1]): Promise<ReturnType<typeof deliveries.begin>>
     finish(request: Parameters<typeof deliveries.finish>[1]): Promise<ReturnType<typeof deliveries.finish>>
     advance(caller: Caller, request: Parameters<typeof deliveries.advance>[2]): Promise<ReturnType<typeof deliveries.advance>>
+    /** Records, once, that a watcher, hook or workflow didn't wake for an event past the hop limit. */
+    refuse(request: Parameters<typeof deliveries.refuse>[1]): Promise<ReturnType<typeof deliveries.refuse>>
+    /** A cause handle for a run woken by event `seq`: what the run writes with is stamped one hop further on. */
+    cause(request: Parameters<typeof deliveries.cause>[1]): Promise<ReturnType<typeof deliveries.cause>>
   }
   /** The board's own requests to join, where it keeps them: what `mu serve` answers them from. */
   joinStore?: () => Joins

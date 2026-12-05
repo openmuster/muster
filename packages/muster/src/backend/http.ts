@@ -56,6 +56,8 @@ export function http(options: HttpOptions): Backend {
           // Asking to join is the one thing done with no token yet.
           ...(options.token ? { authorization: `Bearer ${options.token}` } : {}),
           ...(caller.profile ? { 'x-muster-profile': caller.profile } : {}),
+          // What woke the run making this request: the server stamps what it writes with one more hop.
+          ...('cause' in caller && caller.cause ? { 'x-muster-cause': caller.cause } : {}),
           ...(init.method === 'POST' ? { 'content-type': 'application/json' } : {}),
         },
         ...(init.method === 'POST' ? { body: JSON.stringify({ args: init.args ?? [] }) } : {}),

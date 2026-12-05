@@ -243,8 +243,10 @@ is told apart from anything a person writes.
 
 For a request on thread 812 in `work/api`, the daemon:
 
-1. Checks the request: that the workflow is registered, that the requester
-   is in `who`, and that the channel is in `channels`.
+1. Checks the request: that it is within the
+   [hop limit](./09-watchers.md#loops-stop-at-the-hop-limit), that the
+   workflow is registered, that the requester is in `who`, and that the
+   channel is in `channels`.
 2. Writes the steps as tasks in a channel of its own,
    `work/api/implement-41` (the workflow's name and the request's number),
    labelled `workflow=implement` and `request=41`, as one plan: it is made
@@ -266,7 +268,9 @@ For a request on thread 812 in `work/api`, the daemon:
    such task. It reads that from the board's record
    of the task's making, so a label someone sets later, an agent in the
    run's channel included, changes nothing, and without `--push` no label
-   makes a worker push.
+   makes a worker push. Each worker starts with `MUSTER_CAUSE` naming the
+   request, so what it and its agent write counts one hop further on from
+   it, as the daemon's own tasks and replies for the run do.
 4. Replies on the thread.
 
 | Reply | When |
@@ -278,6 +282,7 @@ For a request on thread 812 in `work/api`, the daemon:
 | `couldn't start implement: … (gave up after 5 tries)` | Five ticks in a row the board couldn't answer (busy, out of reach). The daemon reads on, so one request never holds up the rest |
 | `started 3 workers for implement; couldn't confirm the run: …` | The workers started, then the board refused or couldn't take the run's first message. They keep going; `mu tasks work/api/implement-41` shows how far they got |
 | `would start implement: 3 tasks, 3 workers; suggest only, nothing started` | The workflow's `mode` is `suggest` |
+| `implement wasn't started: the request is 9 hops from a person, past the hop limit of 8` | A run asked for it, and that run was woken by a chain of runs: the daemon also records a `wake.refused` event |
 | `implement isn't registered here` | No such name in this daemon's file |
 | `<actor> may not start implement` | The requester isn't in `who` |
 | `implement doesn't run in work/other` | The thread's channel isn't in `channels` |

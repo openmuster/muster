@@ -1,7 +1,6 @@
 import { Failure, misuse } from '../failure.ts'
 import type { Caller } from '../model.ts'
-import { append } from '../store/log.ts'
-import { authorize, byOf, messageFor, type Context } from './context.ts'
+import { appendAs, authorize, byOf, messageFor, type Context } from './context.ts'
 
 export const WORKFLOW_NAME = /^[a-z0-9][a-z0-9_.-]{0,63}$/
 const ARG_KEY = /^[a-z][a-z0-9_]{0,31}$/
@@ -46,7 +45,7 @@ export function request(ctx: Context, caller: Caller, req: WorkflowRequest): { s
   // Whether the thread's channel is private, as the board knows it: a run of a private thread is made private too.
   const inPrivate = (ctx.db.raw.prepare('select private from channels where path = ?').get(message.channel) as { private: number } | undefined)?.private === 1
   return ctx.db.write(() => {
-    const event = append(ctx.db, { type: 'workflow.requested', by: byOf(caller), channel: message.channel, thread: message.thread, data: { name: req.name, on: req.on, args, profileHeld, narrowed, private: inPrivate } }, ctx.now().toISOString())
+    const event = appendAs(ctx, caller, { type: 'workflow.requested', by: byOf(caller), channel: message.channel, thread: message.thread, data: { name: req.name, on: req.on, args, profileHeld, narrowed, private: inPrivate } }, ctx.now().toISOString())
     return { seq: event.seq }
   })
 }

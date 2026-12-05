@@ -1,8 +1,7 @@
 import { Failure, misuse } from '../failure.ts'
 import type { Caller } from '../model.ts'
 import type { Db } from '../store/sqlite.ts'
-import { append } from '../store/log.ts'
-import { byOf, type Context } from './context.ts'
+import { appendAs, byOf, type Context } from './context.ts'
 
 /** Data a message carries beside its text: a fenced block that names the schema it follows. */
 export type Block = { schema: string; data: unknown }
@@ -99,7 +98,7 @@ export function schemaAdd(ctx: Context, caller: Caller, request: { name: string;
       if (have.schema !== JSON.stringify(request.schema)) throw new Failure('schema_exists', `${request.name} is registered and never changes.`, { hint: `Register ${match[1]}@${Number(match[2]) + 1}.` })
       return { name: request.name, created: false }
     }
-    append(ctx.db, { type: 'schema.registered', by: byOf(caller), data: { name: match[1], version: Number(match[2]), schema: request.schema } }, ctx.now().toISOString())
+    appendAs(ctx, caller, { type: 'schema.registered', by: byOf(caller), data: { name: match[1], version: Number(match[2]), schema: request.schema } }, ctx.now().toISOString())
     return { name: request.name, created: true }
   })
 }

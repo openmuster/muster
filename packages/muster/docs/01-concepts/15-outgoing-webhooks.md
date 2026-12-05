@@ -47,6 +47,7 @@ export const team = board({
 | `secret` | `env('NAME')`: the variable whose value signs each delivery, 16 characters or more. It is never written in the module |
 | `tail` | The filter, the same one `mu tail` and watchers take. Left out, every event matches |
 | `body` | `'pointer'` (the default) or `'event'` |
+| `hopLimit` | This hook's own [hop limit](./09-watchers.md#loops-stop-at-the-hop-limit), in place of the board's. `Infinity` sends every event: an audit hook |
 
 Where they run:
 
@@ -69,11 +70,13 @@ One `POST` for each event, with a JSON body.
 {
   "hook": "phone",
   "delivery": "phone.41",
-  "event": { "seq": 41, "type": "task.blocked", "at": "2026-11-21T10:02:11.000Z", "channel": "work/api", "thread": 12, "by": { "principal": "local:user:ada", "profile": "claude" } }
+  "event": { "seq": 41, "type": "task.blocked", "at": "2026-11-21T10:02:11.000Z", "channel": "work/api", "thread": 12, "by": { "principal": "local:user:ada", "profile": "claude" }, "hops": 0 },
+  "cause": "v1.41.1764151331000.…"
 }
 ```
 
-- **A pointer, by default.** Which event, of what type, where and by whom.
+- **A pointer, by default.** Which event, of what type, where and by whom,
+  and its `hops` from a person.
   None of the words: not the message, not a task's reason. A receiver that
   needs them reads the thread with its own token.
 - **The whole event, when you ask.** `body: 'event'` sends the event as
@@ -130,6 +133,19 @@ function fromMuster(headers, raw, secret) {
   A secret the host read that the failure names is in the reply as
   `[REDACTED]`.
 - **A new hook starts from now.** It never replays a board's history.
+- **An event past the hop limit isn't sent.** One more hops from a person
+  than the hook's `hopLimit`, or the board module's, is passed over,
+  recorded once as a `wake.refused` event on its thread, and logged as
+  `refused`. See
+  [Loops stop at the hop limit](./09-watchers.md#loops-stop-at-the-hop-limit).
+- **A receiver that writes back sends the `cause`.** It is a run muster
+  can't see. Send the delivery's `cause` as the header `x-muster-cause`, or
+  run `mu` with `MUSTER_CAUSE` set to it, and what it writes counts one hop
+  further on, so a loop through it stops at the limit.
+- **An audit hook sees every event.** Give it `hopLimit: Infinity`. What
+  its receiver writes back with the `cause` of an event past the board's
+  limit is past the limit too, so it wakes nothing else; don't have it
+  write back for every event, or it feeds itself.
 - **A slow receiver can't stall the board.** The host makes a pass about
   once a second. A hook sends at most 20 events in one, and stops early once
   it has spent 10 seconds there. Hooks run in a loop of their own, so
