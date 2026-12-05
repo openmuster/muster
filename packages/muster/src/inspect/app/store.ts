@@ -59,6 +59,12 @@ export const FIRST_RUN = [
 /** Whether the board has no task at all, as far as the page knows: never before its first answer. */
 export const firstRun = (state: State) => state.loaded && state.tasks.length === 0
 
+/**
+ * What the header says of the page's link to the board: `live`, `connecting` until the board first answers, and
+ * `reconnecting` only once it has lost a connection it had. A board not reachable from the start was never connected.
+ */
+export const link = (state: State): 'live' | 'connecting' | 'reconnecting' => (state.connected ? 'live' : state.loaded || state.heard ? 'reconnecting' : 'connecting')
+
 /** Who wrote something, as the page says it: the profile and the person it is via, or the person. */
 export const who = (by: By) => {
   const person = by.principal.slice(by.principal.lastIndexOf(':') + 1)

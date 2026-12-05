@@ -24,7 +24,7 @@ afterAll(async () => {
 })
 
 /** A board with a little on it, the real inspector server in front, and the built page open in a browser. */
-async function open(path = '/', options: { context?: BrowserContextOptions; channels?: string[]; hold?: string[]; noTasks?: boolean } = {}) {
+async function open(path = '/', options: { context?: BrowserContextOptions; channels?: string[]; hold?: string[]; down?: boolean; noTasks?: boolean } = {}) {
   const backend = file({ memory: true, principal: 'local:user:ada' })
   const team = board({ backend })
   const kickoff = await team.as('lead').post({ channel: 'general', text: 'kickoff: fix the login redirect' })
@@ -39,12 +39,24 @@ async function open(path = '/', options: { context?: BrowserContextOptions; chan
   await context.addInitScript(SHIFTS)
   const page = await context.newPage()
   // The board routes named in `hold` get no answer until `release()`: the page as it is before the board answers.
-  let release = () => {}
-  const held = new Promise<void>((resolve) => (release = resolve))
+  // With `down`, every board route fails as a board that isn't up does, until `release()`; `failed` counts them.
+  let free = () => {}
+  const held = new Promise<void>((resolve) => (free = resolve))
+  let released = false
+  const release = () => {
+    released = true
+    free()
+  }
+  let failed = 0
   const hold = options.hold ?? []
-  if (hold.length) {
+  if (hold.length || options.down) {
     await page.route('**/board/*', async (route) => {
-      if (hold.includes(new URL(route.request().url()).pathname.slice('/board/'.length))) await held
+      const name = new URL(route.request().url()).pathname.slice('/board/'.length)
+      if (options.down && !released) {
+        failed++
+        return route.abort('connectionrefused')
+      }
+      if (hold.includes(name)) await held
       await route.continue()
     })
   }
@@ -57,8 +69,8 @@ async function open(path = '/', options: { context?: BrowserContextOptions; chan
   })
   // The link `mu inspect` prints, to the view asked for: the token rides after the #.
   await page.goto(`${serving.url}${path}#k=${serving.token}`)
-  if (!hold.length) await page.locator('header em.live').waitFor()
-  return { page, team, serving, errors, kickoff, ready, taken, release }
+  if (!hold.length && !options.down) await page.locator('header em.live').waitFor()
+  return { page, team, serving, errors, kickoff, ready, taken, release, failed: () => failed }
 }
 
 const rows = (page: Page) => page.locator('.rows .row .text')
@@ -233,6 +245,19 @@ describe('the inspector, in a browser', () => {
     await page.locator('nav a', { hasText: 'requests to join' }).click()
     await expect.poll(() => page.locator('.empty').textContent()).toMatch(/^no requests\. An agent asks with mu join/)
     expect(errors).toEqual([])
+  })
+
+  it('says connecting until the board first answers, even when it can\'t be reached at first, then live', async () => {
+    const header = (page: Page) => page.locator('header em').textContent()
+    // Every try fails as a board that isn't up yet does: it was never connected, so it isn't reconnecting.
+    const { page, release, failed } = await open('/', { down: true })
+    expect(await header(page)).toBe('connecting')
+    await expect.poll(failed, { timeout: 8000 }).toBeGreaterThanOrEqual(4)
+    expect(await header(page)).toBe('connecting')
+    expect(await page.locator('header em').getAttribute('class')).toBe('down')
+    release()
+    await expect.poll(() => header(page), { timeout: 8000 }).toBe('live')
+    expect(await shifts(page)).toEqual([])
   })
 
   it('says it is reconnecting when the inspector stops', async () => {

@@ -258,6 +258,10 @@ or Notion, or sends scheduled messages.
   kept it from starting one. It now asks `mu workflow lock`, as the queue
   template's `answer.sh` does, and the worker it starts holds the run's lock
   while it runs, so an answer to the same run starts no second one.
+- The inspector's header said `reconnecting` before it had ever reached the
+  board: while the page loaded, and while a board that wasn't up yet
+  refused it. It now says `connecting` until the board first answers, and
+  `reconnecting` only once it has lost a board it had.
 - A claim held by a `mu tasks run` or `mu run` that is still running is kept
   when its lease lapses, whichever process looks. The run recorded when its
   process started as `ps` wrote it, in the time zone and language of the

@@ -5,7 +5,7 @@ import type { FeedEvent, ThreadSummary } from '../../core/reads.ts'
 import type { TaskListing, TaskState } from '../../core/tasks.ts'
 import type { Message } from '../../model.ts'
 import type { JoinRecord } from '../../serve/joins.ts'
-import { announcements, FIRST_RUN, firstRun, GLYPH, initial, openCount, reduce, TABS, tasksFor, who, type Tab } from './store.ts'
+import { announcements, FIRST_RUN, firstRun, GLYPH, initial, link, openCount, reduce, TABS, tasksFor, who, type Tab } from './store.ts'
 import { MARK_PATH } from '../mark.ts'
 import { useKeys, type Binding } from './keys.ts'
 import { notices, permission, show, type Permission } from './notify.ts'
@@ -454,7 +454,7 @@ function App() {
           <button className="icon burger" aria-label="menu" aria-expanded={menu} onClick={() => setMenu(!menu)}><Menu size={ICON} /></button>
           <b>{title}</b>
           {view.kind === 'tasks' && <span>oldest first</span>}
-          <em className={state.connected ? 'live' : 'down'}>{state.connected ? 'live' : 'reconnecting'}</em>
+          <em className={state.connected ? 'live' : 'down'}>{link(state)}</em>
           {state.error && (
             <p className="error banner" role="alert" onClick={() => dispatch({ type: 'error', error: null })}>
               {state.error}

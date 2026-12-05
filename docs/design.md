@@ -85,8 +85,8 @@ Motion follows something you did, and is short:
 
 Only `transform`, `opacity` and colours move, which the browser moves
 without laying the page out again. Under `prefers-reduced-motion` the pane
-only fades, the drawer and presses don't move, and the reconnecting pulse
-stops. The docs site's demo is data that is a function of time, so it shows
+only fades, the drawer and presses don't move, and the pulse of
+`connecting` and `reconnecting` stops. The docs site's demo is data that is a function of time, so it shows
 each scene finished to anyone who asked for less motion.
 
 ## Keys
@@ -121,8 +121,10 @@ when an error appears, and fails on any. It counts a shift right after a
 key or a click too: something that appears because you pressed must still
 not push the rest.
 
-- **Something whose width depends on data reserves it.** The header's
-  `live` takes the room of `reconnecting` from the first paint, and the word
+- **Something whose width depends on data reserves it.** The header says
+  `connecting` until the board first answers, then `live`, and `reconnecting`
+  only once it has lost a board it had. Each takes the room of
+  `reconnecting`, the longest, from the first paint, and the word
   after its dot starts in one place. A copy button takes the room of
   `selected`, the longest word it says, and `copied` starts where `copy` did.
 - **Something that appears over a list lies over it.** The error banner

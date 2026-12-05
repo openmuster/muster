@@ -1,7 +1,7 @@
 import { request } from 'node:http'
 import { describe, expect, it } from 'vitest'
 import { inspect } from '../src/inspect/server.ts'
-import { announcements, FIRST_RUN, firstRun, GLYPH, initial, openCount, reduce, tasksFor, type State } from '../src/inspect/app/store.ts'
+import { announcements, FIRST_RUN, firstRun, GLYPH, initial, link, openCount, reduce, tasksFor, type State } from '../src/inspect/app/store.ts'
 import { notices, readable, show } from '../src/inspect/app/notify.ts'
 import { board as handle, file } from '../src/index.ts'
 import { GLOBAL } from '../src/cli/args.ts'
@@ -124,6 +124,18 @@ describe('the page store', () => {
     expect(reduce(initial, { type: 'snapshot', channels: [], cursor: 0, tasks: [] }).heard).toBe(false)
     expect(reduce(initial, { type: 'events', events: [], cursor: 0 }).heard).toBe(true)
     expect(reduce(initial, { type: 'events', events: [{ seq: 1, type: 'message.posted' } as never], cursor: 1 }).heard).toBe(true)
+  })
+
+  it('says connecting until the board first answers, and reconnecting only once it lost a connection it had', () => {
+    expect(link(initial)).toBe('connecting')
+    // A board that can't be reached from the start was never connected: the page is still connecting.
+    expect(link(reduce(initial, { type: 'connected', connected: false }))).toBe('connecting')
+    const live = reduce(reduce(initial, { type: 'events', events: [], cursor: 0 }), { type: 'connected', connected: true })
+    expect(link(live)).toBe('live')
+    expect(link(reduce(live, { type: 'connected', connected: false }))).toBe('reconnecting')
+    // The feed answered and what came after it failed: it had a connection, and lost it.
+    expect(link(reduce(reduce(initial, { type: 'events', events: [], cursor: 0 }), { type: 'connected', connected: false }))).toBe('reconnecting')
+    expect(link(reduce(reduce(initial, { type: 'snapshot', channels: [], cursor: 0, tasks: [] }), { type: 'connected', connected: false }))).toBe('reconnecting')
   })
 
   it('welcomes you only once the board has answered that it has no task at all', () => {
