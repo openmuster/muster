@@ -4,7 +4,7 @@ import { chromium, type Browser, type BrowserContextOptions, type Page } from 'p
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
 import { board, file } from '../src/index.ts'
 import { inspect } from '../src/inspect/server.ts'
-import { GLYPH } from '../src/inspect/app/store.ts'
+import { FIRST_RUN, GLYPH } from '../src/inspect/app/store.ts'
 import type { TaskState } from '../src/core/tasks.ts'
 
 const BUNDLE = fileURLToPath(new URL('../dist/inspect/app.js', import.meta.url))
@@ -24,13 +24,15 @@ afterAll(async () => {
 })
 
 /** A board with a little on it, the real inspector server in front, and the built page open in a browser. */
-async function open(path = '/', options: { context?: BrowserContextOptions; channels?: string[]; hold?: string[] } = {}) {
+async function open(path = '/', options: { context?: BrowserContextOptions; channels?: string[]; hold?: string[]; noTasks?: boolean } = {}) {
   const backend = file({ memory: true, principal: 'local:user:ada' })
   const team = board({ backend })
   const kickoff = await team.as('lead').post({ channel: 'general', text: 'kickoff: fix the login redirect' })
-  const { task: ready } = await team.as('lead').taskCreate({ channel: 'work/api', text: 'Follow only same-origin paths' })
-  const { task: taken } = await team.as('lead').taskCreate({ channel: 'work/api', text: 'Add a test for the redirect' })
-  await team.as('claude').taskClaim({ id: taken.id })
+  // With `noTasks`, a board that has a message and no task, as a new one does once someone has posted.
+  const make = (text: string) => (options.noTasks ? { task: undefined as never } : team.as('lead').taskCreate({ channel: 'work/api', text }))
+  const { task: ready } = await make('Follow only same-origin paths')
+  const { task: taken } = await make('Add a test for the redirect')
+  if (!options.noTasks) await team.as('claude').taskClaim({ id: taken.id })
   for (const channel of options.channels ?? []) await team.as('lead').post({ channel, text: `first in ${channel}` })
   const serving = await inspect({ backend })
   const context = await browser.newContext(options.context)
@@ -470,6 +472,48 @@ describe('the inspector, in a browser', () => {
         expect(errors).toEqual([])
       }
     }
+  })
+
+  it('welcomes you to a board with no tasks with three commands to copy, and only to such a board', async () => {
+    for (const [context, touch] of [[DESKTOP, false], [PHONE, false], [{ ...PHONE, hasTouch: true, isMobile: true }, true]] as const) {
+      const at = `${context.viewport.width}px${touch ? ', touch' : ''}`
+      const { page, team, errors } = await open('/', { context: { ...context, permissions: ['clipboard-read', 'clipboard-write'] }, noTasks: true })
+      const welcome = page.locator('.rows .welcome')
+      await welcome.waitFor()
+      if (touch) for (const copy of await welcome.locator('button.copy').all()) expect((await copy.boundingBox())!.height, at).toBeGreaterThanOrEqual(40)
+      expect(await page.locator('.rows .empty').count()).toBe(0)
+      expect(await welcome.locator('.command').allTextContents()).toEqual(FIRST_RUN.map((step) => step.command))
+      // On every tab: the board has no tasks, whichever state you look at.
+      await page.locator('.tabs a', { hasText: /^completed$/ }).click()
+      await welcome.waitFor()
+      // Each command is whole on the screen, and nothing is wider than it.
+      for (const step of FIRST_RUN) expect(await whole(page, '.welcome', step.command), `${step.command}, ${at}`).toBe(true)
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth), at).toBe(true)
+      // Copy puts the command on the clipboard, and saying so moves nothing.
+      const copy = welcome.locator('button.copy').nth(1)
+      const width = (await copy.boundingBox())!.width
+      await copy.click()
+      await expect.poll(() => copy.textContent()).toBe('copied')
+      expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(FIRST_RUN[1].command)
+      expect((await copy.boundingBox())!.width).toBe(width)
+      await page.waitForTimeout(300)
+      expect(await shifts(page), at).toEqual([])
+      // The first task takes its place.
+      await team.as('lead').taskCreate({ channel: 'work', text: 'fix the login redirect' })
+      await page.locator('.tabs a', { hasText: /^open$/ }).click()
+      await expect.poll(() => rows(page).allTextContents(), { timeout: 5000 }).toEqual(['fix the login redirect'])
+      expect(await welcome.count()).toBe(0)
+      await page.locator('.tabs a', { hasText: /^completed$/ }).click()
+      expect(await page.locator('.rows .empty').textContent()).toBe('no completed tasks')
+      expect(errors).toEqual([])
+    }
+    // A board with tasks never shows it, not even before its first answer or on a tab with none.
+    const { page, release } = await open('/?state=failed', { hold: ['taskList'] })
+    await page.locator('.rows .skeleton').first().waitFor()
+    expect(await page.locator('.welcome').count()).toBe(0)
+    release()
+    await page.locator('.rows .empty').waitFor()
+    expect(await page.locator('.welcome').count()).toBe(0)
   })
 
   it('keeps nothing a phone needs in a tooltip: what a title says is shown whole where a tap reaches it', async () => {

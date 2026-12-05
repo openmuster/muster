@@ -29,6 +29,12 @@ The page shows:
   Each row's state starts with a glyph: `◌` waiting, `○` ready, `●`
   claimed, `‖` blocked, `✓` completed, `✕` failed and `–` canceled. Ready,
   claimed, blocked and failed are in the brighter text.
+- **A first run:** on a board with no tasks yet, the tasks view shows three
+  commands to start with, each with a copy button:
+  `mu tasks create work "fix the login redirect"` creates a task,
+  `mu run --ready work --agent claude --as claude` has an agent do it, and
+  `mu docs` prints the docs. A browser that won't let the page copy selects
+  the command for you to copy.
 - **Channels:** each with its threads.
 - **Activity:** the newest events on the board, each with its clock time.
 - **A thread pane:** any task or thread, with its labels and files in full,

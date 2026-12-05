@@ -123,7 +123,8 @@ not push the rest.
 
 - **Something whose width depends on data reserves it.** The header's
   `live` takes the room of `reconnecting` from the first paint, and the word
-  after its dot starts in one place.
+  after its dot starts in one place. A copy button takes the room of
+  `selected`, the longest word it says, and `copied` starts where `copy` did.
 - **Something that appears over a list lies over it.** The error banner
   hangs under the header, over the top of the list, rather than being
   inserted above the tabs. A click takes it away.

@@ -5,7 +5,7 @@ import type { FeedEvent, ThreadSummary } from '../../core/reads.ts'
 import type { TaskListing, TaskState } from '../../core/tasks.ts'
 import type { By, Message } from '../../model.ts'
 import type { JoinRecord } from '../../serve/joins.ts'
-import { GLYPH, initial, openCount, reduce, TABS, tasksFor, type Tab } from './store.ts'
+import { FIRST_RUN, firstRun, GLYPH, initial, openCount, reduce, TABS, tasksFor, type Tab } from './store.ts'
 import { MARK_PATH } from '../mark.ts'
 import { useKeys, type Binding } from './keys.ts'
 import { notices, permission, show, type Permission } from './notify.ts'
@@ -138,6 +138,53 @@ function Skeleton(props: { kind: 'row' | 'event' | 'thread' }) {
         ),
       )}
     </>
+  )
+}
+
+/**
+ * A board with no tasks yet: what to run first, each command with a button that copies it. The button
+ * keeps the width of its longer word, so saying "copied" moves nothing.
+ */
+function Welcome() {
+  return (
+    <section className="welcome" aria-label="get started">
+      <p>No tasks on this board yet. Start one below, or from a terminal:</p>
+      <ol>
+        {FIRST_RUN.map((step) => (
+          <Step key={step.command} does={step.does} command={step.command} />
+        ))}
+      </ol>
+    </section>
+  )
+}
+
+function Step(props: { does: string; command: string }) {
+  const [said, setSaid] = useState<'copy' | 'copied' | 'selected'>('copy')
+  const command = useRef<HTMLElement>(null)
+  const timer = useRef<ReturnType<typeof setTimeout>>(undefined)
+  useEffect(() => () => clearTimeout(timer.current), [])
+  const say = (word: typeof said) => {
+    setSaid(word)
+    clearTimeout(timer.current)
+    timer.current = setTimeout(() => setSaid('copy'), 2000)
+  }
+  // A browser that won't let the page write to the clipboard gets the command selected, to copy by hand.
+  const copy = () =>
+    navigator.clipboard.writeText(props.command).then(
+      () => say('copied'),
+      () => {
+        if (command.current) window.getSelection()?.selectAllChildren(command.current)
+        say('selected')
+      },
+    )
+  return (
+    <li>
+      <span className="does">{props.does}</span>
+      <code className="command" ref={command}>{props.command}</code>
+      <button className="quiet copy" aria-label={`copy ${props.command}`} onClick={() => void copy()}>
+        <span aria-live="polite">{said}</span>
+      </button>
+    </li>
   )
 }
 
@@ -414,7 +461,8 @@ function App() {
                   <span className="meta" title={when(task.at)}>{ago(task.at)}</span>
                 </div>
               ))}
-              {state.loaded && tasksFor(state, view.tab).length === 0 && <p className="empty">no {view.tab === 'all' ? '' : view.tab} tasks</p>}
+              {firstRun(state) && <Welcome />}
+              {state.loaded && !firstRun(state) && tasksFor(state, view.tab).length === 0 && <p className="empty">no {view.tab === 'all' ? '' : view.tab} tasks</p>}
             </div>
           </>
         )}
