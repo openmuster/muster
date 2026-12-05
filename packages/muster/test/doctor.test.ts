@@ -1,8 +1,9 @@
 import { chmodSync, existsSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { NODE_RANGE } from '../src/cli/doctor.ts'
 import { refusal } from '../src/cli/mcp.ts'
+import { board, type Watch } from '../src/index.ts'
 import { cli, tempDir } from './helpers.ts'
 
 type Check = { name: string; ok: boolean; detail: string; fix?: string }
@@ -26,7 +27,7 @@ describe('mu doctor', () => {
     expect(ran.stderr).toBe('')
     expect(ran.code).toBe(0)
     const lines = ran.stdout.trimEnd().split('\n')
-    const names = ['node', 'board', 'keys', 'claims', 'profile', 'serve', 'agents', 'daemon', 'sync', 'inbound', 'cloud']
+    const names = ['node', 'board', 'keys', 'claims', 'profile', 'serve', 'agents', 'daemon', 'hops', 'sync', 'inbound', 'cloud']
     expect(lines.slice(0, names.length).map((line) => line.split(/\s+/).slice(0, 2))).toEqual(names.map((name) => ['ok', name]))
     expect(lines.at(-1)).toBe('every check is ok')
     expect(ran.stdout).toContain(join(dir, 'board', 'main.db'))
@@ -236,5 +237,75 @@ export default board({
     expect(named((await checksOf(dir, { MUSTER_SYSTEMCTL: fake })).checks, 'daemon')).toMatchObject({ ok: true, detail: 'muster-daemon-main.service enabled' })
     // A systemctl that can't be run: not installed, and still ok, since mu daemon run works without one.
     expect(named((await checksOf(dir, { MUSTER_SYSTEMCTL: join(dir, 'missing') })).checks, 'daemon')).toMatchObject({ ok: true, detail: expect.stringContaining('not installed') })
+  })
+})
+
+describe('mu doctor hops', () => {
+  afterEach(() => vi.unstubAllEnvs())
+
+  /**
+   * Two watchers that answer each other on the test's board file, under a hop limit of 0: a person's post wakes `a`,
+   * and `a`'s answer, one hop from a person, is refused for `b`. The board writes that refusal at `now`.
+   */
+  async function refuseOnce(dir: string, now: () => Date) {
+    // A board on disk keeps the key it makes cause handles with in the config folder: the test's own.
+    vi.stubEnv('MUSTER_CONFIG', join(dir, 'config'))
+    const answer =
+      (name: string): Watch['run'] =>
+      async ({ event, board: handed }) => {
+        await handed.reply({ to: event.thread!, text: `${name} answers ${event.seq}` })
+      }
+    const team = board({
+      dir: join(dir, 'board'),
+      principal: 'local:user:ada',
+      now,
+      hopLimit: 0,
+      watch: {
+        a: { tail: { channel: 'ping', types: ['message.posted'] }, as: 'a', run: answer('a') },
+        b: { tail: { channel: 'ping', types: ['message.posted'], by: 'a' }, as: 'b', run: answer('b') },
+      },
+    })
+    try {
+      // A watcher new to a board starts from its head: the first pass sets where each one reads from.
+      await team.deliver()
+      await team.post({ channel: 'ping', text: 'hello' })
+      let refused = 0
+      for (let pass = 0; pass < 10; pass++) refused += (await team.deliver()).refused ?? 0
+      expect(refused).toBe(1)
+      return (await team.events({ after: 0, filter: { types: ['wake.refused'] } })).events.at(-1)!
+    } finally {
+      team.close()
+    }
+  }
+
+  it('is ok on a board that refused nothing in the last day, and names one that did, with the fix', async () => {
+    const dir = tempDir()
+    await cli(dir, ['post', 'dev', 'hello'])
+    expect(named((await checksOf(dir)).checks, 'hops')).toEqual({ name: 'hops', ok: true, detail: 'no wake-up refused at the hop limit in the last day' })
+
+    // A loop stopped long ago is history, not something to fix now.
+    await refuseOnce(dir, () => new Date('2026-01-01T00:00:00.000Z'))
+    expect(named((await checksOf(dir)).checks, 'hops').ok).toBe(true)
+
+    const refused = await refuseOnce(dir, () => new Date())
+    const { code, checks } = await checksOf(dir)
+    expect(code).toBe(1)
+    const hops = named(checks, 'hops')
+    expect(hops.ok).toBe(false)
+    expect(hops.detail).toBe(`1 wake-up refused at the hop limit in the last day (watcher b), the latest for event ${String(refused.data.seq)}, 1 hop from a person, past a limit of 0: a loop was stopped`)
+    expect(hops.fix).toBe(`mu wait --type wake.refused --after ${refused.seq - 1} shows it. If that chain should go on, give the watcher or hook its own hopLimit, or raise the board's, in the board module: mu docs watchers, under "Loops stop at the hop limit"`)
+    expect(checks.filter((check) => !check.ok).map((check) => check.name)).toEqual(['hops'])
+
+    // What the fix says to run is there to run.
+    const shown = await cli(dir, ['wait', '--type', 'wake.refused', '--after', String(refused.seq - 1), '--json'])
+    expect([shown.code, (JSON.parse(shown.stdout) as { event: { seq: number } }).event.seq]).toEqual([0, refused.seq])
+    const docs = await cli(dir, ['docs', 'watchers'])
+    expect([docs.code, docs.stdout]).toEqual([0, expect.stringContaining('## Loops stop at the hop limit')])
+  })
+
+  it('reads no board that is not there, and makes none', async () => {
+    const dir = tempDir()
+    expect(named((await checksOf(dir)).checks, 'hops')).toEqual({ name: 'hops', ok: true, detail: 'no board yet: nothing refused' })
+    expect(existsSync(join(dir, 'board'))).toBe(false)
   })
 })

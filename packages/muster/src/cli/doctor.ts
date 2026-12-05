@@ -7,7 +7,8 @@ import * as guard from '../daemon/guard.ts'
 import { managerFor, services } from '../daemon/service.ts'
 import { leftover } from '../config/retired.ts'
 import { Failure } from '../failure.ts'
-import type { Board } from '../handle.ts'
+import { ROOT, type Board } from '../handle.ts'
+import { hopsText, WAKE_REFUSED } from '../model.ts'
 import { AGENTS } from '../runner/agents.ts'
 import { bare } from '../runner/cloud.ts'
 import { MIN_SECRET } from '../serve/inbound.ts'
@@ -239,6 +240,55 @@ const daemon: Check = async (context) => {
   return ok('daemon', installed ? `${services[manager].label(service.name)} ${manager === 'systemd' ? 'enabled' : 'loaded'}` : 'not installed: mu daemon run runs it here, mu daemon install at login')
 }
 
+/** How far back the hops check looks, in events and in time: a loop stopped long ago is not one to fix now. */
+const HOPS_LOOK = 5000
+const HOPS_SINCE = 24 * 60 * 60 * 1000
+
+/**
+ * Wake-ups the hop limit refused in the last day: the `wake.refused` events the board writes when an event too
+ * many hops from a person wakes no watcher, hook or workflow. Without this, a chain that stops reads as one that broke.
+ */
+const hops: Check = async (context) => {
+  if (context.team instanceof Failure) return ok('hops', 'not checked: the board check says why it does not open')
+  if (!(str(context.flags, 'url') ?? context.env.MUSTER_URL)) {
+    const where = (await context.who().catch(() => null))?.where
+    // A board not made yet refused nothing, and opening it would make it. One open to others is left shut, as the board check leaves it.
+    if (!where || !existsSync(where)) return ok('hops', 'no board yet: nothing refused')
+    if (modesChecked && [where, `${where}-wal`, `${where}-shm`].flatMap(open).length) return ok('hops', 'not checked: the board check says why the board was not opened')
+  }
+  const team = context.open()
+  const root = (team as unknown as Record<symbol, (() => Board) | undefined>)[ROOT]?.() ?? team
+  const head = await root.head()
+  const read = (after: number) => root.events({ after, filter: { types: [WAKE_REFUSED] }, limit: 1000, through: head })
+  // A board compacted past that stretch reads what it holds.
+  let page = await read(Math.max(0, head - HOPS_LOOK)).catch((error: unknown) => {
+    if ((error as { reason?: string }).reason === 'cursor_compacted') return read(0)
+    throw error
+  })
+  const found = [...page.events]
+  while (page.events.length && page.cursor < head) {
+    page = await read(page.cursor)
+    found.push(...page.events)
+  }
+  const since = Date.now() - HOPS_SINCE
+  const recent = found.filter((event) => Date.parse(event.at) >= since)
+  if (!recent.length) return ok('hops', 'no wake-up refused at the hop limit in the last day')
+  const wakers = new Map<string, number>()
+  for (const event of recent) {
+    const waker = (['watcher', 'hook', 'workflow'] as const).find((kind) => typeof event.data[kind] === 'string')
+    const name = waker ? `${waker} ${String(event.data[waker])}` : 'a waker'
+    wakers.set(name, (wakers.get(name) ?? 0) + 1)
+  }
+  const latest = recent.at(-1)!
+  const count = `${recent.length} ${recent.length === 1 ? 'wake-up' : 'wake-ups'}`
+  const who = [...wakers].map(([name, times]) => (times === 1 ? name : `${name} ${times} times`)).join(', ')
+  return problem(
+    'hops',
+    `${count} refused at the hop limit in the last day (${who}), the latest for event ${String(latest.data.seq)}, ${hopsText(Number(latest.data.hops))} from a person, past a limit of ${String(latest.data.limit)}: a loop was stopped`,
+    `mu wait --type wake.refused --after ${latest.seq - 1} shows it. If that chain should go on, give the watcher or hook its own hopLimit, or raise the board's, in the board module: mu docs watchers, under "Loops stop at the hop limit"`,
+  )
+}
+
 const sync: Check = async (context) => {
   const found = await context.found()
   if ('error' in found) return problem('sync', message(found.error), fixOf(found.error, 'mu daemon status says more'))
@@ -333,7 +383,7 @@ const cloud: Check = (context) => {
 }
 
 /** Every check, in the order they are printed. */
-export const CHECKS: Check[] = [node, board, keys, claims, profile, serve, agents, daemon, sync, inbound, cloud]
+export const CHECKS: Check[] = [node, board, keys, claims, profile, serve, agents, daemon, hops, sync, inbound, cloud]
 
 /** Runs every check. A check that throws is a problem it found, said as one. */
 export async function doctor(context: Context): Promise<{ checks: Result[] }> {

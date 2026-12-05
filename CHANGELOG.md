@@ -58,6 +58,14 @@ or Notion, or sends scheduled messages.
 
 ### Added
 
+- `mu doctor` has a `hops` check. When the hop limit stopped a watcher, an
+  outgoing webhook or a workflow in the last day, it is a problem: the check
+  says how many wake-ups were refused, which watchers or hooks, and the
+  latest event, how many hops it was from a person and the limit it was
+  past. The fix gives the `mu wait --type wake.refused` line that shows it,
+  and points to a watcher's or hook's own `hopLimit`. Before, a chain the
+  limit stopped looked like one that broke, unless you ran
+  `mu daemon status`.
 - In the inspector, each task's state starts with a glyph, so a column of
   states reads at a glance: `◌` waiting, `○` ready, `●` claimed, `‖`
   blocked, `✓` completed, `✕` failed, `–` canceled. A failed or blocked task
