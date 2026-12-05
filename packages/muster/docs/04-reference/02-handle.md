@@ -307,7 +307,7 @@ answer printed by a child it left behind is heard.
 `ntfy()` and `macos()` are a `run` that tells a person something waits on
 them: a push notification through an ntfy topic, or a notification on this
 Mac through `osascript`. How to set one up is in
-[Get a notification when work waits on you](../03-guides/23-notifications.md).
+[Get a notification when work waits on you](../03-guides/25-notifications.md).
 
 ```ts lib/board.ts
 import { board, env, ntfy } from '@openmuster/muster'
