@@ -3,10 +3,10 @@ import { http } from '../backend/http.ts'
 import { Failure } from '../failure.ts'
 import { board, type Board } from '../handle.ts'
 import { str, type Flags } from './args.ts'
-import { parseCause, type Cause } from '../model.ts'
+import { parseCause } from '../model.ts'
 
 /** Where a board is and who opens it, as the flags and the environment name it. */
-export type Where = { url?: string | undefined; token?: string | undefined; insecure?: boolean; dir?: string | undefined; name?: string | undefined; as?: string | undefined; cause?: Cause | null }
+export type Where = { url?: string | undefined; token?: string | undefined; insecure?: boolean; dir?: string | undefined; name?: string | undefined; as?: string | undefined; cause?: string | null }
 
 /** Where the flags and the environment say the board is: what every command that opens one opens. */
 export const whereOf = (flags: Flags, env: NodeJS.ProcessEnv): Where => ({

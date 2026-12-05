@@ -351,7 +351,7 @@ describe('the daemon starts a requested workflow', () => {
   it('refuses a request past the hop limit: says so on the thread, records it, and starts nothing', async () => {
     const { team, root, rec } = await ready()
     // Asked for by a run that a person's message woke: 1 hop, past a limit of 0.
-    const { seq } = await team.causedBy({ seq: root.id, hops: 0 }).workflowRequest({ name: 'release', on: root.id })
+    const { seq } = await team.causedBy((await team.backend.deliveries!.cause({ seq: root.id })).cause).workflowRequest({ name: 'release', on: root.id })
     const limited = board({ backend: team.backend, hopLimit: 0 })
     expect(await runWorkflows(limited, [release], rec.deps)).toEqual({ started: [], refused: [seq] })
     expect(rec.spawned).toEqual([])
@@ -377,7 +377,7 @@ describe('the daemon starts a requested workflow', () => {
     expect(opening.map((message) => message.text)).toEqual([`release, asked for by ${OWNER} on #${root.id}`])
     expect(opening[0]!.labels).toMatchObject({ workflow: 'release', request: String(seq), thread: String(root.id) })
     // Each worker starts with the request as its cause, so what it and its agent write is one hop further on.
-    expect(rec.spawned).toEqual([1, 2].map((i) => ({ name: `worker-${i}`, argv: argvFor(release, run, seq, i), cwd: '/srv/app', env: { MUSTER_CAUSE: `${seq}:0` } })))
+    expect(rec.spawned).toEqual([1, 2].map((i) => ({ name: `worker-${i}`, argv: argvFor(release, run, seq, i), cwd: '/srv/app', env: { MUSTER_CAUSE: expect.stringMatching(new RegExp(`^v1\\.${seq}\\.`)) } })))
     const replies = await repliesOn(team, root.id)
     expect(replies.at(-1)!.text).toBe(`started release: 2 tasks in ${run}`)
     expect(replies.at(-1)!.by).toEqual({ principal: OWNER, profile: 'workflows' })

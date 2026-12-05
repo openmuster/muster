@@ -152,7 +152,7 @@ claimed answers `task_ready`, with the claim to run first.
 | `invalid_sync` | A sync given to `board({ sync })` is wrong: a key that isn't a sync name, a value that isn't `github()`, `linear()`, `slack()` or `notion()`, a missing `secret`, a bad `filter` or `filesPerDayMB`, or a `sync` beside a `backend` |
 | `invalid_hook` | A hook given to `board({ hooks })` is wrong: a bad name, a key it doesn't take, a URL that isn't https, a secret not named with `env()`, a filter that isn't one, or a name a watcher in the module has. The message names the hook |
 | `invalid_hop_limit` | `hopLimit` given to `board()` isn't a whole number of 0 or more |
-| `invalid_cause` | A cause given to `board({ cause })` or `causedBy()` isn't `{ seq, hops }`: a seq of 1 or more and hops of 0 or more |
+| `invalid_cause` | A cause given to `board({ cause })` or `causedBy()` isn't a cause handle as muster makes them |
 | `invalid_notify` | `ntfy()` or `macos()` was given something wrong: a topic that isn't one, a server that isn't https off this machine, a token not named with `env()`, `kinds` that aren't hold kinds, or a `link` that isn't a function |
 | `invalid_inbound` | An inbound webhook given to `board({ inbound })` is wrong: a bad name, a key it doesn't take, a secret not named with `env()`, a channel that isn't one, a path that isn't one, a label it can't map, a timestamp beside a bearer secret, or a name a watcher, hook or sync in the module has. The message names the webhook |
 | `invalid_watch` | A watcher given to `board({ watch })` is wrong: a bad name, a key it doesn't take, a filter that isn't one. The message names the watcher |

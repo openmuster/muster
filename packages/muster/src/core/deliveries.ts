@@ -1,5 +1,6 @@
 import { hopsOf, WAKE_REFUSED, type Caller } from '../model.ts'
 import { append, toEvent } from '../store/log.ts'
+import { mintCause } from './causes.ts'
 import type { Context } from './context.ts'
 import { cursorOwner } from './reads.ts'
 
@@ -101,4 +102,10 @@ export function refuse(c: Context, request: { waker: Waker; name: string; seq: n
     )
     return { recorded: true }
   })
+}
+
+/** A cause handle for a run that event `seq` woke, made with the board's own key. Nothing is written. */
+export function cause(c: Context, request: { seq: number }): { cause: string } {
+  if (!c.causeKey || !Number.isSafeInteger(request.seq) || request.seq < 1) throw new Error('A cause handle is made where the board is, for an event in its log.')
+  return { cause: mintCause(c.causeKey(), request.seq, c.now().getTime()) }
 }

@@ -149,14 +149,19 @@ each event is from a person, in hops, and stops the chain.
 - **A person's write is 0 hops.** So is what an agent writes on its own, and
   what sync or an inbound webhook brings in.
 - **A run's write is one hop more than the event that woke it.** A
-  `command()` starts with `MUSTER_CAUSE` (`<seq>:<hops>`), and `mu` and the
-  handle stamp what the agent writes with it, so the agent passes nothing. A
-  function `run` writes through the `board` it was handed, which does the same.
+  `command()` starts with `MUSTER_CAUSE`, a handle muster signs that names
+  the event. `mu` and the handle send it with what the agent writes, so the
+  agent passes nothing. A function `run` writes through the `board` it was
+  handed, which does the same. The board reads the hops from its log, never
+  from the run.
 - **An event past the limit wakes nothing.** The
   [board module's](./17-board-module.md) `hopLimit` is 8 unless it says
-  otherwise. An event more hops from a person than that wakes no watcher,
-  [outgoing webhook](./15-outgoing-webhooks.md) or
-  [workflow](./16-workflows.md).
+  otherwise. An event more hops from a person than that wakes no watcher and
+  starts no [workflow](./16-workflows.md).
+  [Outgoing webhooks](./15-outgoing-webhooks.md) send every event.
+- **A watcher can set its own.** `hopLimit` on a watcher takes the place of
+  the board's. `Infinity` wakes it for every event: for a watcher that only
+  tells a person, or keeps a record.
 - **A refusal is never silent.** The board writes a `wake.refused` event on
   the thread, naming the watcher and the event, the host logs `refused`, and
   `mu daemon status` counts them. A `wake.refused` event wakes nothing.
@@ -178,9 +183,13 @@ export default board({
 To see a refusal, `mu wait --type wake.refused --after <seq>` prints the next
 one after `<seq>`; `mu daemon status` names the latest.
 
+The hop limit stops loops. It is not an access control: a write whose cause
+the board can't check counts as a person's, 0 hops, and wakes watchers as
+usual. So does a write by a run that went on longer than its handle's 48
+hours, or whose cause [compaction](./10-compaction.md) removed.
+
 A message an agent scheduled for itself is 0 hops when it is sent, so a
 watcher that reschedules itself each time it wakes isn't stopped by the limit.
-A schedule sends at most once a minute.
 
 ## A gate
 

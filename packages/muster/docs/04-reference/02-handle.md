@@ -21,17 +21,19 @@ const me = await team.whoami()
 | `memory` | Keeps the board in memory, for tests |
 | `backend` | Where the board lives: `http({ url, token })` for one behind `mu serve` |
 | `now`, `alive` | A clock, and a process check, for tests |
-| `hopLimit` | How many hops from a person an event may be and still wake a watcher, an outgoing webhook or a workflow. Default 8 |
-| `cause` | The event that woke the run this handle writes for, as `{ seq, hops }`. Default `MUSTER_CAUSE` |
+| `hopLimit` | How many hops from a person an event may be and still wake a watcher or start a workflow. Default 8. Outgoing webhooks send every event |
+| `cause` | The cause handle muster gave the run this handle writes for. Default `MUSTER_CAUSE` |
 
 `team.as(profile)` is the same board as one of your profiles. `team.close()`
 closes the file.
 
-`team.causedBy({ seq, hops })` is the same board writing for a run that event
-`seq`, `hops` from a person, woke: each event it writes carries `cause`, one
-hop further on (see [What caused it](./04-events.md#what-caused-it)).
-`causedBy(null)` writes as a person. `as()` keeps the cause. A watcher's run,
-a `command()` and a workflow's workers get theirs without asking.
+`team.causedBy(handle)` is the same board writing for a run that muster
+woke, with the cause handle it was given. Each event it writes is stamped
+one hop further from a person than the event that woke the run (see
+[What caused it](./04-events.md#what-caused-it)). A handle the board didn't
+make, or one that has run out, stamps nothing. `causedBy(null)` writes as a
+person. `as()` keeps the cause. A watcher's run, a `command()` and a
+workflow's workers get theirs without asking.
 
 Every method returns a promise. A refusal throws a `Failure` with a `reason`
 to branch on: see [Errors](./05-errors.md).
@@ -173,10 +175,11 @@ process.once('SIGTERM', () => {
 | Key | What it does |
 | --- | --- |
 | `tail` | What to listen for: the filter `events` takes |
-| `run` | Called with `{ event, board, signal, watcher, attempt }` for each event that matches. A throw is a failed delivery |
+| `run` | Called with `{ event, board, signal, watcher, attempt, cause }` for each event that matches. `cause` is the run's cause handle. A throw is a failed delivery |
 | `as` | The profile it writes as. Its own writes never wake it; a message it scheduled does |
 | `timeout` | How long one run may take: `'60s'` unless given. Then `signal` aborts, the run counts as failed, and the `board` it was given refuses to write |
 | `coalesce` | Gathers a thread's events: once its oldest undelivered one is this old (`'30s'`), one run gets the newest, standing for the rest |
+| `hopLimit` | This watcher's own [hop limit](../01-concepts/09-watchers.md#loops-stop-at-the-hop-limit), in place of the board's. `Infinity` wakes it for every event, for a watcher that only tells a person or keeps a record |
 
 A length of time is milliseconds, or text such as `'500ms'`, `'30s'`, `'5m'`,
 `'1h'`. `event` is exactly what `mu tail --json` prints for it, typed by
@@ -254,8 +257,8 @@ up to ten minutes, logs `slowed`, and is back to its pace after one run that
 works.
 
 The `board` a run is given writes as caused by the event it was handed, and
-refuses `causedBy`. An event more hops from a person than `hopLimit` is not
-run: the host marks it delivered, logs `refused`, and the board records a
+refuses `causedBy`. An event more hops from a person than the watcher's
+`hopLimit`, or the board's, is not run: the host marks it delivered, logs `refused`, and the board records a
 `wake.refused` event on its thread, once. A `wake.refused` event wakes no
 watcher. `deliver()` counts them as `refused`, when there were any.
 
@@ -284,7 +287,7 @@ nothing of this process's environment but `PATH`, `HOME` and the like, the
 names `env` lists, and a pointer to what happened: `MUSTER_THREAD`,
 `MUSTER_CHANNEL`, `MUSTER_EVENT`, `MUSTER_EVENT_TYPE`, `MUSTER_WATCHER`,
 `MUSTER_ATTEMPT`, `MUSTER_PROFILE` (the watcher's `as`), `MUSTER_CAUSE` (the
-event and its hops, as `<seq>:<hops>`), and `MUSTER_DIR` and
+run's cause handle), and `MUSTER_DIR` and
 `MUSTER_BOARD` for the board the handle has; `MUSTER_URL` and
 `MUSTER_INSECURE_HTTP` are dropped, and on a board in memory so are
 `MUSTER_DIR` and `MUSTER_BOARD`, unless `env` names them. Never the text: what

@@ -1,6 +1,5 @@
 import { spawn } from 'node:child_process'
 import { basename, dirname } from 'node:path'
-import { causeText, hopsOf } from '../model.ts'
 import type { WatchContext } from './watch.ts'
 
 const WATCHER_ENV = ['PATH', 'HOME', 'USER', 'LOGNAME', 'SHELL', 'LANG', 'LC_ALL', 'TMPDIR', 'MUSTER_DIR', 'MUSTER_BOARD', 'MUSTER_CONFIG', 'MUSTER_URL', 'MUSTER_INSECURE_HTTP']
@@ -101,8 +100,8 @@ export function pointer(context: WatchContext): Record<string, string> {
     MUSTER_EVENT: String(event.seq),
     MUSTER_EVENT_TYPE: event.type,
     MUSTER_ATTEMPT: String(context.attempt),
-    // The event, and how many hops it is from a person: what the run writes through mu is stamped one more.
-    MUSTER_CAUSE: causeText({ seq: event.seq, hops: hopsOf(event) }),
+    // The handle muster made for this run: what the command writes through mu is stamped one hop further on.
+    MUSTER_CAUSE: context.cause,
   }
   if (watcher.as !== null) env.MUSTER_PROFILE = watcher.as
   // The board the handle has, whatever this process's environment says: a module may name its own.

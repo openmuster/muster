@@ -36,6 +36,11 @@ export type WatchContext = {
   watcher: { name: string; as: string | null }
   /** Which try this is for this event: 1, then up to 5. */
   attempt: number
+  /**
+   * The cause handle for this run: what it writes with is stamped one hop further from a person than `event`.
+   * `board` writes with it already, and `command()` starts its command with it as `MUSTER_CAUSE`.
+   */
+  cause: string
 }
 
 /**
@@ -57,6 +62,11 @@ export type Watch = {
    * of them, once, standing for the rest. For a watcher that wakes an agent who reads the thread itself.
    */
   coalesce?: Duration
+  /**
+   * How many hops from a person an event may be and still wake this watcher: the board module's `hopLimit`
+   * unless given. `Infinity` wakes it for every event, for a watcher that only tells a person or keeps a record.
+   */
+  hopLimit?: number
 }
 
 /** A watcher as `board()` checked it: its name beside it, its lengths of time in milliseconds. */
@@ -74,7 +84,7 @@ export function millis(value: unknown): number | null {
 }
 
 const NAME = /^[a-z0-9][a-z0-9_.-]{0,63}$/
-const WATCH_KEYS = new Set(['tail', 'run', 'as', 'timeout', 'coalesce'])
+const WATCH_KEYS = new Set(['tail', 'run', 'as', 'timeout', 'coalesce', 'hopLimit'])
 const FILTER_KEYS = new Set(['channel', 're', 'labels', 'by', 'mentions', 'text', 'types', 'kinds', 'for', 'root'])
 
 const wrong = (name: string, why: string) => new Failure('invalid_watch', `Watcher "${name}" ${why}`, { exit: 2 })
@@ -138,6 +148,8 @@ export function checkWatchers(watch: unknown): Watcher[] {
     if (timeout === null || timeout < 1 || timeout > DAY) throw wrong(name, 'has a "timeout" that isn\'t a length of time from 1ms to 24h, such as "60s".')
     const coalesce = given.coalesce === undefined ? undefined : millis(given.coalesce)
     if (coalesce === null || (coalesce !== undefined && coalesce > DAY)) throw wrong(name, 'has a "coalesce" that isn\'t a length of time up to 24h, such as "30s".')
-    return { name, tail, run: given.run as Watch['run'], timeout, ...(coalesce !== undefined ? { coalesce } : {}), ...(given.as !== undefined ? { as: given.as as string } : {}) }
+    const hopLimit = given.hopLimit
+    if (hopLimit !== undefined && !(hopLimit === Infinity || (typeof hopLimit === 'number' && Number.isSafeInteger(hopLimit) && hopLimit >= 0))) throw wrong(name, 'has a "hopLimit" that isn\'t a whole number of 0 or more, or Infinity.')
+    return { name, tail, run: given.run as Watch['run'], timeout, ...(coalesce !== undefined ? { coalesce } : {}), ...(given.as !== undefined ? { as: given.as as string } : {}), ...(hopLimit !== undefined ? { hopLimit: hopLimit as number } : {}) }
   })
 }

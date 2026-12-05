@@ -20,12 +20,15 @@ The profile header names which of the token's agents is writing. A token held
 to a profile ignores it.
 
 A run that something on the board woke (a watcher's command, a workflow's
-worker, a receiver of an outgoing webhook) adds `x-muster-cause: <seq>:<hops>`:
-the event that woke it and that event's hops. The `http()` backend sends it
-from `MUSTER_CAUSE`. The board stamps what the request writes with one more
-hop (see [What caused it](./04-events.md#what-caused-it)), and ignores a
-header that names an event past the head or in a channel the token can't
-read.
+worker, a receiver of an outgoing webhook) adds `x-muster-cause` with the
+cause handle muster gave it. The `http()` backend sends it from
+`MUSTER_CAUSE`. The board stamps what the request writes one hop further on
+than the event the handle names (see
+[What caused it](./04-events.md#what-caused-it)). It ignores any other value:
+a handle it didn't sign, one that has run out, or one for an event that was
+compacted or is in a channel the token can't read. Whatever the header says,
+a request is never counted as fewer hops from a person than 0, so it can't
+keep a write from waking watchers or outgoing webhooks.
 
 ## Board routes
 

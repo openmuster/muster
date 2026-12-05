@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto'
 import { chmodSync, cpSync, existsSync, mkdirSync } from 'node:fs'
 import { homedir, userInfo } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -5,6 +6,7 @@ import type { Context } from '../core/context.ts'
 import { messageFor } from '../core/context.ts'
 import * as blocks from '../core/blocks.ts'
 import * as compaction from '../core/compact.ts'
+import { causeKeyFrom } from '../core/causes.ts'
 import * as deliveries from '../core/deliveries.ts'
 import * as files from '../core/files.ts'
 import type { FileStore } from '../store/files.ts'
@@ -97,7 +99,11 @@ export function file(options: FileOptions = {}): Backend {
     db = opened
     return opened
   }
-  const ctx = (): Context => ({ db: open(), now: options.now ?? (() => new Date()), alive: options.alive ?? sameProcess, ...(options.files ? { files: options.files } : {}) })
+  const ctx = (): Context => ({ db: open(), now: options.now ?? (() => new Date()), alive: options.alive ?? sameProcess, causeKey, ...(options.files ? { files: options.files } : {}) })
+  // Cause handles are made and checked with a key of their own, from the board's signing key, so the processes a
+  // host wakes on this machine check them too. A board in memory with no key given is this process's alone.
+  let causeKeyHeld: Buffer | null = null
+  const causeKey = () => (causeKeyHeld ??= where() === ':memory:' && !options.key ? randomBytes(32) : causeKeyFrom(signingKey()))
   /** The board's list of the tokens it made: a table in the board itself. */
   const signingKey = () => options.key ?? boardKey(where())
   const oldKeys = () => (options.key ? [] : retiredKeys(where()))
@@ -138,6 +144,7 @@ export function file(options: FileOptions = {}): Backend {
       finish: async (request) => deliveries.finish(ctx(), request),
       advance: async (caller, request) => deliveries.advance(ctx(), caller, request),
       refuse: async (request) => deliveries.refuse(ctx(), request),
+      cause: async (request) => deliveries.cause(ctx(), request),
     },
     joinStore: () => dbJoins(open(), () => (options.now ?? (() => new Date()))().getTime()),
     // On the board's own machine the caller is its owner: they answer requests to join.

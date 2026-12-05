@@ -103,7 +103,7 @@ async function pass(team: Board, watcher: Watcher, fence: Fence, state: WatchSta
   const who = await me.whoami()
   const caller = { principal: who.principal, profile: who.profile }
   const out: Pass = { delivered: 0, failed: 0, refused: 0 }
-  const limit = team.hopLimit
+  const limit = watcher.hopLimit ?? team.hopLimit
   const lost = () => {
     out.lost = true
     return out
@@ -263,8 +263,10 @@ const spanOf = (ms: number) => (ms % 1000 === 0 ? `${ms / 1000}s` : `${ms}ms`)
  */
 async function runOnce(me: Board, watcher: Watcher, unit: Unit, attempt: number, halt: AbortSignal, grace: number): Promise<{ message: string; why: string } | null> {
   const controller = new AbortController()
-  // What the run writes is stamped as caused by the event it was handed, one hop further from a person.
-  const board = keyed(me.causedBy({ seq: unit.event.seq, hops: hopsOf(unit.event) }), watcher.name, `watch:${watcher.name}:${unit.event.seq}`, controller.signal)
+  // What the run writes is stamped as caused by the event it was handed, one hop further from a person: through
+  // the board it is given, and through the handle a command it starts is given.
+  const cause = (await deliveriesOf(me).cause({ seq: unit.event.seq })).cause
+  const board = keyed(me.causedBy(cause), watcher.name, `watch:${watcher.name}:${unit.event.seq}`, controller.signal)
   const timers: ReturnType<typeof setTimeout>[] = []
   let onHalt = () => {}
   const cut = new Promise<'timeout' | 'stopped'>((resolve) => {
@@ -281,7 +283,7 @@ async function runOnce(me: Board, watcher: Watcher, unit: Unit, attempt: number,
     if (halt.aborted) onHalt()
     else halt.addEventListener('abort', onHalt, { once: true })
   })
-  const running = Promise.resolve().then(() => watcher.run({ event: unit.event as WatchEvent, board, signal: controller.signal, watcher: { name: watcher.name, as: watcher.as ?? null }, attempt }))
+  const running = Promise.resolve().then(() => watcher.run({ event: unit.event as WatchEvent, board, signal: controller.signal, watcher: { name: watcher.name, as: watcher.as ?? null }, attempt, cause }))
   // A run left behind may still fail later: that is not this host's to report again.
   running.catch(() => {})
   try {
@@ -375,7 +377,8 @@ async function giveUp(me: Board, store: ReturnType<typeof deliveriesOf>, watcher
   const seqs = [...unit.seqs]
   if (unit.key.thread !== null) {
     const text = redact(`watcher "${watcher.name}" couldn't deliver a wake-up after ${DELIVERY_ATTEMPTS} tries (${why}).`)
-    const note = await me.causedBy({ seq: unit.key.seq, hops: hopsOf(unit.key) }).reply({ to: unit.key.thread, text, noSync: true, idempotencyKey: `watch:${watcher.name}:${unit.key.seq}:gave-up`, idempotencyMatch: 'shape' }).catch(() => null)
+    const cause = (await store.cause({ seq: unit.key.seq })).cause
+    const note = await me.causedBy(cause).reply({ to: unit.key.thread, text, noSync: true, idempotencyKey: `watch:${watcher.name}:${unit.key.seq}:gave-up`, idempotencyMatch: 'shape' }).catch(() => null)
     if (note) seqs.push(note.id)
   }
   log(`gave up   ${watcher.name}  at ${unit.key.seq}  after ${DELIVERY_ATTEMPTS} tries (${why})`)

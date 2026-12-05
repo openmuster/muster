@@ -4,6 +4,7 @@ import { Failure, misuse } from '../failure.ts'
 import { actorId, hopsOf, inScope, LIMITS, type Attachment, type By, type Caller, type Cause, type Message, type Permission } from '../model.ts'
 import { append, type Draft } from '../store/log.ts'
 import { blocksIn } from './blocks.ts'
+import { readCause } from './causes.ts'
 import type { Db } from '../store/sqlite.ts'
 
 /** How many a read returns: what was asked, held to a ceiling. Anything but a whole number of at least 1 is refused, so no value slips past the ceiling. */
@@ -21,6 +22,8 @@ export type Context = {
   alive: (pid: number, start: string) => boolean
   /** Where the board keeps its files' bytes, when not the folder beside its file. */
   files?: FileStore
+  /** The key this board makes and checks cause handles with: only where the board's host is. */
+  causeKey?: () => Buffer
 }
 
 export const byOf = (caller: Caller): By => ({ principal: caller.principal, profile: caller.profile })
@@ -112,30 +115,34 @@ export const fingerprintBy = (request: { idempotencyMatch?: IdempotencyMatch }, 
 
 /**
  * What the policy stamps on an event a caller writes: the event that woke the run writing it, and its hops,
- * one more than that event's. The hops are the log's when it still has the event, so a run can't carry a
- * lower count than the board gave it; the carried count stands only for an event compaction removed. A
- * cause past the head, or in a channel the caller can't read, is ignored: what it writes is a person's.
- * Called inside the write transaction.
+ * one more than that event's as the log has it. The caller brings only a handle this board made when it woke
+ * the run (`mintCause`), never a count: a handle the board didn't make, one that ran out, one naming an event
+ * compaction removed or one in a channel the caller can't read stamps nothing, and what it writes is a
+ * person's. The limit stops loops; it never lets a caller keep its writes from a watcher. Called inside the
+ * write transaction.
  */
 export function stampOf(ctx: Context, caller: Caller): Cause | null {
-  const given = caller.cause
-  if (!given || !Number.isSafeInteger(given.seq) || given.seq < 1) return null
-  const row = ctx.db.raw.prepare('select channel, data from events where seq = ?').get(given.seq) as { channel: string | null; data: string } | undefined
-  if (row) {
-    if (row.channel !== null && !allowed(caller, row.channel, 'read')) return null
-    return { seq: given.seq, hops: hopsOf({ data: JSON.parse(row.data) as Record<string, unknown> }) + 1 }
-  }
-  const head = (ctx.db.raw.prepare("select seq from sqlite_sequence where name = 'events'").get() as { seq: number } | undefined)?.seq ?? 0
-  if (given.seq > head || !Number.isSafeInteger(given.hops) || given.hops < 0) return null
-  return { seq: given.seq, hops: given.hops + 1 }
+  if (caller.cause === undefined || !ctx.causeKey) return null
+  const seq = readCause(ctx.causeKey(), caller.cause, ctx.now().getTime())
+  if (seq === null) return null
+  const row = ctx.db.raw.prepare('select channel, data from events where seq = ?').get(seq) as { channel: string | null; data: string } | undefined
+  if (!row || (row.channel !== null && !allowed(caller, row.channel, 'read'))) return null
+  return { seq, hops: hopsOf({ data: JSON.parse(row.data) as Record<string, unknown> }) + 1 }
 }
 
+/** What the board appends when a write finds a claim that ran out: the lapse caused it, not the write that found it. */
+const lapse = (draft: Draft) => draft.type === 'task.expired' || draft.type === 'task.extended' || (draft.type === 'task.blocked' && draft.data.kind === 'failing')
+
 /**
- * Stamps a draft with its cause when the caller wrote it. What the board itself appends in the caller's
- * write (a lapsed claim it found, a hold an edit set off) is the board's, and stamped with nothing.
+ * Stamps a draft with its cause when the caller's write made it: what the caller wrote, and what the board
+ * appends because of it (a task its completion readied, a hold its edit set off, a cancel its delete made),
+ * so a loop that runs through the board's own events still counts. A lapsed claim the write happened to find
+ * is the board's alone, and stamped with nothing.
  */
 export function stamped(caller: Caller, cause: Cause | null, draft: Draft): Draft {
-  if (cause === null || draft.by.principal !== caller.principal || draft.by.profile !== caller.profile) return draft
+  if (cause === null) return draft
+  const own = draft.by.principal === caller.principal && draft.by.profile === caller.profile
+  if (!own && (draft.by.principal !== 'board' || lapse(draft))) return draft
   return { ...draft, data: { ...draft.data, cause } }
 }
 

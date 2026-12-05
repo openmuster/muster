@@ -183,35 +183,15 @@ export async function conformance(team: Board): Promise<Check[]> {
     const carried = await reasonOf(a.post({ channel, text: 'renamed', attachments: [{ ...stored, name: '.conformance' }] }))
     return (alone === 'invalid_file' && carried === 'invalid_file') || `stored: ${alone}, on a message: ${carried}`
   })
-  await check('what a run writes carries its cause, one hop on, through as() too, and a person resets it', async () => {
-    const after = await team.head()
+  await check("a cause handle the board didn't make stamps nothing: what it writes is a person's", async () => {
     const asked = await a.post({ channel, text: 'a person asks' })
-    const run = b.causedBy({ seq: asked.id, hops: 0 })
-    const answer = await run.reply({ to: asked.id, text: 'a run answers' })
-    await run.label({ id: asked.id, set: { seen: 'yes' } })
-    await run.react({ id: asked.id, emoji: 'eyes' })
-    const made = (await run.taskCreate({ channel, text: 'a run makes work' })).task.id
-    const held = await run.taskClaim({ id: made, lease: 60 })
-    await run.taskComplete({ id: made, token: held.token, result: 'done' })
-    await run.as('conformance-a').causedBy({ seq: answer.id, hops: 1 }).reply({ to: asked.id, text: 'the next run answers' })
-    await a.reply({ to: asked.id, text: 'a person again' })
-    const hops = (await team.events({ after, filter: { channel }, limit: 50 })).events.map((event) => {
-      const cause = (event.data as { cause?: { seq: number; hops: number } }).cause
-      return `${event.type}:${cause ? `${cause.seq}/${cause.hops}` : '-'}`
-    })
-    const want = [
-      'message.posted:-',
-      `message.posted:${asked.id}/1`,
-      `labels.changed:${asked.id}/1`,
-      `reaction.added:${asked.id}/1`,
-      `message.posted:${asked.id}/1`,
-      `task.created:${asked.id}/1`,
-      `task.claimed:${asked.id}/1`,
-      `task.completed:${asked.id}/1`,
-      `message.posted:${answer.id}/2`,
-      'message.posted:-',
-    ]
-    return hops.join() === want.join() || `stamped ${hops.join()}`
+    // Shaped like a handle, good for years, and signed by nobody: it counts for no more than leaving it out.
+    const forged = b.causedBy(`v1.${asked.id}.${Date.now() + 365 * 86_400_000}.${'A'.repeat(43)}`)
+    await forged.reply({ to: asked.id, text: 'claims to be deep in a chain' })
+    await forged.label({ id: asked.id, set: { seen: 'yes' } })
+    await forged.as('conformance-a').taskCreate({ channel, text: 'work' })
+    const stamped = (await team.events({ after: asked.id, filter: { channel }, limit: 50 })).events.filter((event) => (event.data as { cause?: unknown }).cause !== undefined)
+    return stamped.length === 0 || `stamped ${stamped.map((event) => event.type).join()}`
   })
   await check('what does not exist is not found', async () => (await reasonOf(team.readThread({ id: 2_000_000_000 }))) === 'not_found')
   return out

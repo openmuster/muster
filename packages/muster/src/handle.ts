@@ -1,6 +1,6 @@
 import { file, type FileOptions } from './backend/file.ts'
 import type { Backend } from './backend/types.ts'
-import { HOP_LIMIT, parseCause, type Caller, type Cause } from './model.ts'
+import { CAUSE_HANDLE, HOP_LIMIT, parseCause, type Caller } from './model.ts'
 import { mount, type MountOptions } from './serve/fetch.ts'
 import { deliver, start, type Delivered, type Host, type StartOptions, type WatchState } from './watch/host.ts'
 import { checkWatchers, type Watch } from './watch/watch.ts'
@@ -53,15 +53,17 @@ export type BoardOptions = FileOptions & {
   /** How `fetch` serves the board: the path it is mounted at, and the host names it answers for. */
   serve?: MountOptions
   /**
-   * How many hops from a person an event may be and still wake a watcher, an outgoing webhook or a
-   * workflow. A person's write is 0 hops; what a run woken by it writes is 1, and so on. Default 8.
+   * How many hops from a person an event may be and still wake a watcher or start a workflow. A person's
+   * write is 0 hops; what a run woken by it writes is 1, and so on. Default 8. Loop protection, not access
+   * control: outgoing webhooks send every event, and a watcher can set its own.
    */
   hopLimit?: number
   /**
-   * The event that woke the run this handle writes for: what it writes is stamped with one more hop.
-   * Default: `MUSTER_CAUSE`, which a watcher's `command()` and a workflow's workers are started with.
+   * The cause handle muster gave the run this handle writes for: what it writes is stamped one hop further
+   * from a person than the event that woke it. Default: `MUSTER_CAUSE`, which a watcher's `command()` and a
+   * workflow's workers are started with. Only a handle the board made counts.
    */
-  cause?: Cause | null
+  cause?: string | null
 }
 
 type Bound<F> = F extends (caller: Caller, ...rest: infer A) => infer T ? (...rest: A) => T : never
@@ -80,9 +82,12 @@ export type Board = { [K in keyof Methods]: Bound<Methods[K]> } & {
   readonly inbound: readonly DeclaredInbound[]
   /** The same board, writing as one of your profiles. */
   as(profile: string | null): Board
-  /** The same board, writing for a run that the event `cause` woke: each write is stamped one hop further from a person. Null writes as a person. */
-  causedBy(cause: Cause | null): Board
-  /** How many hops from a person an event may be and still wake a watcher, a hook or a workflow: the module's `hopLimit`. */
+  /**
+   * The same board, writing for a run muster woke, with the cause handle it was given (`MUSTER_CAUSE`, or
+   * a watcher's `context.cause`): each write is stamped one hop further from a person. Null writes as a person.
+   */
+  causedBy(cause: string | null): Board
+  /** How many hops from a person an event may be and still wake a watcher or start a workflow: the module's `hopLimit`. Outgoing webhooks send every event. */
   readonly hopLimit: number
   whoami(): Promise<{ principal: string; profile: string | null; mode: 'file' | 'serve'; where: string }>
   /**
@@ -108,12 +113,10 @@ const METHODS = [
   'scheduleCreate', 'scheduleCancel', 'scheduleList', 'scheduleTick', 'schemaAdd', 'schemaList', 'filePut', 'fileGet', 'budgetSet', 'budgets',
 ] as const satisfies readonly (keyof Methods)[]
 
-/** A cause given in code: an event's seq, and its hops. */
-function checkCause(cause: Cause): Cause {
-  if (cause === null || typeof cause !== 'object' || !Number.isSafeInteger(cause.seq) || cause.seq < 1 || !Number.isSafeInteger(cause.hops) || cause.hops < 0) {
-    throw misuse('invalid_cause', 'A cause is { seq, hops }: the seq of the event that woke the run, and its hops, a whole number of 0 or more.')
-  }
-  return { seq: cause.seq, hops: cause.hops }
+/** A cause handle given in code: the text muster gave the run, as it gave it. */
+function checkCause(cause: string): string {
+  if (typeof cause !== 'string' || !CAUSE_HANDLE.test(cause)) throw misuse('invalid_cause', "A cause is the handle muster gave the run, as MUSTER_CAUSE or a watcher's context.cause has it.")
+  return cause
 }
 
 /** A handle on a board: `board()` is the default board in `~/.muster`, as you. */
@@ -146,7 +149,7 @@ export function board(options: BoardOptions = {}): Board {
   // Opens nothing until its first request.
   const served = mount(backend, { ...serve, inbound, outgoing: hooks.map((hook) => hook.secret), ...(fileOptions.now ? { now: fileOptions.now } : {}) })
   let root: Board
-  const make = (as: string | null, cause: Cause | null): Board => {
+  const make = (as: string | null, cause: string | null): Board => {
     let caller: Promise<Caller> | null = null
     const who = () => (caller ??= backend.self(as).then((me) => (cause ? { ...me, cause } : me)))
     const handle = {
@@ -157,7 +160,7 @@ export function board(options: BoardOptions = {}): Board {
       inbound,
       hopLimit,
       as: (next: string | null) => make(next, cause),
-      causedBy: (next: Cause | null) => make(as, next === null ? null : checkCause(next)),
+      causedBy: (next: string | null) => make(as, next === null ? null : checkCause(next)),
       async whoami() {
         const me = await who()
         return { principal: me.principal, profile: me.profile, mode: backend.kind === 'file' ? ('file' as const) : ('serve' as const), where: backend.where }

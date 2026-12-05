@@ -607,13 +607,23 @@ export default board({ hopLimit: 0, watch: { lead: { tail: { channel: 'features'
     const dir = folder(module)
     const root = await post(dir, 'features', 'dark mode')
     expect((await cli(dir, ['daemon', 'status'])).stdout).not.toMatch(/refused/)
-    const host = board({ dir: boardDir(dir), hopLimit: 0, watch: { lead: { tail: { channel: 'features' }, run: () => {} } } })
-    await host.deliver()
-    // An agent a watcher woke for the post answers through mu: 1 hop, past a limit of 0.
-    const answered = await cli(dir, ['reply', String(root), 'on it', '--json'], { env: { MUSTER_CAUSE: `${root}:0` } })
-    const reply = (JSON.parse(answered.stdout) as { message: { id: number } }).message.id
-    expect(await host.deliver()).toMatchObject({ delivered: 0, refused: 1 })
-    host.close()
+    // The host and the agent's mu share the config folder, where the key that makes and checks cause handles is.
+    const was = process.env.MUSTER_CONFIG
+    process.env.MUSTER_CONFIG = join(dir, 'config')
+    let reply: number
+    try {
+      const host = board({ dir: boardDir(dir), hopLimit: 0, watch: { lead: { tail: { channel: 'features' }, run: () => {} } } })
+      await host.deliver()
+      // An agent a watcher woke for the post answers through mu: 1 hop, past a limit of 0.
+      const cause = (await host.backend.deliveries!.cause({ seq: root })).cause
+      const answered = await cli(dir, ['reply', String(root), 'on it', '--json'], { env: { MUSTER_CAUSE: cause } })
+      reply = (JSON.parse(answered.stdout) as { message: { id: number } }).message.id
+      expect(await host.deliver()).toMatchObject({ delivered: 0, refused: 1 })
+      host.close()
+    } finally {
+      if (was === undefined) delete process.env.MUSTER_CONFIG
+      else process.env.MUSTER_CONFIG = was
+    }
     const shown = JSON.parse((await cli(dir, ['daemon', 'status', '--json'])).stdout) as { hops: { limit: number; count: number; latest: number } }
     expect(shown.hops).toMatchObject({ limit: 0, count: 1 })
     const text = (await cli(dir, ['daemon', 'status'])).stdout

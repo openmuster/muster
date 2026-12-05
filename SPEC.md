@@ -259,20 +259,32 @@ store: readers get events without it. The one exception is the archive
 `mu board compact` writes beside the board, the owner's own copy of the
 events it removed, which keeps each event as stored.
 
-**What caused an event.** An event written by a run that a watcher, an
-outgoing webhook or a workflow started carries `cause: { seq, hops }` in its
-data: the event that woke the run, and how many hops this event is from a
-person, one more than that event's. An event without one is 0 hops: a person
-or an agent acting on its own wrote it, or sync, an inbound webhook or a
-schedule did. The caller says only which event woke it (`Caller.cause`: the
-`MUSTER_CAUSE` variable a woken run starts with, the `x-muster-cause` header,
-or `board.causedBy()`); the policy reads that event's hops from the log and
-stamps what the caller writes, never what the board itself appends in the
-same write. The hops the caller carried count only for an event compaction
-removed. A cause past the head or in a channel the caller can't read is
-ignored. A caller can always leave the cause out and write as a person: the
-count stops loops between runs that pass it on, which every run muster starts
-does, not a caller that means to get around it.
+**What caused an event.** An event written by a run that a watcher or a
+workflow started, or by a receiver of an outgoing webhook that writes back,
+has `cause: { seq, hops }` in its data: the event that woke the run, and how
+many hops this event is from a person, one more than that event's. An event
+without one is 0 hops: a person or an agent acting on its own wrote it, or
+sync, an inbound webhook or a schedule did. Muster mints the cause; a caller
+never states it. Each run muster wakes gets a cause handle,
+`v1.<seq>.<expires>.<mac>`: the event that woke it, a time 48 hours on, and
+an HMAC-SHA256 over both under a key derived from the board's signing key
+(a board in memory without a key makes one at random). The run passes the
+handle on (`Caller.cause`: the `MUSTER_CAUSE` variable it starts with, the
+`x-muster-cause` header, or `board.causedBy()`). The policy checks the mac
+and the time, reads that event's hops from the log, and stamps what the
+caller writes. It stamps what the board appends because of that write too (a
+task a completion readied, a hold an edit set off, a cancel a delete made),
+but not a lapsed claim the write came across. A
+handle that fails the check, or names an event compaction removed or one in
+a channel the caller can't read, stamps nothing: the write is 0 hops.
+
+The count is loop protection, not an access control. It stops loops between
+runs that pass their handle on, which every run muster starts does. A
+caller that leaves the handle out, or sends a bad one, writes as a person
+and wakes everything a person's write wakes; no value of the header or the
+variable can make a write wake less. Whoever sees a handle can write at its
+hops until it runs out, which only ever counts a write as further from a
+person.
 
 ## 5. Tasks
 
@@ -423,9 +435,12 @@ Specified as they are built: see `docs/`. Their rules in brief:
   daemon and `mu serve`), so any number of hosts can run one module and each
   role has one holder. Importing a module opens nothing and reads no secret.
 - **Hop limit**: an event more hops from a person than the module's
-  `hopLimit` (default 8) wakes no watcher, outgoing webhook or workflow. Each
+  `hopLimit` (default 8), or a watcher's own `hopLimit`, wakes no watcher and
+  starts no workflow. A watcher's `hopLimit: Infinity` wakes it for every
+  event. Outgoing webhooks are never held back: each delivery has the
+  event's hops and a cause handle for a receiver that writes back. Each
   refusal is recorded once, as a `wake.refused` event by `board` on the
-  refused event's thread, carrying the refused seq, its hops, the limit and
+  refused event's thread, with the refused seq, its hops, the limit and
   the waker's name, and keyed so a host that restarts doesn't record it
   twice. Its own cause is the refused event, so it is past the limit too, and
   nothing wakes for a `wake.refused` at all: a refusal never leads to

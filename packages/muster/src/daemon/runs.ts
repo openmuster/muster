@@ -3,7 +3,7 @@ import { duration } from '../cli/args.ts'
 import { OPEN_STATES, type PlanTask } from '../core/tasks.ts'
 import { Failure } from '../failure.ts'
 import type { Board } from '../handle.ts'
-import { actorId, causeText, channelScope, hopsOf, hopsText, inScope, LIMITS, PROGRESS, WORKFLOWS_PROFILE, type BoardEvent, type By, type Message } from '../model.ts'
+import { actorId, channelScope, hopsOf, hopsText, inScope, LIMITS, PROGRESS, WORKFLOWS_PROFILE, type BoardEvent, type By, type Message } from '../model.ts'
 import { pushes, STEP_RESULT, type Workflow } from './workflows.ts'
 
 /**
@@ -273,7 +273,10 @@ export function runsIn(channels: string[], channel: string): boolean {
   })
 }
 
-type Request = { seq: number; hops: number; at: string; channel: string; thread: number; on: number; by: By; args: Record<string, string>; private: boolean }
+/** A cause handle for what a run writes because of request `seq`, where the board can make one. */
+const causeFor = async (team: Board, seq: number): Promise<string | null> => (team.backend.deliveries ? (await team.backend.deliveries.cause({ seq })).cause : null)
+
+type Request = { seq: number; cause: string | null; at: string; channel: string; thread: number; on: number; by: By; args: Record<string, string>; private: boolean }
 
 /**
  * Reads the workflow requests made since it last looked and handles each in order: a refusal on the
@@ -316,7 +319,8 @@ export async function runWorkflows(team: Board, workflows: Workflow[], deps: Run
     const workflow = workflows.find((each) => each.name === name)
     // What the run writes is the request's consequence: one hop further from a person than the request.
     const hops = hopsOf(event)
-    const caused = writer.causedBy({ seq: event.seq, hops })
+    const cause = await causeFor(team, event.seq)
+    const caused = writer.causedBy(cause)
     const refusal = hops > team.hopLimit
       ? `${name} wasn't started: the request is ${hopsText(hops)} from a person, past the hop limit of ${team.hopLimit}`
       : !workflow
@@ -338,7 +342,7 @@ export async function runWorkflows(team: Board, workflows: Workflow[], deps: Run
         await say(caused, event.seq, thread, `would start ${name}: ${workflow.steps.length} ${workflow.steps.length === 1 ? 'task' : 'tasks'}, ${workflow.workers.count} ${workflow.workers.count === 1 ? 'worker' : 'workers'}; suggest only, nothing started`)
         ;(out.suggested ??= []).push(event.seq)
       } else {
-        const result = await start(team, caused, workflow, { seq: event.seq, hops, at: event.at, channel, thread, on: typeof asked === 'number' ? asked : thread, by: event.by, args: args ?? {}, private: inPrivate !== false }, owner, deps)
+        const result = await start(team, caused, workflow, { seq: event.seq, cause, at: event.at, channel, thread, on: typeof asked === 'number' ? asked : thread, by: event.by, args: args ?? {}, private: inPrivate !== false }, owner, deps)
         await say(caused, event.seq, thread, result.text, result.failed === undefined)
         if (result.failed === undefined) out.started.push(event.seq)
         else {
@@ -548,8 +552,8 @@ async function readRun(team: Board, workflows: Workflow[], owner: string, asked:
 /** Sums up one request's run if it is due. Says whether it was, whether it needs nothing more, or whether it is still open. */
 async function reportOne(team: Board, daemon: Board, workflows: Workflow[], owner: string, deps: RunDeps, asked: BoardEvent): Promise<'reported' | 'done' | 'open'> {
   const seq = asked.seq
-  const writer = daemon.causedBy({ seq, hops: hopsOf(asked) })
   if ((await team.cursorGet(reportedCursor(seq))) !== null) return 'done'
+  const writer = daemon.causedBy(await causeFor(team, seq))
   // What the summary takes in: any reopen after this is news to it, and sums the run up again. Read before
   // the run, so a reopen in between is taken in and still counted as news: at worst said twice, never lost.
   const upTo = await team.head()
@@ -721,7 +725,7 @@ async function noteReopen(team: Board, owner: string, runs: OpenRuns, event: Boa
 /** Sums up a reopened run again if it is due. Says whether it was, whether it needs nothing more, or whether it is still going. */
 async function updateOne(team: Board, daemon: Board, workflows: Workflow[], owner: string, deps: RunDeps, reopen: Reopened): Promise<'updated' | 'done' | 'open'> {
   const seq = reopen.asked.seq
-  const writer = daemon.causedBy({ seq, hops: hopsOf(reopen.asked) })
+  const writer = daemon.causedBy(await causeFor(team, seq))
   // Read before the run, as for the first summary: a reopen that lands and settles in between is taken in
   // and still counted as news, so it may be said twice; read after, it could be lost.
   const upTo = await team.head()
@@ -965,7 +969,7 @@ async function start(team: Board, writer: Board, workflow: Workflow, on: Request
       if (missing) ended = { text: `couldn't start workers for ${workflow.name}: ${missing}`, failed: missing }
       for (let i = 1; i <= workflow.workers.count && ended === null; i++) {
         try {
-          await deps.spawn({ name: `${workflow.workers.as}-${i}`, argv: workerArgv(workflow, run, on.seq, i, owner), ...(workflow.workers.cwd !== undefined ? { cwd: workflow.workers.cwd } : {}), env: { MUSTER_CAUSE: causeText({ seq: on.seq, hops: on.hops }) } })
+          await deps.spawn({ name: `${workflow.workers.as}-${i}`, argv: workerArgv(workflow, run, on.seq, i, owner), ...(workflow.workers.cwd !== undefined ? { cwd: workflow.workers.cwd } : {}), ...(on.cause ? { env: { MUSTER_CAUSE: on.cause } } : {}) })
         } catch (error) {
           // The ones already started keep running: say how many, as it is.
           const reason = (error as Error).message

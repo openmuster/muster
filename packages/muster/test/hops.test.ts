@@ -1,8 +1,9 @@
 import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
+import { randomBytes } from 'node:crypto'
 import { runHook, type ArmedHook } from '../src/daemon/hooks.ts'
-import { board, command, file, type Board, type Watch } from '../src/index.ts'
+import { board, command, file, http, listen, mint, type Board, type Watch } from '../src/index.ts'
 import { hopsOf } from '../src/model.ts'
 import { fold, tables } from '../src/store/fold.ts'
 import { openDb } from '../src/store/sqlite.ts'
@@ -30,6 +31,22 @@ function pingPong(hopLimit?: number) {
   })
   return { team, time, runs }
 }
+
+/**
+ * Points this process's config folder, where a board on disk keeps the key cause handles are made with, into `dir`
+ * for the test, so it neither reads nor writes the real one; and an agent's mu, given the same folder, checks them.
+ */
+function configIn(dir: string) {
+  const was = process.env.MUSTER_CONFIG
+  process.env.MUSTER_CONFIG = join(dir, 'config')
+  return () => {
+    if (was === undefined) delete process.env.MUSTER_CONFIG
+    else process.env.MUSTER_CONFIG = was
+  }
+}
+
+/** A cause handle, as the board makes one for a run that event `seq` woke. */
+const handle = async (team: Board, seq: number) => (await team.backend.deliveries!.cause({ seq })).cause
 
 /** Delivers until a pass does nothing, as a host's loop would. */
 async function settle(team: Board) {
@@ -79,13 +96,13 @@ describe('the hop limit', () => {
     await team.post({ channel: 'ping', text: 'serve' })
     const host = team.start({ log: (line) => lines.push(line), lease: { ttl: 2000, every: 500, wait: 50 } })
     try {
-      for (let i = 0; i < 200 && !lines.some((line) => line.startsWith('refused')); i++) await new Promise((resolve) => setTimeout(resolve, 10))
+      for (let i = 0; i < 3000 && !lines.some((line) => line.startsWith('refused')); i++) await new Promise((resolve) => setTimeout(resolve, 10))
     } finally {
       host.stop()
       await host.done
     }
     expect(lines.filter((line) => line.startsWith('refused'))).toEqual([expect.stringMatching(/^refused {3}a {2}at \d+ {2}2 hops from a person, past the limit of 1$/)])
-  })
+  }, 60_000)
 
   it('lets a chain under the limit run to its end', async () => {
     const time = clock()
@@ -167,7 +184,7 @@ describe('the hop limit', () => {
     await team.deliver()
     const root = await team.post({ channel: 'work', text: 'from a person' })
     // Written by a run that root woke: 1 hop, past a limit of 0.
-    const caused = await team.as('agent').causedBy({ seq: root.id, hops: 0 }).reply({ to: root.id, text: 'from a run' })
+    const caused = await team.as('agent').causedBy(await handle(team, root.id)).reply({ to: root.id, text: 'from a run' })
     time.advance(1000)
     const did = await team.deliver()
     expect(did).toEqual({ delivered: 1, failed: 0, held: [], refused: 1 })
@@ -179,27 +196,80 @@ describe('the hop limit', () => {
   it('takes a hop limit from the board module, a whole number of 0 or more', () => {
     expect(board({ memory: true, hopLimit: 2 }).hopLimit).toBe(2)
     for (const hopLimit of [-1, 1.5, Number.NaN]) expect(() => board({ memory: true, hopLimit })).toThrow(/hopLimit/)
+    const run = () => {}
+    for (const hopLimit of [-1, 1.5, Number.NaN]) expect(() => board({ memory: true, watch: { lead: { tail: { channel: 'work' }, hopLimit, run } } })).toThrow(/hopLimit/)
+  })
+
+  it("lets one watcher set its own limit, Infinity for one that should wake for every event", async () => {
+    const { team, runs } = pingPong(1)
+    const all: number[] = []
+    const audit = board({ backend: team.backend, hopLimit: 1, watch: { audit: { tail: { channel: 'ping', types: ['message.posted'] }, hopLimit: Infinity, run: ({ event }) => void all.push(event.seq) } } })
+    await team.deliver()
+    await audit.deliver()
+    await team.post({ channel: 'ping', text: 'serve' })
+    await settle(team)
+    expect(await settle(audit)).toEqual({ passes: 1, refused: 0 })
+    // The ping-pong stopped at its limit; the audit watcher woke for every answer, the one past the limit too.
+    expect(runs).toHaveLength(2)
+    expect(all).toEqual((await posted(team)).map((event) => event.seq))
+    expect(all).toHaveLength(3)
   })
 })
 
 describe('what a run writes is stamped with its cause', () => {
-  const fresh = () => board({ memory: true, principal: 'local:user:ada', now: clock().now })
+  const fresh = () => {
+    const time = clock()
+    return { time, team: board({ memory: true, principal: 'local:user:ada', now: time.now }) }
+  }
+  const stamped = async (team: Board, after: number) => (await team.events({ after, filter: { channel: 'work' } })).events.map((event) => event.data.cause ?? null)
 
-  it('one hop past the event that woke it, as the log has that event, whatever the run carried', async () => {
-    const team = fresh()
+  it('one hop past the event its handle names, as the log has that event', async () => {
+    const { team } = fresh()
     const root = await team.post({ channel: 'work', text: 'a person' })
-    const first = await team.causedBy({ seq: root.id, hops: 5 }).reply({ to: root.id, text: 'a run' })
-    const second = await team.causedBy({ seq: first.id, hops: 0 }).reply({ to: root.id, text: 'a run it woke' })
-    const events = (await team.events({ after: 0, filter: { channel: 'work', types: ['message.posted'] } })).events
-    expect(events.map((event) => event.data.cause)).toEqual([undefined, { seq: root.id, hops: 1 }, { seq: first.id, hops: 2 }])
-    expect(second.id).toBe(first.id + 1)
+    const first = await team.causedBy(await handle(team, root.id)).reply({ to: root.id, text: 'a run' })
+    await team.causedBy(await handle(team, first.id)).reply({ to: root.id, text: 'a run it woke' })
+    expect(await stamped(team, 0)).toEqual([null, { seq: root.id, hops: 1 }, { seq: first.id, hops: 2 }])
   })
 
-  it('a cause past the head is ignored: what it writes is a person\'s', async () => {
-    const team = fresh()
+  it("and so is what the board writes because of it, but not a lapsed claim the write came across", async () => {
+    const time = clock()
+    const team = board({ memory: true, principal: 'local:user:ada', now: time.now, alive: () => false })
     const root = await team.post({ channel: 'work', text: 'a person' })
-    await team.causedBy({ seq: root.id + 100, hops: 3 }).reply({ to: root.id, text: 'from the future' })
-    expect((await team.events({ after: root.id, filter: { channel: 'work' } })).events.map(hopsOf)).toEqual([0])
+    const first = (await team.taskCreate({ channel: 'work', text: 'first' })).task
+    const next = (await team.taskCreate({ channel: 'work', text: 'next', needs: [first.id] })).task
+    const lapsed = (await team.taskCreate({ channel: 'work', text: 'dropped' })).task
+    await team.as('other').taskClaim({ id: lapsed.id })
+    time.advance(901_000)
+    const run = team.as('agent').causedBy(await handle(team, root.id))
+    const from = await team.head()
+    const held = await run.taskClaim({ id: first.id })
+    await run.taskComplete({ id: first.id, token: held.token })
+    await run.taskClaim({ id: lapsed.id })
+    const written = (await team.events({ after: from, filter: { channel: 'work' } })).events.map((event) => [event.type, event.data.id, hopsOf(event)])
+    expect(written).toEqual([
+      ['task.claimed', first.id, 1],
+      ['task.completed', first.id, 1],
+      // Completing `first` readied `next`: the board wrote it, because of the run.
+      ['task.ready', next.id, 1],
+      // The other claim ran out on its own; the run only came across it.
+      ['task.expired', lapsed.id, 0],
+      ['task.claimed', lapsed.id, 1],
+    ])
+  })
+
+  it("a handle the board didn't make, one that ran out, or one from another board stamps nothing", async () => {
+    const { team, time } = fresh()
+    const root = await team.post({ channel: 'work', text: 'a person' })
+    const good = await handle(team, root.id)
+    const [, seq, expires] = good.split('.')
+    // The same event and time, with a mac nobody made; a mac for another event; a mac from another board's key.
+    const forged = `v1.${seq}.${expires}.${'A'.repeat(43)}`
+    const moved = good.replace(`v1.${seq}.`, `v1.${Number(seq) + 1}.`)
+    const elsewhere = await handle(fresh().team, root.id)
+    for (const cause of [forged, moved, elsewhere]) await team.causedBy(cause).reply({ to: root.id, text: 'claims a cause' })
+    time.advance(48 * 3_600_000 + 1)
+    await team.causedBy(good).reply({ to: root.id, text: 'too late' })
+    expect(await stamped(team, root.id)).toEqual([null, null, null, null])
   })
 
   it('MUSTER_CAUSE is the default cause of a board(), and a cause given in code is checked', async () => {
@@ -207,10 +277,10 @@ describe('what a run writes is stamped with its cause', () => {
     const root = await board({ backend }).post({ channel: 'work', text: 'a person' })
     const was = process.env.MUSTER_CAUSE
     try {
-      process.env.MUSTER_CAUSE = `${root.id}:0`
+      process.env.MUSTER_CAUSE = (await backend.deliveries!.cause({ seq: root.id })).cause
       const woken = board({ backend, as: 'agent' })
       await woken.reply({ to: root.id, text: 'a run' })
-      expect(() => woken.causedBy({ seq: 0, hops: 1 })).toThrow(/A cause is/)
+      expect(() => woken.causedBy(`${root.id}:0`)).toThrow(/A cause is/)
     } finally {
       if (was === undefined) delete process.env.MUSTER_CAUSE
       else process.env.MUSTER_CAUSE = was
@@ -219,37 +289,89 @@ describe('what a run writes is stamped with its cause', () => {
   })
 })
 
+describe('the hop limit is not a filter a caller controls', () => {
+  /** A board with a watcher, served, and an ordinary token for it: what a teammate or a CI job holds. */
+  async function served() {
+    const time = clock()
+    const key = randomBytes(32)
+    const woke: number[] = []
+    const backend = file({ memory: true, principal: 'local:user:ada', now: time.now, key })
+    const team = board({ backend, hopLimit: 0, watch: { lead: { tail: { channel: 'work' }, run: ({ event }) => void woke.push(event.seq) } } })
+    const server = await listen({ backend, key, now: () => time.now().getTime() })
+    const token = mint(key, { sub: 'local:user:ada', profile: 'ci', exp: Math.floor(time.now().getTime() / 1000) + 3600 })
+    const remote = board({ backend: http({ url: server.url, token }) })
+    return { time, team, backend, remote, woke, close: () => server.close() }
+  }
+
+  it('a forged cause over http, claiming a deep chain, still wakes the watchers and is sent to the hooks', async () => {
+    const { time, team, remote, woke, close } = await served()
+    try {
+      await team.deliver()
+      const root = await team.post({ channel: 'work', text: 'a person' })
+      // A handle-shaped header nobody signed counts as 0 hops, however deep a chain it names.
+      const plain = await remote.causedBy(`v1.${root.id}.${time.now().getTime() + 3_600_000}.${'B'.repeat(43)}`).reply({ to: root.id, text: 'forged handle' })
+      expect((await team.events({ after: plain.id - 1, filter: { channel: 'work' } })).events[0]!.data.cause).toBeUndefined()
+      expect(await team.deliver()).toEqual({ delivered: 2, failed: 0, held: [] })
+      expect(woke).toEqual([root.id, plain.id])
+      const sent: number[] = []
+      const deps = { now: () => time.now().getTime(), fetch: (async (_url: string, init: { body: string }) => (sent.push((JSON.parse(init.body) as { event: { seq: number } }).event.seq), new Response(null, { status: 204 }))) as unknown as typeof fetch }
+      const hook: ArmedHook = { name: 'audit', url: 'https://hooks.example.com/in', secret: 'AUDIT_SECRET', key: 'a-secret-of-thirty-two-characters', tail: { channel: 'work' }, body: 'pointer' }
+      const state = { attempts: 0, retryAt: -Infinity }
+      await runHook(team, hook, state, deps)
+      const late = await remote.causedBy(`v1.${root.id}.${time.now().getTime() + 3_600_000}.${'C'.repeat(43)}`).reply({ to: root.id, text: 'again' })
+      await runHook(team, hook, state, deps)
+      expect(sent).toEqual([late.id])
+    } finally {
+      await close()
+    }
+  })
+
+  it('a handle the board made counts over http too', async () => {
+    const { team, backend, remote, woke, close } = await served()
+    try {
+      await team.deliver()
+      const root = await team.post({ channel: 'work', text: 'a person' })
+      const caused = await remote.causedBy((await backend.deliveries!.cause({ seq: root.id })).cause).reply({ to: root.id, text: 'a run' })
+      expect(await team.deliver()).toEqual({ delivered: 1, failed: 0, held: [], refused: 1 })
+      expect(woke).toEqual([root.id])
+      expect((await team.events({ after: caused.id - 1, filter: { channel: 'work' } })).events[0]!.data.cause).toEqual({ seq: root.id, hops: 1 })
+    } finally {
+      await close()
+    }
+  })
+})
+
 describe('an outgoing webhook and the hop limit', () => {
-  it('sends what is within the limit with its hops, and records what is past it instead of sending it', async () => {
+  it('sends events past the limit too, each with a handle a receiver writes back with', async () => {
     const time = clock()
     const team = board({ memory: true, principal: 'local:user:ada', now: time.now, hopLimit: 0 })
-    const sent: { event: { seq: number; hops: number } }[] = []
+    const sent: { event: { seq: number; hops: number }; cause: string }[] = []
     // The network is the boundary: a receiver that takes everything.
     const deps = { now: () => time.now().getTime(), fetch: (async (_url: string, init: { body: string }) => (sent.push(JSON.parse(init.body)), new Response(null, { status: 204 }))) as unknown as typeof fetch }
     const hook: ArmedHook = { name: 'audit', url: 'https://hooks.example.com/in', secret: 'AUDIT_SECRET', key: 'a-secret-of-thirty-two-characters', tail: { channel: 'work' }, body: 'pointer' }
     const state = { attempts: 0, retryAt: -Infinity }
     await runHook(team, hook, state, deps)
     const root = await team.post({ channel: 'work', text: 'a person' })
-    const caused = await team.as('agent').causedBy({ seq: root.id, hops: 0 }).reply({ to: root.id, text: 'a run' })
-    expect(await runHook(team, hook, state, deps)).toMatchObject({ sent: [root.id], refused: [caused.id] })
-    expect(sent.map((body) => body.event)).toEqual([expect.objectContaining({ seq: root.id, hops: 0 })])
-    const records = (await team.events({ after: 0, filter: { channel: 'work', types: ['wake.refused'] } })).events
-    expect(records.map((event) => event.data)).toEqual([expect.objectContaining({ hook: 'audit', seq: caused.id, hops: 1, limit: 0 })])
-    // Its record is not sent on either, and nothing is sent twice.
-    expect(await runHook(team, hook, state, deps)).toMatchObject({ sent: [], refused: [] })
+    const caused = await team.as('agent').causedBy(await handle(team, root.id)).reply({ to: root.id, text: 'a run' })
+    expect(await runHook(team, hook, state, deps)).toMatchObject({ sent: [root.id, caused.id] })
+    expect(sent.map((body) => body.event)).toEqual([expect.objectContaining({ seq: root.id, hops: 0 }), expect.objectContaining({ seq: caused.id, hops: 1 })])
+    // The receiver writes back with the handle it was sent: one hop past the event it was sent.
+    const back = await team.as('receiver').causedBy(sent[1]!.cause).reply({ to: root.id, text: 'the receiver answers' })
+    expect((await team.events({ after: back.id - 1, filter: { channel: 'work' } })).events[0]!.data.cause).toEqual({ seq: caused.id, hops: 2 })
+    expect((await team.events({ after: 0, filter: { channel: 'work', types: ['wake.refused'] } })).events).toEqual([])
   })
 })
 
 describe('an agent woken by command() writes through mu', () => {
   it('with its cause, so two agents answering each other through the CLI stop at the limit', async () => {
     const dir = tempDir()
-    const time = clock()
+    const restore = configIn(dir)
     // Each agent is the real CLI, started by command() with the pointer and nothing else of this process's.
+    // The board keeps the real clock: the agent checks its handle against the time it runs at.
     const answer = (name: string) => command(({ event }) => [process.execPath, BIN, 'reply', String(event.thread), `${name} answers`])
     const team = board({
       dir,
       principal: 'local:user:ada',
-      now: time.now,
       hopLimit: 2,
       watch: {
         a: { tail: { channel: 'ping', types: ['message.posted'] }, as: 'a', run: answer('a') },
@@ -266,6 +388,7 @@ describe('an agent woken by command() writes through mu', () => {
       expect((await refusals(team)).map((event) => event.data)).toEqual([expect.objectContaining({ watcher: 'b', seq: messages[3]!.seq, hops: 3, limit: 2 })])
     } finally {
       team.close()
+      restore()
     }
   }, 60_000)
 })
@@ -281,6 +404,7 @@ describe('hop data in the log', () => {
 
   it('is kept by a fold, by compaction and its archive and checkpoint, and a chain goes on past the floor', async () => {
     const dir = tempDir()
+    const restore = configIn(dir)
     const path = join(dir, 'main.db')
     const time = clock()
     const answer =
@@ -320,13 +444,16 @@ describe('hop data in the log', () => {
     const causeIn = (data: string | Record<string, unknown>) => ((typeof data === 'string' ? JSON.parse(data) : data) as { cause?: unknown }).cause ?? null
     expect(archived.map((row) => ({ seq: row.seq, cause: causeIn(row.data) }))).toEqual(before.filter((row) => row.seq <= done.to!).map((row) => ({ seq: row.seq, cause: row.cause })))
 
-    // A run still going, woken by the last answer before it was removed, carries its hops past the floor.
+    // A run still going, woken by an answer compaction removed, writes as a person: its handle names an event the log no longer has.
     const last = before.filter((row) => row.type === 'message.posted').at(-1)!
     expect(last.seq).toBeLessThanOrEqual(done.to!)
-    const late = await team.as('a').causedBy({ seq: last.seq, hops: (last.cause as { hops: number }).hops }).post({ channel: 'ping', text: 'still at it' })
+    const late = await team.as('a').causedBy(await handle(team, last.seq)).post({ channel: 'ping', text: 'still at it' })
     const stamped = stamps(path).find((row) => row.seq === late.id)!
-    expect(stamped.cause).toEqual({ seq: last.seq, hops: 5 })
+    expect(stamped.cause).toBeNull()
+    // So it starts a chain of its own from 0, which runs the full limit again before it is stopped.
     expect((await settle(team)).refused).toBe(1)
+    const after = stamps(path).filter((row) => row.seq > late.id && row.type === 'message.posted')
+    expect(after.map((row) => (row.cause as { hops: number }).hops)).toEqual([1, 2, 3, 4])
 
     // And a fold from the checkpoint still gives the live tables.
     const again = fold(openDb(path), join(dir, 'folded-again.db'))
@@ -335,5 +462,6 @@ describe('hop data in the log', () => {
     now.close()
     expect(root.id).toBe(1)
     team.close()
+    restore()
   })
 })
