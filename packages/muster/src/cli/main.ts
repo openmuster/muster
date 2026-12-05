@@ -2247,10 +2247,10 @@ function exposedRoot(planned: TreePlan | null, me: Holder, writable: string[] | 
  * The folders task worktrees go in for the repository `cwd` is in: both defaults, as which one a run takes depends on where its board
  * is, and `root` when it is named; and each task clone made from the repository, wherever it went, as an earlier run may have named
  * another root. In a task's clone, a repository of its own, those of the repository it was made from too, when that one confirms it
- * (`originsOf`): they only ever add locks. Each repository is asked on its own, so one that fails costs only its own folders. None
- * outside a repository but an absolute `root`.
+ * (`origins`, which is `originsOf` but in a test): they only ever add locks. Each repository is asked on its own, so one that fails
+ * costs only its own folders. None outside a repository but an absolute `root`.
  */
-function treeRoots(cwd: string, root: string | undefined, writable: string[]): string[] {
+export function treeRoots(cwd: string, root: string | undefined, writable: string[], origins: typeof originsOf = originsOf): string[] {
   let here: string
   try {
     here = repoOf(cwd)
@@ -2271,13 +2271,13 @@ function treeRoots(cwd: string, root: string | undefined, writable: string[]): s
       return []
     }
   }
-  let origins: string[] = []
+  let found: string[] = []
   try {
-    origins = originsOf(here, cwd, writable)
+    found = origins(here, cwd, writable)
   } catch {
     // A hint that can't be read is no origin: the repository here keeps its own folders.
   }
-  return [...new Set([...of(here), ...origins.flatMap(origin)])]
+  return [...new Set([...of(here), ...found.flatMap(origin)])]
 }
 
 /** Why a sandboxed run can't start here: its working folder holds a secret, or this machine (or the agent installed on it) can't be sandboxed. */

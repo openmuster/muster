@@ -7,6 +7,7 @@ import { boardHost, claude, claudeSettings, codex, generic, runLocal, sandboxPla
 import { reason, tempDir } from './helpers.ts'
 import { originsOf } from '../src/runner/sandbox.ts'
 import { openTree } from '../src/runner/worktrees.ts'
+import { treeRoots } from '../src/cli/main.ts'
 
 const base = { cwd: '/home/ada/dev/app', home: '/home/ada', path: '/usr/bin', config: '/home/ada/.config/muster', writable: ['/home/ada/board'], cache: '/tmp/c' }
 const git = (cwd: string, ...args: string[]) => execFileSync('git', ['-C', cwd, '-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], { stdio: 'pipe' })
@@ -208,6 +209,31 @@ describe('sandboxPlan', () => {
       writeFileSync(join(x, '.git'), 'gitdir: ./.bare\n')
       rmSync(alternatesOf(tree.path))
       expect(originsOf(tree.path, tree.path, [])).toEqual([bare])
+    })
+
+    it("is locked where the run writes: a confined agent can't change which objects its clone, or any repository, borrows", () => {
+      const dir = realpathSync(tempDir())
+      const repo = repoIn(dir, 'repo')
+      const tree = openTree({ repo, board: BOARD, task: 1 })
+      expect(sandboxPlan({ ...base, home: join(dir, 'home'), cwd: tree.path }).locked).toContain(alternatesOf(tree.path))
+      // A repository that borrows nothing yet: none can be added.
+      expect(existsSync(join(repo, '.git', 'objects', 'info', 'alternates'))).toBe(false)
+      expect(sandboxPlan({ ...base, home: join(dir, 'home'), cwd: repo }).locked).toContain(join(repo, '.git', 'objects', 'info', 'alternates'))
+    })
+
+    it('one that fails costs only its own folders: the repository here keeps its roots and clones, and another origin its own', () => {
+      const dir = realpathSync(tempDir())
+      const [repo, other] = [repoIn(dir, 'repo'), repoIn(dir, 'other')]
+      const mine = openTree({ repo, board: BOARD, task: 1 })
+      const theirs = openTree({ repo: other, board: BOARD, task: 2 })
+      const own = [join(repo, '.muster', 'worktrees'), join(repo, '.muster-worktrees'), mine.path]
+      // One origin git can't open, beside one it can.
+      expect(treeRoots(repo, undefined, [], () => [join(dir, 'gone', '.git'), join(other, '.git')])).toEqual(expect.arrayContaining([...own, join(other, '.muster', 'worktrees'), theirs.path]))
+      // A lookup that throws: no origin, and the repository here keeps its own.
+      const throws = () => {
+        throw new Error("git can't say")
+      }
+      expect(treeRoots(repo, undefined, [], throws)).toEqual(expect.arrayContaining(own))
     })
   })
 

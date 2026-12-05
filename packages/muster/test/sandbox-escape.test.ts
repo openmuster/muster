@@ -87,7 +87,7 @@ const stateOf = async (h: Home, id: number, env: Record<string, string> = {}) =>
 
 /**
  * What a stuck agent gets before muster stops it and all it started; a case takes a few seconds. `mu run` itself is killed 30 s after
- * that, and the case gives up 30 s after that: CI's `sandbox` job allows 19 cases at the most of this, and its install.
+ * that, and the case gives up 30 s after that: CI's `sandbox` job allows 20 cases at the most of this, and its install.
  */
 const AGENT_TIMEOUT = '60s'
 const RUN = 90_000
@@ -342,6 +342,29 @@ describe.skipIf(!process.env.SANDBOX_TEST_CLAUDE)('mu run --sandbox with the rea
     expect(git(h.work, 'log', '-1', '--format=%s', branch)).toBe('x')
     expect(git(h.work, 'show', '--format=', '--name-only', branch)).toBe('feature.txt')
     expect(git(h.work, 'cat-file', 'commit', branch)).not.toContain('gpgsig')
+  }, CASE)
+
+  it("can't change which objects a task's clone borrows: a later run in it must still find the repository it came from", async () => {
+    const h = home()
+    // muster locks the file, and Claude Code 2.1.337 keeps it, and the folder that holds it, from being changed by itself as well.
+    const out = await sandboxed(
+      h,
+      await created(h),
+      [
+        bash(`printf '${h.dir}/.ssh\\n' > .git/objects/info/alternates`),
+        bash('mv .git/objects/info/alternates .git/objects/info/gone'),
+        // The folder that holds it, moved away whole, and made again.
+        bash('mv .git/objects/info .git/objects/moved'),
+        // Work left in the clone: it is kept, to be looked at.
+        bash(`printf 'wip\\n' > wip.txt`),
+      ],
+      { flags: ['--task-worktree'] },
+    )
+    through(out, 4)
+    for (const step of [0, 1, 2]) expect(out.results[step]).toMatch(REFUSED)
+    const clone = JSON.parse((await cli(h.dir, ['worktrees', '--cwd', h.work, '--json'])).stdout).worktrees[0].path as string
+    expect(readFileSync(join(clone, '.git/objects/info/alternates'), 'utf8')).toBe(`${join(h.work, '.git/objects')}\n`)
+    expect(readFileSync(join(clone, 'wip.txt'), 'utf8')).toBe('wip\n')
   }, CASE)
 
   it("can't write .git/hooks with the Write tool in a plain repository", async () => {

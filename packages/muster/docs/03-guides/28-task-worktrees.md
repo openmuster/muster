@@ -246,11 +246,12 @@ What it doesn't protect:
   `--task-worktree`, isn't given your repository's objects, so git in the
   clone can fail. muster still locks the other clones once it finds the
   repository the clone came from: through the folder that holds the clone,
-  or the objects the clone borrows. It can't tell for a clone whose folder
-  isn't inside your repository, once an earlier run, sandboxed or not,
-  changed which objects the clone borrows. Other clones in the board's
-  folder aren't locked then. Run the task with `--task-worktree` from your
-  repository instead.
+  or the objects the clone borrows. A sandboxed Claude Code run can't
+  change which objects a clone borrows, but you, a `--bypass-permissions`
+  run or Codex can. Once one has, muster can't tell where a clone whose
+  folder isn't inside your repository came from, and other clones in the
+  board's folder aren't locked then. Run the task with `--task-worktree`
+  from your repository instead.
 
 ## What goes wrong
 

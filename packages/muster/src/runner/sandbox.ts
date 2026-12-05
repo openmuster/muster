@@ -167,8 +167,8 @@ const gitLines = (dir: string, args: string[]): string[] => {
 /**
  * The git folders of the repositories the task clone `top` was made from, for a run that works in `cwd` and lets its agent write
  * `writable`: what only ever adds locks, never a grant. Two hints are asked, and neither is trusted: the repository that holds the
- * clone's parent folder (true of the default roots), and the objects the clone names as borrowed (its alternates, which its agent
- * can rewrite). A hint is taken only when its git folder lies outside the clone, `cwd` and every folder in `writable`, where no
+ * clone's parent folder (true of the default roots), and the objects the clone names as borrowed (its alternates, locked for a
+ * sandboxed Claude Code, but a bypassed agent or Codex can rewrite them). A hint is taken only when its git folder lies outside the clone, `cwd` and every folder in `writable`, where no
  * earlier confined run of the clone could have made one, and its own config records a clone at `top`. None for anything else.
  */
 export function originsOf(top: string, cwd: string, writable: string[]): string[] {
@@ -181,7 +181,8 @@ export function originsOf(top: string, cwd: string, writable: string[]): string[
 
 /**
  * The objects folder of the repository `repo`, which its task clones borrow, and a sandboxed git in one must read. Asked of the
- * repository, never read from a clone's `objects/info/alternates`: its agent can rewrite that, and a later run reuses the clone.
+ * repository, never read from a clone's `objects/info/alternates`: an agent that isn't locked out of it can rewrite that, and a
+ * later run reuses the clone.
  */
 export function objectsOf(repo: string): string[] {
   const common = gitOut(['-C', repo, 'rev-parse', '--path-format=absolute', '--git-common-dir'], cleanEnv())?.[0]
@@ -331,6 +332,9 @@ export function sandboxPlan(options: { cwd: string; home: string; path: string; 
   // `muster` holds muster's own lock and the view it brings a task's branch in through: written by muster alone.
   if (commonDir) for (const name of ['hooks', 'config', 'config.worktree', 'info', 'modules', 'muster']) locked.push(join(commonDir, name))
   if (gitDir) for (const name of ['hooks', 'config', 'config.worktree', 'commondir', 'gitdir']) locked.push(join(gitDir, name))
+  // Which objects a repository borrows, there or not yet: changed, a later git reads objects from a folder the agent chose, and a later
+  // run in a task's clone can't tell which repository the clone came from. A commit, gc, repack or fetch never writes it.
+  for (const git of new Set([gitDir, commonDir])) if (git) locked.push(join(git, 'objects', 'info', 'alternates'))
   // A worktree's pointer file names its git folder: rewritten, the next git outside the sandbox runs a folder the agent made.
   if (kind(pointer)?.isFile()) locked.push(pointer)
   // A `.git` that is not this run's own git folder is one the agent could make, with a config an unsandboxed git would run: when this
