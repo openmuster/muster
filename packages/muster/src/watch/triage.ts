@@ -88,6 +88,11 @@ export async function triageOnce(
     const options = { model: triage.model, instructions: triage.instructions, maxTokens: triage.maxTokens, maxInputTokens: triage.maxInputTokens, ...(triage.labels ? { labels: triage.labels } : {}) }
     const got = await triageWake(watcher.name, events, options, { env, keyEnv: triage.key, timeoutMs: triage.timeout, retries: 1, signal: halt })
     state.spent += got.usage.input + got.usage.output
+    // A skip stands for every event in the wake: one the model didn't read, past the cap, wakes it.
+    if (!got.answer.wake && got.leftOut > 0) {
+      log(`triage    ${watcher.name}  at ${unit.key.seq}  said skip without reading the ${got.leftOut} oldest events, which didn't fit: waking without triage`)
+      return keep(null)
+    }
     const { wake, priority, label } = got.answer
     log(`triage    ${watcher.name}  at ${unit.key.seq}  ${wake ? 'wake' : 'skip'}  ${priority}${label ? `  ${label}` : ''}  ${got.usage.input} input and ${got.usage.output} output tokens`)
     return keep({ decision: got.answer, model: got.model, usage: got.usage })

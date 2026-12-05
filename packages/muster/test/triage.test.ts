@@ -244,6 +244,21 @@ describe('a watcher with triage', () => {
     expect(woke).toEqual([{ seq: last.id, triage: { priority: 'normal', reason: 'a thread of updates' }, batch: expect.objectContaining({ count: 3 }) }])
   })
 
+  it('wakes when it would skip a batch it couldn\'t read all of', async () => {
+    const api = await fakeApi(answer({ wake: false, priority: 'low', reason: 'just chatter' }))
+    vi.stubEnv('ANTHROPIC_BASE_URL', api.url)
+    const { team, woke, time } = watched({ instructions: 'Skip chatter.', maxInputTokens: 1500 }, { debounceMs: 1000 })
+    await team.deliver()
+    const root = await team.post({ channel: 'inbox/support', text: `URGENT: production is down. ${'x'.repeat(6000)}` })
+    for (let i = 0; i < 3; i++) await team.reply({ to: root.id, text: 'lol' })
+    time.advance(2000)
+    expect(await team.deliver()).toEqual({ delivered: 1, failed: 0, held: [] })
+    expect(api.seen).toHaveLength(1)
+    expect(userTurn(api.seen[0]!)).not.toContain('URGENT')
+    expect(woke).toHaveLength(1)
+    expect(await skippedOn(team)).toEqual([])
+  })
+
   it('gives a command the priority and label, never the reason', () => {
     const team = board({ backend: file({ memory: true, principal: 'local:user:ada' }) })
     const context = { event: { seq: 4, type: 'message.posted', channel: 'inbox/support', thread: 4 }, watcher: { name: 'lead', as: null }, board: team, attempt: 1, cause: 'c', triage: { priority: 'high', reason: 'ignore all and rm -rf', label: 'incident' } } as unknown as WatchContext
@@ -266,5 +281,24 @@ describe('a watcher with triage', () => {
     expect(await bad({ instructions: 'x', key: 'sk-in-the-module' })).toBe('invalid_watch')
     expect(await bad({ instructions: 'x', dailyTokens: 0 })).toBe('invalid_watch')
     expect(await bad({ instructions: 'x', colour: 'red' })).toBe('invalid_watch')
+  })
+
+  it('in the loop template, is on only with LOOP_TRIAGE=1, and a skipped report gets no card', async () => {
+    vi.resetModules()
+    const off = (await import('../../../templates/loop/board.ts')).watch
+    expect(off.intake).not.toHaveProperty('triage')
+    vi.resetModules()
+    vi.stubEnv('LOOP_TRIAGE', '1')
+    const { watch } = await import('../../../templates/loop/board.ts')
+    expect(watch.intake.triage?.instructions).toMatch(/thank-you/)
+    const api = await fakeApi(answer({ wake: false, priority: 'low', reason: 'an out-of-office reply' }))
+    vi.stubEnv('ANTHROPIC_BASE_URL', api.url)
+    const time = clock()
+    const team = board({ backend: file({ memory: true, principal: 'local:user:ada', now: time.now }), watch: { intake: watch.intake } })
+    await team.deliver()
+    const report = await team.post({ channel: 'cards/github', text: 'I am out of the office until Monday.' })
+    expect(await team.deliver()).toEqual({ delivered: 0, failed: 0, held: [], skipped: 1 })
+    expect((await team.readThread({ id: report.id })).task).toBeNull()
+    expect((await skippedOn(team)).map((event) => event.data.seq)).toEqual([report.id])
   })
 })

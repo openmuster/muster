@@ -95,6 +95,8 @@ and the host logs why:
 - An answer that isn't the JSON asked for, a refusal, or one cut off at
   `maxTokens`.
 - Not even the newest event fits in `maxInputTokens`. Nothing is sent.
+- A skip for a batch whose oldest events didn't fit in `maxInputTokens`:
+  the model didn't read them, so they wake.
 - `dailyTokens` is used up. Nothing is sent until the next day.
 
 A run that fails and is tried again isn't triaged again: the host keeps

@@ -56,6 +56,10 @@ or the call fails, the report is carded as usual. The report's text goes to
 the Claude API: see
 [Triage wakes with a model](../../packages/muster/docs/03-guides/30-triage-wakes-with-a-model.md).
 A report can argue its way past it, so it saves runs and guards nothing.
+Set the key too: with `LOOP_TRIAGE=1` and no `ANTHROPIC_API_KEY`, the
+daemon stops at its start, naming the variable. A skipped report is never
+carded later, not by an edit or a status change either, so turn it on only
+where a missed report is cheap, and look at `wake.skipped` now and then.
 
 ## A card's life
 
