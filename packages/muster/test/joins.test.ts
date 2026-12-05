@@ -1,25 +1,66 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it } from 'vitest'
 import { file } from '../src/index.ts'
 import { JOINS_MAX } from '../src/serve/joins.ts'
 import { cli, cliStart, clock, reason, tempDir } from './helpers.ts'
 
+// Each test waits for what its processes print, never for a set time: this bounds only a test that hangs.
+const BOUND = 60_000
+
+type Started = ReturnType<typeof cliStart>
+
+/** Every process a test started, stopped after it even when the test failed before it could stop them. */
+const running = new Set<Started>()
+afterEach(async () => {
+  for (const started of running) started.child.kill('SIGTERM')
+  await Promise.all([...running].map((started) => started.done))
+  running.clear()
+})
+
+const start = (dir: string, args: string[]) => {
+  const started = cliStart(dir, args)
+  running.add(started)
+  return started
+}
+
+/**
+ * What a process printed once `pattern` matches it, read as it arrives: no polling, and no time limit but the
+ * test's own. Patterns end in a newline, so a line split between two chunks is never read half-written. A
+ * process that exits first fails the wait with what it printed.
+ */
+function printed(started: Started, stream: 'stdout' | 'stderr', pattern: RegExp): Promise<RegExpExecArray> {
+  return new Promise((resolve, reject) => {
+    const text = () => (stream === 'stdout' ? started.output() : started.errors())
+    const look = () => {
+      const found = pattern.exec(text())
+      if (!found) return
+      started.child[stream].off('data', look)
+      resolve(found)
+    }
+    // Added after cliStart's own listener, so text() already holds each chunk this one is told about.
+    started.child[stream].on('data', look)
+    look()
+    void started.done.then((ran) => reject(new Error(`exited (${ran.code ?? ran.signal}) before printing ${pattern}:\n${ran.stdout}${ran.stderr}`)))
+  })
+}
+
 async function serve(extra: string[] = ['--allow-joins']) {
   const dir = tempDir()
   await cli(dir, ['post', 'general', 'board exists'])
-  const serving = cliStart(dir, ['serve', '--port', '0', '--print-token', ...extra])
-  for (let i = 0; i < 100 && !serving.output().includes('MUSTER_TOKEN='); i++) await new Promise((resolve) => setTimeout(resolve, 50))
-  const url = /MUSTER_URL=(\S+)/.exec(serving.output())![1]!
-  const owner = /MUSTER_TOKEN=(\S+)/.exec(serving.output())![1]!
-  return { dir, url, owner, serving, stop: async () => (serving.child.kill('SIGTERM'), await serving.done) }
+  const serving = start(dir, ['serve', '--port', '0', '--print-token', ...extra])
+  const [, url, owner] = await printed(serving, 'stdout', /export MUSTER_URL=(\S+)\n\s*export MUSTER_TOKEN=(\S+)\n/)
+  const stop = async () => {
+    serving.child.kill('SIGTERM')
+    await serving.done
+    running.delete(serving)
+  }
+  return { dir, url: url!, owner: owner!, serving, stop }
 }
 
 /** Starts `mu join` and waits for the code it prints for the owner. */
 async function ask(dir: string, url: string, args: string[] = []) {
-  const joining = cliStart(dir, ['join', url, '--as', 'fixer', '--json', ...args])
-  let stderr = ''
-  joining.child.stderr.on('data', (chunk) => (stderr += chunk))
-  for (let i = 0; i < 100 && !/code {5}\S+/.test(stderr); i++) await new Promise((resolve) => setTimeout(resolve, 50))
-  return { joining, code: /code {5}(\S+)/.exec(stderr)?.[1] ?? '' }
+  const joining = start(dir, ['join', url, '--as', 'fixer', '--json', ...args])
+  const [, code] = await printed(joining, 'stderr', /code {5}(\S+)\n/)
+  return { joining, code: code! }
 }
 
 describe('joining a served board', () => {
@@ -29,7 +70,7 @@ describe('joining a served board', () => {
     expect([run.code, JSON.parse(run.stderr).error.reason]).toEqual([1, 'joins_closed'])
     expect(board.serving.output()).not.toContain('joins  open')
     await board.stop()
-  }, 20_000)
+  }, BOUND)
 
   it('an agent asks, the owner sees the code and approves with channels, and the agent gets a token held to them', async () => {
     const board = await serve()
@@ -53,7 +94,7 @@ describe('joining a served board', () => {
     expect(JSON.parse((await cli(board.dir, ['join', 'list', '--json'])).stdout).joins).toEqual([])
     expect(JSON.parse((await cli(board.dir, ['token', 'list', '--json'])).stdout).tokens.map((made: { profile: string }) => made.profile)).toContain('fixer')
     await board.stop()
-  }, 30_000)
+  }, BOUND)
 
   it('a refused request ends the wait with join_denied', async () => {
     const board = await serve()
@@ -62,7 +103,7 @@ describe('joining a served board', () => {
     const joined = await joining.done
     expect([joined.code, JSON.parse(joined.stderr.slice(joined.stderr.indexOf('{'))).error.reason]).toEqual([1, 'join_denied'])
     await board.stop()
-  }, 30_000)
+  }, BOUND)
 
   it('only the agent that asked picks up the token, and only once', async () => {
     const board = await serve()
@@ -74,7 +115,7 @@ describe('joining a served board', () => {
     expect((await call('joinPoll', { code: asked.code, secret: asked.secret })).error.reason).toBe('unknown_join')
     expect((await call('joinAsk', { profile: 'fixer', note: 'x'.repeat(5000) })).error.reason).toBe('body_too_large')
     await board.stop()
-  }, 20_000)
+  }, BOUND)
 
   it('the owner can answer over HTTP, by the rules for making a token there', async () => {
     const board = await serve()
@@ -87,7 +128,7 @@ describe('joining a served board', () => {
     const list = await cli(board.dir, ['join', 'list', '--json'], { env: { ...env, MUSTER_TOKEN: narrow } })
     expect([list.code, JSON.parse(list.stderr).error.reason]).toEqual([1, 'forbidden'])
     await board.stop()
-  }, 20_000)
+  }, BOUND)
 })
 
 describe('requests to join, kept by the board', () => {
