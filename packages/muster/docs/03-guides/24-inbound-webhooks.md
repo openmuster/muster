@@ -239,8 +239,11 @@ to 86400 seconds, 300 by default.
 - **400 `missing_field`:** the payload has no text at the title's path. A
   path that leads to an object or a list counts as missing. A missing body
   or label is left out.
-- **404 `not_found`:** no webhook by that name. The answer is the same as
-  for any route the board doesn't have, and names none of yours.
+- **401, and the log says `no inbound webhook has that name`:** the URL's
+  name is not one your board module declares. Check the spelling in the
+  sender's URL against the `inbound` lines `mu serve` prints when it starts.
+  The sender gets the same answer as for a bad signature, so a stranger
+  can't find your webhooks' names by trying them.
 - **413 `body_too_large`:** a delivery is at most 256 KB.
 - **429 `rate_limited`:** this address was refused more than 20 times, and
   gets one more try every 3 seconds. A good delivery is still taken. Wait as

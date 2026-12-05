@@ -523,6 +523,9 @@ Specified as they are built: see `docs/`. Their rules in brief:
   delivery ID and a timestamp held to a window are required unless the
   module opts out per webhook. A body is capped at 256 KB before
   the check, and every refusal before it is verified reads the same. A
+  name the module doesn't declare is checked the same way, against a key
+  nobody holds, and refused with the same 401, so nobody without a secret
+  can tell which names exist. A
   delivery ID is an idempotency key under the webhook's principal,
   `inbound:<name>`, so a retry writes nothing. What it writes is labelled
   `source=<name>`, mentions nobody (its `@[` is also stored as `@ [`, so it

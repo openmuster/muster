@@ -125,9 +125,14 @@ payload become text and label values. The sender chooses none of these.
 - **A bearer secret is weaker.** With `auth: 'bearer'` the sender sends the
   secret itself. Anyone who sees one request can send others, so use it only
   over HTTPS and only for a sender that can't sign.
-- **A name the board doesn't have** is answered as any unknown route is. A
-  name it has answers 401 to an unsigned request, so someone probing can
-  tell the two apart: the name is not a secret, the shared secret is.
+- **Its name can't be found by trying.** A name the board module doesn't
+  declare goes through the same checks, in the same order, as one it
+  declares: the method, the body's size, the headers' characters, and a
+  signature computed under a key nobody holds and compared in constant
+  time. It is refused with the same 401, the same body and the same
+  headers, and counts against the address's allowance the same way. Only a
+  board whose module declares no inbound webhook answers 404, as for any
+  route it doesn't have.
 - **What it writes is marked as a stranger's.** It is written by
   `inbound:<name>`, a principal no token can have, with the label
   `source=<name>`. Its text mentions nobody, so it can't wake an agent by
