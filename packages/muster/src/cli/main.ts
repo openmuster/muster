@@ -49,6 +49,7 @@ import { spawn as spawnProcess } from 'node:child_process'
 import { AGENTS, generic, isSessionId } from '../runner/agents.ts'
 import { KEEP_LOGS_MS, agentEnv, runLocal } from '../runner/local.ts'
 import { verifyUntilDone } from '../runner/verify.ts'
+import { failIdle, idleTimeout } from '../runner/idle.ts'
 import { resolve as resolvePath } from 'node:path'
 import { http } from '../backend/http.ts'
 import { openBoard, whereOf } from './open.ts'
@@ -1011,7 +1012,7 @@ const commands: Record<string, Command> = {
   },
 
   run: {
-    spec: { value: ['agent', 'cwd', 'worktree', 'branch', 'model', 'timeout', 'lease', 'ready', 'wait', 'resume', 'budget', 'runner', 'repo', 'by', 'template'], many: ['label', 'from', 'env'], bool: ['bypass-permissions', 'safe', 'loop', 'fresh', 'full', 'detach', 'no-install', 'push', 'estimate', 'trust-check'] },
+    spec: { value: ['agent', 'cwd', 'worktree', 'branch', 'model', 'timeout', 'idle-timeout', 'lease', 'ready', 'wait', 'resume', 'budget', 'runner', 'repo', 'by', 'template'], many: ['label', 'from', 'env'], bool: ['bypass-permissions', 'safe', 'loop', 'fresh', 'full', 'detach', 'no-install', 'push', 'estimate', 'trust-check'] },
     async run(run, parsed) {
       // Checked here, on what was typed: a cloud worker passes its flags on to each task it runs by ID.
       refuseByWithoutReady(parsed)
@@ -2135,6 +2136,7 @@ async function runAgent(run: Run, parsed: Parsed, onKind?: (kind: string) => voi
   const agent = named !== undefined ? AGENTS[named] : parsed.rest.length ? generic(parsed.rest[0]!, parsed.rest.slice(1)) : undefined
   if (!agent) throw misuse('unknown_agent', named ? `No agent "${named}".` : 'Name an agent: --agent claude, --agent codex, or a command after "--".', `Known agents: ${Object.keys(AGENTS).join(', ')}.`)
   const where = str(parsed.flags, 'runner') ?? 'local'
+  const idleMs = idleTimeout(str(parsed.flags, 'idle-timeout'), run.io.env.MUSTER_IDLE_TIMEOUT, agent, where)
   // Checked before the board is asked anything: starting a sandbox needs only where the board is.
   if (where !== 'local') return runInCloud(run, parsed, where, agent)
   // These are about a sandbox: on this machine they would do nothing, so they are refused, not ignored.
@@ -2184,6 +2186,7 @@ async function runAgent(run: Run, parsed: Parsed, onKind?: (kind: string) => voi
     logDir: join(configDir(), 'runs', `${task}-${Date.now()}`),
     keepLogsMs: KEEP_LOGS_MS,
     ...(timeout ? { timeoutMs: duration(timeout, 'timeout') * 1000 } : {}),
+    ...(idleMs ? { idleMs, onIdleWarning: (silent: number) => run.io.err(`warning  #${task}  ${agent.name} has printed nothing for ${span(silent)}: it is stopped at ${span(idleMs)}`) } : {}),
     signal: run.io.stop,
   })
   const started = start(asked ?? remembered)
@@ -2240,6 +2243,7 @@ async function runAgent(run: Run, parsed: Parsed, onKind?: (kind: string) => voi
       // An agent that never started did no work: the task goes back, and nothing counts against it.
       if (result.notStarted) return run.team.taskRelease({ id: task, token }).then(() => 'released')
       if (result.kind === 'stopped') return run.team.taskRelease({ id: task, token }).then(() => 'released')
+      if (result.kind === 'idle_timeout') return failIdle(run.team, task, token, idleMs!).then(() => 'failed')
       if (result.kind === 'quota' || result.kind === 'auth') {
         return run.team.taskFail({ id: task, token, reason: `the agent stopped on ${result.kind === 'quota' ? 'a usage limit' : 'a sign-in error'}: ${result.parsed.error ?? 'see its log'}`.slice(0, 900), counts: false }).then(() => 'failed')
       }
