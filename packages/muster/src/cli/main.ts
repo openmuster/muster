@@ -51,7 +51,7 @@ import { AGENTS, generic, isSessionId } from '../runner/agents.ts'
 import { KEEP_LOGS_MS, agentEnv, runLocal } from '../runner/local.ts'
 import { verifyUntilDone } from '../runner/verify.ts'
 import { failIdle, idleTimeout } from '../runner/idle.ts'
-import { boardMark, closeTree, defaultRoot, listTrees, movedReason, movedRefs, openTreeOr, planTree, pruneTrees, refsOf, refuseWritableRoot, repoOf, taskOfRef, type TreeRow } from '../runner/worktrees.ts'
+import { boardMark, closeTree, importBranch, importReason, listTrees, movedReason, movedRefs, openTreeOr, planTree, pruneTrees, refsOf, refuseWritableRoot, repoOf, type TreeRow, workspaceRoot } from '../runner/worktrees.ts'
 import { resolve as resolvePath } from 'node:path'
 import { http } from '../backend/http.ts'
 import { openBoard, whereOf } from './open.ts'
@@ -2056,19 +2056,36 @@ async function refusedCheck(run: Run, me: Holder, task: Task, token: string, how
 }
 
 /**
- * Holds a task whose run moved refs other than its own branch, with kind `refs_changed`, and puts nothing back:
- * a person decides. Another task's branch of this board counts unless that task is claimed now, as its own run
- * moves it then. A task the run already settled stays as it is, and its thread is told the same.
+ * Holds a task whose run made, moved or deleted a ref in the repository, with kind `refs_changed`, and puts
+ * nothing back: a person decides. A task the run already settled stays as it is, and its thread is told the same.
  */
-async function heldRefs(run: Run, me: Holder, task: number, token: string, changed: string[]): Promise<boolean> {
-  const others = await Promise.all(changed.map((ref) => taskOfRef(ref, boardMark(me.where))))
-  const states = await Promise.all(others.map((other) => (other === null || other === task ? null : run.team.task(other).then((found) => found?.state ?? null, () => null))))
-  const moved = changed.filter((_, at) => states[at] !== 'claimed')
+async function heldRefs(run: Run, me: Holder, task: number, token: string, moved: string[]): Promise<boolean> {
   if (!moved.length) return false
   const held = await run.team.taskBlock({ id: task, token, kind: 'refs_changed', reason: movedReason(moved, true) }).then(() => true, () => false)
   if (held) dropClaim(me, task)
   else await run.team.reply({ to: task, text: movedReason(moved, false) }).catch(() => {})
   run.io.err(`${held ? 'blocked' : 'warning'}  #${task}  ${movedReason(moved, held)}`)
+  return true
+}
+
+/**
+ * Brings the task's branch in from its clone, and holds the task with kind `import_refused` when that fails, as
+ * heldRefs does: the thread gets a fixed reason, this machine what git said, and the clone is kept.
+ */
+async function heldImport(run: Run, me: Holder, task: number, token: string, brought: () => { imported: boolean; why?: string; detail?: string }): Promise<boolean> {
+  const done = (() => {
+    try {
+      return brought()
+    } catch (error) {
+      return { imported: false, why: "muster couldn't run git on it", detail: String((error as { stderr?: unknown }).stderr ?? error) }
+    }
+  })()
+  if (done.imported) return false
+  const why = done.why ?? "muster couldn't run git on it"
+  const held = await run.team.taskBlock({ id: task, token, kind: 'import_refused', reason: importReason(why, true) }).then(() => true, () => false)
+  if (held) dropClaim(me, task)
+  else await run.team.reply({ to: task, text: importReason(why, false) }).catch(() => {})
+  run.io.err(`${held ? 'blocked' : 'warning'}  #${task}  ${importReason(why, held)}${done.detail ? `\n         ${redact(done.detail).split('\n').join('\n         ')}` : ''}`)
   return true
 }
 
@@ -2197,10 +2214,11 @@ async function runAgent(run: Run, parsed: Parsed, onKind?: (kind: string) => voi
   if (tree === false) return 1
   const at = tree?.path ?? cwd
   // What the run must leave as it was, compared after each run of the agent and before each check and verdict,
-  // whatever the agent's own sandbox allowed. Once moved, the task is held, and nothing more is answered.
+  // whatever the agent's own sandbox allowed; then the branch is brought in from the clone, its objects checked.
+  // Once either fails, the task is held, and nothing more is answered.
   const refsBefore = tree && planned ? refsOf(planned.repo) : null
   let moved = false
-  const refsMoved = async () => (moved ||= refsBefore && tree && planned ? await heldRefs(run, me, task, token, movedRefs(refsBefore, refsOf(planned.repo), tree.branch)) : false)
+  const refsMoved = async () => (moved ||= refsBefore && tree && planned ? (await heldRefs(run, me, task, token, movedRefs(planned.repo, refsBefore))) || (await heldImport(run, me, task, token, () => importBranch(planned.repo, tree))) : false)
   const leaseS = (Date.parse(claimed.task.claim!.until) - Date.now()) / 1000
   const env: Record<string, string> = { MUSTER_TASK: String(task), ...(me.profile ? { MUSTER_PROFILE: me.profile } : {}), ...pairs(list(parsed.flags, 'env'), 'env') }
   // With the board's address goes what its owner said of the network it is on, or the agent's own mu would refuse it,
@@ -2215,7 +2233,7 @@ async function runAgent(run: Run, parsed: Parsed, onKind?: (kind: string) => voi
   const remembered = on(parsed.flags, 'fresh') || before.agent !== agent.name || !isSessionId(before.session) ? undefined : before.session
   const start = (resume: string | undefined, again?: string) => runLocal({
     agent,
-    prompt: agentPrompt(task, me.profile, claimed.task.rounds) + (tree ? `\nYou are in a git worktree of your own, on branch ${tree.branch}: commit your work there, as only what is committed is kept on the branch.` : '') + (again ? `\n${again}` : ''),
+    prompt: agentPrompt(task, me.profile, claimed.task.rounds) + (tree ? `\nYou are in a git clone of your own, on branch ${tree.branch}: commit your work there, as only what is committed is kept on the branch.` : '') + (again ? `\n${again}` : ''),
     cwd: at,
     ...(worktree ? { worktree: { repo: resolvePath(worktree), branch: str(parsed.flags, 'branch') ?? `task-${task}` } } : {}),
     env,
@@ -2328,12 +2346,12 @@ async function worktreesCommand(run: Run, parsed: Parsed) {
   if (verb !== undefined && verb !== 'prune') throw misuse('unknown_command', `Unknown worktrees command "${verb}".`, 'mu worktrees lists them; mu worktrees prune removes those of tasks that are over.')
   if (verb === undefined && (on(parsed.flags, 'force') || on(parsed.flags, 'include-gone'))) throw misuse('invalid_args', '--force and --include-gone are for mu worktrees prune.')
   const repo = repoOf(resolvePath(str(parsed.flags, 'cwd') ?? process.cwd()))
-  const root = str(parsed.flags, 'worktree-root') ?? run.io.env.MUSTER_WORKTREE_ROOT ?? defaultRoot(repo, boardDirOf(run))
+  const root = workspaceRoot({ repo, boardDir: boardDirOf(run), root: str(parsed.flags, 'worktree-root') ?? run.io.env.MUSTER_WORKTREE_ROOT })
   // Only this board's worktrees are looked up: another board's task 12 is not this one's. A lookup that fails is unknown, and kept.
   const mark = boardMark(run.team.backend.where)
   const state = async (row: TreeRow) => (row.board !== mark ? 'other board' : run.team.task(row.task).then((task) => task?.state ?? 'gone', (error: { reason?: string }) => (error.reason === 'not_found' ? 'gone' : 'unknown')))
   const rows = await Promise.all(listTrees(repo, root).map(async (row) => ({ ...row, state: await state(row) })))
-  const line = (row: (typeof rows)[number]) => `#${row.task}  ${row.state}  ${row.branch ?? 'no branch'}${row.changes ? `  ${row.changes} uncommitted` : ''}${row.unpushed ? `  ${row.unpushed} unpushed` : ''}  ${row.path}`
+  const line = (row: (typeof rows)[number]) => `#${row.task}  ${row.state}  ${row.branch ?? 'no branch'}${row.changes ? `  ${row.changes} uncommitted` : ''}${row.unimported ? `  ${row.unimported} unimported` : ''}${row.unpushed ? `  ${row.unpushed} unpushed` : ''}  ${row.path}`
   if (verb === undefined) return print(run, { repo, worktrees: rows }, () => (rows.length ? rows.map(line).join('\n') : `no task worktrees in ${repo}`))
   const pruned = pruneTrees(repo, rows, { board: run.team.backend.where, force: on(parsed.flags, 'force'), gone: on(parsed.flags, 'include-gone') })
   print(run, { repo, pruned: pruned.map((row) => (row.detail ? { ...row, detail: redact(row.detail) } : row)) }, () => (pruned.length ? pruned.map((row) => `${row.removed ? 'removed' : 'kept   '}  ${line(row)}${row.why ? `\n         ${row.why}` : ''}${row.detail ? `\n         ${redact(row.detail).split('\n')[0]}` : ''}`).join('\n') : `no task worktrees in ${repo}`))
