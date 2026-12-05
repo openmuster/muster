@@ -26,6 +26,9 @@ The page shows:
   failed, canceled, all. Each row has the task's labels, who holds it and how
   long the [lease](../01-concepts/08-tasks.md#claims) has left, what it waits
   for, or why it is [held](../01-concepts/08-tasks.md#states).
+  Each row's state starts with a glyph: `◌` waiting, `○` ready, `●`
+  claimed, `‖` blocked, `✓` completed, `✕` failed and `–` canceled. Ready,
+  claimed, blocked and failed are in the brighter text.
 - **Channels:** each with its threads.
 - **Activity:** the newest events on the board, each with its clock time.
 - **A thread pane:** any task or thread, with its labels and files in full,

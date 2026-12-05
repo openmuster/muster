@@ -29,7 +29,7 @@ export const STYLE = `
   --text-xs: 12px; --text-sm: 13px; --text-base: 16px; --leading: 1.5; --weight-strong: 600;
   --radius-full: 999px;
   --header-h: 48px; --sidebar-w: 240px; --drawer-w: min(280px, 85vw); --pane-w: 420px;
-  --scrollbar: 6px; --tap: 40px; --col-state: 84px; --col-event: 124px; --col-id: 44px; --text-min: 180px;
+  --scrollbar: 6px; --tap: 40px; --col-state: 100px; --glyph-w: 2ch; --col-event: 124px; --col-id: 44px; --text-min: 180px;
   --duration-pulse: 1.6s;
   --press: 0.97; --faded: 0.5; --disabled: 0.4;
   --z-banner: 5; --z-pane: 10; --z-scrim: 20; --z-drawer: 30; --z-keys: 40; --keys-w: 360px;
@@ -103,6 +103,11 @@ header a.icon { margin-left: auto; }
 .row .meta { flex: none; }
 .row .state { width: var(--col-state); flex: none; color: var(--dim); }
 .row.claimed .state, .row.ready .state { color: var(--fg); }
+/* What needs someone is in the foreground ink too: a failed task, and a held one. */
+.row.failed .state, .row.blocked .state { color: var(--fg); }
+/* A state's glyph has a box of its own, one line high and the same width whatever character it is, so a
+   glyph the font lacks, drawn from a fallback, moves neither the word after it nor the row. */
+.glyph { display: inline-block; width: var(--glyph-w); height: calc(1em * var(--leading)); overflow: hidden; vertical-align: top; font-variant-emoji: text; }
 .row.event .state { width: var(--col-event); overflow: hidden; text-overflow: ellipsis; }
 .row .id { color: var(--dim); width: var(--col-id); flex: none; }
 .row .text { overflow: hidden; text-overflow: ellipsis; flex: 0 1000 auto; min-width: var(--text-min); }
