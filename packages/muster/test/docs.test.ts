@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import ts from 'typescript'
@@ -249,7 +249,13 @@ describe('the TypeScript the docs show', () => {
         return parsed.get(file)
       }
       const program = ts.createProgram([join(dir, block.name)], options(dir), host)
-      for (const diagnostic of ts.getPreEmitDiagnostics(program)) {
+      // Only the block's own files are checked: muster's source is checked once by `pnpm typecheck`, and
+      // checking all of it again for every block is what made this test take minutes on a busy machine.
+      // What a block does with muster's types is still an error in the block's file.
+      const own = program.getSourceFiles().filter((file) => [dir, realpathSync(dir)].some((at) => file.fileName.startsWith(`${at}/`)))
+      expect(own.map((file) => file.fileName)).toContainEqual(expect.stringMatching(new RegExp(`/${block.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`)))
+      const diagnostics = [...program.getOptionsDiagnostics(), ...program.getGlobalDiagnostics(), ...own.flatMap((file) => [...program.getSyntacticDiagnostics(file), ...program.getSemanticDiagnostics(file)])]
+      for (const diagnostic of diagnostics) {
         failed.push(`${where(block)}: ${ts.flattenDiagnosticMessageText(diagnostic.messageText, '\n')}`)
       }
     }
