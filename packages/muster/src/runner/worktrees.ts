@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
 import { appendFileSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
-import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { Failure, misuse } from '../failure.ts'
 import { programFor } from './program.ts'
 
@@ -84,9 +84,11 @@ export function treeFolder(repo: string, board: string, task: number, root = DEF
 
 /** Keeps the task folders out of the repository's status, in its own exclude file: no tracked file changes. */
 function exclude(repo: string, root: string) {
-  const inside = resolve(repo, root)
-  if (bare(repo) || !inside.startsWith(repo + '/')) return
-  const pattern = `/${inside.slice(repo.length + 1)}/`
+  // Compared as the disk spells both, and written with git's own `/`: git on Windows names the repository with
+  // `/` and its long folder names, where the root may come with `\` and a short one.
+  const inside = relative(realish(resolve(repo)), realish(resolve(repo, root)))
+  if (bare(repo) || inside === '' || inside === '..' || inside.startsWith(`..${sep}`) || isAbsolute(inside)) return
+  const pattern = `/${inside.split(sep).join('/')}/`
   const file = join(commonOf(repo), 'info', 'exclude')
   const kept = existsSync(file) ? readFileSync(file, 'utf8') : ''
   if (kept.split('\n').includes(pattern)) return
@@ -558,7 +560,7 @@ function realish(path: string): string {
  */
 function within(path: string, folder: string, missing = true): boolean {
   const [at, around] = [realish(resolve(path)), realish(resolve(folder))]
-  if (at === around || at.startsWith(around.endsWith('/') ? around : `${around}/`)) return true
+  if (at === around || at.startsWith(around.endsWith(sep) ? around : `${around}${sep}`)) return true
   const target = statOf(around)
   if (target === null) return missing
   for (let here = at; ; here = dirname(here)) {
