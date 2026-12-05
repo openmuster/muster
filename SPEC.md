@@ -418,10 +418,11 @@ on `claim_lost` stops the command: SIGTERM to the group, SIGKILL after a grace.
 - The live feed (`GET /api/board/feed`) reads the log only when something was
   appended past its cursor. A write the server makes wakes its feeds at once.
   For writes by other processes, one look at the board's head every 2 s,
-  shared by every feed, wakes those behind it. Each feed checks its token, or
-  its sign-in, every 4 s: a token revoked or run out elsewhere ends its feeds
-  within 4 s, and one revoked through the server ends them at once. N idle
-  feeds cost one query per 2 s and N token checks per 4 s.
+  shared by every feed, wakes those behind it. A feed checks its token before
+  every read and every 4 s while quiet, and its sign-in every 4 s. A token
+  revoked by the server's own process, by any path, ends its feeds at once;
+  one revoked by another process, or run out, reads nothing more and ends
+  within 4 s. N idle feeds cost one query per 2 s and N token checks per 4 s.
 - Search (`read --text`, `mu search`) uses SQLite FTS5.
 - A reader may store its place: `--cursor <name>` keeps the last `seq` it was
   shown under that name, per profile.

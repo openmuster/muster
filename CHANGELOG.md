@@ -187,10 +187,11 @@ or Notion, or sends scheduled messages.
 - `mu serve`'s live feed no longer reads the board every 500 ms for each open
   feed. A write the server makes reaches its feeds at once. A write by another
   process arrives within 2 seconds: one look at the board's head, shared by
-  every feed, finds it. Each feed checks its token every 4 seconds rather than
-  every 500 ms, so a token revoked with `mu token revoke` on the board's
-  machine ends its open feeds within 4 seconds. One revoked through the server
-  ends them at once. A sign-in's person is asked about every 4 seconds too.
+  every feed, finds it. A feed checks its token before every read, and every 4
+  seconds while it is quiet, rather than every 500 ms. A token revoked by the
+  server's process, through its URL or the library, ends its feeds at once. One
+  revoked by another process, or run out, gets no event after that and ends
+  within 4 seconds. A sign-in's person is asked about every 4 seconds.
 - `mu help`, `mu --help` and a bare `mu` print a short page: the usage, the
   commands to start with (`demo`, `post`, `tasks create`, `tasks claim`,
   `run`, `inspect`, `doctor`) and the groups of the whole help.

@@ -1042,9 +1042,14 @@ async function feedOf(url: string, token: string, query = '') {
   await until(': connected')
   return {
     until,
-    /** Resolves once the server ends the stream. */
+    /** Resolves once the server ends the stream, with everything it sent. */
     end: async () => {
-      while (!ended) ended = (await reader.read()).done
+      while (!ended) {
+        const chunk = await reader.read()
+        ended = chunk.done
+        if (chunk.value) text += new TextDecoder().decode(chunk.value)
+      }
+      return text
     },
     close: () => reader.cancel().catch(() => {}),
   }
@@ -1112,6 +1117,54 @@ describe('the live feed', () => {
     await server.close()
   })
 
+  it('a token revoked in the process by any path ends its feed at once, and what is written next never reaches it', async () => {
+    const time = clock()
+    const hand = handTimer()
+    const key = randomBytes(32)
+    const backend = file({ memory: true, principal: 'local:user:ada', now: time.now, key })
+    const server = await listen({ backend, key, now: () => time.now().getTime(), feedTimer: hand.timer })
+    const made = await backend.tokens.create({ profile: 'fixer', can: { 'work/': ['read'] }, ttl: 600 })
+    const feed = await feedOf(server.url, made.token, 'channel=work')
+    // The library's own call, as a module or the CLI on the board's machine makes it: not the server's route.
+    await backend.tokens.revoke({ id: made.record.id })
+    // It ends with nothing written and nothing ticked: the revoke alone ends it.
+    const ended = feed.end()
+    await ended
+    await board({ backend }).post({ channel: 'work', text: 'after the revoke' })
+    expect(await ended).not.toContain('after the revoke')
+    await server.close()
+  })
+
+  it('a token revoked by another process reads nothing more once a write wakes its feed, before any check is due', async () => {
+    const dir = tempDir()
+    const time = clock()
+    const hand = handTimer()
+    const backend = file({ dir: join(dir, 'board'), principal: 'local:user:ada', now: time.now })
+    const key = backend.signingKey!()
+    const server = await listen({ backend, key, now: () => time.now().getTime(), feedTimer: hand.timer })
+    const made = await backend.tokens.create({ profile: 'fixer', can: { 'work/': ['read'] }, ttl: 600 })
+    const feed = await feedOf(server.url, made.token, 'channel=work')
+    expect((await cli(dir, ['token', 'revoke', made.record.id])).code).toBe(0)
+    // Nothing is ticked: the write wakes the feed, and the read it would make is refused.
+    await board({ backend }).post({ channel: 'work', text: 'after the revoke' })
+    expect(await feed.end()).not.toContain('after the revoke')
+    await server.close()
+  })
+
+  it('a token that ran out gets nothing on the next write, before any check is due', async () => {
+    const time = clock()
+    const hand = handTimer()
+    const key = randomBytes(32)
+    const backend = file({ memory: true, principal: 'local:user:ada', now: time.now, key })
+    const server = await listen({ backend, key, now: () => time.now().getTime(), feedTimer: hand.timer })
+    const token = mint(key, { sub: 'local:user:ada', profile: null, exp: Math.floor(time.now().getTime() / 1000) + 60 })
+    const feed = await feedOf(server.url, token, 'channel=work')
+    time.advance(61_000)
+    await board({ backend }).post({ channel: 'work', text: 'after it ran out' })
+    expect(await feed.end()).not.toContain('after it ran out')
+    await server.close()
+  })
+
   it('50 idle feeds cost one look at the head per 2 seconds and a token check each per 4, and a write one read each', async () => {
     const time = clock()
     const hand = handTimer()
@@ -1151,10 +1204,10 @@ describe('the live feed', () => {
     await backend.leases!.take({ name: 'tick', holder: 'test', ttl: 30_000 })
     await settle()
     expect(counts.events).toBe(0)
-    // A write that does: one read each, and no look at the head.
+    // A write that does: one read each, each after a check of its token, and no look at the head.
     await board({ backend }).post({ channel: 'work', text: 'for all' })
     await Promise.all(feeds.map((feed) => feed.until('for all')))
-    expect(counts).toEqual({ head: 10, events: 50, revoked: 250 })
+    expect(counts).toEqual({ head: 10, events: 50, revoked: 300 })
     // Once none is open, nothing is timed.
     await Promise.all(feeds.map((feed) => feed.close()))
     for (let i = 0; i < 100 && hand.ms() !== null; i++) await settle()

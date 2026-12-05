@@ -240,10 +240,12 @@ written by another process on the board's machine, such as a `mu` command or
 the daemon, arrives within 2 seconds: the server looks at the board's head
 that often, once for all its feeds.
 
-The feed's token is checked again every 4 seconds, and a sign-in's person
-too. A feed ends within 4 seconds of its token running out, or of
-`mu token revoke` on the board's machine. A token revoked through the server
-(`mu token revoke` against its URL) ends its feeds at once.
+The feed's token is checked before every read of the log, and every 4
+seconds while the feed is quiet. A token revoked by the server's own process,
+through its URL or its library, ends its feeds at once. One that runs out, or
+is revoked by another process on the board's machine, gets no event after
+that and ends within 4 seconds. A sign-in's person is asked again every 4
+seconds.
 
 Reconnecting with `Last-Event-ID` resumes from that cursor, with no event
 missed or repeated. A browser's `EventSource` does this by itself, but can't

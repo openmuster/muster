@@ -70,6 +70,8 @@ export type Backend = {
    * other processes are found by looking at `head`.
    */
   onAppend?(listener: (seq: number) => void): () => void
+  /** Calls `listener` with a token's ID each time this process revokes it, by any path: what ends its open feeds at once. */
+  onRevoke?(listener: (id: string) => void): () => void
   /** The board's own requests to join, where it keeps them: what `mu serve` answers them from. */
   joinStore?: () => Joins
   /** Asking to join (no token needed), and answering: listing, approving with what the token may do, refusing. */

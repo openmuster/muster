@@ -36,6 +36,7 @@ const realTimer: FeedTimer = (fn, ms) => {
 export function feedHub(options: {
   head: () => Promise<number>
   onAppend?: ((listener: (seq: number) => void) => () => void) | undefined
+  onRevoke?: ((listener: (id: string) => void) => () => void) | undefined
   interval?: number | undefined
   recheck?: number | undefined
   timer?: FeedTimer | undefined
@@ -47,7 +48,7 @@ export function feedHub(options: {
   const feeds = new Set<Feed>()
   let ticks = 0
   let cancel: (() => void) | null = null
-  let unsubscribe: (() => void) | null = null
+  let unsubscribe: (() => void)[] = []
 
   const poke = (feed: Feed) => {
     const wake = feed.wake
@@ -59,6 +60,14 @@ export function feedHub(options: {
     for (const feed of feeds) {
       if (feed.after >= seq || feed.data) continue
       feed.data = true
+      poke(feed)
+    }
+  }
+  // Ends at once every feed that reads with this token: it was revoked in this process.
+  const revoked = (token: string) => {
+    for (const feed of feeds) {
+      if (feed.token !== token) continue
+      feed.done = true
       poke(feed)
     }
   }
@@ -86,7 +95,7 @@ export function feedHub(options: {
       feeds.add(feed)
       if (feeds.size === 1) {
         ticks = 0
-        unsubscribe = options.onAppend?.(moved) ?? null
+        unsubscribe = [options.onAppend?.(moved), options.onRevoke?.(revoked)].filter((stop) => stop !== undefined)
         if (cancel === null) cancel = timer(tick, interval)
       }
       return feed
@@ -103,16 +112,10 @@ export function feedHub(options: {
       if (!feeds.delete(feed) || feeds.size > 0) return
       cancel?.()
       cancel = null
-      unsubscribe?.()
-      unsubscribe = null
+      for (const stop of unsubscribe) stop()
+      unsubscribe = []
     },
     /** Ends at once every feed that reads with this token: it was revoked through this server. */
-    revoked(token: string) {
-      for (const feed of feeds) {
-        if (feed.token !== token) continue
-        feed.done = true
-        poke(feed)
-      }
-    },
+    revoked,
   }
 }

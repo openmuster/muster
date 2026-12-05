@@ -110,7 +110,27 @@ export function file(options: FileOptions = {}): Backend {
   /** The board's list of the tokens it made: a table in the board itself. */
   const signingKey = () => options.key ?? boardKey(where())
   const oldKeys = () => (options.key ? [] : retiredKeys(where()))
-  const registry = (): Registry => options.tokens ?? dbRegistry(open(), () => (options.now ?? (() => new Date()))().getTime())
+  // Told of every token this process revokes, whichever way it is asked: what ends a served board's open feeds at once.
+  const revokers = new Set<(id: string) => void>()
+  const registry = (): Registry => {
+    const kept = options.tokens ?? dbRegistry(open(), () => (options.now ?? (() => new Date()))().getTime())
+    return {
+      ...kept,
+      revoke(id) {
+        const done = kept.revoke(id)
+        if (done) {
+          for (const listener of [...revokers]) {
+            try {
+              listener(id)
+            } catch {
+              // The token is revoked: a listener that fails is its own problem.
+            }
+          }
+        }
+        return done
+      },
+    }
+  }
   const principal = options.principal ?? `local:user:${userInfo().username.toLowerCase().replace(/[^a-z0-9_.-]/g, '-')}`
 
   // A caller held to some channels is told which are private, so the rules can keep it out of them.
@@ -150,6 +170,10 @@ export function file(options: FileOptions = {}): Backend {
       cause: async (request) => deliveries.cause(ctx(), request),
     },
     onAppend: (listener) => open().onAppend(listener),
+    onRevoke(listener) {
+      revokers.add(listener)
+      return () => revokers.delete(listener)
+    },
     joinStore: () => dbJoins(open(), () => (options.now ?? (() => new Date()))().getTime()),
     // On the board's own machine the caller is its owner: they answer requests to join.
     joins: {

@@ -179,6 +179,7 @@ export function createHandler(options: ServeOptions) {
   const feeds = feedHub({
     head: () => options.backend.head({ principal: 'board', profile: null }),
     onAppend: options.backend.onAppend ? (listener) => options.backend.onAppend!(listener) : undefined,
+    onRevoke: options.backend.onRevoke ? (listener) => options.backend.onRevoke!(listener) : undefined,
     interval: options.feedInterval,
     recheck: options.feedRecheck,
     timer: options.feedTimer,
@@ -593,6 +594,15 @@ export function createHandler(options: ServeOptions) {
             }
             if (watching.data) {
               watching.data = false
+              // Checked before every read, not only on the timer: a token that ran out, or was revoked by another
+              // process, reads nothing more, however soon a write wakes it. A sign-in is asked on the timer.
+              if (!signedIn) {
+                try {
+                  claimsOf(req)
+                } catch {
+                  break
+                }
+              }
               const page = await options.backend.events(reader, { after, filter, limit: FEED_PAGE })
               after = watching.after = page.cursor
               // Written without waiting for a slow reader to drain: what it hasn't read yet is held in memory, unbounded.
