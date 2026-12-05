@@ -50,7 +50,7 @@ import { inspect } from '../inspect/server.ts'
 import { spawn as spawnProcess } from 'node:child_process'
 import { AGENTS, generic, isSessionId } from '../runner/agents.ts'
 import { KEEP_LOGS_MS, agentEnv, runLocal } from '../runner/local.ts'
-import { CHECK_UNAVAILABLE, verifyUntilDone } from '../runner/verify.ts'
+import { CHECK_NEEDS_TRUST, CHECK_UNAVAILABLE, verifyUntilDone } from '../runner/verify.ts'
 import { failIdle, idleTimeout } from '../runner/idle.ts'
 import { boardMark, closeTree, importBranch, importReason, listTrees, movedReason, movedRefs, openTreeOr, planTree, pruneTrees, refsOf, refuseWritableRoot, repoOf, type TreeRow, workspaceRoot } from '../runner/worktrees.ts'
 import { resolve as resolvePath } from 'node:path'
@@ -1940,8 +1940,8 @@ async function runTask(run: Run, parsed: Parsed, target: string | undefined, me:
   const claimed = await claimWith(run, parsed, target, me, process.pid, verifier)
   const task = claimed.task.id
   const token = claimed.token
-  // The command is the operator's own, run as they are: only a check set from inside a run needs --trust-check.
-  if (await refusedCheck(run, me, claimed.task, token, { confined: false, trusted: on(parsed.flags, 'trust-check') })) return 1
+  // The command is the operator's own, run as they are: a check set from inside a run, or read from a board in a file, needs trust.
+  if (await refusedCheck(run, me, claimed.task, token, { confined: false, trusted: trustsChecks(run, parsed) })) return 1
   const leaseS = (Date.parse(claimed.task.claim!.until) - Date.now()) / 1000
   const env = { ...run.io.env, MUSTER_TASK: String(task) } as Record<string, string>
   let child = spawn(parsed.rest[0]!, parsed.rest.slice(1), { stdio: ['ignore', run.json ? 2 : 'inherit', 'inherit'], detached: true, env })
@@ -1979,11 +1979,12 @@ async function runTask(run: Run, parsed: Parsed, target: string | undefined, me:
   let exit = await exited()
   const result = str(parsed.flags, 'result')
   // With a check, exit 0 says done, and the check says whether it is: a fail runs the command again, under this claim.
+  // Only the check read at the claim runs: one the command added, changed or took away holds the task.
   let verified: Awaited<ReturnType<typeof verifyUntilDone>> | null = null
-  if (exit.code === 0 && !lost && !run.io.stop.aborted && claimed.task.check !== null) {
+  if (exit.code === 0 && !lost && !run.io.stop.aborted) {
     await run.team.taskComplete({ id: task, token, ...(result !== undefined ? { result } : {}) })
     verified = await verifyUntilDone({
-      team: run.team, task, token, verifier, epoch: claimed.task.claim!.epoch, cwd: process.cwd(), env, signal: AbortSignal.any([run.io.stop, lostClaim.signal]), run: exit,
+      team: run.team, task, token, verifier, epoch: claimed.task.claim!.epoch, cwd: process.cwd(), env, signal: AbortSignal.any([run.io.stop, lostClaim.signal]), run: exit, expected: claimed.task.check,
       describe: (ended) => ({ kind: ended.code === 0 ? 'ok' : 'crash', log: null }),
       again: async () => {
         child = spawn(parsed.rest[0]!, parsed.rest.slice(1), { stdio: ['ignore', run.json ? 2 : 'inherit', 'inherit'], detached: true, env })
@@ -2019,16 +2020,21 @@ async function runTask(run: Run, parsed: Parsed, target: string | undefined, me:
       done('released')
       return stopCode(run.io.stop)
     }
+    if (verified.unchecked) {
+      done('unchecked')
+      run.io.err(`warning  #${task}  completed without the check it was claimed with: see mu read ${task}`)
+      return 1
+    }
     const after = await run.team.task(task)
     // A run that ended non-zero after a failed check settles as one would without a check, below.
     if (after?.state === 'completed' || after?.state === 'failed') {
       done(after.state, after.failKind ? { kind: after.failKind } : {})
       return after.state === 'completed' ? 0 : 1
     }
-    // A check that couldn't run held the task: nothing is left to settle.
+    // A check that couldn't run, or that changed since the claim, held the task: nothing is left to settle.
     if (verified.held) {
-      done('blocked', { kind: CHECK_UNAVAILABLE })
-      run.io.err(`blocked  #${task}  its check couldn't run: see mu read ${task}`)
+      done('blocked', { kind: verified.hold })
+      run.io.err(`blocked  #${task}  ${verified.hold === CHECK_NEEDS_TRUST ? 'its check changed after it was claimed' : "its check couldn't run"}: see mu read ${task}`)
       return 1
     }
   }
@@ -2062,23 +2068,36 @@ function newVerifier(): string {
 }
 
 /**
+ * Whether the operator said this runner may run checks on this machine: `--trust-check`, or
+ * `MUSTER_TRUST_CHECKS=1` in the runner's own environment. Never anything on the board, or what an agent is given.
+ */
+const trustsChecks = (run: Run, parsed: Parsed) => on(parsed.flags, 'trust-check') || run.io.env.MUSTER_TRUST_CHECKS === '1'
+
+/** What a held check says to do about it. */
+const TRUST_HINT = 'run with --trust-check, or set MUSTER_TRUST_CHECKS=1 for the runner, once you have read it'
+
+/**
  * Whether a task's check is one this runner won't run, and so the task was held for a person, before any
  * work is done. A check is a command run on this machine, outside the agent's confinement, on code the
- * agent changed: it runs only for a task this runner's own principal made, and, unless the operator said
- * `--trust-check`, only after an agent that wasn't confined (`confined` false) and only when it wasn't set
- * from inside a run. Said on stderr.
+ * agent changed: it runs only for a task this runner's own principal made, and, unless the operator trusts
+ * checks (`trustsChecks`), only on a served board, only after an agent that wasn't confined (`confined`
+ * false), and only when it wasn't set from inside a run. A board in a file is written by every agent that
+ * ran on it, confined or not, so a check read from one may be an agent's. Said on stderr.
  */
 async function refusedCheck(run: Run, me: Holder, task: Task, token: string, how: { confined: boolean; trusted: boolean }): Promise<boolean> {
   if (task.check === null) return false
   const foreign = task.owner.principal !== me.principal
-  const untrusted = !how.trusted && (task.check.fromRun === true || how.confined)
+  const inFile = run.team.backend.kind === 'file'
+  const untrusted = !how.trusted && (task.check.fromRun === true || how.confined || inFile)
   if (!foreign && !untrusted) return false
   const reason = foreign
     ? `its check was set by ${task.owner.principal}, and a runner runs only checks its own principal set`
     : task.check.fromRun
-      ? 'its check was set from inside a run, so it is the agent\'s own: run it with --trust-check if you have read it'
-      : 'this run keeps its agent confined, and its check would run the code the agent changed outside that: run with --trust-check to run it anyway'
-  await run.team.taskBlock({ id: task.id, token, kind: foreign ? 'check_untrusted' : 'check_needs_trust', reason }).catch(() => {})
+      ? `its check was set from inside a run, so it is the agent's own: ${TRUST_HINT}`
+      : how.confined
+        ? `this run keeps its agent confined, and its check would run the code the agent changed outside that: ${TRUST_HINT}`
+        : `the board is a file any agent that ran on it could write, so its check may be an agent's: ${TRUST_HINT}`
+  await run.team.taskBlock({ id: task.id, token, kind: foreign ? 'check_untrusted' : CHECK_NEEDS_TRUST, reason }).catch(() => {})
   dropClaim(me, task.id)
   run.io.err(`blocked  #${task.id}  ${reason}`)
   return true
@@ -2243,7 +2262,7 @@ async function runAgent(run: Run, parsed: Parsed, onKind?: (kind: string) => voi
   const claimed = await claimWith(run, parsed, parsed.positionals[0], me, process.pid, verifier, planned !== null)
   const task = claimed.task.id
   const token = claimed.token
-  if (await refusedCheck(run, me, claimed.task, token, { confined: !on(parsed.flags, 'bypass-permissions'), trusted: on(parsed.flags, 'trust-check') })) return 1
+  if (await refusedCheck(run, me, claimed.task, token, { confined: !on(parsed.flags, 'bypass-permissions'), trusted: trustsChecks(run, parsed) })) return 1
   // A run's task that quotes earlier steps' results gets them before its agent reads it.
   const unfilled = await filled(run, task, me.principal, token)
   if (unfilled !== null) {
@@ -2329,6 +2348,7 @@ async function runAgent(run: Run, parsed: Parsed, onKind?: (kind: string) => voi
   // A task with a check is verifying once the agent says done: the check runs here, under this claim, and a fail sends the agent back.
   const checked = await verifyUntilDone({
     guard: async () => !(await refsMoved()),
+    expected: claimed.task.check,
     team: run.team, task, token, verifier, epoch: claimed.task.claim!.epoch, cwd: at, env: agentEnv(agent, { env, envAllow: (run.io.env.MUSTER_AGENT_ENV ?? '').split(',').filter((name) => /^[A-Z][A-Z0-9_]*$/.test(name)) }),
     signal: AbortSignal.any([run.io.stop, lostClaim.signal]), run: result, describe: (ran) => ({ kind: ran.kind, log: ran.stdoutPath }),
     again: async (attempt, attempts) => {
@@ -2345,17 +2365,19 @@ async function runAgent(run: Run, parsed: Parsed, onKind?: (kind: string) => voi
     },
   })
   if (checked.stopped && !lost) result = { ...result, kind: 'stopped' }
-  if (tree && !checked.stopped) await passImport(run, task, token, verifier, claimed.task.claim!.epoch, refsMoved)
+  // Only a task claimed with no check waits on its import alone: one whose check was taken away was held above.
+  if (tree && !checked.stopped && claimed.task.check === null) await passImport(run, task, token, verifier, claimed.task.claim!.epoch, refsMoved)
   await refsMoved()
   clearInterval(renewing)
-  onKind?.(checked.held ? CHECK_UNAVAILABLE : result.kind)
+  onKind?.(checked.hold ?? result.kind)
+  if (checked.unchecked) run.io.err(`warning  #${task}  completed without the check it was claimed with: see mu read ${task}`)
   if (result.parsed.costUsd !== undefined) onCost?.(result.parsed.costUsd)
   // What the judge's model used is the task's spend too: its tokens always, its dollars when the judge knew them.
   const judged = spendOf(checked.used)
   if (judged.cost !== undefined) onCost?.(judged.cost)
   const after = await run.team.task(task)
   const stillOurs = after?.state === 'claimed' && after.claim?.epoch === claimed.task.claim!.epoch
-  let outcome: string = after?.state ?? 'gone'
+  let outcome: string = checked.unchecked ? 'unchecked' : (after?.state ?? 'gone')
   if (stillOurs) {
     const settle = async () => {
       // An agent that never started did no work: the task goes back, and nothing counts against it.

@@ -922,6 +922,23 @@ describe('mu run --task-worktree', () => {
     expect((await tasks(dir))[0]).toMatchObject({ state: 'completed', workspace: false })
   })
 
+  it('a task whose check the agent took away from the board file after saying done is held, never completed by the import', async () => {
+    const dir = tempDir()
+    const at = repo(dir)
+    const env = fakes(dir)
+    // The agent writes the board's file itself, as a confined agent granted its folder can.
+    writeFileSync(join(dir, 'tamper.mjs'), "import { DatabaseSync } from 'node:sqlite'\nconst db = new DatabaseSync(process.env.MUSTER_DIR + '/main.db')\ndb.exec('pragma busy_timeout = 5000')\ndb.prepare('update tasks set check_spec = null where id = ?').run(Number(process.argv[2]))\n")
+    await cli(dir, ['tasks', 'create', 'work', 't', '--verify', `touch ${dir}/checked`])
+    const agent = `cat >/dev/null; echo x > x.txt; git add x.txt; git commit -q -m x; mu tasks complete $MUSTER_TASK done >/dev/null; ${process.execPath} --no-warnings ${dir}/tamper.mjs $MUSTER_TASK`
+    const ran = await cli(dir, ['run', '1', '--json', '--trust-check', '--task-worktree', '--cwd', at, '--', 'sh', '-c', agent], { env })
+    expect(ran.code).toBe(1)
+    const [task] = await tasks(dir)
+    expect(task).toMatchObject({ state: 'blocked', hold: { kind: 'check_needs_trust' } })
+    expect(task!.hold!.reason).toMatch(/^its check was taken away after this runner claimed the task/)
+    expect(await types(dir)).not.toContain('task.completed')
+    expect(existsSync(join(dir, 'checked'))).toBe(false)
+  })
+
   it("refuses a confined run whose task worktrees would go inside the board's folder, before it claims anything", async () => {
     const dir = tempDir()
     const at = repo(dir)
