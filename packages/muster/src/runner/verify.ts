@@ -81,8 +81,11 @@ export function runCheck(check: TaskCheck, options: { cwd: string; env: Record<s
   const command = 'judge' in check ? check.judge : check.command
   return new Promise((resolve) => {
     if (options.signal?.aborted) return resolve({ pass: false, reason: 'stopped before it started', output: '', aborted: true })
-    const [bin, ...args] = (options.confine ?? ((argv) => argv))(['/bin/sh', '-c', command])
-    const child = spawn(bin!, args, { cwd: options.cwd, env: options.env, stdio: 'pipe', detached: true })
+    // Windows has no /bin/sh and no process groups: there the check runs in the sh on PATH, such as Git's, and
+    // stopping it stops that shell alone.
+    const windows = process.platform === 'win32'
+    const [bin, ...args] = (options.confine ?? ((argv) => argv))([windows ? 'sh' : '/bin/sh', '-c', command])
+    const child = spawn(bin!, args, { cwd: options.cwd, env: options.env, stdio: 'pipe', detached: !windows, windowsHide: true })
     let stdout = ''
     let both = ''
     // Both streams in the order they came, for people; stdout alone, for a judge's verdict.
