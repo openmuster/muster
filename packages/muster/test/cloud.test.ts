@@ -12,7 +12,7 @@ describe('the sandbox network policy', () => {
   it('opens a named list of board routes to a sandbox, and every route is either on it or closed for a reason', () => {
     expect([...SANDBOX_ROUTES].sort()).toEqual([
       'actors', 'budgets', 'channels', 'createChannel', 'edit', 'events', 'fileGet', 'filePut', 'head', 'label', 'post', 'react', 'readChannel', 'readThread', 'remove', 'reply', 'schemaList', 'search',
-      'task', 'taskAssign', 'taskBlock', 'taskCancel', 'taskClaim', 'taskComplete', 'taskCreate', 'taskFail', 'taskList', 'taskNeeds', 'taskPlan', 'taskRelease', 'taskRenew', 'taskReopen', 'taskUnblock',
+      'task', 'taskAnswer', 'taskAssign', 'taskBlock', 'taskCancel', 'taskClaim', 'taskComplete', 'taskCreate', 'taskFail', 'taskList', 'taskNeeds', 'taskPlan', 'taskRelease', 'taskRenew', 'taskReopen', 'taskUnblock',
     ])
     // A workflow request starts workers outside the sandbox, so it is closed.
     expect(SANDBOX_CLOSED).toContain('workflowRequest')

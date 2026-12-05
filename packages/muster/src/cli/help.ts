@@ -50,6 +50,10 @@ tasks
   tasks fail <id> <reason>
   tasks block <id> [<reason>] [--kind needs_input]
   tasks unblock <id>
+  tasks answer <id>... <text>    reply in each one's thread and unblock it,
+       [--kind needs_input]      all in one write
+  tasks answer --channel <channel> <text> [--kind needs_input]
+                                 every task held in a channel, the same way
   tasks reopen <id> [--round]
   tasks cancel <id>
   tasks assign <id> --for <profile> | --pool
