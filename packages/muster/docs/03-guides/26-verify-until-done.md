@@ -176,6 +176,12 @@ agent again. The checks it failed still count toward its attempts.
 The same holds when you stop the runner: it stops the check and gives the
 task back.
 
+A `mu run` that lost its claim never says the task is done, whatever the
+board shows afterwards: on a board in a file, the agent could have taken
+its own claim away. It reports `claim_lost`, or `completed_unverified` when
+the board shows the task completed, keeps a task worktree's clone, brings
+nothing in, and exits 1. Read the thread to see who finished it.
+
 ## Who may set a check, and whose a runner runs
 
 A check is a command that runs on the runner's machine, so:

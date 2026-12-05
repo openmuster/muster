@@ -41,7 +41,9 @@ Affects no release: a task's check is new since 0.3.1-alpha.7.
   verdict (its check taken away before its agent said done, or its state
   written in the file) is not taken as done: the run brings no branch in,
   keeps the clone, says so on the thread, reports `completed_unverified`
-  and exits 1. The completion itself stays on the board. A board on a file is only as trusted as the least confined agent that
+  and exits 1. The completion itself stays on the board. A run that lost
+  its claim, which such an agent can also bring about, is never done
+  either: it reports `claim_lost` or `completed_unverified` and exits 1. A board on a file is only as trusted as the least confined agent that
   could write it; a served board, where agents hold claim-scoped tokens,
   keeps the rules below. Importing a task worktree's branch is muster's own
   step, not a check, and needs no flag. `mu tasks run` on a board in a file

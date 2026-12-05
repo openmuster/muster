@@ -2280,9 +2280,10 @@ async function runAgent(run: Run, parsed: Parsed, onKind?: (kind: string) => voi
   const refsBefore = tree && planned ? refsOf(planned.repo) : null
   let moved = false
   // Whether this runner gave the task the passing verdict it owes it, its check's or its import's. A task with
-  // either that is completed otherwise was completed past them: its branch is not brought in.
+  // either that is completed otherwise was completed past them, and one whose claim was lost may be anyone's:
+  // its branch is not brought in.
   let passed = false
-  const pastUs = async () => !passed && (await run.team.task(task).then((now) => now?.state === 'completed', () => false))
+  const pastUs = async () => !passed && (lost || (await run.team.task(task).then((now) => now?.state === 'completed', () => false)))
   const refsMoved = async () => (moved ||= refsBefore && tree && planned ? (await heldRefs(run, me, task, token, movedRefs(planned.repo, refsBefore))) || (!(await pastUs()) && (await heldImport(run, me, task, token, () => importBranch(planned.repo, tree)))) : false)
   const leaseS = (Date.parse(claimed.task.claim!.until) - Date.now()) / 1000
   const env: Record<string, string> = { MUSTER_TASK: String(task), ...(me.profile ? { MUSTER_PROFILE: me.profile } : {}), ...pairs(list(parsed.flags, 'env'), 'env') }
@@ -2381,13 +2382,14 @@ async function runAgent(run: Run, parsed: Parsed, onKind?: (kind: string) => voi
   if (judged.cost !== undefined) onCost?.(judged.cost)
   const after = await run.team.task(task)
   const stillOurs = after?.state === 'claimed' && after.claim?.epoch === claimed.task.claim!.epoch
-  // A task that owed this runner a verdict and is completed without one is said, never taken as done: the clone is kept.
-  const unverified = !lost && (claimed.task.check !== null || tree !== null) && !passed && after?.state === 'completed'
+  // A task that owed this runner a verdict and is completed without one is said, never taken as done: the clone is
+  // kept. Nor is a run that lost its claim ever done: on a board in a file, the agent may have written the loss.
+  const unverified = (lost || claimed.task.check !== null || tree !== null) && !passed && after?.state === 'completed'
   if (unverified) {
     if (!checked.unverified) await run.team.reply({ to: task, text: UNVERIFIED_REPLY }).catch(() => {})
     run.io.err(`warning  #${task}  completed without this runner's verdict: see mu read ${task}`)
   }
-  let outcome: string = unverified ? UNVERIFIED : (after?.state ?? 'gone')
+  let outcome: string = unverified ? UNVERIFIED : lost && !passed ? 'claim_lost' : (after?.state ?? 'gone')
   if (stillOurs) {
     const settle = async () => {
       // An agent that never started did no work: the task goes back, and nothing counts against it.

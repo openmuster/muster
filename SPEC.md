@@ -422,9 +422,12 @@ States: `waiting`, `ready`, `claimed`, `blocked`, `completed`, `failed`,
   workspace mark that is completed without the passing verdict its runner
   posted itself (its check taken away before its holder said done, or its
   state written in the board's file) is never taken as done. The runner
-  decides this from its own state, never the board's events, unless it was
-  told it lost the claim. It brings no branch in, keeps the clone, says so
-  on the thread, reports `completed_unverified` and exits non-zero. On a
+  decides this from its own state, never the board's events. A run that
+  lost its claim is never done either, since an agent that writes the file
+  can take its own claim away: it reports `claim_lost`, or
+  `completed_unverified` when the board shows the task completed. In each
+  case it brings no branch in, keeps the clone, says so on the thread and
+  exits non-zero. On a
   board in a file the completion itself can't be undone. A runner that loses the claim mid-check stops
   the check and writes no verdict.
 - **A workspace mark** (muster's addition): a runner that works a task in a
