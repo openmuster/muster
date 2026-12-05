@@ -120,21 +120,29 @@ It never deletes a branch. Delete one yourself once it is merged:
 - With Claude Code in a sandbox (`mu run --sandbox`, or a
   `--bypass-permissions` run that
   [outside text](./05-running-agents.md#text-from-outside) sandboxes), that
-  last promise doesn't hold. Seen on macOS with Claude Code 2.1.337: Claude
-  Code's own sandbox lets an agent in a linked worktree write the
-  repository's git folder, apart from what muster locks there (its config,
-  hooks and `info`). So the agent can move or delete any branch, and write
-  objects and `packed-refs`. Inferred, not tested: it can also change
-  another worktree's admin files, and so what a person's git does in that
-  worktree. Read what the agent changed in the repository's git folder
-  before you run git in another worktree.
+  last promise doesn't hold. On every system, muster's own sandbox plan
+  gives an agent in a linked worktree the repository's whole `refs`, `logs`,
+  `objects` and `reftable` folders, and the worktree's admin folder apart
+  from what muster locks in it. So the agent can move or delete any branch.
+  Seen on macOS with Claude Code 2.1.337: Claude Code's own sandbox also lets
+  the agent write the rest of the repository's git folder, `packed-refs`
+  included, apart from what muster locks there (its config, hooks and
+  `info`). Inferred, not tested: it can also change another worktree's admin
+  files, and so what a person's git does in that worktree. Read what the
+  agent changed in the repository's git folder before you run git in
+  another worktree.
 - Keep the task worktrees out of the board's folder. A confined agent may
   write that folder, so with a board kept in the repository
   (`--dir ./.muster`), one task's agent could change another's worktree. A
   run that confines its agent refuses it with `worktree_root_writable`: put
-  the worktrees elsewhere with `--worktree-root <dir>`. A sandboxed Claude
-  Code run can't write the worktrees a `--bypass-permissions` run made
-  there. Codex can, as muster can't lock files for it.
+  the worktrees elsewhere with `--worktree-root <dir>`.
+- A sandboxed Claude Code run can't write the repository's other worktrees
+  that lie in a folder it may write, such as those a `--bypass-permissions`
+  run made in the board's folder, as long as git still lists them. Nor can
+  it write the folders task worktrees go in, `.muster/worktrees` and the one
+  `--worktree-root` names, unless it works in a worktree there. Codex is
+  guarded only by the refusal before the claim, as muster can't lock files
+  for it.
 - muster's own git calls on a task worktree name its git folder outright,
   found from the repository's side, so a `.git` file the agent rewrote is
   never read. They read no config but the repository's own, and run no

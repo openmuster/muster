@@ -332,8 +332,10 @@ board folder (`~/.muster`, or the folder `MUSTER_DIR` names).
   runs it as asked`. The network is the board's host alone, and `--full` is
   dropped, because a sandboxed run is lean.
 - **The task is blocked where it can't be sandboxed.** When the machine
-  can't sandbox it, or the working folder holds secrets, `mu run` blocks the
-  task with the kind `sandbox_unavailable` and says why, for example
+  can't sandbox it, or the working folder holds secrets (with
+  `--task-worktree`, the folder its worktree would go in, checked before it
+  is made), `mu run` blocks the task with the kind `sandbox_unavailable` and
+  says why, naming the folder on stderr alone, for example
   `blocked  #12  its thread has text from gh:user:nico, and this machine
   can't sandbox claude:` and the cause. A blocked task can't be claimed.
   Unblock it with `mu tasks unblock <id>`, then run it with
@@ -424,7 +426,7 @@ Use something else when:
 | What you see | Why, and what to do |
 | --- | --- |
 | `sandbox_unavailable` from `mu run --sandbox` | This machine can't sandbox Claude Code: bwrap or socat is missing, or Ubuntu's AppArmor stops bwrap. Follow the hint, and install the profile above |
-| A task blocked with the kind `sandbox_unavailable` | A `--bypass-permissions` run found outside text, and either the machine couldn't sandbox it or the working folder holds secrets. Unblock it with `mu tasks unblock <id>`, then run it with `--bypass-permissions --trust-external`, fix the machine, or use `--cwd <repo>` |
+| A task blocked with the kind `sandbox_unavailable` | A `--bypass-permissions` run found outside text, and either the machine couldn't sandbox it or the working folder holds secrets. Unblock it with `mu tasks unblock <id>`, then run it with `--bypass-permissions --trust-external`, fix the machine, or use `--cwd <repo>` or `--worktree-root <dir>` |
 | `sandbox_unavailable` naming a Claude Code version | Claude Code is older than 2.1.336. Run `claude update` |
 | `sandbox_unavailable` naming git's config or an include | git can't list the folder's config, or can't expand the name in one of its includes, read now or not. The cause can be a line it can't parse, includes nested more than 10 deep, or a name such as `~ada/` for a user this machine doesn't have. muster can't tell which file git would read, so it gives the task back. Fix the config or the include |
 | `sandbox_cwd_has_secrets` | The working folder is your home folder, or holds or sits inside a folder of your secrets. Pass the repository's folder with `--cwd <repo>` |
