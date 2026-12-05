@@ -455,7 +455,16 @@ Specified as they are built: see `docs/`. Their rules in brief:
   had, are rows in the board's file, so a thread's events go in order, threads
   don't wait on each other, and a restart never delivers a recorded event
   twice. A watcher whose runs keep failing, across threads, slows down until
-  one works. The JSON files that held watchers, sync and outgoing webhooks
+  one works. `coalesce` and `debounceMs` gather a key's events (a thread's,
+  or a channel's with `batchBy: 'channel'`) into one run: `coalesce` once
+  the oldest is that old; `debounceMs` once none has matched for that long,
+  or the oldest is `maxWaitMs` old, or the batch holds `batchMax` events
+  (at most 500). The run is handed the newest event and a pointer, `batch:
+  { by, key, count, first, last }`, never the events' text. A batch is
+  events above the cursor until its run is recorded: its tries are counted
+  on its oldest event, and every event in it is marked delivered together,
+  so a restart mid-window gathers it again rather than losing it or waking
+  twice. The JSON files that held watchers, sync and outgoing webhooks
   before (`watchers.json`, `sync.json`, `hooks.json`) are not read: one left
   in the config folder makes `mu daemon run` and `mu serve` refuse to start.
   `ntfy()` and `macos()` are ready-made runs that notify a person of a block

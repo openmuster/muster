@@ -1,7 +1,7 @@
 export { board, type Board, type BoardOptions, type DeclaredHook, type DeclaredInbound, type DeclaredSync, type DeclaredWatcher } from './handle.ts'
 export type { InboundOptions } from './serve/inbound.ts'
 export type { HookOptions } from './daemon/hooks.ts'
-export type { Duration, Watch, WatchContext, WatchEvent } from './watch/watch.ts'
+export type { Batch, Duration, Watch, WatchContext, WatchEvent } from './watch/watch.ts'
 export { command, type Argv, type CommandOptions } from './watch/command.ts'
 export { ntfy, macos, type NtfyOptions, type NotifyOptions, type NoticeAt } from './watch/notify.ts'
 export type { Host, StartOptions, Delivered } from './watch/host.ts'

@@ -6,7 +6,7 @@ import { DELIVERY_ATTEMPTS, RETRY_MOST, type Fence } from '../core/deliveries.ts
 import { hopsOf, hopsText, WAKE_REFUSED } from '../model.ts'
 import { armHooks, hostHooks, IN_CODE, type Hook } from '../daemon/hooks.ts'
 import { holderId, holdLease, LEASE_TTL, type Held, type Leases } from '../daemon/lease.ts'
-import type { Watcher, WatchEvent } from './watch.ts'
+import { MAX_BATCH, type Batch, type Watcher, type WatchEvent } from './watch.ts'
 import { syncLoop } from '../sync/host.ts'
 
 /** A host running a board's watchers: stop it, and `done` settles once each run in flight has been recorded. */
@@ -48,8 +48,8 @@ const MAX_LANES = 500
 const MAX_EVENTS = 2000
 /** The most of the log one pass reads, in seqs, whatever it keeps: the next pass reads on from there. */
 export const LOOK_AHEAD = 5000
-/** The most events one `coalesce` run stands for. */
-export const MAX_COALESCED = 500
+/** The most events one `coalesce` or `debounceMs` run stands for, unless its `batchMax` says fewer. */
+export const MAX_COALESCED = MAX_BATCH
 
 /** Where a watcher's reading has got to in this process, when a pass stopped short of the board's head. */
 export type WatchState = { resume: number | null; floor: number; blocked: Set<string> }
@@ -76,15 +76,22 @@ const deliveriesOf = (team: Board) => {
   return team.backend.deliveries
 }
 
-/** Events in one thread are delivered in order; each thread on its own. An event with no thread is its channel's. */
-const laneOf = (event: FeedEvent) => (event.thread !== null ? String(event.thread) : `c:${event.channel ?? ''}`)
+/**
+ * Events in one thread are delivered in order; each thread on its own. An event with no thread is its channel's.
+ * A watcher that gathers by channel has one lane for each channel, its threads' events together.
+ */
+const laneOf = (watcher: Watcher, event: FeedEvent) => (event.thread !== null && watcher.batchBy !== 'channel' ? String(event.thread) : `c:${event.channel ?? ''}`)
+
+/** Whether a watcher gathers a lane's events into one run, with `coalesce` or `debounceMs`. */
+const gathers = (watcher: Watcher) => watcher.coalesce !== undefined || watcher.debounceMs !== undefined
 
 /**
- * One thread's events in a pass. A thread that is waiting (for its first event's next try, or gathering
- * under `coalesce`) keeps only that first event: what comes after it in the thread can't go first, and
- * mustn't take room from other threads.
+ * One thread's events in a pass (or one channel's, for a watcher that gathers by channel). A thread that is
+ * waiting (for its first event's next try, or gathering under `coalesce` or `debounceMs`) keeps only that
+ * first event: what comes after it in the thread can't go first, and mustn't take room from other threads.
+ * A gathering lane keeps every event's seq, up to its batch's most; `full` once one more was left for later.
  */
-type Lane = { head: FeedEvent; waiting: boolean; events: FeedEvent[]; seqs: number[]; last: FeedEvent }
+type Lane = { head: FeedEvent; waiting: boolean; events: FeedEvent[]; seqs: number[]; last: FeedEvent; full: boolean }
 
 type Pass = { delivered: number; failed: number; refused: number; lost?: true }
 
@@ -112,10 +119,18 @@ async function pass(team: Board, watcher: Watcher, fence: Fence, state: WatchSta
   if (cursor === null) return (await store.advance(caller, { watcher: watcher.name, to: await me.head(), fence })).held ? out : lost()
   const { rows, now } = await store.read({ watcher: watcher.name, after: cursor })
   const known = new Map(rows.map((row) => [row.seq, row]))
-  const waits = (head: FeedEvent) => {
+  const most = watcher.batchMax ?? MAX_COALESCED
+  const retrying = (head: FeedEvent) => {
     const row = known.get(head.seq)
-    return (row !== undefined && row.retryAt > now) || (watcher.coalesce !== undefined && Date.parse(head.at) + watcher.coalesce > now)
+    return row !== undefined && row.retryAt > now
   }
+  const waits = (head: FeedEvent) => retrying(head) || (watcher.coalesce !== undefined && Date.parse(head.at) + watcher.coalesce > now)
+  /**
+   * Whether a debounced lane is still gathering, once the stretch is read: its newest event is younger than
+   * `debounceMs`, its oldest younger than `maxWaitMs`, and it has room for more.
+   */
+  const gathering = (lane: Lane) =>
+    watcher.debounceMs !== undefined && !lane.full && lane.seqs.length < most && Date.parse(lane.last.at) + watcher.debounceMs > now && Date.parse(lane.head.at) + watcher.maxWaitMs! > now
   // Read a stretch of the log, keeping what this pass can deliver: a thread's first event, and the
   // events after it only while that thread can go now. `dropped` is the oldest event left for later.
   // A stretch is at most LOOK_AHEAD seqs, counted whether an event is kept or not, so a pass never reads
@@ -150,7 +165,7 @@ async function pass(team: Board, watcher: Watcher, fence: Fence, state: WatchSta
         over.push(event)
         continue
       }
-      const name = laneOf(event)
+      const name = laneOf(watcher, event)
       if (state.blocked.has(name)) {
         leave(name, event.seq)
         continue
@@ -161,15 +176,18 @@ async function pass(team: Board, watcher: Watcher, fence: Fence, state: WatchSta
           leave(name, event.seq)
           continue
         }
-        lane = { head: event, waiting: waits(event), events: [], seqs: [], last: event }
+        lane = { head: event, waiting: waits(event), events: [], seqs: [], last: event, full: false }
         lanes.set(name, lane)
       }
-      if (watcher.coalesce !== undefined) {
+      if (gathers(watcher)) {
         // One run stands for at most so many events: the rest are the next run's.
-        if (lane.seqs.length < MAX_COALESCED) {
+        if (lane.seqs.length < most) {
           lane.seqs.push(event.seq)
           lane.last = event
-        } else leave(name, event.seq)
+        } else {
+          lane.full = true
+          leave(name, event.seq)
+        }
       } else if (!lane.waiting && kept < MAX_EVENTS) {
         lane.events.push(event)
         kept += 1
@@ -180,6 +198,7 @@ async function pass(team: Board, watcher: Watcher, fence: Fence, state: WatchSta
     read = page.cursor
     await yieldNow()
   }
+  for (const lane of lanes.values()) if (gathering(lane)) lane.waiting = true
   const settled = new Set<number>()
   for (const event of over) {
     if (halt.aborted) break
@@ -192,7 +211,7 @@ async function pass(team: Board, watcher: Watcher, fence: Fence, state: WatchSta
   }
   lanes: for (const [name, lane] of lanes) {
     if (lane.waiting) continue
-    const units: Unit[] = watcher.coalesce !== undefined ? [{ event: lane.last, key: lane.head, seqs: lane.seqs }] : lane.events.map((event) => ({ event, key: event, seqs: [event.seq] }))
+    const units: Unit[] = gathers(watcher) ? [{ event: lane.last, key: lane.head, seqs: lane.seqs, batch: batchOf(watcher, lane) }] : lane.events.map((event) => ({ event, key: event, seqs: [event.seq] }))
     for (const unit of units) {
       if (halt.aborted) break lanes
       // Settled already in this pass: a give-up note taken back, recorded with the event it is about.
@@ -248,10 +267,17 @@ async function pass(team: Board, watcher: Watcher, fence: Fence, state: WatchSta
 
 /**
  * One delivery: the event the run is handed (its writes are keyed by it), the event its tries are
- * counted on, and every event it settles. One per event; with `coalesce`, one per thread, the newest
- * standing for the rest and the oldest keeping count, so new events don't reset its tries.
+ * counted on, and every event it settles. One per event; with `coalesce` or `debounceMs`, one per thread
+ * (or channel), the newest standing for the rest and the oldest keeping count, so new events don't reset
+ * its tries, and `batch` saying what it stands for.
  */
-type Unit = { event: FeedEvent; key: FeedEvent; seqs: number[] }
+type Unit = { event: FeedEvent; key: FeedEvent; seqs: number[]; batch?: Batch }
+
+/** What a gathered lane's run stands for, as a pointer: what it was gathered by, how many, the first and the last. */
+const batchOf = (watcher: Watcher, lane: Lane): Batch => {
+  const by = watcher.batchBy === 'channel' || lane.head.thread === null ? 'channel' : 'thread'
+  return { by, key: by === 'channel' ? (lane.head.channel ?? '') : String(lane.head.thread), count: lane.seqs.length, first: lane.seqs[0]!, last: lane.seqs.at(-1)! }
+}
 
 const spanOf = (ms: number) => (ms % 1000 === 0 ? `${ms / 1000}s` : `${ms}ms`)
 
@@ -283,7 +309,7 @@ async function runOnce(me: Board, watcher: Watcher, unit: Unit, attempt: number,
     if (halt.aborted) onHalt()
     else halt.addEventListener('abort', onHalt, { once: true })
   })
-  const running = Promise.resolve().then(() => watcher.run({ event: unit.event as WatchEvent, board, signal: controller.signal, watcher: { name: watcher.name, as: watcher.as ?? null }, attempt, cause }))
+  const running = Promise.resolve().then(() => watcher.run({ event: unit.event as WatchEvent, board, signal: controller.signal, watcher: { name: watcher.name, as: watcher.as ?? null }, attempt, cause, ...(unit.batch ? { batch: unit.batch } : {}) }))
   // A run left behind may still fail later: that is not this host's to report again.
   running.catch(() => {})
   try {
