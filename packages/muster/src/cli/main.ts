@@ -12,7 +12,7 @@ import { processStart } from '../process.ts'
 import { cursor, duration, GLOBAL, id, list, on, pairs, parse, str, type Flags, type Parsed, type Spec, distance } from './args.ts'
 import { findPage, pageText, readPages, searchDocs } from './docs.ts'
 import { dropClaim, heldClaim, keepClaim, type Holder } from './claims.ts'
-import { eventLine, messageLines, reportText, span, taskRow, taskState, jsonText, terminalText, threadLines, who } from './format.ts'
+import { eventLine, messageLines, outageText, reportText, span, taskRow, taskState, jsonText, terminalText, threadLines, who } from './format.ts'
 import { FAILING_PAUSE, clashWithWorkflows, daemonWorkflows, runDaemon } from '../daemon/daemon.ts'
 import { keepSecret } from '../config/redact.ts'
 import { leftover, refuseRetired } from '../config/retired.ts'
@@ -1485,7 +1485,14 @@ const commands: Record<string, Command> = {
         const watching = loaded ? await moduleWatchers(run) : []
         // The module's sync, by name, and which host holds its lease. Its secrets aren't read: status runs where they aren't.
         const syncHolder = loaded && run.team.sync.length ? ((await run.team.backend.leases?.holder('sync'))?.holder ?? null) : null
-        const syncing = loaded ? run.team.sync.map((each) => ({ key: each.key, type: each.type, env: each.env, holder: syncHolder })) : []
+        // A platform the sync found down, as the board keeps it: whichever process found it.
+        const down = loaded && run.team.sync.length ? await (run.team.backend.syncOutages?.() ?? []) : []
+        const syncing = loaded
+          ? run.team.sync.map((each) => {
+              const outage = down.find((found) => found.key === each.key)
+              return { key: each.key, type: each.type, env: each.env, holder: syncHolder, outage: outage ? { times: outage.times, since: outage.since, until: outage.until } : null }
+            })
+          : []
         const sending = loaded ? await moduleHooks(run) : []
         // Status reads what it can: a board it can't open has its own line elsewhere, and this one waits.
         const refused = await refusedWakes(run).catch(() => null)
@@ -1498,7 +1505,7 @@ const commands: Record<string, Command> = {
             kept.parked ? `stopped   since ${kept.parked.at}: ${kept.parked.why} It tries again at ${guard.retryAt(kept.parked)}, or now with mu daemon reset.` : `restarts  ${recent} quick starts in ${guard.RESTART_WINDOW / 60_000} minutes; it stops at ${guard.RESTART_LIMIT}`,
             run.module ? `module    ${run.module.path}${run.module.error ? `  not loaded: ${run.module.error.message}` : ''}` : `module    none: watchers, sync and outgoing webhooks are declared in one, ${defaultModule()} or --module`,
             ...watching.map((watcher) => `watch     ${watcher.name}  ${tailText(watcher.tail)}${watcher.as ? `  as ${watcher.as}` : ''}  ${watcher.holder ? `held by ${watcher.holder}` : 'not running'}  ${watcher.lag === null ? 'not started' : `lag ${watcher.lag}${watcher.lag >= LAG_PAGE ? '+' : ''}`}`),
-            ...syncing.map((each) => `sync      ${each.key}  ${each.type}${each.env.length ? `  reads ${each.env.join(' ')}` : ''}  ${each.holder ? `held by ${each.holder}` : 'not running'}`),
+            ...syncing.map((each) => `sync      ${each.key}  ${each.type}${each.env.length ? `  reads ${each.env.join(' ')}` : ''}  ${each.holder ? `held by ${each.holder}` : 'not running'}${each.outage ? `  ${outageText(each.outage)}` : ''}`),
             ...sending.map((hook) => `hook      ${hook.name}  ${new URL(hook.url).host}  ${tailText(hook.tail)}  ${hook.holder ? `held by ${hook.holder}` : 'not running'}  ${hook.lag === null ? 'not started' : `lag ${hook.lag}${hook.lag >= LAG_PAGE ? '+' : ''}`}`),
             ...(idle.length || (sending.length && !sending[0]!.holder) ? [`warning   declared but not started: ${[...idle.map((watcher) => watcher.name), ...(sending.length && !sending[0]!.holder ? sending.map((hook) => hook.name) : [])].join(' ')}. Run mu daemon run or mu serve with this module, or start() it in your own process.`] : []),
             ...(refused && refused.count > 0 ? [`warning   ${refused.count} ${refused.count === 1 ? 'wake-up' : 'wake-ups'} refused at the hop limit in the last ${refused.looked} events, the latest at ${refused.latest}, past a limit of ${refused.limit}: a loop was stopped. mu wait --type wake.refused --after ${refused.latest! - 1} shows it.`] : []),

@@ -239,8 +239,11 @@ describe('sync: Notion', () => {
       time.advance(60_000)
     }
     expect((await team.events({ after: 0, filter: { types: ['sync.dropped'] } })).events).toEqual([])
-    time.advance(24 * 3_600_000)
-    await backend.syncTick()
+    // A day more of it, asked every five minutes as a host that runs asks.
+    for (let minute = 0; minute <= 24 * 60; minute += 5) {
+      time.advance(5 * 60_000)
+      await backend.syncTick()
+    }
     expect((await threads())[0]!.message.text).toBe('Stacks should show a count\n\nEach stack row shows how many are in it.')
     const dropped = (await team.events({ after: 0, filter: { types: ['sync.dropped'] } })).events
     expect(dropped.map((event) => [event.data.key, event.data.id, event.data.error])).toEqual([['nt', 'notion:evt-lost', 'platform_500']])
