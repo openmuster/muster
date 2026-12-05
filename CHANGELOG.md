@@ -167,12 +167,6 @@ or Notion, or sends scheduled messages.
   before: a board made by any earlier release ends with the same schema as a
   new one.
 
-- A newer muster upgrades a board's file in numbered steps, each in its own
-  transaction. An upgrade that fails leaves the board at the last step that
-  finished, and opening it again runs the rest. The tables are the same as
-  before: a board made by any earlier release ends with the same schema as a
-  new one.
-
 ### Fixed
 
 - The update check that `MUSTER_UPDATE_CHECK=1` turns on writes what it
