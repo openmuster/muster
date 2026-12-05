@@ -121,6 +121,11 @@ export type Message = {
   attachments: Attachment[]
   /** The typed data in its text, parsed. */
   blocks: { schema: string; data: unknown }[]
+  /**
+   * Who it mentions, as muster settled it when it was posted or last edited: the actor IDs its text spells
+   * `@[id]`. Text muster never settled, such as what sync brings in, can spell that too and mentions nobody.
+   */
+  mentions: string[]
   revision: number
   deleted: boolean
   noSync: boolean

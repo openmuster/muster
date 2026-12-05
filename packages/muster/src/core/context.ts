@@ -68,6 +68,7 @@ type MessageRow = {
   at: string
   edited_at: string | null
   activity: number
+  mentions: string
 }
 
 export const toMessage = (db: Db, row: MessageRow): Message => ({
@@ -82,6 +83,7 @@ export const toMessage = (db: Db, row: MessageRow): Message => ({
   reactions: JSON.parse(row.reactions) as Record<string, string[]>,
   attachments: JSON.parse(row.attachments) as Attachment[],
   blocks: row.deleted === 1 ? [] : blocksIn(db, row.text),
+  mentions: JSON.parse(row.mentions) as string[],
   revision: row.revision,
   deleted: row.deleted === 1,
   noSync: row.no_sync === 1,

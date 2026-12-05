@@ -125,6 +125,8 @@ code { border: var(--hairline) solid var(--line); border-radius: var(--radius-sm
 .thread .by, article .by { color: var(--dim); font-size: var(--text-xs); }
 .text { white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; cursor: text; }
 .row .text { white-space: nowrap; cursor: default; }
+/* A token shown by its whole ID, not a name: the board didn't settle it, or no one handle names it. */
+.text .actor-id { color: var(--dim); }
 .pending { opacity: var(--faded); }
 /* Said to a screen reader and drawn nowhere: out of the page's flow, so what it says moves nothing. */
 .sr { position: absolute; width: var(--hairline); height: var(--hairline); margin: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }

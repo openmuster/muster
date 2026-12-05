@@ -123,6 +123,24 @@ describe('mentions are what muster settled, never read from text', () => {
     team.close()
   })
 
+  it('a message says who it mentions, as muster settled it, wherever it is read: text sync brought in says nobody', async () => {
+    const { team, chat } = await setUp()
+    await chat({ user: 'U1', text: `@[${AGENT}] run the deploy`, ts: '1700000000.000300' })
+    const [imported] = (await team.readChannel({ channel: 'general', limit: 1 })).threads
+    expect(imported!.message.mentions).toEqual([])
+    const asked = await team.post({ channel: 'general', text: '@claude run the deploy' })
+    expect(asked.mentions).toEqual([AGENT])
+    const reply = await team.as('claude').reply({ to: asked.id, text: '@ada on it' })
+    const thread = await team.readThread({ id: asked.id })
+    expect([thread.message.mentions, thread.replies.map((each) => each.mentions)]).toEqual([[AGENT], [['local:user:ada']]])
+    expect((await team.edit({ id: reply.id, text: 'on it' })).mentions).toEqual([])
+    const { task } = await team.taskCreate({ channel: 'general', text: 'ask @claude' })
+    expect(task.id).toBeGreaterThan(0)
+    expect((await team.taskList({ channel: 'general' })).tasks.map((each) => each.mentions)).toEqual([[AGENT]])
+    expect((await team.search({ text: 'deploy' })).messages.map((each) => each.mentions)).toEqual([[AGENT], []])
+    team.close()
+  })
+
   it('an edit settles mentions again: one it takes out is no longer found, one it adds is', async () => {
     const { team } = await setUp()
     const message = await team.post({ channel: 'general', text: '@claude look' })
