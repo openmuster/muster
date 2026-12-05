@@ -360,7 +360,8 @@ export type CreateRequest = (PostRequest | { thread: number; idempotencyKey?: st
   for?: string
   /** What it must pass before it counts as completed. */
   check?: CheckRequest
-  claim?: { lease?: number; pid?: number; pidStart?: string; token?: string }
+  /** Claimed in the same write. A task with a check is claimed only with a `verifier`, as `claim` is. */
+  claim?: { lease?: number; pid?: number; pidStart?: string; token?: string; verifier?: string }
   /** Made held, in the same write: no one can claim it between its making and its block. */
   hold?: { kind?: string; reason?: string }
 }
@@ -387,13 +388,31 @@ function makeTask(
 ) {
   if (rowOf(ctx, root.id)) throw new Failure('already_a_task', `${root.id} is already a task.`)
   const needs = options.state ? [...(options.needs ?? [])] : needsOf(ctx, caller, null, options.needs ?? [])
+  // Marked here, in the write, never left to the client: what it sent is in the idempotency fingerprint as sent.
+  const check = options.check ? { ...options.check, ...(options.check.fromRun || fromRunNow(ctx, caller) ? { fromRun: true as const } : {}) } : null
   emit({
     type: 'task.created',
     by: byOf(caller),
     channel: root.channel,
     thread: root.id,
-    data: { id: root.id, state: options.state ?? restingState(ctx, needs), needs, for: options.for === undefined ? null : profileName(options.for), ...(options.check ? { check: options.check } : {}) },
+    data: { id: root.id, state: options.state ?? restingState(ctx, needs), needs, for: options.for === undefined ? null : profileName(options.for), ...(check ? { check } : {}) },
   })
+}
+
+/**
+ * Whether a check this caller sets now is a run's (`fromRun`), so that no runner runs it without its operator's
+ * `--trust-check`. An agent shares its runner's principal, and while it works its runner holds a claim: so a
+ * check set while the caller's principal holds a live claim, under any profile, is taken as the agent's. A
+ * claim past its lease counts while its process is alive, as it is extended then. A token held to channels
+ * can't set a check (`checkOf`); were one to, it would be a run's. This fails safe: an operator who adds a
+ * task with a check while their own runner holds a claim gets the same `--trust-check` prompt. Decided by the
+ * board, not by `MUSTER_TASK` on the client, which a confined agent can unset.
+ */
+function fromRunNow(ctx: Context, caller: Caller): boolean {
+  if (caller.can !== undefined) return true
+  const now = ctx.now().getTime()
+  const held = ctx.db.raw.prepare("select * from tasks where state = 'claimed' and claim_principal = ?").all(caller.principal) as TaskRow[]
+  return held.some((row) => !lapsed(row, now) || kept(ctx, row, now))
 }
 
 /**
@@ -407,7 +426,8 @@ export function checkOf(caller: Caller, check: unknown): Omit<TaskCheck, 'failed
   if (!isRecord(check)) throw misuse('invalid_check', `${show(check)} isn't a check.`, shape)
   for (const key of Object.keys(check)) if (!['command', 'judge', 'attempts', 'timeout', 'fromRun'].includes(key)) throw misuse('invalid_check', `"${key}" isn't part of a check.`, shape)
   const { command, judge, attempts, timeout, fromRun } = check
-  if (fromRun !== undefined && fromRun !== true) throw misuse('invalid_check', '"fromRun" is true, or left out.', shape)
+  // A client may mark its check as a run's, never unmark it: the board decides that part (see `fromRunNow`).
+  if (fromRun !== undefined && typeof fromRun !== 'boolean') throw misuse('invalid_check', '"fromRun" is true, or left out.', shape)
   if ((command === undefined) === (judge === undefined)) throw misuse('invalid_check', 'A check is a command or a judge: give one of them.', shape)
   const run = command ?? judge
   if (typeof run !== 'string' || run.trim().length === 0 || run.length > CHECK_MAX || run.includes('\0')) throw misuse('invalid_check', `A check's command is text of 1 to ${CHECK_MAX} characters.`, shape)
@@ -432,9 +452,20 @@ function chosenToken(token: unknown, what: 'token' | 'verifier' = 'token'): stri
   return token
 }
 
+/**
+ * Why a task with a check is claimed only with a verifier: its check is answered with the verifier alone, so
+ * a claim without one would leave it to the claim's token, which the agent working it holds.
+ */
+const verifierRequired = (id: number) =>
+  new Failure('verifier_required', `Task ${id} has a check, so a runner claims it: one that keeps a verifier from its agent and answers the check itself.`, {
+    hint: 'Run it through a runner: mu run, or mu tasks run with a command that does the work (true if it is done).',
+    next: [`mu tasks run ${id} -- <cmd>`],
+  })
+
 function claimNow(ctx: Context, caller: Caller, row: TaskRow, root: Message, claim: { lease?: number; pid?: number; pidStart?: string; token?: string; verifier?: string }, emit: Emit): string {
   const token = chosenToken(claim.token) ?? randomBytes(16).toString('base64url')
   const verifier = chosenToken(claim.verifier, 'verifier')
+  if (row.check_spec !== null && verifier === undefined) throw verifierRequired(row.id)
   const until = new Date(ctx.now().getTime() + leaseMs(claim.lease)).toISOString()
   emit({
     type: 'task.claimed',
@@ -790,6 +821,9 @@ function claimOrRefusal(ctx: Context, caller: Caller, request: ClaimRequest): { 
       const candidates = ctx.db.raw.prepare("select * from tasks where state in ('ready', 'claimed') order by id").all() as TaskRow[]
       let pick: { row: TaskRow; root: Message } | null = null
       let overspent: Failure | null = null
+      // A task with a check is for a runner, which claims with a verifier: anyone else passes it by.
+      let checked: number | null = null
+      const verifies = request.verifier !== undefined
       for (const candidate of candidates) {
         if (!owners.has(candidate.owner)) continue
         // Exactly who made it: the same principal under another profile is someone else.
@@ -802,6 +836,10 @@ function claimOrRefusal(ctx: Context, caller: Caller, request: ClaimRequest): { 
         // Not what it already holds under a token it chose: two workers of one run share that token, and
         // each asks for a task of its own. Only a claim by ID is answered again.
         if (row.state !== 'ready') continue
+        if (row.check_spec !== null && !verifies) {
+          checked ??= row.id
+          continue
+        }
         const broke = refuseOverBudget(ctx, root.channel)
         if (broke) {
           overspent ??= broke
@@ -816,6 +854,8 @@ function claimOrRefusal(ctx: Context, caller: Caller, request: ClaimRequest): { 
       }
       if (!pick && overspent) return { answer: overspent, ref: null }
       if (!pick) {
+        // Still nothing_ready, so a worker or a --wait waits on as it would: but it says what it passed by.
+        if (checked !== null) return { answer: new Failure('nothing_ready', `Nothing is ready in ${request.ready} that you can claim: task ${checked} is ready, but it has a check, so a runner claims it.`, { hint: 'Run it through a runner: mu run, or mu tasks run.', next: [`mu tasks run ${checked} -- <cmd>`] }), ref: null }
         return { answer: new Failure('nothing_ready', `Nothing is ready in ${request.ready}.`, { hint: "That isn't a failure of the work: there is nothing to take." }), ref: null }
       }
       const token = claimNow(ctx, caller, pick.row, pick.root, request, emit)
@@ -912,7 +952,8 @@ export function verdict(ctx: Context, caller: Caller, request: VerdictRequest): 
     const { row, root } = taskFor(ctx, caller, request.id)
     fence(ctx, caller, row, request.token)
     if (row.verifying !== 1) throw new Failure('not_verifying', `Task ${row.id} isn't waiting on a check.`, { hint: 'A check is answered after its holder says the task is done.', next: [`mu read ${row.id}`] })
-    if (row.claim_verifier !== null && !(typeof request.verifier === 'string' && sameHash(request.verifier, row.claim_verifier))) {
+    // Always the verifier, never the claim's token alone: the agent working the task holds that token.
+    if (row.claim_verifier === null || !(typeof request.verifier === 'string' && sameHash(request.verifier, row.claim_verifier))) {
       throw new Failure('not_the_verifier', `Task ${row.id}'s check is answered by the runner that claimed it.`, { hint: 'An agent says the task is done; its runner runs the check and answers it.' })
     }
     const by = byOf(caller)

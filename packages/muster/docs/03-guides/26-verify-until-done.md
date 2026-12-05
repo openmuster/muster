@@ -64,18 +64,21 @@ on. The [inspector](./04-inspector.md) shows it the same way:
 `mu tasks run 1 -- <cmd>` works the same way: an exit of 0 says done, and a
 failed check runs the command again.
 
-## Check by hand
+## Complete a task with a check yourself
 
-A task you claimed and completed yourself waits for its check like any
-other. Run the check, then give its verdict with the same claim:
+Only a runner claims a task that has a check: `mu tasks claim` refuses it
+with `verifier_required`. When you did the work yourself, run the task
+through `mu tasks run` with a command that does nothing. Its exit of 0 says
+done, and the runner runs the check and answers it:
 
 ```bash steps
-mu tasks claim 1
-mu tasks complete 1 "fixed the pager"
-mu tasks verdict 1 --pass "ran the check: exit 0"
+mu tasks create work "Update the changelog." --verify 'test -s CHANGELOG.md'
+echo "## 0.3.1" > CHANGELOG.md
+mu tasks run 3 --result "changelog updated" -- true
 ```
 
-`--fail "<what failed>"` sends it back to you instead.
+A failed check runs `true` again, which changes nothing, so finish the work
+before you run it.
 
 ## Use a judge
 
@@ -133,14 +136,34 @@ A check is a command that runs on the runner's machine, so:
 - A runner runs a check only for a task its own principal made. A task
   whose check someone else set is held with kind `check_untrusted`, for you
   to read before you run it.
-- A check set from inside a run is the agent's own: `mu run` and `mu tasks
-  run` start what they run with `MUSTER_TASK`, and a check created with it
-  set carries `"fromRun": true`. No runner runs such a check without
-  `--trust-check`; it holds the task with kind `check_needs_trust` instead.
-  Read the check, then run the task with `--trust-check`.
+- A check set from inside a run is the agent's own. The board marks a
+  check `"fromRun": true` when the principal that sets it holds a live
+  claim, as a runner does while its agent works, whatever the client sends.
+  No runner runs such a check without `--trust-check`; it holds the task
+  with kind `check_needs_trust` instead. Read the check, then run the task
+  with `--trust-check`.
+- This fails safe: a check you add while a runner of yours holds a claim,
+  say from another terminal, is marked too, and its run asks for
+  `--trust-check`.
 - Only the runner that claimed the task answers its check. It claims with a
-  secret, a verifier, that it keeps from the agent, so an agent can't pass
-  its own work with `mu tasks verdict`.
+  secret, a verifier, that it keeps from the agent, and a task with a check
+  is claimed only with one (`verifier_required`). So an agent that holds the
+  claim's token can't pass its own work, and nobody can claim the task by
+  hand, say it is done and pass it.
+
+## What the verifier guards against
+
+On a board in a file the agent can write, which is every `mu run` on this
+machine without a server, the verifier guards against an agent's mistakes
+and against an agent that passes its own work in passing. It doesn't stop
+an agent that sets out to forge the runner's answer: such an agent can call
+the library to claim a task with a verifier of its own, or write the
+board's file directly.
+
+The strong form is a board served with
+[`mu serve`](./18-a-board-on-a-server.md), where the agent holds only a
+token held to its channels, as a [sandboxed agent](./06-sandboxed-agents.md)
+does. Such a token can't set a check or answer one.
 
 ## What a check runs
 
@@ -159,9 +182,10 @@ whatever kept the agent confined. So a runner asks you first:
 Without it, the task is held with kind `check_needs_trust`, and the agent
 doesn't start. `mu tasks unblock` readies it again.
 
-The mark on a check set from inside a run comes from the environment: a
-process that clears `MUSTER_TASK` and writes a file board directly isn't
-marked. That is why a confined agent's checks need `--trust-check` whoever
+The board decides the mark on a check set from inside a run, from the
+claims it holds, so an agent that clears `MUSTER_TASK` is marked all the
+same. On a file board, an agent that writes the board's file directly
+isn't. That is why a confined agent's checks need `--trust-check` whoever
 set them.
 
 ## When not to use a check
@@ -172,8 +196,9 @@ attempts. Keep the check to what the brief asks for, and make it
 deterministic.
 
 A cloud runner (`--runner vercel`, `cloudflare` or `e2b`) doesn't run checks
-yet: its sandbox can't answer one. A task with a check that a cloud run
-completes stays `verifying` until its lease runs out.
+yet: its sandbox can't answer one. A cloud worker (`--ready`) skips a task
+with a check. A task with a check that a cloud run of it by ID completes
+stays `verifying` until its lease runs out.
 
 ## What goes wrong
 
@@ -182,7 +207,11 @@ completes stays `verifying` until its lease runs out.
 - **The check passes on your machine and fails in the run.** It runs with
   the agent's environment, which has no secrets of yours. Name what it needs
   with `mu run --env K=V`.
-- **The task stays `verifying`.** Nobody runs its check: it was completed by
-  hand, or in a cloud run. Give the verdict yourself with `mu tasks verdict`.
+- **The task stays `verifying`.** Nobody runs its check: it was completed in
+  a cloud run. Its lease runs out and it goes back to `ready`: run it with
+  `mu run` or `mu tasks run` on this machine.
+- **`mu tasks claim` says `verifier_required`.** The task has a check, so a
+  runner claims it. See
+  [Complete a task with a check yourself](#complete-a-task-with-a-check-yourself).
 - **The check ran past its timeout.** It was stopped, with everything it
   started, and that attempt failed. Raise `--verify-timeout`.

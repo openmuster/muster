@@ -1577,13 +1577,13 @@ const commands: Record<string, Command> = {
     spec: {
       value: ['state', 'limit', 'for', 'lease', 'ready', 'wait', 'result', 'kind', 'file', 'idempotency-key', 'by', 'hold', 'reason', 'channel', 'verify', 'judge', 'verify-attempts', 'verify-timeout'],
       many: ['label', 'needs', 'from', 'attach'],
-      bool: ['claim', 'no-sync', 'round', 'pool', 'none', 'no-count', 'latest', 'pass', 'fail', 'trust-check'],
+      bool: ['claim', 'no-sync', 'round', 'pool', 'none', 'no-count', 'latest', 'trust-check'],
     },
     run: tasks,
   },
 }
 
-const TASK_VERBS = ['create', 'claim', 'renew', 'release', 'complete', 'fail', 'verdict', 'block', 'unblock', 'answer', 'reopen', 'cancel', 'assign', 'needs', 'run', 'plan'] as const
+const TASK_VERBS = ['create', 'claim', 'renew', 'release', 'complete', 'fail', 'block', 'unblock', 'answer', 'reopen', 'cancel', 'assign', 'needs', 'run', 'plan'] as const
 
 /**
  * The flags each verb takes. `tasks` parses the flags of all of them, so without this a flag only another
@@ -1598,7 +1598,6 @@ const TASK_FLAGS: Record<(typeof TASK_VERBS)[number] | 'list', readonly string[]
   release: [],
   complete: ['result'],
   fail: ['reason', 'no-count', 'kind'],
-  verdict: ['pass', 'fail', 'reason'],
   block: ['reason', 'kind'],
   unblock: [],
   answer: ['channel', 'kind', 'file', 'idempotency-key'],
@@ -1829,16 +1828,6 @@ async function tasks(run: Run, parsed: Parsed): Promise<number | void> {
       const failed = await run.team.taskFail({ ...held(task), reason, ...(on(parsed.flags, 'no-count') ? { counts: false } : {}), ...(kind !== undefined ? { kind } : {}) })
       dropClaim(me, task)
       return print(run, { ...failed, outcome: 'failed' }, () => `${run.paint.state('failed')}  ${run.paint.dim(`#${task}`)}`)
-    }
-    case 'verdict': {
-      // The verdict on a check a person runs: on a task claimed by hand, with no runner to run it.
-      const task = id(target, 'a task')
-      if (on(parsed.flags, 'pass') === on(parsed.flags, 'fail')) throw misuse('invalid_verdict', 'Say how the check went: --pass or --fail.', `mu tasks verdict ${task} --fail "<what failed>"`)
-      const reason = parsed.positionals[2] ?? str(parsed.flags, 'reason')
-      const answered = await run.team.taskVerdict({ ...held(task), pass: on(parsed.flags, 'pass'), ...(reason !== undefined ? { reason } : {}) })
-      if (answered.task.state !== 'claimed') dropClaim(me, task)
-      const word = answered.task.state === 'claimed' ? 'sent back' : answered.task.state
-      return print(run, { ...answered, outcome: answered.task.state === 'claimed' ? 'sent_back' : answered.task.state }, () => outcomeLine(run, word, answered.task, now()))
     }
     case 'block': {
       const task = id(target, 'a task')

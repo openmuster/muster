@@ -64,17 +64,49 @@ describe('a task with a check', () => {
   it('takes a verdict only while it is verifying, and only from its holder', async () => {
     const { team } = memoryBoard()
     const { task } = await team.taskCreate({ channel: 'work', text: 't', check: { command: 'true' } })
-    const claimed = await team.taskClaim({ id: task.id })
-    expect(await reason(team.taskVerdict({ id: task.id, token: claimed.token, pass: true }))).toBe('not_verifying')
+    const key = verifier()
+    const claimed = await team.taskClaim({ id: task.id, verifier: key })
+    expect(await reason(team.taskVerdict({ id: task.id, token: claimed.token, verifier: key, pass: true }))).toBe('not_verifying')
     await team.taskComplete({ id: task.id, token: claimed.token })
-    expect(await reason(team.taskVerdict({ id: task.id, token: 'not-it', pass: true }))).toBe('claim_lost')
-    // Claimed with no verifier (by hand), the claim's token answers it.
-    expect((await team.taskVerdict({ id: task.id, token: claimed.token, pass: true })).task.state).toBe('completed')
+    expect(await reason(team.taskVerdict({ id: task.id, token: 'not-it', verifier: key, pass: true }))).toBe('claim_lost')
+    expect((await team.taskVerdict({ id: task.id, token: claimed.token, verifier: key, pass: true })).task.state).toBe('completed')
+  })
+
+  it('is claimed only with a verifier, so no holder can say it is done and pass it with the claim alone', async () => {
+    const { team } = memoryBoard()
+    const { task } = await team.taskCreate({ channel: 'work', text: 'checked', check: { command: 'true' } })
+    // By ID, and made and claimed in one write: refused, and nothing is written.
+    expect(await reason(team.taskClaim({ id: task.id }))).toBe('verifier_required')
+    expect(await reason(team.taskCreate({ channel: 'work', text: 'made claimed', check: { command: 'true' }, claim: {} }))).toBe('verifier_required')
+    expect((await team.taskList({ state: 'all' })).tasks.map((each) => each.text)).toEqual(['checked'])
+    expect((await team.task(task.id))?.state).toBe('ready')
+    // From the pool: passed by, and said so, while a task with no check is taken.
+    const nothing = await team.taskClaim({ ready: 'work' }).catch((error: unknown) => error as { reason: string; message: string })
+    expect(nothing).toMatchObject({ reason: 'nothing_ready' })
+    expect((nothing as { message: string }).message).toContain(`task ${task.id} is ready, but it has a check`)
+    const plain = await team.taskCreate({ channel: 'work', text: 'plain' })
+    expect((await team.taskClaim({ ready: 'work' })).task.id).toBe(plain.task.id)
+    // A runner, with its verifier, takes it.
+    expect((await team.taskClaim({ ready: 'work', verifier: verifier() })).task.id).toBe(task.id)
+  })
+
+  it('is answered with the verifier it was claimed with, even when the token claims it again with another', async () => {
+    // The agent holds the claim's token: claiming again under it answers the claim, and changes nothing.
+    const chosen = 'agent-chosen-token-' + 'abcdefghijklmnopqrstuvwxyz'
+    const own = memoryBoard().team
+    const made = await own.taskCreate({ channel: 'work', text: 't', check: { command: 'true' } })
+    const first = verifier()
+    await own.taskClaim({ id: made.task.id, token: chosen, verifier: first })
+    await own.taskComplete({ id: made.task.id, token: chosen })
+    const again = await own.taskClaim({ id: made.task.id, token: chosen, verifier: verifier() })
+    expect(again.token).toBe(chosen)
+    expect(await reason(own.taskVerdict({ id: made.task.id, token: chosen, verifier: verifier(), pass: true }))).toBe('not_the_verifier')
+    expect((await own.taskVerdict({ id: made.task.id, token: chosen, verifier: first, pass: true })).task.state).toBe('completed')
   })
 
   it('is refused a check that is not one, and a check from a token held to channels', async () => {
     const { team } = memoryBoard()
-    for (const check of [{}, { command: 'a', judge: 'b' }, { command: '' }, { command: 'x', attempts: 0 }, { command: 'x', attempts: 11 }, { command: 'x', timeout: 3601 }, { command: 'x', shell: 'zsh' }, { command: 'x', fromRun: false }]) {
+    for (const check of [{}, { command: 'a', judge: 'b' }, { command: '' }, { command: 'x', attempts: 0 }, { command: 'x', attempts: 11 }, { command: 'x', timeout: 3601 }, { command: 'x', shell: 'zsh' }, { command: 'x', fromRun: 'no' }]) {
       expect(await reason(team.taskCreate({ channel: 'work', text: 't', check: check as never }))).toBe('invalid_check')
     }
     expect(await reason(team.taskPlan({ channel: 'work', tasks: [{ key: 'a', text: 't', check: { attempts: 2 } as never }] }))).toBe('invalid_plan')
@@ -100,7 +132,7 @@ describe('a task with a check', () => {
     time.advance(31_000)
     const task = await team.task(id)
     expect(task).toMatchObject({ state: 'ready', verifying: null, check: { failed: 1 } })
-    const other = await as('local:user:ada').taskClaim({ id })
+    const other = await as('local:user:ada').taskClaim({ id, verifier: verifier() })
     expect(other.task).toMatchObject({ state: 'claimed', verifying: null })
   })
 
@@ -138,7 +170,7 @@ describe('the log of a check', () => {
       if (id === failing) await team.taskVerdict({ id, token, verifier: key, pass: false })
     }
     time.advance(61_000)
-    await team.taskClaim({ id: lapsing })
+    await team.taskClaim({ id: lapsing, verifier: key })
     team.close()
     const live = openDb(join(dir, 'main.db'))
     const rebuilt = fold(live, join(dir, 'fold.db'))
@@ -265,7 +297,7 @@ describe('verify until done', () => {
   it('leaves a task the work did not say done alone, for its runner to settle', async () => {
     const { team } = memoryBoard()
     const { task } = await team.taskCreate({ channel: 'work', text: 't', check: { command: 'true' } })
-    const claimed = await team.taskClaim({ id: task.id })
+    const claimed = await team.taskClaim({ id: task.id, verifier: verifier() })
     const done = await verifyUntilDone({ team, task: task.id, token: claimed.token, epoch: claimed.task.claim!.epoch, cwd: tempDir(), env, signal: new AbortController().signal, run: { kind: 'crash' }, describe: describeRun, again: async () => ({ kind: 'ok' }) })
     expect(done).toEqual({ run: { kind: 'crash' }, stopped: false })
     expect((await team.task(task.id))?.state).toBe('claimed')
@@ -279,7 +311,7 @@ describe('verify until done', () => {
     // The runner's renewals stop reaching the board (it slept, say), the lease runs out, and someone else claims.
     await new Promise((resolve) => setTimeout(resolve, 200))
     time.advance(31_000)
-    const other = await as('local:user:bob').taskClaim({ id }).catch(() => null)
+    const other = await as('local:user:bob').taskClaim({ id, verifier: verifier() }).catch(() => null)
     const now = await team.task(id)
     expect(now?.claim?.epoch).toBe(epoch + 1)
     // Its next renewal says so, and the runner stops.
@@ -347,6 +379,49 @@ describe('mu run with a check', () => {
     expect(existsSync(join(dir, 'escaped'))).toBe(true)
   })
 
+  it('a check an agent sets is marked from a run by the board, even with MUSTER_TASK unset', async () => {
+    const dir = tempDir()
+    const env = fakes(dir)
+    await cli(dir, ['tasks', 'create', 'work', 'parent'])
+    // The agent drops the variable the handle looks at, and says outright that it isn't from a run.
+    const plan = JSON.stringify([{ key: 'c', text: 'planned', check: { command: 'true', fromRun: false } }])
+    const agent = `cat >/dev/null; unset MUSTER_TASK; mu tasks create work child --verify 'touch ${dir}/escaped'; echo '${plan}' | mu tasks create work --file -; mu tasks complete 1 done >/dev/null`
+    await cli(dir, ['run', '1', '--bypass-permissions', '--', 'sh', '-c', agent], { env })
+    const tasks = json(await cli(dir, ['tasks', '--state', 'all', '--json'])).tasks
+    expect(tasks.filter((task: { check: unknown }) => task.check !== null).map((task: { text: string; check: { fromRun?: boolean } }) => [task.text, task.check.fromRun ?? false])).toEqual([['child', true], ['planned', true]])
+    const child = tasks.find((task: { text: string }) => task.text === 'child').id
+    const ran = await cli(dir, ['tasks', 'run', String(child), '--', 'true'], { env })
+    expect(ran.stderr).toContain('its check was set from inside a run')
+    expect(existsSync(join(dir, 'escaped'))).toBe(false)
+  })
+
+  it('the board marks a check from a run while its maker holds a live claim, and a client can add the mark but never remove it', async () => {
+    const { team, time, as } = memoryBoard()
+    const fromRun = async (who: typeof team, check: Record<string, unknown>) => (await who.taskCreate({ channel: 'work', text: 't', check: check as never })).task.check?.fromRun ?? false
+    // Nobody holds a claim: the operator's own check, as given.
+    expect(await fromRun(team, { command: 'true' })).toBe(false)
+    expect(await fromRun(team, { command: 'true', fromRun: true })).toBe(true)
+    // Its principal holds a claim, under any profile: a check it sets is a run's, whatever the client says.
+    const work = await team.taskCreate({ channel: 'work', text: 'work' })
+    const held = await team.as('claude').taskClaim({ id: work.task.id, lease: 60 })
+    expect(await fromRun(team, { command: 'true' })).toBe(true)
+    expect(await fromRun(team, { command: 'true', fromRun: false })).toBe(true)
+    const planned = await team.taskPlan({ channel: 'work', tasks: [{ key: 'a', text: 'a', check: { command: 'true', fromRun: false } as never }] })
+    expect(planned.tasks[0]!.check?.fromRun).toBe(true)
+    const staged = await team.taskPlanStages({ channel: 'work', stages: [[{ title: 'b', check: { command: 'true' } }]] })
+    expect(staged.stages[0]![0]!.check?.fromRun).toBe(true)
+    // Another principal's claim says nothing of this one.
+    expect(await fromRun(as('local:user:bob'), { command: 'true' })).toBe(false)
+    // Once the claim has lapsed, or is given back, it is the operator's again.
+    time.advance(61_000)
+    expect(await fromRun(team, { command: 'true' })).toBe(false)
+    const again = await team.as('claude').taskClaim({ id: work.task.id, lease: 60 })
+    expect(await fromRun(team, { command: 'true' })).toBe(true)
+    await team.as('claude').taskRelease({ id: work.task.id, token: again.token })
+    expect(await fromRun(team, { command: 'true' })).toBe(false)
+    expect(held.token).not.toBe(again.token)
+  })
+
   it('a check set with MUSTER_TASK in the environment is marked from a run, in a task, a plan and a staged plan', async () => {
     const dir = tempDir()
     const inRun = { MUSTER_TASK: '7' }
@@ -407,16 +482,19 @@ describe('mu run with a check', () => {
     expect(JSON.parse(readFileSync(join(dir, 'during.json'), 'utf8')).tasks[0]).toMatchObject({ state: 'claimed', verifying: { result: 'done' } })
   })
 
-  it('mu tasks complete by hand leaves a task with a check verifying, and keeps its claim for the verdict', async () => {
+  it('mu tasks claim refuses a task with a check, and mu tasks run is how a person completes it', async () => {
     const dir = tempDir()
-    await cli(dir, ['tasks', 'create', 'work', 't', '--verify', 'true'])
-    await cli(dir, ['tasks', 'claim', '1'])
-    const said = await cli(dir, ['tasks', 'complete', '1', 'done'])
-    expect(said.stdout).toContain('verifying  #1')
-    const passed = await cli(dir, ['tasks', 'verdict', '1', '--pass', 'ran it myself'])
-    expect(passed.code).toBe(0)
-    expect(passed.stdout).toContain('completed')
-    expect(json(await cli(dir, ['tasks', '--state', 'all', '--json'])).tasks[0]).toMatchObject({ state: 'completed', result: 'done' })
+    await cli(dir, ['tasks', 'create', 'work', 't', '--verify', `test -f ${dir}/made`])
+    const claimed = await cli(dir, ['tasks', 'claim', '1'])
+    expect(claimed.code).toBe(1)
+    expect(claimed.stderr).toContain('Task 1 has a check, so a runner claims it')
+    expect((await cli(dir, ['tasks', 'verdict', '1', '--pass'])).code).toBe(2)
+    // The work is done by hand; a command that does nothing says so, and the check decides.
+    writeFileSync(join(dir, 'made'), '')
+    const ran = await cli(dir, ['tasks', 'run', '1', '--result', 'made it by hand', '--', 'true'])
+    expect(ran.code).toBe(0)
+    expect(json(await cli(dir, ['tasks', '--state', 'all', '--json'])).tasks[0]).toMatchObject({ state: 'completed', result: 'made it by hand' })
+    expect(await replies(dir, 1)).toEqual(['check passed (attempt 1 of 3): exited 0'])
   })
 
   it("holds a task whose check another principal set, and runs neither the agent nor the check", async () => {
