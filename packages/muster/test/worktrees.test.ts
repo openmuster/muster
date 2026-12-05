@@ -1,8 +1,8 @@
 import { execFileSync } from 'node:child_process'
-import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { boardMark, closeTree, defaultRoot, listTrees, openTree, pruneTrees, removeTree, repoOf, treeFolder, unpushed } from '../src/runner/worktrees.ts'
+import { boardMark, closeTree, defaultRoot, listTrees, openTree, pruneTrees, refuseWritableRoot, removeTree, repoOf, treeFolder, unpushed } from '../src/runner/worktrees.ts'
 import { BIN, cli, tempDir } from './helpers.ts'
 
 /** The board the library tests make worktrees for, and another one. */
@@ -98,6 +98,32 @@ describe('task worktrees', () => {
     expect(defaultRoot(at, join(tempDir(), 'board'))).toBe(join('.muster', 'worktrees'))
     expect(defaultRoot(at, join(at, '.muster'))).toBe('.muster-worktrees')
     expect(defaultRoot(at, at)).toBe('.muster-worktrees')
+  })
+
+  it("refuses a root inside a folder the agent is given however it is spelled: through a link, or in another case where the disk ignores case", () => {
+    const at = repo()
+    const board = join(at, '.muster')
+    mkdirSync(board)
+    const plan = (root: string) => ({ repo: at, root })
+    const refused = (root: string) => {
+      try {
+        refuseWritableRoot(plan(root), [board])
+        return null
+      } catch (error) {
+        return (error as { reason?: string }).reason ?? null
+      }
+    }
+    expect(refused(join('.muster', 'worktrees'))).toBe('worktree_root_writable')
+    expect(refused(join(board, 'a', 'b'))).toBe('worktree_root_writable')
+    expect(refused('.muster-worktrees')).toBeNull()
+    expect(refused(join(tempDir(), 'trees'))).toBeNull()
+    // A link to the board's folder, from outside the repository.
+    const link = join(tempDir(), 'alias')
+    symlinkSync(board, link)
+    expect(refused(join(link, 'worktrees'))).toBe('worktree_root_writable')
+    // The same folder in another case, on a disk that ignores case (macOS by default).
+    const upper = join(at, '.MUSTER')
+    if (existsSync(upper)) expect(refused(join(upper, 'worktrees'))).toBe('worktree_root_writable')
   })
 
   it('completed with changes not committed: the worktree is kept, and the thread is told why', () => {

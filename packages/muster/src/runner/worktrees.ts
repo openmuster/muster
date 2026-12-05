@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { Failure, misuse } from '../failure.ts'
 
@@ -319,15 +319,27 @@ export function closeTree(repo: string, tree: { path: string; branch: string; ba
   return { text: `${head}\n\nIts worktree is kept on the runner's machine: ${removed.dirty ? `it has ${removed.why}, which aren't on the branch` : removed.why}.`, ...(removed.detail ? { detail: removed.detail } : {}) }
 }
 
-/** A path with its links resolved as far as it exists: a root may not be made yet. */
-function realish(path: string): string {
-  const parent = dirname(path)
-  if (existsSync(path) || parent === path) return real(path)
-  return join(realish(parent), path.slice(parent.length + 1))
+/**
+ * Whether `path`, or the folder it would be made in, is `folder` or inside it. Compared by device and inode,
+ * not by name, from `path` up through each folder above it that exists: a name in another case on a
+ * case-insensitive disk, or through a link, is the same folder. A `folder` not made yet is compared by name.
+ */
+function within(path: string, folder: string): boolean {
+  const target = statOf(resolve(folder))
+  // A folder not made yet has no inode: then by name.
+  if (target === null) return resolve(path) === resolve(folder) || resolve(path).startsWith(`${resolve(folder)}/`)
+  for (let at = resolve(path); ; at = dirname(at)) {
+    const here = statOf(at)
+    if (here !== null && here.dev === target.dev && here.ino === target.ino) return true
+    if (dirname(at) === at) return false
+  }
 }
-const within = (path: string, folder: string) => {
-  const [at, around] = [realish(resolve(path)), realish(resolve(folder))]
-  return at === around || at.startsWith(around.endsWith('/') ? around : `${around}/`)
+const statOf = (path: string) => {
+  try {
+    return statSync(path)
+  } catch {
+    return null
+  }
 }
 
 /**
