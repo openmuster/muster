@@ -92,6 +92,7 @@ describe('serve', () => {
       cursorSet: ['watch:security', 0],
       taskCreate: [{ channel: 'security', text: 'x' }],
       taskPlan: [{ channel: 'security', tasks: [{ key: 'a', text: 'x' }] }],
+      taskPlanStages: [{ channel: 'security', note: 'x', stages: [[{ title: 'x' }]] }],
       taskClaim: [{ id: task.id }],
       taskRenew: [{ id: task.id }],
       taskRelease: [{ id: task.id }],

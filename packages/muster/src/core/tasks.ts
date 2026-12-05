@@ -1,6 +1,6 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
 import { Failure, misuse } from '../failure.ts'
-import { actorId, channelScope, inScope, KIND, labelFilter, matchesLabels, messageText, profileName, type By, type Caller, type Message } from '../model.ts'
+import { actorId, channelPath, channelScope, inScope, KIND, labelFilter, labelKey, labelValue, LIMITS, matchesLabels, messageText, profileName, type By, type Caller, type Message } from '../model.ts'
 import { append, type Draft } from '../store/log.ts'
 import { allowed, appendAs, authorize, byOf, findMessage, fingerprintBy, limitOf, messageFor, once, type Context, type IdempotencyMatch } from './context.ts'
 import { hooks, post, reply, type PostRequest } from './messages.ts'
@@ -507,6 +507,133 @@ export function plan(ctx: Context, caller: Caller, request: { channel: string; t
       return { answer: { tasks: ids.map(([key, id]) => ({ ...view(ctx, id), key })) }, ref: ids }
     },
     (ids: [string, number][]) => ({ tasks: ids.map(([key, id]) => ({ ...view(ctx, id), key })) }),
+  )
+}
+
+/** One task of a staged plan: what `tasks create` takes, with the text as a title and an optional body. */
+export type StagedTask = { title: string; body?: string; labels?: Record<string, string>; assignee?: string }
+
+/** Stages that run in order, each task of a stage waiting for every task of the one before, and a note they all read. */
+export type StagedPlan = { channel: string; note?: string; stages: StagedTask[][]; idempotencyKey?: string; idempotencyMatch?: IdempotencyMatch }
+
+export type Staged = { note: Message | null; stages: Task[][] }
+
+/** The label that points each task of a staged plan at the plan's note, by the note's ID. */
+const NOTE_LABEL = 'note'
+
+const TASK_FIELDS = ['title', 'body', 'labels', 'assignee']
+const PLAN_FIELDS = ['channel', 'note', 'stages', 'idempotencyKey', 'idempotencyMatch']
+const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value)
+
+/** Runs a check that throws a `Failure`, and keeps what it said under a path instead. */
+function checked<T>(problems: { path: string; message: string }[], path: string, check: () => T): T | undefined {
+  try {
+    return check()
+  } catch (error) {
+    if (!(error instanceof Failure)) throw error
+    problems.push({ path, message: error.message })
+    return undefined
+  }
+}
+
+/**
+ * A staged plan as it will be written, checked whole before anything is: it comes from a file or a request,
+ * so nothing about its shape is taken on trust. Every problem is named by its path (`stages[1][2].title`),
+ * with the checks `tasks create` makes.
+ */
+function stagesOf(request: StagedPlan): { channel: string; note: string | null; stages: { text: string; labels: Record<string, string>; for: string | undefined }[][] } {
+  const problems: { path: string; message: string }[] = []
+  const problem = (path: string, message: string) => void problems.push({ path, message })
+  if (!isRecord(request)) throw misuse('invalid_plan', 'A staged plan is { "channel", "note", "stages" }.')
+  for (const key of Object.keys(request)) if (!PLAN_FIELDS.includes(key)) problem(key, `"${key}" isn't part of a staged plan: it has ${PLAN_FIELDS.slice(0, 3).join(', ')}.`)
+  const channel = typeof request.channel === 'string' ? checked(problems, 'channel', () => channelPath(request.channel)) : (problem('channel', 'A staged plan names the channel its tasks go in.'), undefined)
+  let note: string | null = null
+  if (request.note !== undefined) {
+    if (typeof request.note !== 'string') problem('note', 'The note is text.')
+    else note = checked(problems, 'note', () => messageText(request.note!)) ?? null
+  }
+  const stages: { text: string; labels: Record<string, string>; for: string | undefined }[][] = []
+  if (!Array.isArray(request.stages) || request.stages.length === 0) problem('stages', 'A staged plan is a list of stages, with at least one.')
+  else {
+    const total = request.stages.reduce((sum: number, stage: unknown) => sum + (Array.isArray(stage) ? stage.length : 0), 0)
+    if (total > PLAN_MAX) problem('stages', `A plan holds at most ${PLAN_MAX} tasks; this one has ${total}.`)
+    request.stages.forEach((stage: unknown, s) => {
+      const at = `stages[${s}]`
+      if (!Array.isArray(stage) || stage.length === 0) return problem(at, 'A stage is a list of tasks, with at least one.')
+      // Every task of the next stage waits for each of this one's, and a task waits for at most NEEDS_MAX.
+      if (s < request.stages.length - 1 && stage.length > NEEDS_MAX) problem(at, `A stage another follows holds at most ${NEEDS_MAX} tasks, as a task waits for at most ${NEEDS_MAX}; this one has ${stage.length}.`)
+      stages.push(
+        stage.map((task: unknown, t) => {
+          const here = `${at}[${t}]`
+          if (!isRecord(task)) {
+            problem(here, `A task is { ${TASK_FIELDS.map((field) => `"${field}"`).join(', ')} }.`)
+            return { text: '', labels: {}, for: undefined }
+          }
+          for (const key of Object.keys(task)) if (!TASK_FIELDS.includes(key)) problem(`${here}.${key}`, `"${key}" isn't part of a staged task: it has ${TASK_FIELDS.join(', ')}.${key === 'needs' ? ' A task waits for the stage before it.' : ''}`)
+          const { title, body, labels, assignee } = task
+          if (typeof title !== 'string' || title.trim().length === 0) problem(`${here}.title`, 'A task needs a title.')
+          else if (/[\r\n]/.test(title)) problem(`${here}.title`, 'A title is one line: put the rest in "body".')
+          if (body !== undefined && typeof body !== 'string') problem(`${here}.body`, 'A body is text.')
+          const text = typeof title === 'string' ? (typeof body === 'string' && body.length > 0 ? `${title}\n\n${body}` : title) : ''
+          if (typeof title === 'string' && title.length > 0) checked(problems, typeof body === 'string' ? `${here}.body` : `${here}.title`, () => messageText(text))
+          const clean: Record<string, string> = {}
+          if (labels !== undefined && !isRecord(labels)) problem(`${here}.labels`, 'Labels are { "key": "value" }.')
+          else if (labels !== undefined) {
+            if (Object.keys(labels).length > LIMITS.labels) problem(`${here}.labels`, `A task carries at most ${LIMITS.labels} labels.`)
+            for (const [key, value] of Object.entries(labels)) {
+              const path = `${here}.labels.${key}`
+              if (note !== null && key === NOTE_LABEL) problem(path, `The plan has a note, and "${NOTE_LABEL}" is the label that points each task at it.`)
+              else if (typeof value !== 'string') problem(path, 'A label\'s value is text.')
+              else if (checked(problems, path, () => labelKey(key)) !== undefined && checked(problems, path, () => labelValue(key, value)) !== undefined) clean[key] = value
+            }
+          }
+          let assigned: string | undefined
+          if (assignee !== undefined) assigned = typeof assignee === 'string' ? checked(problems, `${here}.assignee`, () => profileName(assignee)) : (problem(`${here}.assignee`, "An assignee is a profile's name."), undefined)
+          return { text, labels: clean, for: assigned }
+        }),
+      )
+    })
+  }
+  if (problems.length) {
+    const shown = problems.slice(0, 3).map((each) => `${each.path}: ${each.message}`).join(' ')
+    throw new Failure('invalid_plan', `The plan has ${problems.length === 1 ? 'a problem' : `${problems.length} problems`}, so nothing was written. ${shown}${problems.length > 3 ? ` And ${problems.length - 3} more.` : ''}`, { exit: 2, data: { errors: problems } })
+  }
+  return { channel: channel!, note, stages }
+}
+
+/**
+ * Queues a staged plan in one write: the note first, as a message of its own in the plan's channel, then each
+ * stage's tasks, each waiting for every task of the stage before (`needs`) and labelled with the note's ID.
+ * It writes what posting the note and a `tasks create` for each task would, in the same order.
+ */
+export function planStages(ctx: Context, caller: Caller, request: StagedPlan): Staged {
+  const plan = stagesOf(request)
+  const recall = (ref: { note: number | null; stages: number[][] }): Staged => ({
+    note: ref.note === null ? null : findMessage(ctx.db, ref.note)!,
+    stages: ref.stages.map((ids) => ids.map((id) => view(ctx, id))),
+  })
+  return once(
+    ctx,
+    caller,
+    request.idempotencyKey,
+    fingerprintBy(request, { op: 'tasks.stages', ...plan }, { op: 'tasks.stages', channel: plan.channel }),
+    (emit) => {
+      const note = plan.note === null ? null : postInside(ctx, caller, { channel: plan.channel, text: plan.note }, emit)
+      const pointer: Record<string, string> = note === null ? {} : { [NOTE_LABEL]: String(note.id) }
+      let before: number[] = []
+      const stages = plan.stages.map((stage) => {
+        const made = stage.map((task) => {
+          const root = postInside(ctx, caller, { channel: plan.channel, text: task.text, labels: { ...task.labels, ...pointer } }, emit)
+          makeTask(ctx, caller, root, { needs: before, for: task.for }, emit)
+          return root.id
+        })
+        before = made
+        return made
+      })
+      const ref = { note: note?.id ?? null, stages }
+      return { answer: recall(ref), ref }
+    },
+    recall,
   )
 }
 

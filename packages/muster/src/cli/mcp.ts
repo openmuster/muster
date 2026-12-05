@@ -39,6 +39,7 @@ export function refusal(args: readonly string[]): string | null {
   const verb = parsed.positionals[0]
   // An agent without a shell is given none, and no way to read this machine's files onto the board.
   if (command === 'tasks' && verb === 'run') return '"tasks run" starts a command on this machine, which this tool does not do.'
+  if (command === 'tasks' && verb === 'plan') return '"tasks plan" reads a plan from this machine (a file, or - for stdin), which this tool does not do.'
   if (command === 'schemas' && verb === 'add') return '"schemas add" reads a file from this machine, which this tool does not do.'
   if (parsed.flags.file !== undefined || parsed.flags.attach !== undefined || parsed.positionals.includes('-')) return 'Reading a file from this machine (--file, --attach, or - for stdin) is not available here. Put the text in the argument.'
   // Which board, and who is writing, were decided by whoever started this server.
