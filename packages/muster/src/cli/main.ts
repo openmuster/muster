@@ -51,7 +51,7 @@ import { AGENTS, generic, isSessionId } from '../runner/agents.ts'
 import { KEEP_LOGS_MS, agentEnv, runLocal } from '../runner/local.ts'
 import { verifyUntilDone } from '../runner/verify.ts'
 import { failIdle, idleTimeout } from '../runner/idle.ts'
-import { boardMark, closeTree, listTrees, openTreeOr, planTree, pruneTrees, repoOf, type TreeRow } from '../runner/worktrees.ts'
+import { boardMark, closeTree, defaultRoot, listTrees, movedReason, movedRefs, openTreeOr, planTree, pruneTrees, refsOf, refuseWritableRoot, repoOf, taskOfRef, type TreeRow } from '../runner/worktrees.ts'
 import { resolve as resolvePath } from 'node:path'
 import { http } from '../backend/http.ts'
 import { openBoard, whereOf } from './open.ts'
@@ -2055,6 +2055,26 @@ async function refusedCheck(run: Run, me: Holder, task: Task, token: string, how
   return true
 }
 
+/**
+ * Holds a task whose run moved refs other than its own branch, with kind `refs_changed`, and puts nothing back:
+ * a person decides. Another task's branch of this board counts unless that task is claimed now, as its own run
+ * moves it then. A task the run already settled stays as it is, and its thread is told the same.
+ */
+async function heldRefs(run: Run, me: Holder, task: number, token: string, changed: string[]): Promise<boolean> {
+  const others = await Promise.all(changed.map((ref) => taskOfRef(ref, boardMark(me.where))))
+  const states = await Promise.all(others.map((other) => (other === null || other === task ? null : run.team.task(other).then((found) => found?.state ?? null, () => null))))
+  const moved = changed.filter((_, at) => states[at] !== 'claimed')
+  if (!moved.length) return false
+  const held = await run.team.taskBlock({ id: task, token, kind: 'refs_changed', reason: movedReason(moved, true) }).then(() => true, () => false)
+  if (held) dropClaim(me, task)
+  else await run.team.reply({ to: task, text: movedReason(moved, false) }).catch(() => {})
+  run.io.err(`${held ? 'blocked' : 'warning'}  #${task}  ${movedReason(moved, held)}`)
+  return true
+}
+
+/** For a board in a file, its folder: a sandboxed agent is given it, to write the board. */
+const boardDirOf = (run: Run) => (run.team.backend.kind === 'file' ? resolvePath(run.team.backend.where, '..') : null)
+
 /** Holds a task whose worktree is taken, as refusedCheck does: the thread gets the fixed reason, this machine what git said. */
 async function heldTree(run: Run, me: Holder, task: number, token: string, reason: string, detail: string) {
   await run.team.taskBlock({ id: task, token, kind: 'worktree_taken', reason }).catch(() => {})
@@ -2147,13 +2167,17 @@ async function runAgent(run: Run, parsed: Parsed, onKind?: (kind: string) => voi
   if (!agent) throw misuse('unknown_agent', named ? `No agent "${named}".` : 'Name an agent: --agent claude, --agent codex, or a command after "--".', `Known agents: ${Object.keys(AGENTS).join(', ')}.`)
   const where = str(parsed.flags, 'runner') ?? 'local'
   const idleMs = idleTimeout(str(parsed.flags, 'idle-timeout'), run.io.env.MUSTER_IDLE_TIMEOUT, agent, where)
-  const planned = planTree({ on: on(parsed.flags, 'task-worktree'), cwd: resolvePath(str(parsed.flags, 'cwd') ?? process.cwd()), where, worktree: str(parsed.flags, 'worktree'), base: str(parsed.flags, 'base'), root: str(parsed.flags, 'worktree-root') ?? run.io.env.MUSTER_WORKTREE_ROOT })
+  const planned = planTree({ on: on(parsed.flags, 'task-worktree'), cwd: resolvePath(str(parsed.flags, 'cwd') ?? process.cwd()), where, worktree: str(parsed.flags, 'worktree'), base: str(parsed.flags, 'base'), root: str(parsed.flags, 'worktree-root') ?? run.io.env.MUSTER_WORKTREE_ROOT, boardDir: boardDirOf(run) })
   // Checked before the board is asked anything: starting a sandbox needs only where the board is.
   if (where !== 'local') return runInCloud(run, parsed, where, agent)
   // These are about a sandbox: on this machine they would do nothing, so they are refused, not ignored.
   const cloudOnly = (['repo', 'template', 'push', 'detach', 'no-install'] as const).find((flag) => (flag === 'repo' || flag === 'template' ? str(parsed.flags, flag) !== undefined : on(parsed.flags, flag)))
   if (cloudOnly) throw misuse(cloudOnly === 'push' ? 'push_unsupported' : 'unknown_flag', `--${cloudOnly} is for a cloud runner, and this run is on this machine.`, 'Add --runner vercel, --runner cloudflare or --runner e2b, or leave it out.')
   const me = await run.team.whoami()
+  // A sandboxed agent writes the board's file and its own claim: both must be in reach.
+  const granted = me.mode === 'file' ? [resolvePath(me.where, '..'), configDir()] : []
+  // Before the claim: a confined agent that could write where task worktrees go could change another task's.
+  if (planned && !on(parsed.flags, 'bypass-permissions')) refuseWritableRoot(planned, granted)
   const cwd = resolvePath(str(parsed.flags, 'cwd') ?? process.cwd())
   const worktree = str(parsed.flags, 'worktree')
   const verifier = newVerifier()
@@ -2172,6 +2196,11 @@ async function runAgent(run: Run, parsed: Parsed, onKind?: (kind: string) => voi
   const tree = planned ? await openTreeOr(planned, task, me.where, { hold: (reason, detail) => heldTree(run, me, task, token, reason, detail), release: () => run.team.taskRelease({ id: task, token }).then(() => dropClaim(me, task)) }) : null
   if (tree === false) return 1
   const at = tree?.path ?? cwd
+  // What the run must leave as it was, compared after each run of the agent and before each check and verdict,
+  // whatever the agent's own sandbox allowed. Once moved, the task is held, and nothing more is answered.
+  const refsBefore = tree && planned ? refsOf(planned.repo) : null
+  let moved = false
+  const refsMoved = async () => (moved ||= refsBefore && tree && planned ? await heldRefs(run, me, task, token, movedRefs(refsBefore, refsOf(planned.repo), tree.branch)) : false)
   const leaseS = (Date.parse(claimed.task.claim!.until) - Date.now()) / 1000
   const env: Record<string, string> = { MUSTER_TASK: String(task), ...(me.profile ? { MUSTER_PROFILE: me.profile } : {}), ...pairs(list(parsed.flags, 'env'), 'env') }
   // With the board's address goes what its owner said of the network it is on, or the agent's own mu would refuse it,
@@ -2195,7 +2224,7 @@ async function runAgent(run: Run, parsed: Parsed, onKind?: (kind: string) => voi
     permissionMode: on(parsed.flags, 'bypass-permissions') ? 'bypass' : 'safe',
     ...(on(parsed.flags, 'full') ? { full: true } : {}),
     // A sandboxed agent settles its task by writing the board's file and its own claim: both must be in reach.
-    ...(me.mode === 'file' || tree ? { writable: [...(me.mode === 'file' ? [resolvePath(me.where, '..'), configDir()] : []), ...(tree?.writable ?? [])] } : {}),
+    ...(me.mode === 'file' || tree ? { writable: [...granted, ...(tree?.writable ?? [])] } : {}),
     ...(str(parsed.flags, 'model') ? { model: str(parsed.flags, 'model')! } : {}),
     ...(resume ? { resume } : {}),
     logDir: join(configDir(), 'runs', `${task}-${Date.now()}`),
@@ -2229,9 +2258,11 @@ async function runAgent(run: Run, parsed: Parsed, onKind?: (kind: string) => voi
     if (result.parsed.costUsd !== undefined) onCost?.(result.parsed.costUsd)
     result = await start(undefined).done
   }
+  if (await refsMoved()) clearInterval(renewing)
   // A task with a check is verifying once the agent says done: the check runs here, under this claim, and a fail sends the agent back.
   let costBefore = 0
   const checked = await verifyUntilDone({
+    guard: async () => !(await refsMoved()),
     team: run.team, task, token, verifier, epoch: claimed.task.claim!.epoch, cwd: at, env: agentEnv(agent, { env, envAllow: (run.io.env.MUSTER_AGENT_ENV ?? '').split(',').filter((name) => /^[A-Z][A-Z0-9_]*$/.test(name)) }),
     signal: AbortSignal.any([run.io.stop, lostClaim.signal]), run: result, describe: (ran) => ({ kind: ran.kind, log: ran.stdoutPath }),
     again: async (attempt, attempts) => {
@@ -2247,6 +2278,7 @@ async function runAgent(run: Run, parsed: Parsed, onKind?: (kind: string) => voi
     },
   })
   if (checked.stopped && !lost) result = { ...result, kind: 'stopped' }
+  await refsMoved()
   clearInterval(renewing)
   onKind?.(result.kind)
   if (result.parsed.costUsd !== undefined) onCost?.(result.parsed.costUsd)
@@ -2268,7 +2300,7 @@ async function runAgent(run: Run, parsed: Parsed, onKind?: (kind: string) => voi
     outcome = await settle().catch(() => 'unsettled')
   }
   if (tree && planned && !lost) {
-    const closed = closeTree(planned.repo, tree, outcome === 'completed')
+    const closed = closeTree(planned.repo, tree, outcome === 'completed' && !moved)
     if (closed.detail) run.io.err(`warning  #${task}  ${redact(closed.detail)}`)
     await run.team.reply({ to: task, text: closed.text }).catch(() => {})
   }
@@ -2296,7 +2328,7 @@ async function worktreesCommand(run: Run, parsed: Parsed) {
   if (verb !== undefined && verb !== 'prune') throw misuse('unknown_command', `Unknown worktrees command "${verb}".`, 'mu worktrees lists them; mu worktrees prune removes those of tasks that are over.')
   if (verb === undefined && (on(parsed.flags, 'force') || on(parsed.flags, 'include-gone'))) throw misuse('invalid_args', '--force and --include-gone are for mu worktrees prune.')
   const repo = repoOf(resolvePath(str(parsed.flags, 'cwd') ?? process.cwd()))
-  const root = str(parsed.flags, 'worktree-root') ?? run.io.env.MUSTER_WORKTREE_ROOT
+  const root = str(parsed.flags, 'worktree-root') ?? run.io.env.MUSTER_WORKTREE_ROOT ?? defaultRoot(repo, boardDirOf(run))
   // Only this board's worktrees are looked up: another board's task 12 is not this one's. A lookup that fails is unknown, and kept.
   const mark = boardMark(run.team.backend.where)
   const state = async (row: TreeRow) => (row.board !== mark ? 'other board' : run.team.task(row.task).then((task) => task?.state ?? 'gone', (error: { reason?: string }) => (error.reason === 'not_found' ? 'gone' : 'unknown')))
