@@ -190,7 +190,8 @@ describe('the log of a check', () => {
 })
 
 describe('running a check', () => {
-  it('runs a check through a confinement a runner gives it, the seam a sandbox wraps the check with', async () => {
+  // Windows: the stand-in confinement is /usr/bin/env around /bin/sh, and a sandbox there would wrap neither.
+  it.skipIf(WINDOWS)('runs a check through a confinement a runner gives it, the seam a sandbox wraps the check with', async () => {
     const dir = tempDir()
     const seen: string[][] = []
     const confine = (argv: string[]) => (seen.push(argv), ['/usr/bin/env', 'CONFINED=yes', ...argv])

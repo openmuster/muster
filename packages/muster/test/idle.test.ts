@@ -5,8 +5,8 @@ import { loadWorkflows } from '../src/daemon/workflows.ts'
 import { workerArgv } from '../src/daemon/runs.ts'
 import { spawn } from 'node:child_process'
 import { chmodSync, mkdirSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
-import { BIN, cli, tempDir } from './helpers.ts'
+import { delimiter, join, sep } from 'node:path'
+import { BIN, cli, tempDir, WINDOWS } from './helpers.ts'
 
 /** Timers on a clock the test moves. */
 function fakeTimers() {
@@ -146,7 +146,8 @@ describe('mu run --idle-timeout', () => {
   const settled = async (dir: string) => JSON.parse((await cli(dir, ['tasks', '--state', 'all', '--json'])).stdout).tasks[0]
   const replies = async (dir: string) => JSON.parse((await cli(dir, ['read', '1', '--json'])).stdout).replies.map((reply: { text: string }) => reply.text)
 
-  it('warns, then stops an agent that prints nothing, and fails its task with kind idle_timeout, said in its thread', async () => {
+  // Windows has no process groups: stopping the agent's sh leaves its sleep, which holds the agent's output open.
+  it.skipIf(WINDOWS)('warns, then stops an agent that prints nothing, and fails its task with kind idle_timeout, said in its thread', async () => {
     const dir = tempDir()
     await cli(dir, ['tasks', 'create', 'work', 't'])
     const started = Date.now()
@@ -166,7 +167,8 @@ describe('mu run --idle-timeout', () => {
     expect(JSON.parse(ran.stdout)).toMatchObject({ outcome: 'failed', kind: 'idle_timeout' })
   })
 
-  it('a runner whose stdout and stderr nobody reads any more still stops a silent agent and fails its task', async () => {
+  // Windows has no process groups: stopping the agent's sh leaves its sleep, which holds the agent's output open.
+  it.skipIf(WINDOWS)('a runner whose stdout and stderr nobody reads any more still stops a silent agent and fails its task', async () => {
     const dir = tempDir()
     await cli(dir, ['tasks', 'create', 'work', 't'])
     const child = spawn(process.execPath, [BIN, 'run', '1', '--idle-timeout', '2s', '--', 'sh', '-c', 'cat >/dev/null; sleep 60'], {
@@ -185,7 +187,7 @@ describe('mu run --idle-timeout', () => {
     const dir = tempDir()
     await cli(dir, ['tasks', 'create', 'work', 't'])
     // Twice as long as the idle timeout in all, a line every 0.4s; settling may take a node start, well under 4s.
-    const ran = await cli(dir, ['run', '1', '--idle-timeout', '4s', '--json', '--', 'sh', '-c', 'cat >/dev/null; i=0; while [ $i -lt 20 ]; do echo step $i; i=$((i+1)); sleep 0.4; done; mu tasks complete $MUSTER_TASK done >/dev/null'], { env: { PATH: `${muBin()}:${process.env.PATH}` } })
+    const ran = await cli(dir, ['run', '1', '--idle-timeout', '4s', '--json', '--', 'sh', '-c', 'cat >/dev/null; i=0; while [ $i -lt 20 ]; do echo step $i; i=$((i+1)); sleep 0.4; done; mu tasks complete $MUSTER_TASK done >/dev/null'], { env: { PATH: `${muBin()}${delimiter}${process.env.PATH}` } })
     expect(JSON.parse(ran.stdout)).toMatchObject({ outcome: 'completed', kind: 'ok' })
     expect(ran.stderr).not.toContain('printed nothing')
   })
@@ -195,7 +197,9 @@ describe('mu run --idle-timeout', () => {
 function muBin() {
   const bin = join(tempDir(), 'bin')
   mkdirSync(bin, { recursive: true })
-  writeFileSync(join(bin, 'mu'), `#!/bin/sh\nexec ${process.execPath} ${BIN} "$@"\n`)
+  // Quoted, with forward slashes, so a Windows path reaches sh (Git's, there) as it is.
+  const posix = (path: string) => `'${path.split(sep).join('/')}'`
+  writeFileSync(join(bin, 'mu'), `#!/bin/sh\nexec ${posix(process.execPath)} ${posix(BIN)} "$@"\n`)
   chmodSync(join(bin, 'mu'), 0o755)
   return bin
 }
