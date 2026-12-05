@@ -2263,11 +2263,6 @@ async function runClaimed(run: Run, parsed: Parsed, agent: Agent, me: Holder, cw
     dropClaim(me, task)
     throw error
   }
-  // With --sandbox, the folder a task worktree goes in is checked before it is made, as --sandbox didn't check it: one made in a secret
-  // folder would keep the task's branch checked out there, and no other folder could take it.
-  const future = makePlan && planned ? treeFolder(planned.repo, boardMark(me.where), task, planned.root) : undefined
-  const secret = future ? secretIn(future, homedir(), configDir()) : undefined
-  if (secret) return giveBack(misuse('sandbox_cwd_has_secrets', `--sandbox can't open a working folder that holds your secrets (${secret}).`, 'Give the task worktrees another folder: --worktree-root <dir>.'))
   // Text synced in from another platform, or posted by an inbound webhook, is instructions no one on the board wrote. It is looked
   // for only where it changes how the agent runs: a bypass not trusted with it, a sandbox, or a command muster can't sandbox, which
   // is warned of unless the text is trusted.
@@ -2281,14 +2276,24 @@ async function runClaimed(run: Run, parsed: Parsed, agent: Agent, me: Holder, cw
   // Outside text makes a bypassed run a sandboxed one: confined, the agent may write the board's folder, and task worktrees there would
   // be every task's agent's to change. Held before its worktree is made; the thread gets why, and this machine where.
   const switched = authors.length > 0 && agent.sandboxes && bypass && !trusted
-  const exposed = switched ? exposedRoot(planned, me, writable) : undefined
-  if (exposed) {
-    const why = `its thread has text from ${authors[0]}, and the task worktrees would go ${exposed.why}. Run it with --trust-external, or put them elsewhere with --worktree-root <dir>.`.slice(0, 900)
-    await run.team.taskBlock({ id: task, token, kind: 'sandbox_unavailable', reason: why }).catch(giveBack)
+  // A switched run that can't be sandboxed as it should is held, never released: taken again, it would meet the same machine. Held,
+  // it waits for a person, who can run it with --trust-external. The thread is read by everyone on it and may be synced elsewhere:
+  // it gets why, and only this machine's stderr gets where.
+  const hold = async (why: string, path?: string): Promise<number> => {
+    const reason = `its thread has text from ${authors[0]}, and ${why}`.slice(0, 900)
+    await run.team.taskBlock({ id: task, token, kind: 'sandbox_unavailable', reason }).catch(giveBack)
     dropClaim(me, task)
-    run.io.err(`blocked  #${task}  ${why}\n         ${exposed.root}`)
+    run.io.err(`blocked  #${task}  ${reason}${path ? `\n         ${path}` : ''}`)
     return 1
   }
+  const exposed = switched ? exposedRoot(planned, me, writable) : undefined
+  if (exposed) return hold(`the task worktrees would go ${exposed.why}. Run it with --trust-external, or put them elsewhere with --worktree-root <dir>.`, exposed.root)
+  // The folder a sandboxed run's task worktree goes in is checked before it is made, as the sandbox's own check comes after: one made
+  // in a secret folder would keep the task's branch checked out there, and no other folder could take it.
+  const future = (makePlan || switched) && planned ? treeFolder(planned.repo, boardMark(me.where), task, planned.root) : undefined
+  const secret = future ? secretIn(future, homedir(), configDir()) : undefined
+  if (secret && makePlan) return giveBack(misuse('sandbox_cwd_has_secrets', `--sandbox can't open a working folder that holds your secrets (${secret}).`, 'Give the task worktrees another folder: --worktree-root <dir>.'))
+  if (secret) return hold(`its working folder holds secrets, which a sandbox can't open. Run it with --trust-external, or put its task worktrees elsewhere with --worktree-root <dir>.`, secret)
   // A task worktree of its own, made or picked up after the claim, so two runs never make one for one task.
   const tree = planned ? await openTreeOr(planned, task, me.where, { hold: (reason, detail) => heldTree(run, me, task, token, reason, detail), release: () => run.team.taskRelease({ id: task, token }).then(() => dropClaim(me, task)) }) : null
   if (tree === false) return 1
@@ -2304,15 +2309,8 @@ async function runClaimed(run: Run, parsed: Parsed, agent: Agent, me: Holder, cw
     } catch (error) {
       return giveBack(error)
     }
-    if (!('plan' in ready)) {
-      // Never released: taken again, it would meet the same machine. Held, it waits for a person, who can run it with --trust-external.
-      const cause = 'secret' in ready ? `a sandbox can't open a working folder that holds your secrets (${ready.secret}). Run it with --trust-external, or in the repository's folder.` : `this machine can't sandbox ${agent.name}: ${ready.detail}. Run it with --trust-external, or where it can be sandboxed.`
-      const why = `its thread has text from ${authors[0]}, and ${cause}`.slice(0, 900)
-      await run.team.taskBlock({ id: task, token, kind: 'sandbox_unavailable', reason: why }).catch(giveBack)
-      dropClaim(me, task)
-      run.io.err(`blocked  #${task}  ${why}`)
-      return 1
-    }
+    if ('secret' in ready) return hold("its working folder holds secrets, which a sandbox can't open. Run it with --trust-external, or in the repository's folder.", ready.secret)
+    if (!('plan' in ready)) return hold(`this machine can't sandbox ${agent.name}: ${ready.detail}. Run it with --trust-external, or where it can be sandboxed.`)
     // Confined now, the agent can change what a check later runs outside the sandbox: the check is asked for trust as for any confined run.
     if (await refusedCheck(run, me, claimed.task, token, { confined: true, trusted: on(parsed.flags, 'trust-check') })) return 1
     plan = ready.plan

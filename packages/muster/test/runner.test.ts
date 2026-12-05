@@ -1213,7 +1213,14 @@ describe('mu run with outside text', () => {
       const held = await cli(dir, ['run', String(hidden.id), '--agent', 'claude', '--task-worktree', '--cwd', at, '--bypass-permissions', '--worktree-root', join(dir, '.ssh', 'trees')], { env })
       expect(existsSync(join(dir, 'where'))).toBe(false)
       expect(held.code).toBe(1)
-      expect(await one(dir, hidden.id)).toMatchObject({ state: 'blocked', hold: { kind: 'sandbox_unavailable', reason: expect.stringMatching(/a sandbox can't open a working folder that holds your secrets \(\S+\/\.ssh\)/) } })
+      // Held before its worktree is made: the task's branch isn't left checked out in the secret folder.
+      expect(existsSync(join(dir, '.ssh', 'trees'))).toBe(false)
+      const after = await one(dir, hidden.id)
+      expect(after).toMatchObject({ state: 'blocked', hold: { kind: 'sandbox_unavailable', reason: expect.stringContaining('its working folder holds secrets') } })
+      expect(after.hold!.reason).toContain('--worktree-root <dir>')
+      // The thread is synced elsewhere: it names no folder on this machine, which stderr does.
+      for (const path of [dir, realpathSync(dir)]) expect(after.hold!.reason).not.toContain(path)
+      expect(held.stderr).toContain(join(dir, '.ssh'))
     } finally {
       board.close()
     }
@@ -1349,7 +1356,7 @@ describe('mu run with outside text', () => {
     }
   }, 30_000)
 
-  it('a synced task whose working folder holds your secrets is blocked, naming the secret', async () => {
+  it('a synced task whose working folder holds your secrets is blocked, naming the secret on this machine alone', async () => {
     const dir = tempDir()
     mkdirSync(join(dir, '.ssh'))
     const board = await synced(dir)
@@ -1363,7 +1370,10 @@ describe('mu run with outside text', () => {
       const after = await one(dir, made.id)
       expect(after.state).toBe('blocked')
       expect(after.hold?.kind).toBe('sandbox_unavailable')
-      expect(after.hold?.reason).toContain(join(dir, '.ssh'))
+      expect(after.hold?.reason).toContain('its working folder holds secrets')
+      // The thread is synced elsewhere: it names no folder on this machine, which stderr does.
+      for (const path of [dir, realpathSync(dir)]) expect(after.hold?.reason).not.toContain(path)
+      expect(run.stderr).toContain(join(dir, '.ssh'))
       expect(existsSync(join(dir, 'claude.args'))).toBe(false)
     } finally {
       board.close()
