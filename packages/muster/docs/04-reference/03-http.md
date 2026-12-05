@@ -354,5 +354,7 @@ whose `Host` isn't its own or one named with `--allow-host`.
 
 `GET /api/board/health` answers `200 { "ok": { "version": "..." } }` with no
 token, for a container's health check or a load balancer. It says nothing
-about the board. Sending schedules, importing sync and
+about the board, and doesn't open it. While another process holds the board's
+file, such as a `mu` command upgrading it, `mu serve` goes on answering
+`health`, and a request that needs the board waits until the file is free. Sending schedules, importing sync and
 running watchers are the server's own work: no route asks for them.

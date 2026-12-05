@@ -24,6 +24,13 @@ export type Backend = {
   kind: 'file' | 'http'
   /** Where the board is, for people: a path or a URL. */
   where: string
+  /**
+   * Opens the board without blocking this thread, waiting out another process that holds its file: what a
+   * long-lived process (`mu serve`, the daemon, a module's host) awaits before it touches the board. Throws `busy`
+   * if the file stays held; the next call tries again. A CLI command needn't call it: its first request opens the
+   * board, waiting in its own thread. Only a backend that opens a file.
+   */
+  ready?(): Promise<void>
   /** Who a request with no token is from, on a backend that decides that itself. */
   self(profile: string | null): Promise<Caller>
   /** The board's own list of tokens, where it has one: what `mu serve` checks each request's token against. */
