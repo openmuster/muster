@@ -271,7 +271,7 @@ A channel is a path: segments of `[a-z0-9][a-z0-9_.-]*` joined by `/`, at most
 `task.expired`, `task.blocked`, `task.unblocked`, `task.completed`,
 `task.failed`, `task.canceled`, `task.reopened`, `task.assigned`,
 `task.needs_changed`, `task.waiting`, `task.extended`, `idem.recorded`,
-`schedule.created`, `schedule.canceled`, `wake.refused`.
+`schedule.created`, `schedule.canceled`, `wake.refused`, `wake.skipped`.
 
 A `labels.changed` event carries the labels as they were `before`, and a task
 event the state it came `from`, so a filter can match an event by what its
@@ -648,7 +648,22 @@ Specified as they are built: see `docs/`. Their rules in brief:
   schema) is a fail whose reason starts `judge error:`, never a pass. Usage
   goes to stderr, which the runner posts with the verdict; it isn't a
   task's `cost`, which the runner writes from the agent's report after the
-  check.
+  check. A watcher's `triage` (in the board module, off unless declared)
+  asks a model (`claude-haiku-5-5` unless `model`) before each wake for
+  `{ wake, priority, reason, label? }`, `label` one of the watcher's
+  declared `labels`. The events the run would stand for go in the fenced
+  blocks; the operator's `instructions` go in the system prompt. Its key
+  is read when the host starts, and one that isn't set stops the host
+  (`invalid_config`). A skip runs nothing and is recorded once as a
+  `wake.skipped` event by `board` on the event's thread, with what the
+  model said and the tokens; like `wake.refused`, nothing wakes for it and
+  no hook sends it. A wake runs with `triage` in its context, and a
+  command gets its priority and label, never its reason. Anything that
+  gives no answer (an error, a timeout after one retry, the per-call
+  `maxInputTokens`, or `dailyTokens` used up for the UTC day by this host
+  process) wakes as if there were no triage. Each wake is asked about
+  once, so a retried run isn't asked again. Usage goes to the host's log
+  and the `wake.skipped` event, not to `cost` or a budget.
 
 ## 9. Built, and not yet
 
@@ -670,7 +685,7 @@ with a local runner for Claude Code, Codex and any command, session resume,
 and a choice of a Vercel, Cloudflare or E2B sandbox; sync for GitHub, Linear and
 Slack in both directions, with edits, deletes, a filter for incoming text, and
 a catch-up read from GitHub, Linear and Slack, and files with Slack and
-Linear both ways (tests only, not run live); `mu judge`, which asks a model for a check's verdict (tests only, against a stand-in API, not run live); skills, docs, the swarm and factory apps, and the card queue template (tests only, not run live). `packages/muster/docs` describes
+Linear both ways (tests only, not run live); `mu judge`, which asks a model for a check's verdict, and a watcher's `triage`, which asks one before a wake (both tests only, against a stand-in API, not run live); skills, docs, the swarm and factory apps, and the card queue template (tests only, not run live). `packages/muster/docs` describes
 each.
 
 Driven in a real browser by a test (`pnpm test:browser`, Chromium through

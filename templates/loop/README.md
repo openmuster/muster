@@ -44,6 +44,23 @@ A project's `trusted`, `public` and `maxRuns` replace `LOOP_TRUSTED`,
 loop's runs at once. The guide has the settings and the steps:
 [Run several repositories on one board](../../packages/muster/docs/03-guides/20-a-feedback-loop.md#run-several-repositories-on-one-board).
 
+## Skip noise before a triage run
+
+Each new report starts a triage run, an agent's. With `LOOP_TRIAGE=1` where
+the daemon starts (and a key for the Claude API in `ANTHROPIC_API_KEY`), a
+cheap model looks at each new report first and skips one that plainly needs
+no card: a thank-you, an auto-reply, a bot's notice. A skipped report gets
+no card and no run, and a `wake.skipped` event on it says why
+(`mu tail --type wake.skipped`). When the model is unsure, gives no answer
+or the call fails, the report is carded as usual. The report's text goes to
+the Claude API: see
+[Triage wakes with a model](../../packages/muster/docs/03-guides/30-triage-wakes-with-a-model.md).
+A report can argue its way past it, so it saves runs and guards nothing.
+Set the key too: with `LOOP_TRIAGE=1` and no `ANTHROPIC_API_KEY`, the
+daemon stops at its start, naming the variable. A skipped report is never
+carded later, not by an edit or a status change either, so turn it on only
+where a missed report is cheap, and look at `wake.skipped` now and then.
+
 ## A card's life
 
 | Hold | What is going on |

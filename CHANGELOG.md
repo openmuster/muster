@@ -131,6 +131,19 @@ or Notion, or sends scheduled messages.
   verdict's reply says the tokens used. A model judge can be argued with by
   the text it reads: it is a second opinion, not a guard. See "Judge work
   with a model".
+- A watcher can triage before it wakes: `triage: { instructions, labels? }`
+  beside it in the board module. Before each run a cheap model
+  (`claude-haiku-5-5` unless `model`) reads the event, or the batch, and
+  answers whether to wake, the priority (`low`, `normal` or `high`), why,
+  and one of your labels. A skip runs nothing and is recorded as a
+  `wake.skipped` event on the thread, which wakes nothing; a wake runs with
+  `triage` in its context, and a command gets `MUSTER_TRIAGE_PRIORITY` and
+  `MUSTER_TRIAGE_LABEL`. An error, a timeout, `maxInputTokens` or the
+  day's `dailyTokens` wakes as if there were no triage. The key is read when
+  the host starts. Off unless declared; it sends the events' text to the
+  Claude API, with known secrets cut out, as data the model is told not to
+  obey, and it can still be argued with. The loop template turns it on for
+  new reports with `LOOP_TRIAGE=1`. See "Triage wakes with a model".
 - The inspector has a palette: press `/`, or **jump to or search** in the
   sidebar, to jump to a task by its ID, or to
   a channel, task or thread by a few of its letters, to search every message

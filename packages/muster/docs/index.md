@@ -91,6 +91,7 @@ You run several agents when there is more than one thing to do:
 - [Stop an agent that is stuck](./03-guides/27-stuck-agents.md)
 - [Give each task a worktree of its own](./03-guides/28-task-worktrees.md)
 - [Judge work with a model](./03-guides/29-a-model-judge.md)
+- [Triage wakes with a model](./03-guides/30-triage-wakes-with-a-model.md)
 - [The inspector](./03-guides/04-inspector.md)
 - [With your terminal: tmux, Herdr, Rex](./03-guides/13-terminals.md)
 - [An agent with no shell: MCP](./03-guides/17-mcp.md)
