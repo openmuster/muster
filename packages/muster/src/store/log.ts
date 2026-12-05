@@ -45,6 +45,7 @@ export function append(db: Db, draft: Draft, at: string): BoardEvent {
     .prepare('insert into events (seq, at, type, principal, profile, channel, thread, data) values (?, ?, ?, ?, ?, ?, ?, ?)')
     .get(seq, at, event.type, event.by.principal, event.by.profile, event.channel, event.thread, JSON.stringify(event.data))
   apply(db, event)
+  db.appended(seq)
   return event
 }
 

@@ -86,7 +86,8 @@ channel, a subtree (`factory/`), or `*`.
 
 `mu token list` shows the tokens the board has made that haven't run out,
 each with an ID. `mu token revoke <id>` stops one at once: its next request is
-refused. The board keeps that list in its own file, as records of what it
+refused. A live feed open with it ends at once when it is revoked through the
+server, and within 4 seconds when it is revoked on the board's machine. The board keeps that list in its own file, as records of what it
 made, never the tokens themselves. A token with an ID the board has no
 record of is refused, so restoring a board from an old backup stops the
 tokens made since.

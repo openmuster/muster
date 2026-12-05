@@ -64,6 +64,12 @@ export type Backend = {
     /** A cause handle for a run woken by event `seq`: what the run writes with is stamped one hop further on. */
     cause(request: Parameters<typeof deliveries.cause>[1]): Promise<ReturnType<typeof deliveries.cause>>
   }
+  /**
+   * Calls `listener` with the newest seq each time a write this backend made appends to the log, once it commits:
+   * what `mu serve`'s live feed wakes on. Only a backend that writes the board's file in this process; writes from
+   * other processes are found by looking at `head`.
+   */
+  onAppend?(listener: (seq: number) => void): () => void
   /** The board's own requests to join, where it keeps them: what `mu serve` answers them from. */
   joinStore?: () => Joins
   /** Asking to join (no token needed), and answering: listing, approving with what the token may do, refusing. */

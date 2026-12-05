@@ -415,6 +415,13 @@ on `claim_lost` stops the command: SIGTERM to the group, SIGKILL after a grace.
   `tail --after` or the live feed (`after`, `Last-Event-ID`), is refused with
   `cursor_ahead` and the board's head: the board was most likely restored
   from a backup, and reading on from it would skip what is written next.
+- The live feed (`GET /api/board/feed`) reads the log only when something was
+  appended past its cursor. A write the server makes wakes its feeds at once.
+  For writes by other processes, one look at the board's head every 2 s,
+  shared by every feed, wakes those behind it. Each feed checks its token, or
+  its sign-in, every 4 s: a token revoked or run out elsewhere ends its feeds
+  within 4 s, and one revoked through the server ends them at once. N idle
+  feeds cost one query per 2 s and N token checks per 4 s.
 - Search (`read --text`, `mu search`) uses SQLite FTS5.
 - A reader may store its place: `--cursor <name>` keeps the last `seq` it was
   shown under that name, per profile.

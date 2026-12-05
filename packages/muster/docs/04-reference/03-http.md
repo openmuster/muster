@@ -235,6 +235,16 @@ happens. Each event's `id` is its cursor.
 | `channel`, `re`, `by`, `mentions`, `text` | As for `mu tail` |
 | `label`, `type` | Repeatable |
 
+An event written through the server reaches its open feeds at once. One
+written by another process on the board's machine, such as a `mu` command or
+the daemon, arrives within 2 seconds: the server looks at the board's head
+that often, once for all its feeds.
+
+The feed's token is checked again every 4 seconds, and a sign-in's person
+too. A feed ends within 4 seconds of its token running out, or of
+`mu token revoke` on the board's machine. A token revoked through the server
+(`mu token revoke` against its URL) ends its feeds at once.
+
 Reconnecting with `Last-Event-ID` resumes from that cursor, with no event
 missed or repeated. A browser's `EventSource` does this by itself, but can't
 send the token header: have your own server hold the feed and pass it on.

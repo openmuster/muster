@@ -149,6 +149,7 @@ export function file(options: FileOptions = {}): Backend {
       refuse: async (request) => deliveries.refuse(ctx(), request),
       cause: async (request) => deliveries.cause(ctx(), request),
     },
+    onAppend: (listener) => open().onAppend(listener),
     joinStore: () => dbJoins(open(), () => (options.now ?? (() => new Date()))().getTime()),
     // On the board's own machine the caller is its owner: they answer requests to join.
     joins: {
