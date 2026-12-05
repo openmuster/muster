@@ -200,7 +200,13 @@ export const spawnWorker: Spawner = (worker) =>
         const pid = child.pid
         try {
           addWorker(lock.where, lock.channel, pid)
-          child.once('exit', () => dropWorker(lock.where, lock.channel, pid))
+          child.once('exit', () => {
+            try {
+              dropWorker(lock.where, lock.channel, pid)
+            } catch {
+              // Left behind: its process has ended, so it holds nothing, and the next look clears it.
+            }
+          })
         } catch {
           // Not recorded (it ended already, or the folder can't be written): the worker runs all the same, and
           // the most it costs is a second worker an answer starts on the run.

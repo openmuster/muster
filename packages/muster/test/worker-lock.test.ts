@@ -128,24 +128,27 @@ describe("a run's worker lock", () => {
   it("the workers the daemon started hold their run while they run, and only their own board's", async () => {
     const dir = tempDir()
     const where = join(dir, 'board', 'main.db')
-    // The worker: a program that runs until the test writes to its pipe.
-    const pipe = join(dir, 'go')
-    execFileSync('mkfifo', [pipe])
-    const bin = join(dir, 'worker')
-    writeFileSync(bin, `#!/bin/sh\nread line < ${pipe}\n`)
-    chmodSync(bin, 0o755)
     const a = holder()
     await a.started
-    const saved = process.env.MUSTER_BIN
-    process.env.MUSTER_BIN = bin
+    // Each worker: a program that runs until the test writes to its own pipe.
+    const pipes: string[] = []
     try {
       // A crew of two on one run: neither waits on the other.
-      for (const name of ['agent-1', 'agent-2']) await spawnWorker({ name, argv: ['run', '--ready', 'cards/card-7', '--loop'], lock: { where, channel: 'cards/card-7' } })
-    } finally {
-      if (saved === undefined) delete process.env.MUSTER_BIN
-      else process.env.MUSTER_BIN = saved
-    }
-    try {
+      for (const name of ['agent-1', 'agent-2']) {
+        const pipe = join(dir, `${name}.pipe`)
+        execFileSync('mkfifo', [pipe])
+        writeFileSync(join(dir, name), `#!/bin/sh\nread line < ${pipe}\n`)
+        chmodSync(join(dir, name), 0o755)
+        const saved = process.env.MUSTER_BIN
+        process.env.MUSTER_BIN = join(dir, name)
+        try {
+          await spawnWorker({ name, argv: ['run', '--ready', 'cards/card-7', '--loop'], lock: { where, channel: 'cards/card-7' } })
+          pipes.push(pipe)
+        } finally {
+          if (saved === undefined) delete process.env.MUSTER_BIN
+          else process.env.MUSTER_BIN = saved
+        }
+      }
       expect(readdirSync(workersDir(where, 'cards/card-7')).filter((name) => name.startsWith('worker-'))).toHaveLength(2)
       // Checked from a shell in another time zone and language than the daemon's.
       const refused = await lock(dir, 'cards/card-7', a.pid(), { TZ: 'Pacific/Auckland', LANG: 'de_DE.UTF-8', LC_ALL: 'de_DE.UTF-8' })
@@ -153,10 +156,12 @@ describe("a run's worker lock", () => {
       // Another board on this machine, with a run of the same name, isn't held up by it.
       expect((await lock(tempDir(), 'cards/card-7', a.pid())).code).toBe(0)
       // The workers end: the daemon takes them off the run, and the run is free.
-      writeFileSync(pipe, 'done\n')
+      for (const pipe of pipes.splice(0)) writeFileSync(pipe, 'done\n')
       await vi.waitFor(() => expect(readdirSync(workersDir(where, 'cards/card-7'))).toEqual([]), { timeout: 10_000 })
       expect((await lock(dir, 'cards/card-7', a.pid())).code).toBe(0)
     } finally {
+      // Whatever failed, no worker of this test is left waiting.
+      for (const pipe of pipes) writeFileSync(pipe, 'done\n')
       await a.end()
     }
   })
