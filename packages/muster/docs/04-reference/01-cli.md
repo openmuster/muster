@@ -157,6 +157,10 @@ housekeeping
   skills path | skills install --to <dir>
   completion zsh|bash|fish       a script that completes mu's commands and
                                  flags in that shell
+  docs [<topic>]                 the docs that ship with mu, as markdown;
+                                 with no topic, the list of pages
+  docs search <words> [--limit n]
+                                 the sections that best match, by page
 
 agents without a shell
   mcp                            the board as one MCP tool, on stdin/stdout
@@ -227,6 +231,29 @@ lists and nothing else. It opens no board. Where each shell reads it:
 
 A shell it has no script for is refused with `unknown_shell`, and the hint
 names the one you likely meant.
+
+## Read the docs offline
+
+`mu docs` prints the docs that ship in the package, the pages of this site,
+so a person or an agent can read them with no network. With no topic, it
+lists every page by its topic: its path without the numbers that order it,
+such as `concepts/tasks` or `reference/cli`. A page's last word is enough
+when only one page ends in it, so `mu docs tasks` prints the tasks page.
+
+```text
+$ mu docs search a claim from a run that keeps nothing --limit 3
+concepts/tasks  A claim from a run that keeps nothing
+reference/cli   Read the docs offline
+concepts/tasks  Claims
+```
+
+`mu docs search <words>` ranks every `##` and `###` section of every page by
+BM25 (Best Matching 25, the usual ranking of text search engines), a word
+counting for more in a heading or a page's title, and prints the
+page and heading of the 10 best, or of `--limit n`. With `--json`, each
+result also has the heading's `anchor` and its `score`. A topic that is no
+page is refused with `unknown_topic`, and the hint names the page you likely
+meant; a word two pages end in, such as `overview`, is `ambiguous_topic`.
 
 ## Output
 

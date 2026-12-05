@@ -9,7 +9,8 @@ import { cursorAhead, Failure, misuse } from '../failure.ts'
 import { ROOT, board, type Board } from '../handle.ts'
 import type { Host } from '../watch/host.ts'
 import { processStart } from '../process.ts'
-import { cursor, duration, GLOBAL, id, list, on, pairs, parse, str, type Flags, type Parsed, type Spec } from './args.ts'
+import { cursor, duration, GLOBAL, id, list, on, pairs, parse, str, type Flags, type Parsed, type Spec, distance } from './args.ts'
+import { findPage, pageText, readPages, searchDocs } from './docs.ts'
 import { dropClaim, heldClaim, keepClaim, type Holder } from './claims.ts'
 import { eventLine, messageLines, reportText, span, taskRow, taskState, jsonText, terminalText, threadLines, who } from './format.ts'
 import { FAILING_PAUSE, clashWithWorkflows, daemonWorkflows, runDaemon } from '../daemon/daemon.ts'
@@ -754,6 +755,30 @@ const commands: Record<string, Command> = {
       }
       const script = completion(shell as Shell)
       print(run, { shell, script }, () => script)
+    },
+  },
+
+  docs: {
+    spec: { value: ['limit'] },
+    board: false,
+    async run(run, parsed) {
+      const pages = readPages()
+      const [topic, ...rest] = parsed.positionals
+      if (topic === 'search') {
+        const query = rest.join(' ')
+        if (!query.trim()) throw misuse('missing_query', 'Say what to look for: mu docs search <words>.')
+        const limit = str(parsed.flags, 'limit')
+        if (limit !== undefined && !/^[1-9][0-9]*$/.test(limit)) throw misuse('invalid_limit', '--limit takes a whole number above 0.')
+        const results = searchDocs(pages, query, limit === undefined ? 10 : Number(limit))
+        const width = Math.max(0, ...results.map((found) => found.topic.length))
+        return print(run, { results }, () => (results.length === 0 ? 'nothing found' : results.map((found) => `${found.topic.padEnd(width)}  ${found.heading}`).join('\n')))
+      }
+      if (topic === undefined) {
+        const width = Math.max(...pages.map((page) => page.topic.length))
+        return print(run, { topics: pages.map(({ topic, path, title, description }) => ({ topic, path, title, description })) }, () => pages.map((page) => `${page.topic.padEnd(width)}  ${page.title}`).join('\n'))
+      }
+      const page = findPage(pages, topic)
+      print(run, { topic: page.topic, path: page.path, title: page.title, description: page.description, markdown: page.markdown }, () => pageText(page))
     },
   },
 
@@ -2537,16 +2562,6 @@ const ALIASES: Record<string, string> = {
   watch: 'tail',
   ls: 'channels',
   send: 'post',
-}
-
-const distance = (a: string, b: string): number => {
-  let row = Array.from({ length: b.length + 1 }, (_, at) => at)
-  for (let i = 1; i <= a.length; i++) {
-    const next = [i]
-    for (let j = 1; j <= b.length; j++) next[j] = Math.min(row[j]! + 1, next[j - 1]! + 1, row[j - 1]! + (a[i - 1] === b[j - 1] ? 0 : 1))
-    row = next
-  }
-  return row[b.length]!
 }
 
 /** The command a name that isn't one was most likely meant to be: what another tool calls it, or a slip of the keys. */

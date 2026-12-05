@@ -117,6 +117,10 @@ housekeeping
   skills path | skills install --to <dir>
   completion zsh|bash|fish       a script that completes mu's commands and
                                  flags in that shell
+  docs [<topic>]                 the docs that ship with mu, as markdown;
+                                 with no topic, the list of pages
+  docs search <words> [--limit n]
+                                 the sections that best match, by page
 
 agents without a shell
   mcp                            the board as one MCP tool, on stdin/stdout

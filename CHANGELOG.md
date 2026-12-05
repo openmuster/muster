@@ -51,6 +51,11 @@ daemon logs, or whose outgoing webhooks or watchers give up on an event.
 - `mu completion zsh|bash|fish` prints a script that completes `mu` and
   `muster`: commands, a command's forms and its flags. It is made from the
   help, so it offers what `mu help --all` lists, and it opens no board.
+- `mu docs` prints the docs that ship in the package, offline: with no topic
+  the list of pages, with one (`mu docs concepts/tasks`, or `mu docs tasks`)
+  that page's markdown. `mu docs search <words>` ranks the pages' sections by
+  BM25 and prints each page and heading. An unknown topic is refused with
+  the page you likely meant. The MCP tool runs `docs` too.
 
 - `mu serve` limits what one address may do on the routes anyone who
   reaches the board can call. Asking to join (`joinAsk`) counts every

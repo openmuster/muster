@@ -474,7 +474,8 @@ Built and covered by tests, some of it only against stand-ins (listed further
 down): sections 3 to 7, typed blocks and schemas, files, private
 channels, budgets a board keeps, compaction (`mu board compact`), `mu report` on how tasks went and an
 estimate before a worker starts, backups; `mu doctor`, which checks a machine's setup and changes nothing;
-`mu completion` for zsh, bash and fish, made from the help;
+`mu completion` for zsh, bash and fish, made from the help; `mu docs`, the
+shipped docs offline with a BM25 search, also on the MCP tool;
 `mu inbox` and the `for` filter;
 the daemon and board modules (schedules, watchers, sync, and outgoing and inbound webhooks declared in code, registered workflows and a
 suggest-only mode for them, a sleep grace for leases, the LaunchAgent, a restart-storm guard and a slower
