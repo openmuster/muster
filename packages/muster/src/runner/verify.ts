@@ -34,6 +34,24 @@ export type CheckOutcome = { pass: boolean; reason: string; output: string; abor
 /** The hold a task gets when its check couldn't run: no attempt is used, and a person unblocks it once it can. */
 export const CHECK_UNAVAILABLE = 'check_unavailable'
 
+/**
+ * The hold a task gets when its runner won't run its check without its operator's word: the check was set from
+ * inside a run, the board is a file an agent could write, or the check changed after the runner claimed it.
+ */
+export const CHECK_NEEDS_TRUST = 'check_needs_trust'
+
+/**
+ * Whether the board's check is the one a runner read when it claimed the task: the same command or judge, the
+ * same attempts and timeout, marked from a run or not alike. How often it has failed is the board's to count.
+ */
+export function sameCheck(a: TaskCheck | null, b: TaskCheck | null): boolean {
+  if (a === null || b === null) return a === b
+  const run = (check: TaskCheck) => ('judge' in check ? ['judge', check.judge] : ['command', check.command])
+  const [kindA, textA] = run(a)
+  const [kindB, textB] = run(b)
+  return kindA === kindB && textA === textB && a.attempts === b.attempts && a.timeout === b.timeout && (a.fromRun === true) === (b.fromRun === true)
+}
+
 /** How much of a check's output is kept and posted: its last part, where a failure says what failed. */
 export const OUTPUT_MAX = 6000
 
@@ -63,7 +81,7 @@ export function judgeVerdict(stdout: string): JudgeVerdict | null {
  * How a check's process is started: given `['/bin/sh', '-c', command]`, the argv to run instead. A check
  * runs code the agent just changed, so a runner that keeps its agent in a sandbox runs the check in the same
  * one, by wrapping it here. With none, it runs as the runner does, and a runner asks for `--trust-check`
- * before it runs a check after a confined agent.
+ * before it runs a check after a confined agent, or any check on a board in a file.
  */
 export type Confine = (argv: string[]) => string[]
 
@@ -171,10 +189,35 @@ export type VerifyOptions<R> = {
    * the task.
    */
   guard?: () => Promise<boolean>
+  /**
+   * The task's check as this runner read it when it claimed the task, null for none. Only that check is run:
+   * one the board says differs from it, or that was added or taken away since, isn't run or answered, and the
+   * task is held as `check_needs_trust`, with no attempt used. On a board in a file, the agent may have
+   * written it. Left out, the board's check is run as it is now.
+   */
+  expected?: TaskCheck | null
 }
 
-/** How verifying ended: the last run, whether the check was stopped (no verdict written), whether it was held as `check_unavailable`, and what each judge's model call used, when it said. */
-export type Verified<R> = { run: R; stopped: boolean; held: boolean; used: ModelUsage[] }
+/**
+ * How verifying ended: the last run, whether the check was stopped (no verdict written), whether the task was
+ * held and with which `hold` kind (`check_unavailable`, `check_needs_trust`), whether it turned up completed
+ * though its check never passed here (`unchecked`: its check was taken away, on a board an agent can write),
+ * and what each judge's model call used, when it said.
+ */
+export type Verified<R> = { run: R; stopped: boolean; held: boolean; hold?: string; unchecked?: true; used: ModelUsage[] }
+
+/** Why a task whose check isn't the one claimed is held: the check, as it is now, is never run. */
+const changedCheck = (what: string) => `${what} after this runner claimed the task, so it wasn't run: a person reads the check, then unblocks the task for a runner`
+
+/**
+ * Whether a completed task was completed under this claim, or by a write that left no event (an agent that wrote
+ * the board's file), rather than under a later claim: only a later claim's completion is someone else's.
+ */
+async function completedUnder(team: Board, id: number, epoch: number): Promise<boolean> {
+  const { events } = await team.events({ after: 0, filter: { re: id, types: ['task.completed'] } })
+  const last = (events.at(-1)?.data as { epoch?: unknown } | undefined)?.epoch
+  return !(typeof last === 'number' && last > epoch)
+}
 
 /**
  * Runs a verifying task's check, says on its thread how it went, and answers it on the board, for as long as
@@ -183,17 +226,34 @@ export type Verified<R> = { run: R; stopped: boolean; held: boolean; used: Model
  * couldn't run holds the task as `check_unavailable` instead: no attempt is used, and the work isn't run
  * again. A task that isn't verifying under this claim is left as it is: the caller settles it as it would
  * have without a check. What a judge says its model used goes with its verdict, so the board records it.
+ * Given `expected`, only the check the runner claimed the task with is ever run (see `expected`).
  */
 export async function verifyUntilDone<R>(options: VerifyOptions<R>): Promise<Verified<R>> {
   const { team, task: id } = options
   let run = options.run
   const used: ModelUsage[] = []
-  const end = (stopped: boolean, held = false): Verified<R> => ({ run, stopped, held, used })
+  const end = (stopped: boolean, hold?: string): Verified<R> => ({ run, stopped, held: hold !== undefined, ...(hold !== undefined ? { hold } : {}), used })
+  const expected = options.expected
   for (;;) {
     const task = await team.task(id)
-    if (!task || task.state !== 'claimed' || !task.verifying || task.check === null || task.claim?.epoch !== options.epoch) return end(false)
+    // Completed under this claim with a check this runner never passed: its check was taken away, or the board's
+    // file written, before its holder said done. No claim is left to hold it by: it is said, and not counted as done.
+    if (expected && task?.state === 'completed' && (await completedUnder(team, id, options.epoch).catch(() => true))) {
+      await team.reply({ to: id, text: "completed without its check: the check this runner claimed it with was taken away, or the board was written, before it was said done. Nothing checked it: reopen it to have it checked." }).catch(() => {})
+      return { ...end(false), unchecked: true }
+    }
+    if (!task || task.state !== 'claimed' || !task.verifying || task.claim?.epoch !== options.epoch) return end(false)
+    // Only the check read at the claim runs. One changed, added or taken away since is held for a person:
+    // the agent may have written it, and nothing it wrote runs on this machine.
+    if (expected !== undefined && !sameCheck(expected, task.check)) {
+      const reason = changedCheck(expected === null ? 'a check was added' : task.check === null ? 'its check was taken away' : 'its check was changed')
+      if (options.guard && !(await options.guard())) return end(false)
+      const held = await team.taskBlock({ id, token: options.token, kind: CHECK_NEEDS_TRUST, reason }).then(() => true, () => false)
+      return end(false, held ? CHECK_NEEDS_TRUST : undefined)
+    }
+    if (task.check === null) return end(false)
     if (options.guard && !(await options.guard())) return end(false)
-    const check = task.check
+    const check = expected ? { ...expected, failed: task.check.failed } : task.check
     const attempt = check.failed + 1
     const root = (await team.readThread({ id })).message
     const input: JudgeInput = {
@@ -212,7 +272,7 @@ export async function verifyUntilDone<R>(options: VerifyOptions<R>): Promise<Ver
     if (outcome.unavailable) {
       const reason = `${kind === 'judge' ? 'its judge' : 'its check'} couldn't run, so no attempt was used: ${outcome.reason}`.slice(0, 900)
       const held = await team.taskBlock({ id, token: options.token, kind: CHECK_UNAVAILABLE, reason }).then(() => true, () => false)
-      return end(false, held)
+      return end(false, held ? CHECK_UNAVAILABLE : undefined)
     }
     const answered = await team.taskVerdict({ id, token: options.token, pass: outcome.pass, reason: outcome.reason.slice(0, 900), ...(options.verifier ? { verifier: options.verifier } : {}), ...(outcome.usage ? { usage: outcome.usage } : {}) })
     if (outcome.pass || answered.task.state !== 'claimed') return end(false)
