@@ -48,7 +48,9 @@ The page shows:
   [Access](../01-concepts/11-access.md#let-an-agent-ask-to-join).
 
 The page updates live as the board changes. Until the board first answers,
-a list shows rows of dim dots where its rows will be. The view is in the
+a list shows rows of dim dots where its rows will be, and the header says
+`connecting`. Then it says `live`, and `reconnecting` only if the page loses
+the board after that, such as when `mu inspect` stops. The view is in the
 URL, so a link opens the same place.
 
 Every view is a link: Tab reaches it, Enter opens it, and it opens in a new
