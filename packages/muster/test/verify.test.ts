@@ -171,8 +171,18 @@ describe('running a check', () => {
     const hung = await runCheck(check(`sh -c 'sleep 30' & echo $! > ${dir}/child; sleep 30`, { timeout: 1 }), { cwd: dir, env, graceMs: 200 })
     expect(hung).toMatchObject({ pass: false, reason: 'ran past its timeout of 1s and was stopped', aborted: false })
     expect(Date.now() - started).toBeLessThan(10_000)
+    // The child it started got the signal too. Some systems reap it a moment later, so wait a little for it to go.
     const child = Number(readFileSync(`${dir}/child`, 'utf8'))
-    expect(() => process.kill(child, 0)).toThrow()
+    const alive = () => {
+      try {
+        process.kill(child, 0)
+        return true
+      } catch {
+        return false
+      }
+    }
+    for (let waited = 0; alive() && waited < 5_000; waited += 50) await new Promise((done) => setTimeout(done, 50))
+    expect(alive()).toBe(false)
   })
 
   it('cuts every secret this process knows out of what it posts', async () => {
