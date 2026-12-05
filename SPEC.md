@@ -319,11 +319,11 @@ States: `waiting`, `ready`, `claimed`, `blocked`, `completed`, `failed`,
 | Command | From | To |
 | --- | --- | --- |
 | `tasks create` | (new) | `ready`, or `waiting` when it `needs` unfinished tasks; `blocked` with `--hold`, in the same write |
-| `tasks claim` | `ready` | `claimed` |
+| `tasks claim` | `ready`; with a check, only with a verifier | `claimed` |
 | `tasks renew` | `claimed` (holder) | `claimed`, lease extended from now |
 | `tasks release` | `claimed` (holder) | `ready` |
 | `tasks complete` | `claimed` (holder) | `completed`; each task that needed it becomes `ready` when all its needs are completed. With a check, `claimed` and verifying instead |
-| `tasks verdict` | `claimed` and verifying (holder, with the claim's verifier when it has one) | pass: `completed`, as `complete`; fail: `claimed`, or `failed` with kind `verify_failed` at the check's last attempt |
+| `taskVerdict` | `claimed` and verifying (holder, with the claim's verifier) | pass: `completed`, as `complete`; fail: `claimed`, or `failed` with kind `verify_failed` at the check's last attempt |
 | `tasks fail` | `claimed` (holder) | `failed` |
 | `tasks block` | `ready`, `claimed` (holder), `waiting` (owner) | `blocked`, with a `kind` and a reason |
 | `tasks unblock` | `blocked` | `ready` or `waiting` |
@@ -378,8 +378,15 @@ States: `waiting`, `ready`, `claimed`, `blocked`, `completed`, `failed`,
   unchanged, and nothing that needs it is readied. A runner runs the check
   where the agent worked, with the agent's environment, renewing the claim
   meanwhile, and answers with `verdict`. A claim may carry a `verifier`, a
-  second secret its runner keeps from the agent; a verdict on it needs the
-  verifier (`not_the_verifier`). Failed checks count per task across claims
+  second secret its runner keeps from the agent; a verdict needs the
+  verifier (`not_the_verifier`), so a task with a check is claimed only with
+  one (`verifier_required`; a `--ready` claim without one skips it). There
+  is no verdict by hand: a person runs the task through `tasks run`. On a
+  file board the agent can write, this stops an agent's mistakes and a
+  casual self-approval, not an agent that forges the runner's answer by
+  claiming with a verifier of its own or writing the file; the strong form
+  is a served board where the agent holds only a token held to channels,
+  which can't set or answer a check. Failed checks count per task across claims
   and are reset by `reopen`. A claim that ends (released, lapsed, blocked,
   failed) ends its verifying. A judge reads `{ version, task: { id, channel,
   text, result }, check: { attempt, attempts }, run: { kind, log } }` on
@@ -390,7 +397,9 @@ States: `waiting`, `ready`, `claimed`, `blocked`, `completed`, `failed`,
   set: any other task is held with kind `check_untrusted`. A check runs the
   code the agent changed, outside the agent's confinement, so a runner runs
   one after a confined agent, or one set from inside a run (`fromRun`,
-  marked by the handle when `MUSTER_TASK` is set), only when its operator
+  marked by the board when the setter's principal holds a live claim, and
+  by the handle when `MUSTER_TASK` is set; a client can add the mark but
+  never clear it), only when its operator
   says `--trust-check`; otherwise it holds the task with kind
   `check_needs_trust` before the agent starts. A runner that loses the claim
   mid-check stops the check and writes no verdict.

@@ -69,7 +69,7 @@ claimed answers `task_ready`, with the claim to run first.
 | `not_a_task` | That thread isn't a task |
 | `not_a_root` | A reply can't be a task: use its thread |
 | `already_a_task` | It is one already |
-| `nothing_ready` | Nothing is ready to claim. Not a failure of the work |
+| `nothing_ready` | Nothing is ready to claim. Not a failure of the work. A claim without a verifier skips a task with a check, and the message names one it skipped |
 | `nothing_to_claim` | No task and no `--ready` channel named |
 | `task_claimed` | Someone holds it |
 | `task_finished` | It is completed, failed or canceled |
@@ -101,9 +101,10 @@ claimed answers `task_ready`, with the claim to run first.
 | `invalid_judge` | `mu judge` takes no arguments, a whole number for `--max-tokens` and `--max-input-tokens`, and a variable's name for `--key-env` |
 | `task_verifying` | Its holder said done already, and its check is still to answer |
 | `not_verifying` | A verdict answers a task whose holder said done and whose check is still to answer |
+| `verifier_required` | A task with a check is claimed only with a verifier, as `mu run` and `mu tasks run` claim it. Run it through one of them |
 | `not_the_verifier` | The task's check is answered by the runner that claimed it, with its verifier |
 | `invalid_verifier` | A verifier is 32 to 200 characters of base64url |
-| `invalid_verdict` | A verdict passes or fails: `--pass` or `--fail` |
+| `invalid_verdict` | A verdict passes or fails: give `pass` as true or false |
 
 ## Files, data, schedules
 

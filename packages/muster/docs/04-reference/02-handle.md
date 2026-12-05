@@ -131,7 +131,7 @@ the board stores only its hash. The CLI keeps it for you; code keeps its own.
 | `taskCreate` | A message's fields, or `thread`; `needs?`, `for?`, `claim?`, `check?` (see below) |
 | `taskPlan` | `channel`, `tasks: [{ key, text, labels?, needs?, for?, check? }]`; a need is `{ key }`, `{ id }`, or either one bare |
 | `taskPlanStages` | `channel`, `note?`, `stages: [[{ title, body?, labels?, assignee?, check? }]]`; each task needs every task of the stage before, and has the label `note` with the note's ID. Returns `{ note, stages }`, a message and the tasks by stage. A problem refuses the whole plan with `invalid_plan`, each one in `data.errors` as `{ path, message }` |
-| `taskClaim` | `id`, or `ready` with `labels?`, `from?` and `by?` (only tasks that actor created, by its whole ID); `lease?`, `pid?`, `pidStart?`, `token?` (a claim token you chose, in place of the board's), `verifier?` (a second secret: only a caller with it answers the task's check) |
+| `taskClaim` | `id`, or `ready` with `labels?`, `from?` and `by?` (only tasks that actor created, by its whole ID); `lease?`, `pid?`, `pidStart?`, `token?` (a claim token you chose, in place of the board's), `verifier?` (a second secret: only a caller with it answers the task's check, and a task with a check is claimed only with one, `verifier_required`; a `ready` claim without one skips such a task) |
 | `taskRenew`, `taskRelease` | `id`, `token` |
 | `taskComplete`, `taskFail`, `taskBlock` | `id`, `token`, and `result`, `reason` (and `kind?` on fail), or `reason` and `kind`. A task with a check is verifying after `taskComplete`, not completed |
 | `taskVerdict` | `id`, `token`, `pass`, `reason?`, `verifier?`: answers a verifying task's check. A pass completes it with the result its holder gave; a fail sends it back to its holder, or fails it with kind `verify_failed` at the check's last attempt. Returns `{ task, readied }` |
@@ -146,10 +146,12 @@ claim, attempts, rounds, check, verifying, failKind }`.
 A check is `{ command }` or `{ judge }`, a shell command, with `attempts?`
 (1 to 10, default 3) and `timeout?` in seconds (1 to 3,600, default 600). On
 a task, `check` also has `failed`, how many times it has failed so far.
-`fromRun?: true` marks a check set from inside a run: the handle adds it to
-every check in `taskCreate`, `taskPlan` and `taskPlanStages` when
-`MUSTER_TASK` is set, and a runner runs such a check only with
-`--trust-check`.
+`fromRun?: true` marks a check set from inside a run, and a runner runs such
+a check only with `--trust-check`. The board sets it on every check in
+`taskCreate`, `taskPlan` and `taskPlanStages` while the caller's principal
+holds a live claim, under any profile. The handle also adds it when
+`MUSTER_TASK` is set. A client may send `fromRun: true`; a `false` is
+ignored, never a way to clear the mark.
 `verifying` is `{ result }` while the task is claimed, its holder said done,
 and its check is still to answer, and null otherwise. `failKind` is the kind
 a failed task failed with, or null. See

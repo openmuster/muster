@@ -44,8 +44,9 @@ pass  a reply to a reply lands on the root
 - A schema version is registered once and never changes.
 - A task is ready, or waits for what it needs; one claim at a time; a write
   without the claim's token changes nothing; completing readies what waited.
-- A task with a check is verifying once its holder says done, and completes
-  only on a passing verdict from the claim's verifier.
+- A task with a check is claimed only with a verifier, is verifying once its
+  holder says done, and completes only on a passing verdict from that
+  verifier.
 - A claim's secret is not in the feed.
 - A block holds a task with a kind; unblock readies it.
 - A task made held is blocked from the start, and no claim takes it.

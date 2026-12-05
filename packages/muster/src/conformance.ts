@@ -147,9 +147,12 @@ export async function conformance(team: Board): Promise<Check[]> {
     const done = await b.taskComplete({ id: work, token, result: 'done' })
     return done.task.state === 'completed' && done.readied.length === 1
   })
-  await check('a task with a check is verifying once its holder says done, and completes only on a passing verdict from the claim\'s verifier', async () => {
+  await check('a task with a check is claimed only with a verifier, is verifying once its holder says done, and completes only on a passing verdict from that verifier', async () => {
     const made = (await a.taskCreate({ channel, text: 'checked', check: { command: 'true', attempts: 1 } })).task
     const verifier = 'conformance-verifier-' + 'abcdefghijklmnopqrstuvwxyz'
+    // Claimed without a verifier, its holder would answer the check with the claim's token alone.
+    const bare = await reasonOf(b.taskClaim({ id: made.id, lease: 60 }))
+    if (bare !== 'verifier_required') return `claimed with no verifier: ${bare}`
     const held = await b.taskClaim({ id: made.id, lease: 60, verifier })
     const said = await b.taskComplete({ id: made.id, token: held.token, result: 'done' })
     if (said.task.state !== 'claimed' || said.task.verifying === null) return `said done: ${said.task.state}`

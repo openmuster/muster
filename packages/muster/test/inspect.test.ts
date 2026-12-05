@@ -338,6 +338,8 @@ describe("the actions in a task's thread", () => {
   const SETUPS: Setup[] = [
     { state: 'ready', make: async (backend) => ({ id: await create(backend) }) },
     { state: 'ready, for another profile', make: async (backend) => ({ id: await create(backend, { for: 'reviewer' }) }) },
+    // A runner claims it, with a verifier the page doesn't have.
+    { state: 'ready, with a check', make: async (backend) => ({ id: await create(backend, { check: { command: 'true' } }) }) },
     { state: 'waiting', make: async (backend) => ({ id: await create(backend, { needs: [await create(backend)] }) }) },
     {
       state: 'claimed here',
@@ -351,7 +353,8 @@ describe("the actions in a task's thread", () => {
       state: 'verifying here',
       make: async (backend, viewer) => {
         const id = await create(backend, { check: { command: 'true' } })
-        const claimed = await backend.taskClaim(viewer, { id }).catch(() => null)
+        // As a runner claims it: a task with a check is claimed only with a verifier.
+        const claimed = await backend.taskClaim(viewer, { id, verifier: 'inspect-test-verifier-abcdefghijklmnop' }).catch(() => null)
         if (!claimed) return null
         await backend.taskComplete(viewer, { id, token: claimed.token })
         return { id, kept: { token: claimed.token, epoch: claimed.task.claim!.epoch } }

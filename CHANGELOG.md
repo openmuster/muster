@@ -38,9 +38,29 @@ Affects no release: a task's check is new since 0.3.1-alpha.7.
   choosing, which a later runner of that principal, or `mu tasks run`,
   would have run. A check created with `MUSTER_TASK` set, as `mu run` and
   `mu tasks run` start what they run, now carries `"fromRun": true`, and no
-  runner runs it without `--trust-check`. A process that clears the
-  variable and writes a file board directly isn't marked, which is why the
-  rule above holds for every check after a confined run.
+  runner runs it without `--trust-check`.
+- The board, not the client, now decides whether a check was set from
+  inside a run. The mark came from `MUSTER_TASK` in the client's
+  environment, so an agent could unset it and create a check that a runner
+  would run without `--trust-check`. The board now marks a check
+  `fromRun` whenever the principal that sets it holds a live claim, and
+  ignores a `fromRun: false`. An operator who adds a task with a check
+  while one of their runners holds a claim is asked for `--trust-check`
+  too. An agent that writes a file board directly still isn't marked,
+  which is why the rule above holds for every check after a confined run.
+- A task's check could be passed without running it. A verdict needed the
+  claim's verifier only when the claim had one, and any claim could leave it
+  out. So a holder, such as an agent under its runner's principal, could
+  claim a ready task that has a check, say it was done, and pass the check
+  itself: the board showed the task completed and the check never ran. A
+  task with a check is now claimed only with a verifier, with
+  `verifier_required` otherwise, a `--ready` claim without one skips it,
+  and a verdict always needs the claim's verifier. `mu tasks verdict` is
+  gone: a person completes such a task by running it through `mu tasks
+  run`. On a file board the agent can write, this guards against mistakes
+  and casual self-approval, not an agent that sets out to forge the
+  runner's answer; a served board, where the agent holds only a token held
+  to channels, is the strong form.
 
 Affects no release: inbound webhooks are new since 0.3.1-alpha.7.
 
@@ -89,9 +109,10 @@ or Notion, or sends scheduled messages.
   check, with a secret it keeps from the agent; a runner runs only its own
   principal's checks, and a token held to channels can't set one. After a
   confined agent, or for a check set from inside a run, it runs the check
-  only with `--trust-check`. `mu tasks
-  verdict` answers a check by hand, and `mu tasks fail --kind` fails a task
-  with a kind. See "Make a task pass a check".
+  only with `--trust-check`. A task with a check is claimed only by a
+  runner, so a person completes one by running it through `mu tasks run`.
+  `mu tasks fail --kind` fails a task with a kind. See "Make a task pass a
+  check".
 - `mu run --idle-timeout 30m` stops an agent that has printed nothing that
   shows progress for that long, as `--timeout` stops one, and fails its
   task with kind `idle_timeout`, said in its thread. It warns once on

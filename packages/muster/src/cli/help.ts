@@ -54,8 +54,6 @@ tasks
   tasks complete <id> [<result>]
                                  with a check, verifying until it passes
   tasks fail <id> <reason> [--kind <kind>]
-  tasks verdict <id> --pass | --fail [<reason>]
-                                 answer a verifying task's check by hand
   tasks block <id> [<reason>] [--kind needs_input]
   tasks unblock <id>
   tasks answer <id>... <text>    reply in each one's thread and unblock it,
