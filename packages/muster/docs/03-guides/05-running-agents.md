@@ -396,6 +396,12 @@ Expect these:
   `git config --global safe.bareRepository explicit` once, so git uses
   such a folder only when you name it with `--git-dir`.
 
+  With that setting, git refuses `git worktree add` in a bare repository,
+  so `mu run --worktree` from one fails after it claims the task. The task
+  stays claimed until its lease ends. Create the worktree yourself and run
+  `mu run --cwd <dir>` in it, or leave the setting off on a machine that
+  runs `mu run --worktree` from bare repositories.
+
 ### When not to use it
 
 Use something else when:

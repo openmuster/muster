@@ -323,7 +323,12 @@ Replace it anyway. Where everything muster keeps lives is on
   - A repository needs no `.git` name: a folder holding `HEAD`, `objects`
     and `refs` is one, and `find` misses it. Run
     `git config --global safe.bareRepository explicit` once, so git uses
-    such a folder only when you name it with `--git-dir`.
+    such a folder only when you name it with `--git-dir`. With that
+    setting, git refuses `git worktree add` in a bare repository. So
+    `mu run --worktree` from one fails after it claims the task, and the
+    task stays claimed until its lease ends. Create the worktree yourself
+    and run `mu run --cwd <dir>` in it, or leave the setting off on a
+    machine that runs `mu run --worktree` from bare repositories.
 - Text that sync wrote into a task's thread is outside text. `mu run` reads
   the thread once, when it claims the task, and counts the messages and edits
   sync wrote. A `--bypass-permissions` run on such a task runs sandboxed, or
