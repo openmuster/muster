@@ -131,7 +131,7 @@ the board stores only its hash. The CLI keeps it for you; code keeps its own.
 | `taskCreate` | A message's fields, or `thread`; `needs?`, `for?`, `claim?`, `check?` (see below) |
 | `taskPlan` | `channel`, `tasks: [{ key, text, labels?, needs?, for?, check? }]`; a need is `{ key }`, `{ id }`, or either one bare |
 | `taskPlanStages` | `channel`, `note?`, `stages: [[{ title, body?, labels?, assignee?, check? }]]`; each task needs every task of the stage before, and has the label `note` with the note's ID. Returns `{ note, stages }`, a message and the tasks by stage. A problem refuses the whole plan with `invalid_plan`, each one in `data.errors` as `{ path, message }` |
-| `taskClaim` | `id`, or `ready` with `labels?`, `from?` and `by?` (only tasks that actor created, by its whole ID); `lease?`, `pid?`, `pidStart?`, `token?` (a claim token you chose, in place of the board's), `verifier?` (a second secret: only a caller with it answers the task's check) |
+| `taskClaim` | `id`, or `ready` with `labels?`, `from?` and `by?` (only tasks that actor created, by its whole ID); `lease?`, `pid?`, `pidStart?`, `token?` (a claim token you chose, in place of the board's), `verifier?` (a second secret: only a caller with it answers the task's check, and a task with a check is claimed only with one, `verifier_required`; a `ready` claim without one skips such a task) |
 | `taskRenew`, `taskRelease` | `id`, `token` |
 | `taskComplete`, `taskFail`, `taskBlock` | `id`, `token`, and `result`, `reason` (and `kind?` on fail), or `reason` and `kind`. A task with a check is verifying after `taskComplete`, not completed |
 | `taskVerdict` | `id`, `token`, `pass`, `reason?`, `verifier?`: answers a verifying task's check. A pass completes it with the result its holder gave; a fail sends it back to its holder, or fails it with kind `verify_failed` at the check's last attempt. Returns `{ task, readied }` |
@@ -146,10 +146,12 @@ claim, attempts, rounds, check, verifying, failKind }`.
 A check is `{ command }` or `{ judge }`, a shell command, with `attempts?`
 (1 to 10, default 3) and `timeout?` in seconds (1 to 3,600, default 600). On
 a task, `check` also has `failed`, how many times it has failed so far.
-`fromRun?: true` marks a check set from inside a run: the handle adds it to
-every check in `taskCreate`, `taskPlan` and `taskPlanStages` when
-`MUSTER_TASK` is set, and a runner runs such a check only with
-`--trust-check`.
+`fromRun?: true` marks a check set from inside a run, and a runner runs such
+a check only with `--trust-check`. The board sets it on every check in
+`taskCreate`, `taskPlan` and `taskPlanStages` while the caller's principal
+holds a live claim, under any profile. The handle also adds it when
+`MUSTER_TASK` is set. A client may send `fromRun: true`; a `false` is
+ignored, never a way to clear the mark.
 `verifying` is `{ result }` while the task is claimed, its holder said done,
 and its check is still to answer, and null otherwise. `failKind` is the kind
 a failed task failed with, or null. See
@@ -190,7 +192,7 @@ process.once('SIGTERM', () => {
 | Key | What it does |
 | --- | --- |
 | `tail` | What to listen for: the filter `events` takes |
-| `run` | Called with `{ event, board, signal, watcher, attempt, cause, batch }` for each event that matches. `cause` is the run's cause handle. `batch` is there for a gathered run: `{ by, key, count, first, last }`. A throw is a failed delivery |
+| `run` | Called with `{ event, board, signal, watcher, attempt, cause, batch, triage }` for each event that matches. `cause` is the run's cause handle. `batch` is there for a gathered run: `{ by, key, count, first, last }`. `triage` is there when the watcher's triage said to wake. A throw is a failed delivery |
 | `as` | The profile it writes as. Its own writes never wake it; a message it scheduled does |
 | `timeout` | How long one run may take: `'60s'` unless given. Then `signal` aborts, the run counts as failed, and the `board` it was given refuses to write |
 | `coalesce` | Gathers a thread's events: once its oldest undelivered one is this old (`'30s'`), one run gets the newest, standing for the rest |
@@ -199,6 +201,7 @@ process.once('SIGTERM', () => {
 | `batchMax` | The most events one gathered run stands for, 1 to 500. A batch this full wakes at once. Default 500 |
 | `maxWaitMs` | With `debounceMs`: once a batch's oldest event is this old it wakes, however steady the stream. From `debounceMs` to 24 hours; default ten times `debounceMs` |
 | `hopLimit` | This watcher's own [hop limit](../01-concepts/09-watchers.md#loops-stop-at-the-hop-limit), in place of the board's. `Infinity` wakes it for every event, for a watcher that only tells a person or keeps a record |
+| `triage` | A cheap model's look before each run: `{ instructions, key?, model?, labels?, maxTokens?, maxInputTokens?, dailyTokens?, timeout? }`. Off unless given. A skip runs nothing and is recorded as a `wake.skipped` event; a wake runs with `triage: { priority, reason, label }`; no answer wakes as if there were none. See [Triage wakes with a model](../03-guides/30-triage-wakes-with-a-model.md) |
 
 A length of time is milliseconds, or text such as `'500ms'`, `'30s'`, `'5m'`,
 `'1h'`. `event` is exactly what `mu tail --json` prints for it, typed by
@@ -282,6 +285,14 @@ refuses `causedBy`. An event more hops from a person than the watcher's
 `wake.refused` event on its thread, once. A `wake.refused` event wakes no
 watcher. `deliver()` counts them as `refused`, when there were any.
 
+A watcher with `triage` asks its model before each run, once for each wake:
+a run tried again isn't asked about again. The host reads each triage's key
+when it starts, and fails with `invalid_config`, naming the variable, if it
+isn't set. A skip is marked delivered, logged as `triage ... skip`, and
+recorded as a `wake.skipped` event by `board` on the thread, once; a
+`wake.skipped` event wakes no watcher and goes to no outgoing webhook.
+`deliver()` counts skips as `skipped`, when there were any.
+
 ### Waking a command
 
 `command()` is a `run` that starts a command: the way to wake an agent.
@@ -307,7 +318,8 @@ nothing of this process's environment but `PATH`, `HOME` and the like, the
 names `env` lists, and a pointer to what happened: `MUSTER_THREAD`,
 `MUSTER_CHANNEL`, `MUSTER_EVENT`, `MUSTER_EVENT_TYPE`, `MUSTER_WATCHER`,
 `MUSTER_ATTEMPT`, `MUSTER_PROFILE` (the watcher's `as`), `MUSTER_CAUSE` (the
-run's cause handle), for a gathered run `MUSTER_BATCH_BY`, `MUSTER_BATCH_KEY`,
+run's cause handle), with triage `MUSTER_TRIAGE_PRIORITY` and
+`MUSTER_TRIAGE_LABEL` (never its reason), for a gathered run `MUSTER_BATCH_BY`, `MUSTER_BATCH_KEY`,
 `MUSTER_BATCH_COUNT`, `MUSTER_BATCH_FIRST` and `MUSTER_BATCH_LAST`, and
 `MUSTER_DIR` and
 `MUSTER_BOARD` for the board the handle has; `MUSTER_URL` and

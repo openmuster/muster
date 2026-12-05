@@ -110,8 +110,9 @@ const isObject = (value: unknown): value is Record<string, unknown> => typeof va
 /**
  * Marks a check set from inside a run as the run's: `mu run` and `mu tasks run` start what they run with
  * `MUSTER_TASK`. A runner runs such a check only when its operator says to (`--trust-check`), as it is the
- * agent's code. A process that drops the variable isn't marked: on a board it can write directly, nothing
- * the board keeps can tell, so a runner whose agent was confined asks for `--trust-check` for every check.
+ * agent's code. This is only a hint the client adds: the board marks a check itself while its maker's
+ * principal holds a live claim, and ignores a client that says a check isn't a run's, so a process that
+ * drops the variable is marked all the same.
  */
 function fromRun(name: string, args: unknown[]): unknown[] {
   if (!process.env.MUSTER_TASK) return args

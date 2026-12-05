@@ -152,7 +152,8 @@ export function actionsFor(task: TaskListing, viewer: Viewer | null, kept: Kept 
   const changes = (viewer.can !== null && may(viewer, task.channel, 'manage')) || (owns && may(viewer, task.channel, 'post'))
   const holds = task.state === 'claimed' && heldHere(task, viewer, kept)
   const can: Record<TaskAction, boolean> = {
-    claim: task.state === 'ready' && may(viewer, task.channel, 'label') && (task.for === null || task.for === viewer.profile),
+    // A task with a check is a runner's to claim: it claims with a verifier the page doesn't have.
+    claim: task.state === 'ready' && task.check === null && may(viewer, task.channel, 'label') && (task.for === null || task.for === viewer.profile),
     // Said done already: its runner's check answers it now.
     complete: holds && !task.verifying,
     renew: holds,

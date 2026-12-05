@@ -68,6 +68,7 @@ export type Backend = {
     advance(caller: Caller, request: Parameters<typeof deliveries.advance>[2]): Promise<ReturnType<typeof deliveries.advance>>
     /** Records, once, that a watcher, hook or workflow didn't wake for an event past the hop limit. */
     refuse(request: Parameters<typeof deliveries.refuse>[1]): Promise<ReturnType<typeof deliveries.refuse>>
+    skip(request: Parameters<typeof deliveries.skip>[1]): Promise<ReturnType<typeof deliveries.skip>>
     /** A cause handle for a run woken by event `seq`: what the run writes with is stamped one hop further on. */
     cause(request: Parameters<typeof deliveries.cause>[1]): Promise<ReturnType<typeof deliveries.cause>>
   }

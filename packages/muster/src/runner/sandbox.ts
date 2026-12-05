@@ -288,7 +288,8 @@ export function sandboxPlan(options: { cwd: string; home: string; path: string; 
   const top = found?.[2]
   const pointer = join(cwd, '.git')
   const locked: string[] = []
-  if (commonDir) for (const name of ['hooks', 'config', 'config.worktree', 'info', 'modules']) locked.push(join(commonDir, name))
+  // `muster` holds muster's own lock and the view it brings a task's branch in through: written by muster alone.
+  if (commonDir) for (const name of ['hooks', 'config', 'config.worktree', 'info', 'modules', 'muster']) locked.push(join(commonDir, name))
   if (gitDir) for (const name of ['hooks', 'config', 'config.worktree', 'commondir', 'gitdir']) locked.push(join(gitDir, name))
   // A worktree's pointer file names its git folder: rewritten, the next git outside the sandbox runs a folder the agent made.
   if (kind(pointer)?.isFile()) locked.push(pointer)

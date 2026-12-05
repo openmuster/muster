@@ -56,6 +56,17 @@ webhooks, the sandbox provider you start a run on, and the issuers you name
 in `oidc.json`, which a served board asks for their public keys. It has no
 telemetry, no analytics and no update check that runs on its own.
 
+It calls a model only where you turn it on: a task whose check is `mu judge`
+sends the task, the agent's result and the task's thread to the Claude API
+(or the URL in `ANTHROPIC_BASE_URL`), once for each verdict. "Judge work
+with a model" in the docs lists exactly what is sent. A model judge reads
+text anyone who can post on the task wrote, and can be argued with: it is
+a second opinion, not a security boundary. A watcher with `triage` in
+your board module sends the events it would wake for (their text, author,
+channel and time) and your triage instructions to the same API, once for
+each wake; "Triage wakes with a model" lists exactly what. It can be argued
+with the same way: it saves agent runs, and guards nothing.
+
 The one check there is, you ask for: with `MUSTER_UPDATE_CHECK=1`, a command
 run in a terminal asks npm's registry (or the one `npm_config_registry`
 names) for the version tagged latest, at most once a day, from a process of
@@ -180,6 +191,8 @@ A secret muster knows is one this process read, 8 characters or longer:
 - The token a process reaches a served board with (`MUSTER_TOKEN`).
 - The token a cloud run makes for its agent, and the token it pushes to
   GitHub with.
+- The model key `mu judge` reads (`ANTHROPIC_API_KEY`, or the variable its
+  `--key-env` names), and the one a watcher's `triage` reads.
 
 The text it is cut out of:
 
@@ -190,6 +203,9 @@ The text it is cut out of:
 - The lines a host (`mu daemon run`, `mu serve`, `team.start()`) prints to
   its log about its watchers, sync and outgoing webhooks.
 - What git and GitHub said about a push that failed.
+- What `mu judge` sends to a model, and what it prints.
+- What a watcher's `triage` sends to a model, and the reason a
+  `wake.skipped` event records.
 
 Each process knows only what it read itself. `mu run` loads no board module,
 so its run log has its board token cut out, and not the secrets your daemon

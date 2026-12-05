@@ -67,7 +67,8 @@ Each agent `mu run` starts gets:
 - **Codex gets a writable sandbox.** It covers its working folder, the
   board's folder and its claims.
 - **A worktree of its own, if you ask:** `--task-worktree` runs each task in
-  a git worktree on `muster/<board>/<task>`, and keeps the branch when it ends (see
+  a clone of its own on `muster/<board>/<task>`, and brings the branch into
+  your repository, its objects checked (see
   [Give each task a worktree of its own](./28-task-worktrees.md)).
   `--worktree <repo> --branch <name>` only makes `--cwd` a git worktree on a
   new branch.

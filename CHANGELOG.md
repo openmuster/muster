@@ -38,9 +38,65 @@ Affects no release: a task's check is new since 0.3.1-alpha.7.
   choosing, which a later runner of that principal, or `mu tasks run`,
   would have run. A check created with `MUSTER_TASK` set, as `mu run` and
   `mu tasks run` start what they run, now carries `"fromRun": true`, and no
-  runner runs it without `--trust-check`. A process that clears the
-  variable and writes a file board directly isn't marked, which is why the
-  rule above holds for every check after a confined run.
+  runner runs it without `--trust-check`.
+- The board, not the client, now decides whether a check was set from
+  inside a run. The mark came from `MUSTER_TASK` in the client's
+  environment, so an agent could unset it and create a check that a runner
+  would run without `--trust-check`. The board now marks a check
+  `fromRun` whenever the principal that sets it holds a live claim, and
+  ignores a `fromRun: false`. An operator who adds a task with a check
+  while one of their runners holds a claim is asked for `--trust-check`
+  too. An agent that writes a file board directly still isn't marked,
+  which is why the rule above holds for every check after a confined run.
+- A task's check could be passed without running it. A verdict needed the
+  claim's verifier only when the claim had one, and any claim could leave it
+  out. So a holder, such as an agent under its runner's principal, could
+  claim a ready task that has a check, say it was done, and pass the check
+  itself: the board showed the task completed and the check never ran. A
+  task with a check is now claimed only with a verifier, with
+  `verifier_required` otherwise, a `--ready` claim without one skips it,
+  and a verdict always needs the claim's verifier. `mu tasks verdict` is
+  gone: a person completes such a task by running it through `mu tasks
+  run`. On a file board the agent can write, this guards against mistakes
+  and casual self-approval, not an agent that sets out to forge the
+  runner's answer; a served board, where the agent holds only a token held
+  to channels, is the strong form.
+
+Affects no release: task worktrees are new since 0.3.1-alpha.7.
+
+- The unreleased per-task workspaces no longer share git objects or refs
+  with your repository. Each task's worktree was a linked `git worktree`, so
+  an agent given the repository's shared `objects` folder to commit could
+  replace a loose object, which git doesn't check when it reads one, and
+  silently change what `main` holds; one task's run could move another
+  task's branch; and an agent's own sandbox was seen opening the shared git
+  folder for writing whatever muster granted. Each task now works in a
+  clone of its own that reads your repository's objects as an alternate and
+  has its own refs, config and objects. A sandboxed agent is given only that
+  clone. muster brings the task's branch in with `git fetch` of that one ref
+  and every object checked, from a view of the clone muster makes, never
+  reading the clone's own config; an object that fails holds the task with
+  kind `import_refused`. A link planted where a task's folder goes is
+  refused, and the root and board folders are made 0700.
+- One task's agent could change another task's worktree when the board was
+  kept in the repository (`--dir ./.muster`). The default folder for task
+  worktrees, `.muster/worktrees`, was then inside the board's folder, which
+  a sandboxed agent is given to write the board, so the agent could put
+  instructions, settings or a `.git` file in another task's worktree. The
+  default is now `.muster-worktrees` beside it in that case, and a confined
+  run whose `--worktree-root` is inside a folder its agent is given is
+  refused with `worktree_root_writable` before it claims anything.
+- muster now checks, after each run of the agent and before each check and
+  verdict, that every ref in the repository but the task's own branch, and
+  your checkout's `HEAD`, are as they were, whatever the agent's own sandbox
+  allowed. A run that made, moved or deleted one, any task's branch
+  included (its own too: only muster's import may move it), is held with
+  kind `refs_changed` with the refs' names, and no verdict is written.
+  Nothing is put back. A branch muster itself brought in for another run is
+  not counted.
+- muster's own git calls on a task worktree no longer honour replace refs,
+  which an agent could write to swap one object for another in what muster
+  reads.
 
 Affects no release: inbound webhooks are new since 0.3.1-alpha.7.
 
@@ -120,9 +176,10 @@ run by `mu run`.
   check, with a secret it keeps from the agent; a runner runs only its own
   principal's checks, and a token held to channels can't set one. After a
   confined agent, or for a check set from inside a run, it runs the check
-  only with `--trust-check`. `mu tasks
-  verdict` answers a check by hand, and `mu tasks fail --kind` fails a task
-  with a kind. See "Make a task pass a check".
+  only with `--trust-check`. A task with a check is claimed only by a
+  runner, so a person completes one by running it through `mu tasks run`.
+  `mu tasks fail --kind` fails a task with a kind. See "Make a task pass a
+  check".
 - `mu run --idle-timeout 30m` stops an agent that has printed nothing that
   shows progress for that long, as `--timeout` stops one, and fails its
   task with kind `idle_timeout`, said in its thread. It warns once on
@@ -131,24 +188,55 @@ run by `mu run`.
   step, and off for any other command; `MUSTER_IDLE_TIMEOUT` sets it for a
   machine, `off` turns it off, and a workflow sets it for its local workers
   with `workers.idleTimeout`. See "Stop an agent that is stuck".
-- `mu run --task-worktree --base main` runs each task in a git worktree of
-  its own, `.muster/worktrees/<board>/<task>` on branch
+- `mu run --task-worktree --base main` runs each task in a clone of its
+  own, `.muster/worktrees/<board>/<task>` on branch
   `muster/<board>/<task>`, `<board>` a short hash of the board, and runs
-  its check there too. When the task completes, the branch is kept, the
-  worktree removed, and the branch and its diff stat posted in the thread;
-  when it fails or is released, the worktree is kept for a look.
-  `mu worktrees` lists them and `mu worktrees prune` removes those of tasks
-  that are over. Nothing deletes a branch, removes a worktree with
-  uncommitted changes or commits only its branch has without `--force`, or
-  changes your own checkout. Each worktree is marked with the board it was
-  made for, and `prune` touches only that board's, never a task it couldn't
-  read, and a task the board lacks only with `--include-gone`. muster's own
-  git calls there run no hooks or fsmonitor, Codex may write only what a
-  commit needs in the git folder (no other branch), a branch muster didn't
-  make for this board's task is never taken up (the task is held with kind
-  `worktree_taken`, and a `--loop` worker goes on), and the thread is never
-  told a folder on your machine. `--worktree-root` (or `MUSTER_WORKTREE_ROOT`) puts them
-  elsewhere. See "Give each task a worktree of its own".
+  its check there too. The clone reads your repository's objects as an
+  alternate and copies none, and shares no refs, config or hooks with it.
+  After each run of the agent, muster brings the branch into your
+  repository with `git fetch` of that one ref, every object checked. When
+  the task completes, the branch is kept, the clone removed, and the branch
+  and its diff stat posted in the thread; when it fails or is released,
+  the clone is kept for a look. `mu worktrees` lists them and
+  `mu worktrees prune` removes those of tasks that are over. Nothing
+  deletes a branch, removes a clone with uncommitted changes, commits your
+  repository doesn't have yet or commits only its branch has without
+  `--force`, or changes your own checkout. Each branch records the board it
+  was made for, and `prune` touches only that board's clones, never a task
+  it couldn't read, and a task the board lacks only with `--include-gone`.
+  muster never runs git with a clone's own config, a sandboxed agent is
+  given the clone and nothing in your repository's git folder, a branch
+  muster didn't make for this board's task is never taken up (the task is
+  held with kind `worktree_taken`, and a `--loop` worker goes on), and the
+  thread is never told a folder on your machine. `--worktree-root` (or `MUSTER_WORKTREE_ROOT`) puts them
+  elsewhere, and with the board kept in the repository (`--dir ./.muster`)
+  they go in `.muster-worktrees`. See "Give each task a worktree of its own".
+- `mu judge` is a judge for a task's check that asks a Claude model whether
+  the task's goal is met: `--judge 'mu judge'`. It reads the task, the
+  agent's result and the task's thread, and answers pass or fail with a
+  reason the agent reads. `--model` (`claude-sonnet-5-5`), `--criteria`,
+  `--max-tokens` and `--max-input-tokens` set what it asks and how much one
+  call may use; the key is `ANTHROPIC_API_KEY`, or the variable `--key-env`
+  names. It is the first time muster calls a model itself, and only a task
+  whose check is `mu judge` does. Known secrets are cut out of what is sent,
+  the task's text goes to the model marked as data, and any error, a
+  refusal or an answer that doesn't fit its schema fails the attempt. Each
+  verdict's reply says the tokens used. A model judge can be argued with by
+  the text it reads: it is a second opinion, not a guard. See "Judge work
+  with a model".
+- A watcher can triage before it wakes: `triage: { instructions, labels? }`
+  beside it in the board module. Before each run a cheap model
+  (`claude-haiku-5-5` unless `model`) reads the event, or the batch, and
+  answers whether to wake, the priority (`low`, `normal` or `high`), why,
+  and one of your labels. A skip runs nothing and is recorded as a
+  `wake.skipped` event on the thread, which wakes nothing; a wake runs with
+  `triage` in its context, and a command gets `MUSTER_TRIAGE_PRIORITY` and
+  `MUSTER_TRIAGE_LABEL`. An error, a timeout, `maxInputTokens` or the
+  day's `dailyTokens` wakes as if there were no triage. The key is read when
+  the host starts. Off unless declared; it sends the events' text to the
+  Claude API, with known secrets cut out, as data the model is told not to
+  obey, and it can still be argued with. The loop template turns it on for
+  new reports with `LOOP_TRIAGE=1`. See "Triage wakes with a model".
 - The inspector has a palette: press `/`, or **jump to or search** in the
   sidebar, to jump to a task by its ID, or to
   a channel, task or thread by a few of its letters, to search every message

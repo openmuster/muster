@@ -2,10 +2,11 @@ import { readdirSync, readFileSync } from 'node:fs'
 import { join, relative } from 'node:path'
 import { describe, expect, it } from 'vitest'
 
-// AGENTS.md, "No favourite agent": the core reads no agent-specific environment variables. The one place
-// that may name them is the adapter that says what each agent CLI needs passed through to it.
+// AGENTS.md, "No favourite agent": the core reads no agent-specific environment variables. The places
+// that may name them are the adapter that says what each agent CLI needs passed through to it, and the
+// one that calls a model for the features an operator turns on (`mu judge`).
 const SRC = join(import.meta.dirname, '..', 'src')
-const ADAPTERS = new Set(['runner/agents.ts'])
+const ADAPTERS = new Set(['runner/agents.ts', 'llm/anthropic.ts'])
 // A constant that merely starts like a variable's name: the Claude Code version the sandbox settings need, never read from the environment.
 const NOT_VARIABLES = new Set(['CLAUDE_FLOOR'])
 const AGENT_VARIABLE = /\b(?:(?:CLAUDE|ANTHROPIC|CODEX|OPENAI|GEMINI|CURSOR|AIDER|COPILOT)_[A-Z0-9_]+|CLAUDECODE)\b/g

@@ -46,6 +46,9 @@ export const hopsOf = (event: { data: Record<string, unknown> }): number => {
 /** The type of the event that records a refused wake. It wakes nothing itself, so a refusal is never refused again. */
 export const WAKE_REFUSED = 'wake.refused'
 
+/** The type of the event that records a wake a watcher's triage skipped. Like a refusal, it wakes nothing itself. */
+export const WAKE_SKIPPED = 'wake.skipped'
+
 /** A number of hops, as a sentence says it: `1 hop`, `4 hops`. */
 export const hopsText = (hops: number): string => `${hops} ${hops === 1 ? 'hop' : 'hops'}`
 
