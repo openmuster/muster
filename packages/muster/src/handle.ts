@@ -53,9 +53,9 @@ export type BoardOptions = FileOptions & {
   /** How `fetch` serves the board: the path it is mounted at, and the host names it answers for. */
   serve?: MountOptions
   /**
-   * How many hops from a person an event may be and still wake a watcher or start a workflow. A person's
-   * write is 0 hops; what a run woken by it writes is 1, and so on. Default 8. Loop protection, not access
-   * control: outgoing webhooks send every event, and a watcher can set its own.
+   * How many hops from a person an event may be and still wake a watcher, be sent to an outgoing webhook or
+   * start a workflow. A person's write is 0 hops; what a run woken by it writes is 1, and so on. Default 8.
+   * Loop protection, not access control. A watcher or hook can set its own, `Infinity` for one that takes every event.
    */
   hopLimit?: number
   /**
@@ -87,7 +87,7 @@ export type Board = { [K in keyof Methods]: Bound<Methods[K]> } & {
    * a watcher's `context.cause`): each write is stamped one hop further from a person. Null writes as a person.
    */
   causedBy(cause: string | null): Board
-  /** How many hops from a person an event may be and still wake a watcher or start a workflow: the module's `hopLimit`. Outgoing webhooks send every event. */
+  /** How many hops from a person an event may be and still wake a watcher, be sent to a hook or start a workflow: the module's `hopLimit`. */
   readonly hopLimit: number
   whoami(): Promise<{ principal: string; profile: string | null; mode: 'file' | 'serve'; where: string }>
   /**

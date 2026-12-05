@@ -21,7 +21,7 @@ const me = await team.whoami()
 | `memory` | Keeps the board in memory, for tests |
 | `backend` | Where the board lives: `http({ url, token })` for one behind `mu serve` |
 | `now`, `alive` | A clock, and a process check, for tests |
-| `hopLimit` | How many hops from a person an event may be and still wake a watcher or start a workflow. Default 8. Outgoing webhooks send every event |
+| `hopLimit` | How many hops from a person an event may be and still wake a watcher, be sent to an outgoing webhook or start a workflow. Default 8. A watcher or hook can set its own |
 | `cause` | The cause handle muster gave the run this handle writes for. Default `MUSTER_CAUSE` |
 
 `team.as(profile)` is the same board as one of your profiles. `team.close()`

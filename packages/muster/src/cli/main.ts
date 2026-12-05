@@ -143,7 +143,10 @@ async function refusedWakes(run: Run): Promise<{ limit: number; count: number; l
     if ((error as { reason?: string }).reason === 'cursor_compacted') return read(0)
     throw error
   })
-  return { limit: run.team.hopLimit, count: page.events.length, latest: page.events.at(-1)?.seq ?? null, looked: REFUSED_LOOK }
+  const latest = page.events.at(-1)
+  // The limit the latest refusal was past, as it recorded it: a watcher or hook may have its own.
+  const limit = typeof latest?.data.limit === 'number' ? latest.data.limit : run.team.hopLimit
+  return { limit, count: page.events.length, latest: latest?.seq ?? null, looked: REFUSED_LOOK }
 }
 
 /** What a module declares, by name, for the check against workflows.json. */
@@ -1481,7 +1484,7 @@ const commands: Record<string, Command> = {
             ...syncing.map((each) => `sync      ${each.key}  ${each.type}${each.env.length ? `  reads ${each.env.join(' ')}` : ''}  ${each.holder ? `held by ${each.holder}` : 'not running'}`),
             ...sending.map((hook) => `hook      ${hook.name}  ${new URL(hook.url).host}  ${tailText(hook.tail)}  ${hook.holder ? `held by ${hook.holder}` : 'not running'}  ${hook.lag === null ? 'not started' : `lag ${hook.lag}${hook.lag >= LAG_PAGE ? '+' : ''}`}`),
             ...(idle.length || (sending.length && !sending[0]!.holder) ? [`warning   declared but not started: ${[...idle.map((watcher) => watcher.name), ...(sending.length && !sending[0]!.holder ? sending.map((hook) => hook.name) : [])].join(' ')}. Run mu daemon run or mu serve with this module, or start() it in your own process.`] : []),
-            ...(refused && refused.count > 0 ? [`warning   ${refused.count} ${refused.count === 1 ? 'wake-up' : 'wake-ups'} refused at the hop limit of ${refused.limit} in the last ${refused.looked} events, the latest at ${refused.latest}: a loop was stopped. mu wait --type wake.refused --after ${refused.latest! - 1} shows it.`] : []),
+            ...(refused && refused.count > 0 ? [`warning   ${refused.count} ${refused.count === 1 ? 'wake-up' : 'wake-ups'} refused at the hop limit in the last ${refused.looked} events, the latest at ${refused.latest}, past a limit of ${refused.limit}: a loop was stopped. mu wait --type wake.refused --after ${refused.latest! - 1} shows it.`] : []),
             ...retired.map((path) => `warning   ${path} is no longer read: mu daemon run and mu serve refuse to start until it is moved into a board module and deleted.`),
           ].join('\n'),
         )

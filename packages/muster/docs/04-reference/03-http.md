@@ -26,9 +26,9 @@ cause handle muster gave it. The `http()` backend sends it from
 than the event the handle names (see
 [What caused it](./04-events.md#what-caused-it)). It ignores any other value:
 a handle it didn't sign, one that has run out, or one for an event that was
-compacted or is in a channel the token can't read. Whatever the header says,
-a request is never counted as fewer hops from a person than 0, so it can't
-keep a write from waking watchers or outgoing webhooks.
+compacted or is in a channel the token can't read. A value the board didn't
+sign counts as 0 hops, so it can't keep a write from waking watchers or
+outgoing webhooks.
 
 ## Board routes
 

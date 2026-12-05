@@ -280,11 +280,11 @@ a channel the caller can't read, stamps nothing: the write is 0 hops.
 
 The count is loop protection, not an access control. It stops loops between
 runs that pass their handle on, which every run muster starts does. A
-caller that leaves the handle out, or sends a bad one, writes as a person
-and wakes everything a person's write wakes; no value of the header or the
-variable can make a write wake less. Whoever sees a handle can write at its
-hops until it runs out, which only ever counts a write as further from a
-person.
+caller that leaves the handle out, or sends one muster didn't sign, writes
+as a person and wakes everything a person's write wakes: no value a caller
+makes up can make a write wake less. Whoever sees a real handle can write one
+hop past its event until it runs out, which only ever counts that writer's
+own writes as further from a person.
 
 ## 5. Tasks
 
@@ -435,10 +435,12 @@ Specified as they are built: see `docs/`. Their rules in brief:
   daemon and `mu serve`), so any number of hosts can run one module and each
   role has one holder. Importing a module opens nothing and reads no secret.
 - **Hop limit**: an event more hops from a person than the module's
-  `hopLimit` (default 8), or a watcher's own `hopLimit`, wakes no watcher and
-  starts no workflow. A watcher's `hopLimit: Infinity` wakes it for every
-  event. Outgoing webhooks are never held back: each delivery has the
-  event's hops and a cause handle for a receiver that writes back. Each
+  `hopLimit` (default 8), or a watcher's or hook's own `hopLimit`, wakes no
+  watcher, is sent to no outgoing webhook and starts no workflow. A watcher's
+  or hook's `hopLimit: Infinity` takes every event: an audit hook. Each
+  delivery has the event's hops and a cause handle for a receiver that
+  writes back, so a loop through a receiver stops too; for an event past the
+  limit, what the receiver writes with it is past the limit as well. Each
   refusal is recorded once, as a `wake.refused` event by `board` on the
   refused event's thread, with the refused seq, its hops, the limit and
   the waker's name, and keyed so a host that restarts doesn't record it

@@ -235,7 +235,8 @@ Replace it anyway. Where everything muster keeps lives is on
   It is not an access control. muster signs the cause handle it gives each
   run it wakes, and reads the hops from its own log, so a caller can't state
   a count. A write with no handle, or one muster didn't sign, counts as a
-  person's and wakes watchers and outgoing webhooks as usual. Whoever sees a
+  person's and wakes watchers and outgoing webhooks as usual. An audit hook
+  that must see every event sets `hopLimit: Infinity`. Whoever sees a
   handle (in a run's environment, or in an outgoing webhook's body) can
   write one hop past its event for 48 hours, so treat it like the run's
   token: it can only make that writer's own writes wake less.

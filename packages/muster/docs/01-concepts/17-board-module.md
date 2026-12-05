@@ -14,7 +14,7 @@ A board module is a TypeScript file whose default export, or `team`, is a
 - `inbound`: [inbound webhooks](../04-reference/03-http.md#inbound-webhooks), signed POSTs from other systems that `mu serve` turns into a message or a task in one channel;
 - `serve`: how it is served, such as [`authenticate`](./11-access.md#sign-in-through-your-own-code), who a request with no token is from;
 - `files`: [where its files are kept](./12-files-and-data.md#keep-files-somewhere-else), when not beside it;
-- `hopLimit`: how many hops from a person an event may be and still wake a watcher or start a workflow, 8 unless given. A watcher can set its own; outgoing webhooks send every event. See [Loops stop at the hop limit](./09-watchers.md#loops-stop-at-the-hop-limit).
+- `hopLimit`: how many hops from a person an event may be and still wake a watcher, be sent to an outgoing webhook or start a workflow, 8 unless given. A watcher or hook can set its own. See [Loops stop at the hop limit](./09-watchers.md#loops-stop-at-the-hop-limit).
 
 ```ts board.ts
 import { board, command, env, github } from '@openmuster/muster'

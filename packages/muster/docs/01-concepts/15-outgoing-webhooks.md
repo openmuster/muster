@@ -47,6 +47,7 @@ export const team = board({
 | `secret` | `env('NAME')`: the variable whose value signs each delivery, 16 characters or more. It is never written in the module |
 | `tail` | The filter, the same one `mu tail` and watchers take. Left out, every event matches |
 | `body` | `'pointer'` (the default) or `'event'` |
+| `hopLimit` | This hook's own [hop limit](./09-watchers.md#loops-stop-at-the-hop-limit), in place of the board's. `Infinity` sends every event: an audit hook |
 
 Where they run:
 
@@ -132,13 +133,19 @@ function fromMuster(headers, raw, secret) {
   A secret the host read that the failure names is in the reply as
   `[REDACTED]`.
 - **A new hook starts from now.** It never replays a board's history.
-- **Every event is sent, however many hops from a person.** The
-  [hop limit](./09-watchers.md#loops-stop-at-the-hop-limit) holds back
-  watchers and workflows, never a delivery. A receiver that writes back to
-  the board because of a delivery is a run muster can't see. Send the
-  delivery's `cause` as the header `x-muster-cause`, or run `mu` with
-  `MUSTER_CAUSE` set to it, and what it writes counts one hop further on, so
-  a loop through it still stops.
+- **An event past the hop limit isn't sent.** One more hops from a person
+  than the hook's `hopLimit`, or the board module's, is passed over,
+  recorded once as a `wake.refused` event on its thread, and logged as
+  `refused`. See
+  [Loops stop at the hop limit](./09-watchers.md#loops-stop-at-the-hop-limit).
+- **A receiver that writes back sends the `cause`.** It is a run muster
+  can't see. Send the delivery's `cause` as the header `x-muster-cause`, or
+  run `mu` with `MUSTER_CAUSE` set to it, and what it writes counts one hop
+  further on, so a loop through it stops at the limit.
+- **An audit hook sees every event.** Give it `hopLimit: Infinity`. What
+  its receiver writes back with the `cause` of an event past the board's
+  limit is past the limit too, so it wakes nothing else; don't have it
+  write back for every event, or it feeds itself.
 - **A slow receiver can't stall the board.** The host makes a pass about
   once a second. A hook sends at most 20 events in one, and stops early once
   it has spent 10 seconds there. Hooks run in a loop of their own, so

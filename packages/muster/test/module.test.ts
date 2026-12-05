@@ -627,7 +627,7 @@ export default board({ hopLimit: 0, watch: { lead: { tail: { channel: 'features'
     const shown = JSON.parse((await cli(dir, ['daemon', 'status', '--json'])).stdout) as { hops: { limit: number; count: number; latest: number } }
     expect(shown.hops).toMatchObject({ limit: 0, count: 1 })
     const text = (await cli(dir, ['daemon', 'status'])).stdout
-    expect(text).toContain(`warning   1 wake-up refused at the hop limit of 0 in the last 5000 events, the latest at ${shown.hops.latest}: a loop was stopped. mu wait --type wake.refused --after ${shown.hops.latest - 1} shows it.`)
+    expect(text).toContain(`warning   1 wake-up refused at the hop limit in the last 5000 events, the latest at ${shown.hops.latest}, past a limit of 0: a loop was stopped. mu wait --type wake.refused --after ${shown.hops.latest - 1} shows it.`)
     // What it points to prints the record, which names the reply that went past the limit.
     const record = JSON.parse((await cli(dir, ['wait', '--type', 'wake.refused', '--after', String(shown.hops.latest - 1), '--json'])).stdout) as { event: { data: { seq: number; watcher: string } } }
     expect(record.event.data).toMatchObject({ seq: reply, watcher: 'lead' })

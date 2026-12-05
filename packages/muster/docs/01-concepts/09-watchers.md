@@ -156,12 +156,12 @@ each event is from a person, in hops, and stops the chain.
   from the run.
 - **An event past the limit wakes nothing.** The
   [board module's](./17-board-module.md) `hopLimit` is 8 unless it says
-  otherwise. An event more hops from a person than that wakes no watcher and
-  starts no [workflow](./16-workflows.md).
-  [Outgoing webhooks](./15-outgoing-webhooks.md) send every event.
-- **A watcher can set its own.** `hopLimit` on a watcher takes the place of
-  the board's. `Infinity` wakes it for every event: for a watcher that only
-  tells a person, or keeps a record.
+  otherwise. An event more hops from a person than that wakes no watcher, is
+  sent to no [outgoing webhook](./15-outgoing-webhooks.md) and starts no
+  [workflow](./16-workflows.md).
+- **A watcher or hook can set its own.** `hopLimit` on a watcher or hook
+  takes the place of the board's. `Infinity` takes every event: for a
+  watcher that only tells a person, or an audit hook.
 - **A refusal is never silent.** The board writes a `wake.refused` event on
   the thread, naming the watcher and the event, the host logs `refused`, and
   `mu daemon status` counts them. A `wake.refused` event wakes nothing.
@@ -186,7 +186,7 @@ one after `<seq>`; `mu daemon status` names the latest.
 The hop limit stops loops. It is not an access control: a write whose cause
 the board can't check counts as a person's, 0 hops, and wakes watchers as
 usual. So does a write by a run that went on longer than its handle's 48
-hours, or whose cause [compaction](./10-compaction.md) removed.
+hours, or whose cause [compaction](../04-reference/10-compaction.md) removed.
 
 A message an agent scheduled for itself is 0 hops when it is sent, so a
 watcher that reschedules itself each time it wakes isn't stopped by the limit.

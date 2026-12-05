@@ -22,8 +22,10 @@ export type Context = {
   alive: (pid: number, start: string) => boolean
   /** Where the board keeps its files' bytes, when not the folder beside its file. */
   files?: FileStore
-  /** The key this board makes and checks cause handles with: only where the board's host is. */
+  /** The key this board makes cause handles with: only where the board's host is. */
   causeKey?: () => Buffer
+  /** The keys it checks them with: the current one, then those from signing keys since retired. */
+  causeKeys?: () => Buffer[]
 }
 
 export const byOf = (caller: Caller): By => ({ principal: caller.principal, profile: caller.profile })
@@ -118,12 +120,17 @@ export const fingerprintBy = (request: { idempotencyMatch?: IdempotencyMatch }, 
  * one more than that event's as the log has it. The caller brings only a handle this board made when it woke
  * the run (`mintCause`), never a count: a handle the board didn't make, one that ran out, one naming an event
  * compaction removed or one in a channel the caller can't read stamps nothing, and what it writes is a
- * person's. The limit stops loops; it never lets a caller keep its writes from a watcher. Called inside the
- * write transaction.
+ * person's. So does a key that can't be read: the write goes ahead as a person's. The limit stops loops; it
+ * never lets a caller keep its writes from a watcher. Called inside the write transaction.
  */
 export function stampOf(ctx: Context, caller: Caller): Cause | null {
-  if (caller.cause === undefined || !ctx.causeKey) return null
-  const seq = readCause(ctx.causeKey(), caller.cause, ctx.now().getTime())
+  if (caller.cause === undefined || !ctx.causeKeys) return null
+  let seq: number | null = null
+  try {
+    for (const key of ctx.causeKeys()) if ((seq = readCause(key, caller.cause, ctx.now().getTime())) !== null) break
+  } catch {
+    return null
+  }
   if (seq === null) return null
   const row = ctx.db.raw.prepare('select channel, data from events where seq = ?').get(seq) as { channel: string | null; data: string } | undefined
   if (!row || (row.channel !== null && !allowed(caller, row.channel, 'read'))) return null

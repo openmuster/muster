@@ -34,7 +34,7 @@ didn't make, or one that has run out, is ignored and the write is 0 hops.
 So is a handle for an event [compaction](./10-compaction.md) has removed, or
 for one in a channel the writer can't read. An event more hops from a person
 than the [board module's](../01-concepts/17-board-module.md) `hopLimit`
-wakes no watcher and starts no workflow: see
+wakes no watcher, is sent to no outgoing webhook and starts no workflow: see
 [Loops stop at the hop limit](../01-concepts/09-watchers.md#loops-stop-at-the-hop-limit).
 
 ## Messages
@@ -89,7 +89,7 @@ A claim's token never appears in an event a reader gets.
 | `sync.dropped` | `key`, `id`, `error`: an event from a platform given up before it was imported, on the thread it was about |
 | `schema.registered` | `name`, `version`, `schema` |
 | `budget.set` | `channel`, `usd` |
-| `wake.refused` | `seq`, `hops`, `limit`, and `watcher` or `workflow` with its name: that one didn't wake for event `seq`, which was `hops` from a person, past `limit`. By `board`, on the refused event's thread. It wakes nothing itself |
+| `wake.refused` | `seq`, `hops`, `limit`, and `watcher`, `hook` or `workflow` with its name: that one didn't wake for event `seq`, which was `hops` from a person, past `limit`. By `board`, on the refused event's thread. It wakes nothing itself |
 
 ## Filtering by type
 

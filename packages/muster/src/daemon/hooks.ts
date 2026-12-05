@@ -6,7 +6,7 @@ import { isEnv, nameOf, type Env } from '../config/env.ts'
 import { keepSecret, redact } from '../config/redact.ts'
 import { checkFilter } from '../watch/watch.ts'
 import { holdLease, LEASE_TTL, type Held } from './lease.ts'
-import { hopsOf } from '../model.ts'
+import { hopsOf, WAKE_REFUSED } from '../model.ts'
 
 /**
  * An outgoing webhook, as a board module declares it: what to listen for and where to send it. Like a
@@ -20,6 +20,8 @@ export type Hook = {
   tail: Filter
   /** What a delivery carries: a pointer to the event, or the event as `mu tail --json` prints it. */
   body: 'pointer' | 'event'
+  /** This hook's own hop limit, in place of the board's. `Infinity` sends every event: an audit hook. */
+  hopLimit?: number
 }
 
 /** A hook with its secret read from the environment: what a host sends with. */
@@ -58,9 +60,14 @@ export type HookOptions = {
   tail?: Filter
   /** What a delivery carries. Default `pointer`. */
   body?: 'pointer' | 'event'
+  /**
+   * How many hops from a person an event may be and still be sent: the board module's `hopLimit` unless
+   * given. `Infinity` sends every event, for an audit hook that must see them all.
+   */
+  hopLimit?: number
 }
 
-const HOOK_KEYS = new Set(['name', 'url', 'secret', 'tail', 'body'])
+const HOOK_KEYS = new Set(['name', 'url', 'secret', 'tail', 'body', 'hopLimit'])
 /** Where a module's hooks are, as their errors say. */
 export const IN_CODE = 'board({ hooks })'
 
@@ -104,7 +111,9 @@ function checkHook(entry: Partial<Hook> | null, index: number, names: Set<string
   const body = entry?.body ?? 'pointer'
   if (body !== 'pointer' && body !== 'event') throw fail(`"body" of hook "${name}" in ${where} is "pointer" or "event".`)
   const tail = rules.filter(name, entry?.tail ?? {})
-  return { name, url: url.href, tail, body }
+  const hopLimit = entry?.hopLimit
+  if (hopLimit !== undefined && !(hopLimit === Infinity || (typeof hopLimit === 'number' && Number.isSafeInteger(hopLimit) && hopLimit >= 0))) throw fail(`"hopLimit" of hook "${name}" in ${where} is a whole number of 0 or more, or Infinity.`)
+  return { name, url: url.href, tail, body, ...(hopLimit !== undefined ? { hopLimit } : {}) }
 }
 
 /** Reads each hook's secret from the environment. One that is missing or short is a config error, not an unsigned send. */
@@ -127,7 +136,7 @@ const pointer = (event: FeedEvent) => ({ seq: event.seq, type: event.type, at: e
 /** One signed POST. Anything but a 2xx answer is a failure: a redirect is not followed, so a body never goes where the config didn't say. */
 export async function send(hook: ArmedHook, delivery: string, event: unknown, deps: HookDeps, cause?: string): Promise<Sent> {
   // A cause handle for the event, for a receiver that writes back because of it: sent as `x-muster-cause`, what it
-  // writes counts one hop further on. The hop limit doesn't hold a delivery back: what leaves the board can't loop by itself.
+  // writes counts one hop further on, so a loop through a receiver stops at the hop limit like one between watchers.
   const body = JSON.stringify({ hook: hook.name, delivery, event, ...(cause ? { cause } : {}) })
   const timestamp = Math.floor(deps.now() / 1000)
   try {
@@ -170,8 +179,9 @@ const backoff = (attempts: number) => Math.min(5 * 2 ** (attempts - 1), 300) * 1
  * receiver would feed itself. They are known by ID and never by their words, so nobody can write a
  * message that a hook leaves out.
  */
-export async function runHook(team: Board, hook: ArmedHook, state: HookState, deps: HookDeps, notes: Set<number> = new Set()): Promise<{ sent: number[]; failed: number[]; dropped: number[]; why?: string }> {
-  const out: { sent: number[]; failed: number[]; dropped: number[]; why?: string } = { sent: [], failed: [], dropped: [] }
+export async function runHook(team: Board, hook: ArmedHook, state: HookState, deps: HookDeps, notes: Set<number> = new Set()): Promise<{ sent: number[]; failed: number[]; dropped: number[]; refused: number[]; why?: string }> {
+  const out: { sent: number[]; failed: number[]; dropped: number[]; refused: number[]; why?: string } = { sent: [], failed: [], dropped: [], refused: [] }
+  const limit = hook.hopLimit ?? team.hopLimit
   const causeOf = async (seq: number) => (team.backend.deliveries ? (await team.backend.deliveries.cause({ seq })).cause : undefined)
   if (deps.now() < state.retryAt) return out
   const name = `hook:${hook.name}`
@@ -186,10 +196,21 @@ export async function runHook(team: Board, hook: ArmedHook, state: HookState, de
   const started = Date.now()
   for (const event of page.events) {
     if (event.type === 'message.posted' && notes.has(event.seq)) continue
+    // A refusal's record goes nowhere; an event past this hook's limit is refused, and that is recorded once.
+    if (event.type === WAKE_REFUSED) continue
+    const hops = hopsOf(event)
+    if (hops > limit && team.backend.deliveries) {
+      await team.backend.deliveries.refuse({ waker: 'hook', name: hook.name, seq: event.seq, limit })
+      out.refused.push(event.seq)
+      continue
+    }
     if (Date.now() - started > (deps.budget ?? BUDGET)) {
       reached = event.seq - 1
       break
     }
+    // The handle names this event, so what a receiver writes back with it is one hop further on. For an event past the
+    // limit, which only a hook with its own higher limit sends, that write is past the limit too and wakes nothing that
+    // keeps the board's: a receiver can't stretch a chain. Sent without one, it would write as a person and start one.
     const sent = await send(hook, `${hook.name}.${event.seq}`, hook.body === 'event' ? event : pointer(event), deps, await causeOf(event.seq))
     if (sent.ok) {
       state.attempts = 0
@@ -291,6 +312,7 @@ export async function hostHooks(team: Board, hooks: ArmedHook[], stop: AbortSign
             if (result.sent.length) log(`sent      hook ${hook.name}  ${result.sent.length}`)
             if (result.failed.length) log(`failed    hook ${hook.name}  at ${result.failed[0]}  ${result.why}`)
             if (result.dropped.length) log(`dropped   hook ${hook.name}  ${result.dropped.join(' ')}  ${result.why}`)
+            if (result.refused.length) log(`refused   hook ${hook.name}  ${result.refused.join(' ')}  past the hop limit of ${hook.hopLimit ?? team.hopLimit}`)
           } catch (error) {
             fail(error)
           }

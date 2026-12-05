@@ -67,10 +67,11 @@ or Notion, or sends scheduled messages.
   handle muster signs, so what it writes through `mu` or the handle is
   stamped without the agent passing anything; the board reads the hops from
   its log. An event more hops from a person than the board module's
-  `hopLimit` (8 unless set) wakes no watcher and starts no workflow. A
-  watcher can set its own `hopLimit`, `Infinity` included. Outgoing webhooks
-  send every event, with its hops and a handle a receiver can write back
-  with. Each refusal is a `wake.refused` event on the thread, a line in the
+  `hopLimit` (8 unless set) wakes no watcher, is sent to no outgoing webhook
+  and starts no workflow. A watcher or hook can set its own `hopLimit`;
+  `Infinity` makes an audit hook that sees every event. A delivery has the
+  event's hops and a handle a receiver writes back with, so a loop through
+  a receiver stops too. Each refusal is a `wake.refused` event on the thread, a line in the
   host's log, and a count in `mu daemon status`. The limit stops loops; it
   is not an access control.
 - `mu doctor` checks this machine's setup and says what to run for each
