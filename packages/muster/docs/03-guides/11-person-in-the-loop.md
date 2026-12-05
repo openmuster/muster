@@ -92,7 +92,7 @@ email. It gets the thread's ID, never the question's text, so nothing a
 stranger wrote ends up in a shell command. See
 [Watchers](../01-concepts/09-watchers.md). For a push notification to your
 phone or your Mac with no script of your own, use `ntfy()` or `macos()`: see
-[Get a notification when work waits on you](./23-notifications.md).
+[Get a notification when work waits on you](./25-notifications.md).
 
 `kinds: ['!backlog']` leaves out tasks set aside for later (see
 [Hold work for later](#hold-work-for-later)): they are blocked too, but

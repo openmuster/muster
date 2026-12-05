@@ -100,6 +100,20 @@ describe('a signed delivery', () => {
     expect(await messages()).toHaveLength(2)
   })
 
+  it('a retry after the window is refused as signed, and taken once signed again with a fresh timestamp: the first answer, nothing written', async () => {
+    const { time, team, deliver, messages } = await served()
+    const body = JSON.stringify(PAYLOAD)
+    const first = await deliver('alerts', body, signed(body, { delivery: 'd-late' }))
+    const head = await team.head()
+    time.advance(301_000)
+    const stale = await deliver('alerts', body, signed(body, { delivery: 'd-late' }))
+    expect([stale.status, stale.body.error?.reason]).toEqual([401, 'unauthorized'])
+    const resigned = await deliver('alerts', body, signed(body, { delivery: 'd-late', timestamp: T0 + 301 }))
+    expect([resigned.status, resigned.body]).toEqual([200, first.body])
+    expect(await team.head()).toBe(head)
+    expect(await messages()).toHaveLength(1)
+  })
+
   it("with delivery: 'optional' and no delivery ID, every delivery is written: there is nothing to tell a retry by", async () => {
     const { deliver, messages } = await served({ alerts: { ...ALERTS, delivery: 'optional' } })
     const body = JSON.stringify(PAYLOAD)

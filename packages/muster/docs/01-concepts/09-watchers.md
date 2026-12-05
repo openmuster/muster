@@ -97,7 +97,7 @@ A reminder the profile scheduled for itself wakes it too.
 To tell a person rather than wake an agent, `run` can be `ntfy()` or
 `macos()`: a push notification for a task blocked on a question or an
 approval, or a mention, in muster's own wording and never the board's text.
-See [Get a notification when work waits on you](../03-guides/23-notifications.md).
+See [Get a notification when work waits on you](../03-guides/25-notifications.md).
 
 Try the filter by hand first: `mu tail work/ --type task.completed --json`.
 The event a watcher gets is what that prints, one at a time. To check the

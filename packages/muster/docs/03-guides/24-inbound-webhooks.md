@@ -120,6 +120,11 @@ The board answers with the ID of what it wrote:
 Send the same request again and it answers with the same ID and writes
 nothing: a delivery ID is written once.
 
+The timestamp is part of what is signed, so a request is refused once it is
+more than 300 seconds old, or the module's `window`. A sender that retries
+after that must sign again with a fresh timestamp. Keep the same delivery
+ID, and the board answers with the first ID and writes nothing.
+
 ## What you see
 
 ```bash
@@ -228,7 +233,9 @@ to 86400 seconds, 300 by default.
   send both headers, or declare the webhook weaker as
   [Accept a sender that can't sign](#accept-a-sender-that-cant-sign) shows.
 - **401, and the log says the timestamp is seconds from the board's
-  clock:** the sender's clock or the board's is off. Set both with NTP.
+  clock:** the sender's clock or the board's is off. Set both with NTP. Or
+  the sender is retrying a request it signed earlier: sign it again with a
+  fresh timestamp and the same delivery ID.
 - **400 `missing_field`:** the payload has no text at the title's path. A
   path that leads to an object or a list counts as missing. A missing body
   or label is left out.

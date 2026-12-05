@@ -141,6 +141,20 @@ describe('docs and skills', () => {
     expect(types.filter((type) => !page.includes('`' + type + '`'))).toEqual([])
   })
 
+  it('no two pages in a section share a number: the number orders them, and gives each its own place', () => {
+    const docs = join(root, 'packages/muster/docs')
+    const shared: string[] = []
+    for (const section of readdirSync(docs, { withFileTypes: true }).filter((entry) => entry.isDirectory())) {
+      const byNumber = new Map<string, string[]>()
+      for (const name of readdirSync(join(docs, section.name))) {
+        const number = /^(\d+)-/.exec(name)?.[1]
+        if (number) byNumber.set(number, [...(byNumber.get(number) ?? []), name])
+      }
+      for (const names of byNumber.values()) if (names.length > 1) shared.push(`${section.name}: ${names.join(', ')}`)
+    }
+    expect(shared).toEqual([])
+  })
+
   it('every page the index links to exists, and every page is linked from the index', () => {
     const index = readFileSync(join(root, 'packages/muster/docs/index.md'), 'utf8')
     const linked = new Set([...index.matchAll(/\]\(\.\/([^)#]+)\)/g)].map((match) => match[1]!))
