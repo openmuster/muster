@@ -2268,10 +2268,6 @@ async function runClaimed(run: Run, parsed: Parsed, agent: Agent, me: Holder, cw
   const future = makePlan && planned ? treeFolder(planned.repo, boardMark(me.where), task, planned.root) : undefined
   const secret = future ? secretIn(future, homedir(), configDir()) : undefined
   if (secret) return giveBack(misuse('sandbox_cwd_has_secrets', `--sandbox can't open a working folder that holds your secrets (${secret}).`, 'Give the task worktrees another folder: --worktree-root <dir>.'))
-  // A task worktree of its own, made or picked up after the claim, so two runs never make one for one task.
-  const tree = planned ? await openTreeOr(planned, task, me.where, { hold: (reason, detail) => heldTree(run, me, task, token, reason, detail), release: () => run.team.taskRelease({ id: task, token }).then(() => dropClaim(me, task)) }) : null
-  if (tree === false) return 1
-  const at = tree?.path ?? cwd
   // Text synced in from another platform, or posted by an inbound webhook, is instructions no one on the board wrote. It is looked
   // for only where it changes how the agent runs: a bypass not trusted with it, a sandbox, or a command muster can't sandbox, which
   // is warned of unless the text is trusted.
@@ -2282,20 +2278,25 @@ async function runClaimed(run: Run, parsed: Parsed, agent: Agent, me: Holder, cw
   const inRunner = Boolean(run.io.env.MUSTER_RUNNER) || run.io.env.IS_SANDBOX === '1'
   const asks = !inRunner && ((!agent.sandboxes && !trusted) || makePlan !== undefined || (bypass && !trusted))
   const authors = asks ? await outsideAuthors(run.team, task).catch(giveBack) : []
+  // Outside text makes a bypassed run a sandboxed one: confined, the agent may write the board's folder, and task worktrees there would
+  // be every task's agent's to change. Held before its worktree is made; the thread gets why, and this machine where.
+  const switched = authors.length > 0 && agent.sandboxes && bypass && !trusted
+  const exposed = switched ? exposedRoot(planned, me, writable) : undefined
+  if (exposed) {
+    const why = `its thread has text from ${authors[0]}, and the task worktrees would go ${exposed.why}. Run it with --trust-external, or put them elsewhere with --worktree-root <dir>.`.slice(0, 900)
+    await run.team.taskBlock({ id: task, token, kind: 'sandbox_unavailable', reason: why }).catch(giveBack)
+    dropClaim(me, task)
+    run.io.err(`blocked  #${task}  ${why}\n         ${exposed.root}`)
+    return 1
+  }
+  // A task worktree of its own, made or picked up after the claim, so two runs never make one for one task.
+  const tree = planned ? await openTreeOr(planned, task, me.where, { hold: (reason, detail) => heldTree(run, me, task, token, reason, detail), release: () => run.team.taskRelease({ id: task, token }).then(() => dropClaim(me, task)) }) : null
+  if (tree === false) return 1
+  const at = tree?.path ?? cwd
   let plan = makePlan
   if (authors.length && !agent.sandboxes) run.io.err(`warning  #${task}  its thread has text from ${authors[0]}, and ${agent.name} runs unsandboxed`)
-  else if (authors.length && bypass && !trusted) {
+  else if (switched) {
     const from = `${authors[0]}${authors.length > 1 ? ` and ${authors.length - 1} more` : ''}`
-    // Confined now, the agent may write the board's folder: task worktrees there would be every task's agent's to change. Held, as below;
-    // the thread gets why, and this machine where.
-    const exposed = exposedRoot(planned, me, writable)
-    if (exposed) {
-      const why = `its thread has text from ${authors[0]}, and the task worktrees would go ${exposed.why}. Run it with --trust-external, or put them elsewhere with --worktree-root <dir>.`.slice(0, 900)
-      await run.team.taskBlock({ id: task, token, kind: 'sandbox_unavailable', reason: why }).catch(giveBack)
-      dropClaim(me, task)
-      run.io.err(`blocked  #${task}  ${why}\n         ${exposed.root}`)
-      return 1
-    }
     // Its network is the board's host alone: --allow-host is for --sandbox.
     let ready: ReturnType<typeof sandboxFor>
     try {

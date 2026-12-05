@@ -1167,6 +1167,8 @@ describe('mu run with outside text', () => {
       expect(run.code).toBe(1)
       expect(run.stderr).toContain(`blocked  #${made.id}  its thread has text from gh:user:nico, and the task worktrees would go inside the board's folder, which a confined agent may write: one task's agent could change another's worktree.`)
       expect(run.stderr).toContain(join(dir, 'board', 'trees'))
+      // Held before its worktree is made: none is left in the board's folder.
+      expect(existsSync(join(dir, 'board', 'trees'))).toBe(false)
       const after = await one(dir, made.id)
       expect(after).toMatchObject({ state: 'blocked', hold: { kind: 'sandbox_unavailable', reason: expect.stringContaining('--worktree-root <dir>') } })
       // The thread is synced elsewhere: it names no folder on this machine.
