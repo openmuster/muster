@@ -143,6 +143,7 @@ claimed answers `task_ready`, with the claim to run first.
 | `archive_failed` | `mu board compact` couldn't write the removed events to their file beside the board. Nothing was removed; the message says why |
 | `missing_path` | A command needs a path |
 | `no_skills` | This install doesn't carry the skills |
+| `no_docs` | This install doesn't carry the docs |
 | `invalid_config` | A variable a module's hook or inbound webhook names with `env()` isn't set or is too short, an inbound webhook's secret holds the same value as another webhook's, or a watcher or hook in a board module is named like a workflow in `workflows.json`. The message says what |
 | `config_retired` | A `watchers.json`, `sync.json` or `hooks.json` is left in `~/.config/muster/` from before board modules. None is read: `mu daemon run` (which exits 0) and `mu serve` refuse to start until it is moved into a board module and deleted. The hint shows a module that does what it did; [Porting](./07-porting.md) has each field |
 | `missing_env` | `daemon install --env` named a variable that is not set |
@@ -231,6 +232,9 @@ claimed answers `task_ready`, with the claim to run first.
 | `missing_value` | A flag needs a value |
 | `missing_shell` | `mu completion` needs a shell: `zsh`, `bash` or `fish` |
 | `unknown_shell` | `mu completion` has no script for that shell. The hint names the one that was likely meant |
+| `unknown_topic` | `mu docs` has no page by that name. The hint names the one that was likely meant |
+| `ambiguous_topic` | More than one page ends in that word: the hint names each, to give in full |
+| `missing_query` | `mu docs search` needs the words to look for |
 | `module_not_found` | No board module at the path given with `--module` or `MUSTER_MODULE` |
 | `module_failed` | The board module didn't load: Node's message, and what to change in the module. `mu daemon run` says so and exits 0, so a service manager leaves it stopped; `mu serve` serves the board without it |
 | `module_not_a_board` | The board module exports no board: `export default board({ ... })`, or `export const team` |

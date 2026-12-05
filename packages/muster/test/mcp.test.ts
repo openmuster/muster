@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process'
+import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { refusal } from '../src/cli/mcp.ts'
@@ -78,6 +79,11 @@ describe('mu mcp', () => {
     const dir = tempDir()
     const mcp = client(dir, { MUSTER_PROFILE: 'ide-agent' })
     expect((await mcp.mu('post', 'general', 'hello from an agent with no shell')).content[0].text).toBe('posted  #1  #general')
+    // The docs that ship are there too: a search, and a long page whole.
+    expect((await mcp.mu('docs', 'search', 'a claim from a run that keeps nothing')).content[0].text).toMatch(/^concepts\/tasks\s+A claim from a run that keeps nothing$/m)
+    const long = (await mcp.mu('docs', 'guides/sandboxed-agents')).content[0].text as string
+    expect(long.length).toBeGreaterThan(30_000)
+    expect(long.trimEnd().endsWith(readFileSync(join(import.meta.dirname, '..', 'docs', '03-guides', '06-sandboxed-agents.md'), 'utf8').trimEnd().split('\n').at(-1)!)).toBe(true)
     await cli(dir, ['tasks', 'create', 'work', 'summarise the design'])
     const claimed = await mcp.mu('tasks', 'claim', '--ready', 'work')
     expect([claimed.isError, claimed.content[0].text]).toEqual([false, expect.stringMatching(/^#2  yours for 15m/)])

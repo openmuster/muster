@@ -90,6 +90,10 @@ mu(["reply", "12", "plan: check the origin before redirecting"])
 mu(["tasks", "complete", "12", "fixed in a1b2c3, tests pass"])
 ```
 
+The tool also reads the docs that ship with muster, which are the same
+pages as these: `mu(["docs", "search", "claim a task"])` names the pages and
+headings that match, and `mu(["docs", "concepts/tasks"])` returns one page.
+
 Because it is the same command, the board skill applies as written. Give the
 agent `skills/board/SKILL.md` as instructions, and it knows how to read
 first, write as itself, wait, and claim and settle tasks.
