@@ -10,6 +10,7 @@ import { MARK_PATH } from '../mark.ts'
 import { useKeys, type Binding } from './keys.ts'
 import { paletteItems, said as sayCount, SEARCH_MIN, searchItems, type Item } from './palette.ts'
 import { notices, permission, show, type Permission } from './notify.ts'
+import { eventText, names, Said, type Names } from './mentions.tsx'
 import { ICON, ICON_SMALL, STYLE } from './style.ts'
 
 /**
@@ -244,6 +245,9 @@ function App() {
   const [alerts, setAlerts] = useState<Permission>(permission)
   const alertsNow = useRef(alerts)
   alertsNow.current = alerts
+  // Who a notification may name, as the last snapshot had it.
+  const namesNow = useRef<Names>(state.names)
+  namesNow.current = state.names
   const wrote = useRef(new Set<number>())
   const { view, thread } = route
   // On a phone the sidebar is a drawer: open while this is true, and shut by going anywhere.
@@ -262,8 +266,8 @@ function App() {
 
   const refresh = async () => {
     // A name in the "as" box that the board wouldn't take, as one half typed can be, is no one: it isn't asked about.
-    const [viewer, channels, tasks, head] = await Promise.all([me === null || isProfile(me) ? call<Viewer>('caller', [], me).catch(() => null) : null,call<{ channels: { path: string; threads: number }[] }>('channels'), Promise.all([call<{ tasks: TaskListing[] }>('taskList', [{ state: 'open', limit: 1000 }]), call<{ tasks: TaskListing[] }>('taskList', [{ state: 'all', latest: true, limit: 1000 }])]).then(([open, latest]) => ({ tasks: [...new Map([...open.tasks, ...latest.tasks].map((task) => [task.id, task])).values()].sort((a, b) => a.id - b.id) })), call<number>('head')])
-    dispatch({ type: 'snapshot', channels: channels.channels, tasks: tasks.tasks, cursor: head, viewer })
+    const [viewer, channels, tasks, head, known] = await Promise.all([me === null || isProfile(me) ? call<Viewer>('caller', [], me).catch(() => null) : null,call<{ channels: { path: string; threads: number }[] }>('channels'), Promise.all([call<{ tasks: TaskListing[] }>('taskList', [{ state: 'open', limit: 1000 }]), call<{ tasks: TaskListing[] }>('taskList', [{ state: 'all', latest: true, limit: 1000 }])]).then(([open, latest]) => ({ tasks: [...new Map([...open.tasks, ...latest.tasks].map((task) => [task.id, task])).values()].sort((a, b) => a.id - b.id) })), call<number>('head'), call<{ actors: { id: string; handle: string }[] }>('actors').then((known) => names(known.actors), () => undefined)])
+    dispatch({ type: 'snapshot', channels: channels.channels, tasks: tasks.tasks, cursor: head, viewer, names: known })
     if (view.kind === 'channel') dispatch({ type: 'threads', channel: view.path, threads: (await call<{ threads: ThreadSummary[] }>('readChannel', [{ channel: view.path, limit: 100 }])).threads })
     if (thread) {
       const open = await call<{ message: Message; replies: Message[] }>('readThread', [{ id: thread }])
@@ -297,7 +301,7 @@ function App() {
             // Only what is new since the page opened, read again for its owner: the board marks each mention of them.
             if (alertsNow.current === 'granted' && owner.current !== null) {
               const mine = await call<{ events: FeedEvent[] }>('events', [{ after: before, through: page.cursor, filter: { for: owner.current, types: ['message.posted'] } }])
-              show(notices(mine.events, wrote.current), go)
+              show(notices(mine.events, wrote.current, namesNow.current), go)
             }
             await refreshNow.current()
           }
@@ -638,7 +642,7 @@ function App() {
                     <div key={task.id} className={`row ${task.state}${thread === task.id ? ' on' : ''}`} {...option(`task-${task.id}`, task.id, thread === task.id)}>
                       <span className="state"><State state={shown(task)} /></span>
                       <span className="id">#{task.id}</span>
-                      <span className="text">{task.text.split('\n')[0]}</span>
+                      <span className="text"><Said text={task.text.split('\n')[0]!} mentions={task.mentions} known={state.names} /></span>
                       {Object.entries(task.labels).map(([key, value]) => (
                         <code key={key} title={`${key}=${value}`}>{key}={value}</code>
                       ))}
@@ -663,7 +667,7 @@ function App() {
             {(state.threads[view.path] ?? []).map((item) => (
               <div key={item.message.id} className={thread === item.message.id ? 'thread on' : 'thread'} {...opens(`thread-${item.message.id}`, openRow(`thread-${item.message.id}`, item.message.id))}>
                 <div className="by" title={when(item.message.at)}>#{item.message.id} {who(item.message.by)} · {ago(item.message.at)} {item.task && <code className="state"><State state={item.task.state} /></code>}</div>
-                <div className="text">{item.message.text}</div>
+                <div className="text"><Said text={item.message.text} mentions={item.message.mentions} known={state.names} /></div>
                 {item.replies > 0 && <div className="meta">{item.replies} {item.replies === 1 ? 'reply' : 'replies'}</div>}
               </div>
             ))}
@@ -682,7 +686,7 @@ function App() {
                   <div key={event.seq} className={event.thread && thread === event.thread ? 'row event on' : 'row event'} {...(event.thread ? option(`event-${event.seq}`, event.thread, false) : { role: 'option', 'aria-disabled': true, 'aria-selected': false })}>
                     <span className="id">{event.seq}</span>
                     <span className="state">{event.type}</span>
-                    <span className="text">{String((event.data as { text?: string; result?: string; reason?: string }).text ?? (event.data as { result?: string }).result ?? (event.data as { reason?: string }).reason ?? '').split('\n')[0]}</span>
+                    <span className="text"><Said {...eventText(event.data)} known={state.names} /></span>
                     <span className="grow" />
                     <span className="meta">{who(event.by)} · {clock(event.at)}</span>
                   </div>
@@ -757,7 +761,7 @@ function App() {
                     </div>
                   </div>
                 )}
-                <div className="text">{message.deleted ? '(deleted)' : message.text}</div>
+                <div className="text">{message.deleted ? '(deleted)' : <Said text={message.text} mentions={message.mentions} known={state.names} />}</div>
                 {Object.keys(message.labels).length > 0 && (
                   <div className="labels"><Tag size={ICON_SMALL} /> {Object.entries(message.labels).map(([key, value]) => <code key={key}>{key}={value}</code>)}</div>
                 )}
@@ -780,7 +784,7 @@ function App() {
           })()}
         </section>
       )}
-      {palette && <Palette known={{ tasks: state.tasks, channels: state.channels, threads: state.threads, open: task, actions: available }} onChoose={choose} onClose={closePalette} />}
+      {palette && <Palette known={{ tasks: state.tasks, channels: state.channels, threads: state.threads, open: task, actions: available, names: state.names }} onChoose={choose} onClose={closePalette} />}
       {keys && (
         <>
           <div className="veil" onClick={() => showKeys(false)} />
@@ -906,7 +910,7 @@ function Palette(props: { known: Parameters<typeof paletteItems>[1]; onChoose: (
     return () => clearTimeout(timer)
   }, [typed])
   const local = paletteItems(query, props.known)
-  const items = [...local, ...(found && found.query === typed ? searchItems(found.messages, local) : [])]
+  const items = [...local, ...(found && found.query === typed ? searchItems(found.messages, local, props.known.names) : [])]
   const at = Math.min(active, Math.max(0, items.length - 1))
   // In braces: a browser's scrollIntoView may answer with a promise, which an effect would take for its cleanup.
   useEffect(() => {
