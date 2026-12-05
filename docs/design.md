@@ -127,6 +127,12 @@ not push the rest.
 - **Something that appears over a list lies over it.** The error banner
   hangs under the header, over the top of the list, rather than being
   inserted above the tabs. A click takes it away.
+- **A list that hasn't heard from the board draws placeholder rows.** Until
+  the board's first answer, the tasks, a channel and Activity show three
+  rows of dim dots, each a real row's height, where the real rows will be.
+  They don't move, nothing presses them, and a screen reader hears the list
+  is busy (`aria-busy`). A list says it is empty only once it knows. A count
+  that isn't known yet, such as the open tasks in the sidebar, isn't drawn.
 - **A list's rows may grow downward.** Nothing in the list's region is
   under them; the composer is pinned below it.
 - **A layer slides or fades.** The thread pane, the drawer and the list of

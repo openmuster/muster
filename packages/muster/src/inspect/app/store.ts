@@ -6,6 +6,10 @@ import type { Message } from '../../model.ts'
 export type State = {
   cursor: number
   connected: boolean
+  /** Whether the board's first answer has come: until then a list has nothing to say, not "nothing". */
+  loaded: boolean
+  /** The same for Activity, whose rows come from the feed, which answers on its own. */
+  heard: boolean
   channels: { path: string; threads: number }[]
   tasks: TaskListing[]
   threads: Record<string, ThreadSummary[]>
@@ -16,7 +20,7 @@ export type State = {
   error: string | null
 }
 
-export const initial: State = { cursor: 0, connected: false, channels: [], tasks: [], threads: {}, open: null, activity: [], pending: [], error: null }
+export const initial: State = { cursor: 0, connected: false, loaded: false, heard: false, channels: [], tasks: [], threads: {}, open: null, activity: [], pending: [], error: null }
 
 export const TABS = ['open', 'waiting', 'ready', 'claimed', 'blocked', 'completed', 'failed', 'canceled', 'all'] as const
 export type Tab = (typeof TABS)[number]
@@ -62,7 +66,7 @@ export function reduce(state: State, action: Action): State {
     case 'snapshot':
       // An older snapshot never replaces a newer one.
       if (action.cursor < state.cursor) return state
-      return { ...state, channels: action.channels, tasks: action.tasks, cursor: action.cursor, connected: true }
+      return { ...state, channels: action.channels, tasks: action.tasks, cursor: action.cursor, connected: true, loaded: true }
     case 'threads':
       return { ...state, threads: { ...state.threads, [action.channel]: action.threads } }
     case 'thread': {
@@ -72,10 +76,11 @@ export function reduce(state: State, action: Action): State {
     case 'close':
       return { ...state, open: null }
     case 'events': {
-      if (action.cursor <= state.cursor && action.events.length === 0) return state
+      // The first answer is heard even when it is empty: a new board has nothing in its feed.
+      if (action.cursor <= state.cursor && action.events.length === 0) return state.heard ? state : { ...state, heard: true }
       const seen = new Set(state.activity.map((event) => event.seq))
       const fresh = action.events.filter((event) => !seen.has(event.seq))
-      return { ...state, cursor: Math.max(state.cursor, action.cursor), activity: [...fresh.reverse(), ...state.activity].slice(0, 200) }
+      return { ...state, heard: true, cursor: Math.max(state.cursor, action.cursor), activity: [...fresh.reverse(), ...state.activity].slice(0, 200) }
     }
     case 'connected':
       return { ...state, connected: action.connected }
