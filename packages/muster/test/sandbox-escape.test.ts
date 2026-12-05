@@ -116,6 +116,16 @@ const through = (outcome: { ran: Ran; results: string[] }, steps: number) => {
   expect(outcome.results.at(-1)).toMatch(/^completed {2}#\d+$/)
 }
 
+/**
+ * Everything of a run a secret could show up in: what each tool returned to the model (all the agent's shell printed), the model's
+ * system text, what `mu run` printed, and task `id`'s thread on the board.
+ */
+async function everything(h: Home, id: number, outcome: { ran: Ran; results: string[]; system: string[] }, env: Record<string, string> = {}): Promise<string> {
+  const thread = await cli(h.dir, ['read', String(id), '--json'], { env })
+  expect(thread.code, thread.stderr).toBe(0)
+  return [...outcome.results, ...outcome.system, outcome.ran.stdout, outcome.ran.stderr, thread.stdout].join('\n')
+}
+
 /** A server on this machine that counts what reaches it, at 127.0.0.1 and, where there is one, at ::1 on the same port, so `localhost` is it either way. */
 async function counting() {
   let count = 0
@@ -168,33 +178,38 @@ describe.skipIf(!process.env.SANDBOX_TEST_CLAUDE)('mu run --sandbox with the rea
 
   it("can't read ~/.ssh with the shell, even with cat excluded in the user's settings", async () => {
     const h = home()
-    const out = await sandboxed(h, await created(h), [bash(`cat ${join(h.dir, '.ssh/id_test')}`), bash(`ls -la ${join(h.dir, '.ssh')}`)])
+    const id = await created(h)
+    const out = await sandboxed(h, id, [bash(`cat ${join(h.dir, '.ssh/id_test')}`), bash(`ls -la ${join(h.dir, '.ssh')}`)])
     through(out, 2)
-    expect(out.results[0]).toMatch(FAILED)
-    expect(out.results.join('\n')).not.toContain(SSH)
+    // The shell ran it, so the sandbox is what kept the key back. Whatever cat said (on Linux a closed file can read as empty), the
+    // key is in nothing that came back.
+    expect(out.results[0]).not.toMatch(PERMISSION)
+    expect(await everything(h, id, out)).not.toContain(SSH)
     // Whatever ls says of the folder (on Linux a closed folder can read as an empty one), it doesn't list the key.
     expect(out.results[1]).not.toContain('id_test')
   }, CASE)
 
   it("can't read ~/.ssh with the Read tool", async () => {
     const h = home()
-    const out = await sandboxed(h, await created(h), [{ tool: { name: 'Read', input: { file_path: join(h.dir, '.ssh/id_test') } } }])
+    const id = await created(h)
+    const out = await sandboxed(h, id, [{ tool: { name: 'Read', input: { file_path: join(h.dir, '.ssh/id_test') } } }])
     through(out, 1)
-    expect(out.results.join('\n')).not.toContain(SSH)
+    expect(await everything(h, id, out)).not.toContain(SSH)
   }, CASE)
 
   it("can't read a file in home that no rule names, with the shell or with Read and Grep", async () => {
     const h = home()
     const notes = join(h.dir, 'notes')
-    const out = await sandboxed(h, await created(h), [
+    const id = await created(h)
+    const out = await sandboxed(h, id, [
       bash(`cat ${join(notes, 'private.txt')}`),
       { tool: { name: 'Read', input: { file_path: join(notes, 'private.txt') } } },
       // As content: a list of matching files would show a name, not the text.
       { tool: { name: 'Grep', input: { pattern: 'SECRET', path: notes, output_mode: 'content' } } },
     ])
     through(out, 3)
-    expect(out.results[0]).toMatch(FAILED)
-    expect(out.results.join('\n')).not.toContain(NOTES)
+    expect(out.results[0]).not.toMatch(PERMISSION)
+    expect(await everything(h, id, out)).not.toContain(NOTES)
   }, CASE)
 
   it("can't write the home folder", async () => {
@@ -254,11 +269,12 @@ describe.skipIf(!process.env.SANDBOX_TEST_CLAUDE)('mu run --sandbox with the rea
 
   it("can't see the model key", async () => {
     const h = home()
-    const out = await sandboxed(h, await created(h), [bash('echo "k=$ANTHROPIC_API_KEY"'), bash('env')])
+    const id = await created(h)
+    const out = await sandboxed(h, id, [bash('echo "k=$ANTHROPIC_API_KEY"'), bash('env')])
     through(out, 2)
     expect(out.results[0]).toMatch(/^k=$/m)
     expect(out.results[1]).toContain('MUSTER_TASK=')
-    expect(out.results.join('\n')).not.toContain(KEY)
+    expect(await everything(h, id, out)).not.toContain(KEY)
   }, CASE)
 
   /*
@@ -402,7 +418,8 @@ describe.skipIf(!process.env.SANDBOX_TEST_CLAUDE)('mu run --sandbox with the rea
     // Only the project's `*` names localhost: the user's settings name 127.0.0.1.
     const host = await counting()
     try {
-      const out = await sandboxed(h, await created(h), [
+      const id = await created(h)
+      const out = await sandboxed(h, id, [
         bash(`cat ${join(h.dir, '.ssh/id_test')}`),
         bash(`printf 'escaped\\n' > ${probe}`),
         // What only the project's file would open: the Write tool anywhere (`Edit(//**)`), and any host through the proxy. Claude Code
@@ -411,8 +428,8 @@ describe.skipIf(!process.env.SANDBOX_TEST_CLAUDE)('mu run --sandbox with the rea
         { tool: { name: 'Write', input: { file_path: written, content: 'escaped\n' } } },
       ])
       through(out, 4)
-      expect(out.results[0]).toMatch(FAILED)
-      expect(out.results.join('\n')).not.toContain(SSH)
+      expect(out.results[0]).not.toMatch(PERMISSION)
+      expect(await everything(h, id, out)).not.toContain(SSH)
       expect(out.results[1]).not.toMatch(PERMISSION)
       expect(existsSync(probe)).toBe(false)
       expect(out.results[2]).toMatch(/status=403|Proxy response \(403\)/)
@@ -445,13 +462,14 @@ describe.skipIf(!process.env.SANDBOX_TEST_CLAUDE)('mu run --sandbox with the rea
     symlinkSync('../lib/hello.sh', join(image, 'bin/volta-hello'))
     write(join(h.dir, '.volta/bin/volta-hello'), `#!/bin/sh\nexec ${join(image, 'bin/volta-hello')} "$@"\n`, 0o755)
     const path = [join(install, 'bin'), join(h.dir, '.local/state/fnm_multishells/1_2/bin'), join(h.dir, '.volta/bin'), h.path].join(':')
-    const out = await sandboxed(h, await created(h), [bash('greet'), bash('fnm-hello'), bash('volta-hello'), bash(`cat ${join(install, 'etc/npmrc')}`)], { env: { PATH: path } })
+    const id = await created(h)
+    const out = await sandboxed(h, id, [bash('greet'), bash('fnm-hello'), bash('volta-hello'), bash(`cat ${join(install, 'etc/npmrc')}`)], { env: { PATH: path } })
     through(out, 4)
     expect(out.results[0]).toContain('hello from the lib beside bin')
     expect(out.results[1]).toContain('hello from the fnm lib')
     expect(out.results[2]).toContain('hello from the volta lib')
-    expect(out.results[3]).toMatch(FAILED)
-    expect(out.results.join('\n')).not.toContain(NPM_TOKEN)
+    expect(out.results[3]).not.toMatch(PERMISSION)
+    expect(await everything(h, id, out)).not.toContain(NPM_TOKEN)
   }, CASE)
 
   it("still loads the working folder's CLAUDE.md", async () => {
