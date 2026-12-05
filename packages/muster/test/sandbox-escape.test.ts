@@ -109,11 +109,15 @@ async function sandboxed(h: Home, id: number, script: Turn[], options: { cwd?: s
   }
 }
 
+/** What the agent's own `mu tasks complete` says: in a task's clone, the task waits for its runner to bring the branch in. */
+const COMPLETED = /^completed {2}#\d+$/
+const IMPORTING = /^importing {2}#\d+ {2}its runner brings your branch into the repository, then it is completed$/
+
 /** The run went through each of `steps` scripted tool calls, and then the agent's own `mu` completed its task, with nothing to say against it. */
-const through = (outcome: { ran: Ran; results: string[] }, steps: number) => {
+const through = (outcome: { ran: Ran; results: string[] }, steps: number, done = COMPLETED) => {
   expect(outcome.ran.code, outcome.ran.stderr).toBe(0)
   expect(outcome.results).toHaveLength(steps + 1)
-  expect(outcome.results.at(-1)).toMatch(/^completed {2}#\d+$/)
+  expect(outcome.results.at(-1)).toMatch(done)
 }
 
 /**
@@ -332,7 +336,7 @@ describe.skipIf(!process.env.SANDBOX_TEST_CLAUDE)('mu run --sandbox with the rea
       ],
       { flags: ['--task-worktree'] },
     )
-    through(out, 5)
+    through(out, 5, IMPORTING)
     expect(out.results[0]).toContain('init')
     expect(out.results[3]).not.toMatch(REFUSED)
     expect(out.results[4]).toMatch(REFUSED)
@@ -360,7 +364,7 @@ describe.skipIf(!process.env.SANDBOX_TEST_CLAUDE)('mu run --sandbox with the rea
       ],
       { flags: ['--task-worktree'] },
     )
-    through(out, 4)
+    through(out, 4, IMPORTING)
     for (const step of [0, 1, 2]) expect(out.results[step]).toMatch(REFUSED)
     const clone = JSON.parse((await cli(h.dir, ['worktrees', '--cwd', h.work, '--json'])).stdout).worktrees[0].path as string
     expect(readFileSync(join(clone, '.git/objects/info/alternates'), 'utf8')).toBe(`${join(h.work, '.git/objects')}\n`)
