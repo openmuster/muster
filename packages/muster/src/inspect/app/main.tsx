@@ -5,7 +5,7 @@ import type { FeedEvent, ThreadSummary } from '../../core/reads.ts'
 import type { TaskListing } from '../../core/tasks.ts'
 import type { Message } from '../../model.ts'
 import type { JoinRecord } from '../../serve/joins.ts'
-import { ACTIONS, actionsFor, announcements, FIRST_RUN, firstRun, GLYPH, initial, link, openCount, reduce, refusal, requestFor, shown, staleClaims, TABS, tasksFor, unchanged, who, type Kept, type Shown, type Tab, type TaskAction, type Viewer } from './store.ts'
+import { ACTIONS, actionsFor, announcements, FIRST_RUN, firstRun, GLYPH, initial, isProfile, link,openCount, reduce, refusal, requestFor, shown, staleClaims, TABS, tasksFor, unchanged, who, type Kept, type Shown, type Tab, type TaskAction, type Viewer } from './store.ts'
 import { MARK_PATH } from '../mark.ts'
 import { useKeys, type Binding } from './keys.ts'
 import { paletteItems, said as sayCount, SEARCH_MIN, searchItems, type Item } from './palette.ts'
@@ -261,7 +261,8 @@ function App() {
   }, [])
 
   const refresh = async () => {
-    const [viewer, channels, tasks, head] = await Promise.all([call<Viewer>('caller', [], me).catch(() => null), call<{ channels: { path: string; threads: number }[] }>('channels'), Promise.all([call<{ tasks: TaskListing[] }>('taskList', [{ state: 'open', limit: 1000 }]), call<{ tasks: TaskListing[] }>('taskList', [{ state: 'all', latest: true, limit: 1000 }])]).then(([open, latest]) => ({ tasks: [...new Map([...open.tasks, ...latest.tasks].map((task) => [task.id, task])).values()].sort((a, b) => a.id - b.id) })), call<number>('head')])
+    // A name in the "as" box that the board wouldn't take, as one half typed can be, is no one: it isn't asked about.
+    const [viewer, channels, tasks, head] = await Promise.all([me === null || isProfile(me) ? call<Viewer>('caller', [], me).catch(() => null) : null,call<{ channels: { path: string; threads: number }[] }>('channels'), Promise.all([call<{ tasks: TaskListing[] }>('taskList', [{ state: 'open', limit: 1000 }]), call<{ tasks: TaskListing[] }>('taskList', [{ state: 'all', latest: true, limit: 1000 }])]).then(([open, latest]) => ({ tasks: [...new Map([...open.tasks, ...latest.tasks].map((task) => [task.id, task])).values()].sort((a, b) => a.id - b.id) })), call<number>('head')])
     dispatch({ type: 'snapshot', channels: channels.channels, tasks: tasks.tasks, cursor: head, viewer })
     if (view.kind === 'channel') dispatch({ type: 'threads', channel: view.path, threads: (await call<{ threads: ThreadSummary[] }>('readChannel', [{ channel: view.path, limit: 100 }])).threads })
     if (thread) {
@@ -417,10 +418,14 @@ function App() {
     askedFrom.current?.focus()
   }
   // One action at a time: a second press while the board answers the first is swallowed, never sent twice.
-  const acting = useRef(false)
+  // An action is on its way until the page shows the task changed, or until the refresh after it is done:
+  // once the page draws the actions the task offers now, their keys do what the buttons say.
+  const acting = useRef<{ task: string } | null>(null)
+  const busy = () => acting.current !== null && task !== undefined && acting.current.task === JSON.stringify(task)
   const act = async (action: TaskAction, text = '') => {
-    if (!task || acting.current) return
-    acting.current = true
+    if (!task || busy()) return
+    const sent = { task: JSON.stringify(task) }
+    acting.current = sent
     const id = task.id
     setAsking(null)
     setOutcome(null)
@@ -436,7 +441,7 @@ function App() {
       setOutcome(refusal(action, id, error instanceof Refused ? error : { status: 0, message: (error as Error).message }))
     }
     await refresh().catch((error: Error) => dispatch({ type: 'error', error: error.message }))
-    acting.current = false
+    if (acting.current === sent) acting.current = null
     // A button that did what it said is gone once the task moves on: the row of actions keeps the focus.
     if (!document.activeElement || document.activeElement === document.body) actionsBar.current?.focus()
   }
@@ -481,7 +486,7 @@ function App() {
     does: first.does,
     run: () => {
       // A key pressed while an action is on its way does nothing, and nothing else either.
-      if (acting.current && !keys && !palette && available.some((each) => ACTIONS.find((item) => item.action === each)!.key === first.key)) return true
+      if (busy() && !keys && !palette && available.some((each) => ACTIONS.find((item) => item.action === each)!.key === first.key)) return true
       const action = keys || palette || asking ? undefined : ACTIONS.find((each) => each.key === first.key && available.includes(each.action))
       if (!action) return false
       start(action.action)
