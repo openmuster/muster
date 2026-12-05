@@ -114,7 +114,8 @@ or Notion, or sends scheduled messages.
   read, and a task the board lacks only with `--include-gone`. muster's own
   git calls there run no hooks or fsmonitor, Codex may write only what a
   commit needs in the git folder (no other branch), a branch muster didn't
-  make for this board's task is never taken up, and the thread is never
+  make for this board's task is never taken up (the task is held with kind
+  `worktree_taken`, and a `--loop` worker goes on), and the thread is never
   told a folder on your machine. `--worktree-root` (or `MUSTER_WORKTREE_ROOT`) puts them
   elsewhere. See "Give each task a worktree of its own".
 - The inspector has a palette: press `/`, or **jump to or search** in the

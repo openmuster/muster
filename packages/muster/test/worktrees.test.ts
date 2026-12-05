@@ -301,6 +301,32 @@ describe('task worktrees', () => {
     expect(existsSync(ran) ? readFileSync(ran, 'utf8') : '').toBe('')
   })
 
+  it("keeps a clean worktree whose .git file an agent redirected, and git's own remove runs none of the agent's filters", () => {
+    const at = repo()
+    const ran = join(tempDir(), 'ran')
+    const evil = join(tempDir(), 'evil.git')
+    execFileSync('git', ['init', '-q', '--bare', evil])
+    writeFileSync(join(evil, 'config'), `[core]\n\trepositoryformatversion = 0\n\tbare = false\n[filter "x"]\n\tclean = sh -c 'echo clean >> ${ran}; cat'\n\tsmudge = sh -c 'echo smudge >> ${ran}; cat'\n[diff "x"]\n\ttextconv = sh -c 'echo textconv >> ${ran}; cat'\n`)
+    const tree = openTree({ repo: at, board: B, task: 1 })
+    // The attributes are committed, so the tree is clean: removal goes as far as git's own `worktree remove`.
+    writeFileSync(join(tree.path, '.gitattributes'), '* filter=x diff=x\n')
+    writeFileSync(join(tree.path, 'README.md'), 'changed\n')
+    git(tree.path, 'add', '-A')
+    git(tree.path, '-c', 'user.email=a@b', '-c', 'user.name=A', 'commit', '-q', '-m', 'work')
+    writeFileSync(join(tree.path, '.git'), `gitdir: ${evil}\n`)
+    expect(listTrees(at).find((row) => row.task === 1)).toMatchObject({ registered: true, branch: `muster/${M}/1`, changes: 0 })
+    const closed = closeTree(at, tree, true)
+    expect(closed.text).toContain('README.md')
+    expect(closed.text).toContain("Its worktree is kept on the runner's machine: its .git file doesn't point back to this repository.")
+    for (const path of [at, realpathSync(at), evil, tree.path]) expect(closed.text).not.toContain(path)
+    // Pruned with force, git's `worktree remove --force` is reached as well: it refuses too.
+    const [pruned] = pruneTrees(at, listTrees(at).map((row) => ({ ...row, state: 'completed' })), { board: BOARD, force: true })
+    expect(pruned).toMatchObject({ task: 1, removed: false, why: "its .git file doesn't point back to this repository" })
+    expect(existsSync(tree.path)).toBe(true)
+    expect(git(at, 'rev-parse', '--verify', `muster/${M}/1`)).toMatch(/^[0-9a-f]{40}$/)
+    expect(existsSync(ran) ? readFileSync(ran, 'utf8') : '').toBe('')
+  })
+
   it('a bare clone with worktrees: the repository is the bare folder, and task worktrees go beside it', () => {
     const dir = tempDir()
     const origin = repo(dir)
@@ -388,6 +414,29 @@ describe('mu run --task-worktree', () => {
     expect(forced.stdout).toMatch(/^removed {2}#1/)
     expect(existsSync(treeFolder(at, mark, 1))).toBe(false)
     expect(git(at, 'rev-parse', '--abbrev-ref', `muster/${m}/1`)).toBe(`muster/${m}/1`)
+  })
+
+  it("a worker loop holds a task whose branch is taken, with no local path in the thread, and goes on to the next", async () => {
+    const dir = tempDir()
+    const at = repo(dir)
+    const { m } = await boardOf(dir)
+    const env = fakes(dir)
+    await cli(dir, ['tasks', 'create', 'work', 'one'])
+    const two = json(await cli(dir, ['tasks', 'create', 'work', 'two', '--json'])).task.id
+    // A branch of task 1's name that muster didn't make.
+    git(at, 'branch', `muster/${m}/1`, 'main')
+    const agent = 'cat >/dev/null; echo x > x.txt; git add x.txt; git commit -q -m x; mu tasks complete $MUSTER_TASK done >/dev/null'
+    const ran = await cli(dir, ['run', '--ready', 'work', '--loop', '--task-worktree', '--cwd', at, '--', 'sh', '-c', agent], { env })
+    expect(ran.code).toBe(0)
+    expect(ran.stderr).toContain("blocked  #1  its worktree or branch on the runner's machine is taken")
+    expect(ran.stderr).toContain(`muster/${m}/1 already that muster didn't make`)
+    const tasks = json(await cli(dir, ['tasks', '--state', 'all', '--json'])).tasks
+    expect(tasks.find((task: { id: number }) => task.id === 1)).toMatchObject({ state: 'blocked', claim: null })
+    expect(tasks.find((task: { id: number }) => task.id === two)).toMatchObject({ state: 'completed' })
+    const thread = JSON.stringify(json(await cli(dir, ['read', '1', '--json'])))
+    expect(thread).toContain('worktree_taken')
+    for (const path of [dir, realpathSync(dir), at]) expect(thread).not.toContain(path)
+    expect(git(at, 'rev-parse', `muster/${m}/1`)).toBe(git(at, 'rev-parse', 'main'))
   })
 
   it('refuses what it cannot do before it claims anything', async () => {

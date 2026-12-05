@@ -250,7 +250,7 @@ export function removeTree(repo: string, path: string, force = false): { removed
     return { removed: true }
   } catch (error) {
     const detail = String((error as { stderr?: unknown }).stderr ?? '').trim()
-    const why = /locked/.test(detail) ? 'it is locked' : /submodule/.test(detail) ? 'it has submodules' : /modified or untracked/.test(detail) ? 'it has changes git wouldn\'t throw away' : "git wouldn't remove it"
+    const why = /locked/.test(detail) ? 'it is locked' : /does not point back/.test(detail) ? "its .git file doesn't point back to this repository" : /submodule/.test(detail) ? 'it has submodules' : /modified or untracked/.test(detail) ? 'it has changes git wouldn\'t throw away' : "git wouldn't remove it"
     return { removed: false, why, ...(detail ? { detail } : {}) }
   }
 }
@@ -335,12 +335,24 @@ export function planTree(options: { on: boolean; cwd: string; where: string; wor
   return { repo, base, explicit: options.base !== undefined, ...(options.root !== undefined ? { root: options.root } : {}) }
 }
 
-/** Opens the task's worktree, or gives the claim back (`release`) and throws: a run that can't make its folder does no work. */
-export async function openTreeOr(plan: TreePlan, task: number, board: string, release: () => Promise<unknown>) {
+/** Why a task is held when its worktree or branch is taken: fixed, as the thread mustn't name folders on this machine. */
+export const TAKEN = "its worktree or branch on the runner's machine is taken, so muster won't work on it there: mu worktrees on that machine shows what is in the way"
+
+/**
+ * Opens the task's worktree. One that is taken (`worktree_taken`) is the task's own trouble, which the next
+ * run would meet too: the task is held (`hold`, with git's side of it, which names folders, for this machine
+ * alone) and this gives false, so a worker goes on to the next task.
+ * Anything else gives the claim back (`release`) and throws: a run that can't make its folder does no work.
+ */
+export async function openTreeOr(plan: TreePlan, task: number, board: string, on: { hold: (reason: string, detail: string) => Promise<unknown>; release: () => Promise<unknown> }) {
   try {
     return openTree({ repo: plan.repo, task, board: boardMark(board), base: plan.base, explicit: plan.explicit, ...(plan.root !== undefined ? { root: plan.root } : {}) })
   } catch (error) {
-    await release().catch(() => {})
+    if (error instanceof Failure && error.reason === 'worktree_taken') {
+      await on.hold(TAKEN, error.message).catch(() => {})
+      return false
+    }
+    await on.release().catch(() => {})
     throw error
   }
 }

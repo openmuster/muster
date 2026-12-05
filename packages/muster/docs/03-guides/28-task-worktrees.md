@@ -137,7 +137,10 @@ It never deletes a branch. Delete one yourself once it is merged:
 - **`worktree_taken`.** The task's folder is there already and isn't its
   worktree, its admin folder was changed, or the branch `muster/<board>/<task>`
   is there and muster didn't make it for this board's task, or it doesn't
-  start from `--base`. Run `mu worktrees` to see what is there, then move the
-  folder away, or rename the branch.
+  start from `--base`. Met after the claim, the task is held with kind
+  `worktree_taken` and a fixed reason; what git said, which names folders,
+  goes only to `mu run`'s stderr. A `--loop` worker goes on to the next
+  task. Run `mu worktrees` to see what is there, then move the folder away,
+  or rename the branch, then `mu tasks unblock` it.
 - **The branch has no commits.** The agent left its work uncommitted. The
   worktree is kept: commit there by hand, or tell the agent to commit.

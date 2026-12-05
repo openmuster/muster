@@ -2058,6 +2058,13 @@ async function refusedCheck(run: Run, me: Holder, task: Task, token: string, how
   return true
 }
 
+/** Holds a task whose worktree is taken, as refusedCheck does: the thread gets the fixed reason, this machine what git said. */
+async function heldTree(run: Run, me: Holder, task: number, token: string, reason: string, detail: string) {
+  await run.team.taskBlock({ id: task, token, kind: 'worktree_taken', reason }).catch(() => {})
+  dropClaim(me, task)
+  run.io.err(`blocked  #${task}  ${reason}\n         ${redact(detail)}`)
+}
+
 /** What an agent is told: where its task is and how to settle it. A pointer, never the task's text. */
 export const agentPrompt = (task: number, profile: string | null, rounds = 0) =>
   [
@@ -2165,7 +2172,8 @@ async function runAgent(run: Run, parsed: Parsed, onKind?: (kind: string) => voi
     return 1
   }
   // A task worktree of its own, made or picked up after the claim, so two runs never make one for one task.
-  const tree = planned ? await openTreeOr(planned, task, me.where, () => run.team.taskRelease({ id: task, token }).then(() => dropClaim(me, task))) : null
+  const tree = planned ? await openTreeOr(planned, task, me.where, { hold: (reason, detail) => heldTree(run, me, task, token, reason, detail), release: () => run.team.taskRelease({ id: task, token }).then(() => dropClaim(me, task)) }) : null
+  if (tree === false) return 1
   const at = tree?.path ?? cwd
   const leaseS = (Date.parse(claimed.task.claim!.until) - Date.now()) / 1000
   const env: Record<string, string> = { MUSTER_TASK: String(task), ...(me.profile ? { MUSTER_PROFILE: me.profile } : {}), ...pairs(list(parsed.flags, 'env'), 'env') }
