@@ -555,7 +555,11 @@ Specified as they are built: see `docs/`. Their rules in brief:
   An answer that says the platform is down (5xx, 429, no answer) uses none of
   an event's tries: the platform is paused, from 1 s doubling to 5 minutes,
   and what waits on it is given up only after 24 hours of failures in a row,
-  as `sync.failed` (out) or `sync.dropped` (in). A send that may have reached
+  as `sync.failed` (out) or `sync.dropped` (in). The pause is a row in the
+  board (`sync_outages`, bookkeeping outside the log) per sync name, so a
+  restart or another process on the board honours it; a platform's next
+  answer deletes it. A row nobody retried for 10 minutes means the host was
+  off, and the next failure starts a new count. A send that may have reached
   the platform carries a marker and is looked for, among posts by the sync's
   own bot, before it is sent again; where there is no way to look, it is
   recorded as `unconfirmed` and never sent twice.

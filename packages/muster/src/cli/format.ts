@@ -156,3 +156,7 @@ export const terminalText = (text: string): string =>
 export const jsonText = (text: string): string =>
   // eslint-disable-next-line no-control-regex
   text.replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g, (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, '0')}`)
+
+/** A platform sync found down, as `mu daemon status` and `mu doctor` say it. */
+export const outageText = (outage: { times: number; since: string; until: string }): string =>
+  `down since ${outage.since}, ${outage.times} ${outage.times === 1 ? 'failure' : 'failures'} in a row, asks again at ${outage.until}`

@@ -33,36 +33,60 @@ function taken(labels: Record<string, string>): Record<string, string> {
 }
 
 /**
- * Platforms that answered as if down, and when each may be asked again: kept for the process, since an outage
- * outlives no restart worth remembering. Each outage in a row doubles the pause, up to OUTAGE_PAUSE_MS.
+ * Platforms that answered as if down, and when each may be asked again: rows in the board (`sync_outages`), so a
+ * restart, or another process syncing the same board, waits out the pause too instead of asking at once. Each
+ * outage in a row doubles the pause, up to OUTAGE_PAUSE_MS.
  */
-const down = new WeakMap<Sync, Map<string, { times: number; until: number; since: number }>>()
+type Outage = { times: number; since: number; last: number; until: number }
 
-function isDown(ctx: Context, sync: Sync, key: string) {
-  const state = down.get(sync)?.get(key)
+/**
+ * An outage nobody has asked about for this long is out of date: a host that runs asks again within
+ * OUTAGE_PAUSE_MS, so the host was off. The next failure starts a new outage rather than adding the time it
+ * was off to the old one, which would give up on everything waiting after a single failure.
+ */
+const OUTAGE_STALE_MS = 2 * OUTAGE_PAUSE_MS
+
+const outageOf = (ctx: Context, key: string) => ctx.db.raw.prepare('select times, since, last, until from sync_outages where key = ?').get(key) as Outage | undefined
+const stale = (ctx: Context, state: Outage) => ctx.now().getTime() - state.last > OUTAGE_STALE_MS
+
+function isDown(ctx: Context, key: string) {
+  const state = outageOf(ctx, key)
   return state !== undefined && ctx.now().getTime() < state.until
 }
 
 /** Notes how a platform answered: an outage pauses it, anything else ends the pause. */
-function answered(ctx: Context, sync: Sync, key: string, error?: unknown) {
-  let states = down.get(sync)
+function answered(ctx: Context, key: string, error?: unknown) {
   if (!error || !isOutage(error)) {
-    states?.delete(key)
+    // Most answers find no outage to end, and write nothing.
+    if (outageOf(ctx, key)) ctx.db.write(() => ctx.db.raw.prepare('delete from sync_outages where key = ?').get(key))
     return
   }
-  if (!states) down.set(sync, (states = new Map()))
-  const was = states.get(key)
-  const times = (was?.times ?? 0) + 1
-  states.set(key, { times, until: ctx.now().getTime() + Math.min(OUTAGE_PAUSE_MS, 1000 * 2 ** (times - 1)), since: was?.since ?? ctx.now().getTime() })
+  ctx.db.write(() => {
+    const now = ctx.now().getTime()
+    const was = outageOf(ctx, key)
+    const going = was && !stale(ctx, was) ? was : undefined
+    const times = (going?.times ?? 0) + 1
+    const until = now + Math.min(OUTAGE_PAUSE_MS, 1000 * 2 ** Math.min(times - 1, 30))
+    ctx.db.raw
+      .prepare('insert into sync_outages (key, times, since, last, until) values (?, ?, ?, ?, ?) on conflict (key) do update set times = excluded.times, since = excluded.since, last = excluded.last, until = excluded.until')
+      .get(key, times, going?.since ?? now, now, until)
+  })
 }
 
 /**
  * Whether a platform has been down so long that what waits on it is given up: counted from its first failure in a
- * row, never from how old the message is, which may have waited for other reasons. A restart counts afresh.
+ * row, never from how old the message is, which may have waited for other reasons. The count survives a restart,
+ * but not a host that was off: see OUTAGE_STALE_MS.
  */
-const tooLong = (ctx: Context, sync: Sync, key: string) => {
-  const state = down.get(sync)?.get(key)
-  return state !== undefined && ctx.now().getTime() - state.since > OUTAGE_MS
+const tooLong = (ctx: Context, key: string) => {
+  const state = outageOf(ctx, key)
+  return state !== undefined && !stale(ctx, state) && ctx.now().getTime() - state.since > OUTAGE_MS
+}
+
+/** The platforms a sync on this board last found down, for `mu daemon status` and `mu doctor`. */
+export function outages(ctx: Context): { key: string; times: number; since: string; until: string }[] {
+  const rows = ctx.db.raw.prepare('select key, times, since, until from sync_outages order by key').all() as ({ key: string } & Outage)[]
+  return rows.map((row) => ({ key: row.key, times: row.times, since: new Date(row.since).toISOString(), until: new Date(row.until).toISOString() }))
 }
 
 /** A short, fixed word for why something failed: never the platform's own text, which the log would keep for good. */
@@ -208,17 +232,17 @@ export async function readPending(ctx: Context, sync: Sync, fetcher: typeof fetc
   for (const row of rows) {
     const provider = sync[row.key]
     const event = JSON.parse(row.payload) as Inbound
-    if (!provider?.read || !event.unread || isDown(ctx, sync, row.key)) continue
+    if (!provider?.read || !event.unread || isDown(ctx, row.key)) continue
     let read: Inbound[]
     try {
       read = (await provider.read(event, fetcher)).map(({ unread: _, ...each }) => each)
-      answered(ctx, sync, row.key)
+      answered(ctx, row.key)
     } catch (error) {
-      answered(ctx, sync, row.key, error)
+      answered(ctx, row.key, error)
       // A platform that is down says nothing about this event: it waits, without using a try, unless it has waited too long.
       const outage = isOutage(error)
       const attempts = outage ? row.attempts : row.attempts + 1
-      if (attempts >= IMPORT_ATTEMPTS || (outage && tooLong(ctx, sync, row.key))) drop(ctx, sync, row, error)
+      if (attempts >= IMPORT_ATTEMPTS || (outage && tooLong(ctx, row.key))) drop(ctx, sync, row, error)
       else if (!outage) ctx.db.write(() => ctx.db.raw.prepare('update inbox set attempts = ? where key = ? and id = ? and done = 0').get(attempts, row.key, row.id))
       continue
     }
@@ -413,7 +437,7 @@ export async function deliverPending(ctx: Context, sync: Sync, fetcher: typeof f
   let failed = 0
   const stale: string[] = []
   for (const [key, provider] of Object.entries(sync)) {
-    if (isDown(ctx, sync, key)) continue
+    if (isDown(ctx, key)) continue
     const name = `sync:${key}`
     const stored = ctx.db.raw.prepare("select seq from cursors where name = ? and profile = ''").get(name) as { seq: number } | undefined
     let cursor = stored?.seq ?? head(ctx)
@@ -498,7 +522,7 @@ export async function deliverPending(ctx: Context, sync: Sync, fetcher: typeof f
         }
         // Text that came from another platform: this one may treat some of it as more than text.
         sent ??= await provider.deliver(message, { place, threadExternal, external: data.origin !== undefined }, fetcher, (id) => readBytes(ctx, id), marker)
-        answered(ctx, sync, key)
+        answered(ctx, key)
         ctx.db.write(() => {
           // Recorded and released at once: a webhook for it, imported after this, finds the link.
           ctx.db.raw.prepare('delete from sending where key = ? and seq = ?').get(key, event.seq)
@@ -521,9 +545,9 @@ export async function deliverPending(ctx: Context, sync: Sync, fetcher: typeof f
         if (!unconfirmed && (unsure || mayHaveLanded(error))) ctx.db.write(() => ctx.db.raw.prepare('update sending set since = ? where key = ? and seq = ?').get(new Date(0).toISOString(), key, event.seq))
         else ctx.db.write(() => ctx.db.raw.prepare('delete from sending where key = ? and seq = ?').get(key, event.seq))
         failed++
-        answered(ctx, sync, key, error)
+        answered(ctx, key, error)
         // A platform that is down says nothing about this message: it waits its turn, without using a try, for a day.
-        if (isOutage(error) && !tooLong(ctx, sync, key)) break
+        if (isOutage(error) && !tooLong(ctx, key)) break
         const attempts = isOutage(error) || unconfirmed ? DELIVERY_ATTEMPTS : ((ctx.db.raw.prepare('select attempts from outbox_attempts where key = ? and seq = ?').get(key, event.seq) as { attempts: number } | undefined)?.attempts ?? 0) + 1
         if (attempts < DELIVERY_ATTEMPTS) {
           ctx.db.write(() => ctx.db.raw.prepare('insert into outbox_attempts (key, seq, attempts) values (?, ?, ?) on conflict (key, seq) do update set attempts = excluded.attempts').get(key, event.seq, attempts))

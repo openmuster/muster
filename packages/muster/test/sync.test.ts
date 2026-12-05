@@ -271,9 +271,11 @@ describe('sync: GitHub', () => {
     await gh('issues', { action: 'opened', issue: issue(7), repository: repo, sender: { login: 'nico' } })
     const root = (await team.readChannel({ channel: 'web/issues' })).threads[0]!.message
     await team.reply({ to: root.id, text: 'stale' })
-    await backend.syncTick()
-    time.advance(25 * 3_600_000)
-    await backend.syncTick()
+    // Down for a day and more while the host runs, asking again every five minutes.
+    for (let minute = 0; minute <= 25 * 60; minute += 5) {
+      await backend.syncTick()
+      time.advance(5 * 60_000)
+    }
     failing = false
     await team.reply({ to: root.id, text: 'fresh' })
     time.advance(300_000)

@@ -363,8 +363,8 @@ describe('mu with a module that declares sync', () => {
     expect(shown.code).toBe(0)
     const status = JSON.parse(shown.stdout) as { module: { sync: unknown[] } }
     expect(status.module.sync).toEqual([
-      { key: 'gh', type: 'github', env: [GH], holder: null },
-      { key: 'lin', type: 'linear', env: [LIN], holder: null },
+      { key: 'gh', type: 'github', env: [GH], holder: null, outage: null },
+      { key: 'lin', type: 'linear', env: [LIN], holder: null, outage: null },
     ])
     expect((await cli(dir, ['daemon', 'status', '--module', path])).stdout).toContain(`sync      gh  github  reads ${GH}  not running`)
   })

@@ -237,6 +237,14 @@ or Notion, or sends scheduled messages.
   rows of dim dots of a real row's height, which the real rows replace
   without moving anything, and the sidebar's count of open tasks appears
   once it is known.
+- Sync forgot that a platform was down when its process restarted, and a
+  second process syncing the same board never knew: either asked the platform
+  again at once. The pause, from 1 second doubling to 5 minutes, is now kept in
+  the board by the sync's name, and the 24 hours before what waits is given up
+  count across a restart. A pause nobody retried for 10 minutes means the host
+  was off, so the next failure starts the count afresh. `mu daemon status`
+  shows a platform that is down on its `sync` line, and `mu doctor` reports
+  it. Opening a board adds the table (store version 14).
 - The update check that `MUSTER_UPDATE_CHECK=1` turns on writes what it
   learned to a file of its own and renames it into place. Before, a command
   that started while the check was writing could read half a file, take it
