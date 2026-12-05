@@ -1011,7 +1011,7 @@ const commands: Record<string, Command> = {
   },
 
   run: {
-    spec: { value: ['agent', 'cwd', 'worktree', 'branch', 'model', 'timeout', 'lease', 'ready', 'wait', 'resume', 'budget', 'runner', 'repo', 'by', 'template'], many: ['label', 'from', 'env'], bool: ['bypass-permissions', 'safe', 'loop', 'fresh', 'full', 'detach', 'no-install', 'push', 'estimate'] },
+    spec: { value: ['agent', 'cwd', 'worktree', 'branch', 'model', 'timeout', 'lease', 'ready', 'wait', 'resume', 'budget', 'runner', 'repo', 'by', 'template'], many: ['label', 'from', 'env'], bool: ['bypass-permissions', 'safe', 'loop', 'fresh', 'full', 'detach', 'no-install', 'push', 'estimate', 'trust-check'] },
     async run(run, parsed) {
       // Checked here, on what was typed: a cloud worker passes its flags on to each task it runs by ID.
       refuseByWithoutReady(parsed)
@@ -1562,7 +1562,7 @@ const commands: Record<string, Command> = {
     spec: {
       value: ['state', 'limit', 'for', 'lease', 'ready', 'wait', 'result', 'kind', 'file', 'idempotency-key', 'by', 'hold', 'reason', 'channel', 'verify', 'judge', 'verify-attempts', 'verify-timeout'],
       many: ['label', 'needs', 'from', 'attach'],
-      bool: ['claim', 'no-sync', 'round', 'pool', 'none', 'no-count', 'latest', 'pass', 'fail'],
+      bool: ['claim', 'no-sync', 'round', 'pool', 'none', 'no-count', 'latest', 'pass', 'fail', 'trust-check'],
     },
     run: tasks,
   },
@@ -1591,7 +1591,7 @@ const TASK_FLAGS: Record<(typeof TASK_VERBS)[number] | 'list', readonly string[]
   cancel: [],
   assign: ['for', 'pool'],
   needs: ['none'],
-  run: [...CLAIM_FLAGS, 'result'],
+  run: [...CLAIM_FLAGS, 'result', 'trust-check'],
   plan: ['idempotency-key'],
 }
 
@@ -1920,7 +1920,8 @@ async function runTask(run: Run, parsed: Parsed, target: string | undefined, me:
   const claimed = await claimWith(run, parsed, target, me, process.pid, verifier)
   const task = claimed.task.id
   const token = claimed.token
-  if (await refusedCheck(run, me, claimed.task, token)) return 1
+  // The command is the operator's own, run as they are: only a check set from inside a run needs --trust-check.
+  if (await refusedCheck(run, me, claimed.task, token, { confined: false, trusted: on(parsed.flags, 'trust-check') })) return 1
   const leaseS = (Date.parse(claimed.task.claim!.until) - Date.now()) / 1000
   const env = { ...run.io.env, MUSTER_TASK: String(task) } as Record<string, string>
   let child = spawn(parsed.rest[0]!, parsed.rest.slice(1), { stdio: ['ignore', run.json ? 2 : 'inherit', 'inherit'], detached: true, env })
@@ -2028,13 +2029,23 @@ function newVerifier(): string {
 }
 
 /**
- * Whether a task's check is one this runner won't run, and so the task was held for a person: a check is a
- * command run on this machine, so it runs only for a task its own principal made. Said on stderr.
+ * Whether a task's check is one this runner won't run, and so the task was held for a person, before any
+ * work is done. A check is a command run on this machine, outside the agent's confinement, on code the
+ * agent changed: it runs only for a task this runner's own principal made, and, unless the operator said
+ * `--trust-check`, only after an agent that wasn't confined (`confined` false) and only when it wasn't set
+ * from inside a run. Said on stderr.
  */
-async function refusedCheck(run: Run, me: Holder, task: Task, token: string): Promise<boolean> {
-  if (task.check === null || task.owner.principal === me.principal) return false
-  const reason = `its check was set by ${task.owner.principal}, and a runner runs only checks its own principal set`
-  await run.team.taskBlock({ id: task.id, token, kind: 'check_untrusted', reason }).catch(() => {})
+async function refusedCheck(run: Run, me: Holder, task: Task, token: string, how: { confined: boolean; trusted: boolean }): Promise<boolean> {
+  if (task.check === null) return false
+  const foreign = task.owner.principal !== me.principal
+  const untrusted = !how.trusted && (task.check.fromRun === true || how.confined)
+  if (!foreign && !untrusted) return false
+  const reason = foreign
+    ? `its check was set by ${task.owner.principal}, and a runner runs only checks its own principal set`
+    : task.check.fromRun
+      ? 'its check was set from inside a run, so it is the agent\'s own: run it with --trust-check if you have read it'
+      : 'this run keeps its agent confined, and its check would run the code the agent changed outside that: run with --trust-check to run it anyway'
+  await run.team.taskBlock({ id: task.id, token, kind: foreign ? 'check_untrusted' : 'check_needs_trust', reason }).catch(() => {})
   dropClaim(me, task.id)
   run.io.err(`blocked  #${task.id}  ${reason}`)
   return true
@@ -2136,7 +2147,7 @@ async function runAgent(run: Run, parsed: Parsed, onKind?: (kind: string) => voi
   const claimed = await claimWith(run, parsed, parsed.positionals[0], me, process.pid, verifier)
   const task = claimed.task.id
   const token = claimed.token
-  if (await refusedCheck(run, me, claimed.task, token)) return 1
+  if (await refusedCheck(run, me, claimed.task, token, { confined: !on(parsed.flags, 'bypass-permissions'), trusted: on(parsed.flags, 'trust-check') })) return 1
   // A run's task that quotes earlier steps' results gets them before its agent reads it.
   const unfilled = await filled(run, task, me.principal, token)
   if (unfilled !== null) {

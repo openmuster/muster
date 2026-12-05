@@ -24,6 +24,24 @@ daemon logs, or whose outgoing webhooks or watchers give up on an event.
   an earlier release wrote stays as it is. See "Secrets in what muster
   writes" in SECURITY.md.
 
+Affects no release: a task's check is new since 0.3.1-alpha.7.
+
+- A runner no longer runs a task's check outside the confinement its agent
+  ran in. A check runs the code the agent just changed (`pnpm test` runs
+  the tests the agent may have edited), as the runner, so after an agent
+  that asked for permission, every `mu run` without `--bypass-permissions`,
+  a check would have run that code with none of those limits. Such a run
+  now holds the task with kind `check_needs_trust` before the agent starts,
+  unless its operator passes `--trust-check`.
+- A check an agent set from inside its run is the agent's own. An agent that
+  shares its runner's principal could create a task with a check of its
+  choosing, which a later runner of that principal, or `mu tasks run`,
+  would have run. A check created with `MUSTER_TASK` set, as `mu run` and
+  `mu tasks run` start what they run, now carries `"fromRun": true`, and no
+  runner runs it without `--trust-check`. A process that clears the
+  variable and writes a file board directly isn't marked, which is why the
+  rule above holds for every check after a confined run.
+
 Affects no release: inbound webhooks are new since 0.3.1-alpha.7.
 
 - An inbound webhook no longer tells a caller without its secret which
@@ -69,7 +87,9 @@ or Notion, or sends scheduled messages.
   is a check that reads the task and the run as JSON on stdin and answers
   `{ "pass", "reason" }`. Only the runner that claimed the task answers its
   check, with a secret it keeps from the agent; a runner runs only its own
-  principal's checks, and a token held to channels can't set one. `mu tasks
+  principal's checks, and a token held to channels can't set one. After a
+  confined agent, or for a check set from inside a run, it runs the check
+  only with `--trust-check`. `mu tasks
   verdict` answers a check by hand, and `mu tasks fail --kind` fails a task
   with a kind. See "Make a task pass a check".
 - The inspector has a palette: press `/`, or **jump to or search** in the

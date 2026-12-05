@@ -34,9 +34,12 @@ export const VERIFY_FAILED = 'verify_failed'
  * `judge`, a command that reads the task and the run on stdin and answers `{ "pass", "reason" }` on stdout.
  * `attempts` is how many times it may fail before the task fails; `timeout`, in seconds, how long it may run.
  */
-export type CheckRequest = ({ command: string; judge?: undefined } | { judge: string; command?: undefined }) & { attempts?: number; timeout?: number }
-/** A task's check as the board keeps it, with how many times it has failed so far. */
-export type TaskCheck = ({ command: string } | { judge: string }) & { attempts: number; timeout: number; failed: number }
+export type CheckRequest = ({ command: string; judge?: undefined } | { judge: string; command?: undefined }) & { attempts?: number; timeout?: number; fromRun?: true }
+/**
+ * A task's check as the board keeps it, with how many times it has failed so far. `fromRun` marks one set
+ * from inside a run (by an agent, or a command `mu tasks run` ran): a runner treats it as the agent's.
+ */
+export type TaskCheck = ({ command: string } | { judge: string }) & { attempts: number; timeout: number; failed: number; fromRun?: true }
 
 export const TASK_STATES = ['waiting', 'ready', 'claimed', 'blocked', 'completed', 'failed', 'canceled'] as const
 export type TaskState = (typeof TASK_STATES)[number]
@@ -402,15 +405,16 @@ export function checkOf(caller: Caller, check: unknown): Omit<TaskCheck, 'failed
   if (check === undefined || check === null) return null
   const shape = 'A check is { "command": "<cmd>" } or { "judge": "<cmd>" }, with "attempts" and "timeout" (seconds) if you like.'
   if (!isRecord(check)) throw misuse('invalid_check', `${show(check)} isn't a check.`, shape)
-  for (const key of Object.keys(check)) if (!['command', 'judge', 'attempts', 'timeout'].includes(key)) throw misuse('invalid_check', `"${key}" isn't part of a check.`, shape)
-  const { command, judge, attempts, timeout } = check
+  for (const key of Object.keys(check)) if (!['command', 'judge', 'attempts', 'timeout', 'fromRun'].includes(key)) throw misuse('invalid_check', `"${key}" isn't part of a check.`, shape)
+  const { command, judge, attempts, timeout, fromRun } = check
+  if (fromRun !== undefined && fromRun !== true) throw misuse('invalid_check', '"fromRun" is true, or left out.', shape)
   if ((command === undefined) === (judge === undefined)) throw misuse('invalid_check', 'A check is a command or a judge: give one of them.', shape)
   const run = command ?? judge
   if (typeof run !== 'string' || run.trim().length === 0 || run.length > CHECK_MAX || run.includes('\0')) throw misuse('invalid_check', `A check's command is text of 1 to ${CHECK_MAX} characters.`, shape)
   if (attempts !== undefined && !(Number.isInteger(attempts) && (attempts as number) >= 1 && (attempts as number) <= CHECK_ATTEMPTS_MAX)) throw misuse('invalid_check', `A check's attempts are 1 to ${CHECK_ATTEMPTS_MAX}.`)
   if (timeout !== undefined && !(Number.isInteger(timeout) && (timeout as number) >= 1 && (timeout as number) <= CHECK_TIMEOUT_MAX_S)) throw misuse('invalid_check', `A check's timeout is 1 to ${CHECK_TIMEOUT_MAX_S} seconds.`)
   if (caller.can !== undefined) throw new Failure('check_not_allowed', "A token held to channels can't set a check: a check is a command that runs on the runner's machine.", { hint: 'Set it as the board\'s owner, or with a token that is not held to channels.' })
-  return { ...(command !== undefined ? { command: run } : { judge: run }), attempts: (attempts as number | undefined) ?? CHECK_ATTEMPTS_DEFAULT, timeout: (timeout as number | undefined) ?? CHECK_TIMEOUT_DEFAULT_S }
+  return { ...(command !== undefined ? { command: run } : { judge: run }), attempts: (attempts as number | undefined) ?? CHECK_ATTEMPTS_DEFAULT, timeout: (timeout as number | undefined) ?? CHECK_TIMEOUT_DEFAULT_S, ...(fromRun ? { fromRun: true as const } : {}) }
 }
 
 /**
