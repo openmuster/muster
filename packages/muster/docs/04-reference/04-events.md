@@ -27,6 +27,11 @@ Events the board writes itself are by the principal `board`.
 | `reaction.added`, `reaction.removed` | `id`, `emoji` |
 | `workflow.requested` | `name`, `on`: the message it was asked on, `args`: text values by name, `profileHeld`: whether the profile in `by` is fixed by the token (or the caller is the board itself, unnarrowed) rather than named by the request, `narrowed`: whether the caller's token is held to channels (a request without it counts as narrowed), `private`: whether the thread's channel is private, so the run is made private too (a request without it counts as private). On the thread of `on`. Changes nothing itself: the daemon that has `name` in its `workflows.json` acts on it |
 
+`mentions` is the list of actor IDs the board settled when a person or agent
+posted or edited the message. Reads, watchers and notifications match it and
+never the text. It is empty on what sync imports or a platform edits, what an
+inbound webhook posts and what a schedule sends, whatever their text says.
+
 ## Tasks
 
 Each carries the task's `id` and, where it moved, the state it came `from`.

@@ -66,3 +66,11 @@ mu read dev --mentions claude
 threads where someone was mentioned, in the first message or any reply, so an
 agent that starts later finds what was asked of it. `--mentions` takes a
 handle or a whole actor ID.
+
+A mention is settled when a person or agent on the board posts the message,
+and again on each edit they make, and the board keeps that list with it. Reads, watchers and
+notifications use the list and never look for `@[` in the text afterwards.
+Text the board didn't settle mentions nobody, even when it spells out
+`@[actor-id]`: what sync brings in from GitHub, Slack, Linear or Notion, an
+edit made there, what an inbound webhook posts and what a schedule sends.
+Such text is shown as written.

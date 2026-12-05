@@ -139,6 +139,7 @@ describe('migrations', () => {
     const dir = join(path, '..', 'made')
     const team = board({ dir, principal: 'local:user:ada' })
     const root = await team.post({ channel: 'dev', text: 'kickoff' })
+    await team.as('lead').reply({ to: root.id, text: '@ada on it' })
     await team.label({ id: root.id, set: { step: 'one', owner: 'ada' } })
     await team.label({ id: root.id, set: { step: 'two' }, unset: ['owner'] })
     const task = await team.taskCreate({ channel: 'dev', text: 'do it' } as never)
@@ -151,7 +152,7 @@ describe('migrations', () => {
     const raw = new DatabaseSync(path)
     raw.exec("drop trigger events_no_delete; create trigger events_no_delete before delete on events begin select raise(abort, 'events are append-only'); end")
     raw.exec('drop table task_holds; drop table actor_channels; drop table label_times; drop table checkpoint_rows; drop table checkpoints')
-    raw.exec('alter table tasks drop column updated_at; alter table schedules drop column jti; alter table schedules drop column no_sync')
+    raw.exec('alter table tasks drop column updated_at; alter table schedules drop column jti; alter table schedules drop column no_sync; alter table messages drop column mentions')
     raw.exec('pragma user_version = 10')
     raw.close()
   }
@@ -164,7 +165,7 @@ describe('migrations', () => {
     const path = await upgraded(make)
     const live = openDb(path)
     const rebuilt = fold(live, join(tempDir(), 'fold.db'))
-    const added = ['task_holds', 'actor_channels', 'label_times', 'tasks', 'schedules'] as const
+    const added = ['task_holds', 'actor_channels', 'label_times', 'tasks', 'schedules', 'messages'] as const
     const pick = (all: Record<string, unknown[]>) => Object.fromEntries(added.map((table) => [table, all[table]]))
     expect(pick(tables(live))).toEqual(pick(tables(rebuilt)))
     expect((live.raw.prepare('select count(*) as n from actor_channels').get() as { n: number }).n).toBeGreaterThan(0)
@@ -173,6 +174,7 @@ describe('migrations', () => {
       expect(live.raw.prepare('select kind, times from task_holds').all()).toEqual([{ kind: 'needs_input', times: 2 }])
       expect(live.raw.prepare('select jti, no_sync from schedules').all()).toEqual([{ jti: 'jti-1', no_sync: 1 }])
       expect(live.raw.prepare('select count(*) as n from tasks where updated_at is null').get()).toEqual({ n: 0 })
+      expect(live.raw.prepare("select mentions from messages where mentions != '[]'").all()).toEqual([{ mentions: '["local:user:ada"]' }])
     }
     live.close()
     rebuilt.close()

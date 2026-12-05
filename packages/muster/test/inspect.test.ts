@@ -2,7 +2,7 @@ import { request } from 'node:http'
 import { describe, expect, it } from 'vitest'
 import { inspect } from '../src/inspect/server.ts'
 import { initial, openCount, reduce, tasksFor } from '../src/inspect/app/store.ts'
-import { notices, show } from '../src/inspect/app/notify.ts'
+import { notices, readable, show } from '../src/inspect/app/notify.ts'
 import { board as handle, file } from '../src/index.ts'
 import type { TaskListing } from '../src/core/tasks.ts'
 import type { Message } from '../src/model.ts'
@@ -162,6 +162,12 @@ describe("the inspector's notifications", () => {
     expect(shown[0]!.body.startsWith('@ada look at this x')).toBe(true)
     expect(shown[0]!.body.length).toBe(160)
     expect(shown[0]!.body.endsWith('…')).toBe(true)
+  })
+
+  it('shows a mention the board settled by its name, and anything else spelled the same way as written', () => {
+    // A message edited from Slack, say: its text can hold an `@[` muster never settled.
+    expect(readable('@[local:user:ada] look, and @[local:user:ada+claude] too', ['local:user:ada'])).toBe('@ada look, and @[local:user:ada+claude] too')
+    expect(readable('@[local:user:ada]', [])).toBe('@[local:user:ada]')
   })
 
   it('none for what this tab wrote, whichever profile it wrote as', async () => {
