@@ -3,8 +3,9 @@ import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { BIN, cli, tempDir, WINDOWS } from './helpers.ts'
 
+/** Fake agent CLIs, first on PATH: beside `dir`, never in it, as `mu run` won't start one from the agent's folder. */
 function fakes(dir: string, scripts: Record<string, string>) {
-  const bin = join(dir, 'bin')
+  const bin = `${dir}-bin`
   mkdirSync(bin, { recursive: true })
   for (const [name, body] of Object.entries({ mu: `exec ${process.execPath} ${BIN} "$@"`, ...scripts })) {
     writeFileSync(join(bin, name), `#!/bin/sh\n${body}\n`)
@@ -81,7 +82,7 @@ describe('housekeeping', () => {
     expect(run.stdout).toContain('stopped: spent $1.20 of a $1.00 budget after 2 tasks')
     const states = JSON.parse((await cli(dir, ['tasks', '--state', 'all', '--json'])).stdout).tasks.map((task: { state: string }) => task.state)
     expect(states).toEqual(['completed', 'completed', 'ready', 'ready', 'ready'])
-    const limited = fakes(join(dir, 'b'), { claude: `cat >/dev/null; echo '{"type":"result","subtype":"error","is_error":true,"result":"usage limit reached"}'; exit 1` })
+    const limited = fakes(`${dir}-b`, { claude: `cat >/dev/null; echo '{"type":"result","subtype":"error","is_error":true,"result":"usage limit reached"}'; exit 1` })
     const stopped = await cli(dir, ['run', '--ready', 'work', '--loop', '--agent', 'claude', '--cwd', dir], { env: limited })
     expect(stopped.code).toBe(1)
     expect(stopped.stdout).toContain('stopped: the agent hit a usage limit after 1 task')

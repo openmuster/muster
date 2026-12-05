@@ -5,9 +5,12 @@ import { describe, expect, it } from 'vitest'
 import { agentEnv, claude, codex, generic } from '../src/index.ts'
 import { BIN, cli, cliStart, tempDir, WINDOWS } from './helpers.ts'
 
-/** A folder of fake agent CLIs, and a `mu` they can call, put first on PATH. */
+/**
+ * A folder of fake agent CLIs, and a `mu` they can call, put first on PATH. It is beside `dir`, never in it:
+ * `mu run` won't start an agent's CLI from inside the folder the agent works in (see program.test.ts).
+ */
 function fakes(dir: string, scripts: Record<string, string>) {
-  const bin = join(dir, 'bin')
+  const bin = `${dir}-bin`
   mkdirSync(bin, { recursive: true })
   // Quoted, with forward slashes, so a Windows path reaches sh (Git's, there) as it is.
   const posix = (path: string) => `'${path.split(sep).join('/')}'`

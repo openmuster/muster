@@ -1,10 +1,11 @@
 import { spawn } from 'node:child_process'
-import { existsSync, realpathSync } from 'node:fs'
+import { existsSync } from 'node:fs'
 import { win32 } from 'node:path'
 import { redact } from '../config/redact.ts'
 import type { TaskCheck } from '../core/tasks.ts'
 import type { Board } from '../handle.ts'
 import { modelUsage, type ModelUsage } from '../model.ts'
+import { insideAny } from './program.ts'
 
 /**
  * What a judge reads on stdin, as one JSON document: the task, what its holder said when it said done, and
@@ -42,14 +43,6 @@ export const OUTPUT_MAX = 6000
 /** How long a check has between being asked to stop and being killed. */
 const GRACE_MS = 5000
 
-const real = (path: string) => {
-  try {
-    return realpathSync(path)
-  } catch {
-    return path
-  }
-}
-
 /**
  * The shell a check runs in, by its absolute path: `/bin/sh`, and on Windows the one `MUSTER_SH` names, or Git
  * for Windows' from where it installs. Never a bare name: Windows looks for one in the child's folder first, the
@@ -58,12 +51,9 @@ const real = (path: string) => {
  */
 export function checkShell(cwd: string, from: NodeJS.ProcessEnv = process.env, platform: string = process.platform): string | null {
   if (platform !== 'win32') return '/bin/sh'
-  const tree = real(cwd)
   const installs = [from.ProgramFiles, from.ProgramW6432].filter((dir) => dir !== undefined).flatMap((dir) => [win32.join(dir, 'Git', 'bin', 'sh.exe'), win32.join(dir, 'Git', 'usr', 'bin', 'sh.exe')])
   for (const shell of [from.MUSTER_SH, ...installs]) {
-    if (shell === undefined || !win32.isAbsolute(shell) || !existsSync(shell)) continue
-    const inside = win32.relative(tree, real(shell))
-    if (inside === '' || (inside !== '..' && !inside.startsWith('..\\') && !win32.isAbsolute(inside))) continue
+    if (shell === undefined || !win32.isAbsolute(shell) || !existsSync(shell) || insideAny(shell, [cwd], platform)) continue
     return shell
   }
   return null

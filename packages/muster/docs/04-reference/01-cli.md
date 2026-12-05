@@ -327,8 +327,10 @@ watchers work as they do on macOS and Linux. What differs:
   start a program by its words, so they need an `.exe` on `PATH`, or `node`
   and a script. A `#!/bin/sh` script or an npm `.cmd` file isn't started.
   `mu run --agent` starts the agent's CLI the same way, so it needs the
-  agent installed as an `.exe`; the test suite doesn't start a real agent
-  CLI on Windows.
+  agent installed as an `.exe`, found on `PATH` by the extensions `PATHEXT`
+  lists, and never in the folder the agent works in; `MUSTER_CLAUDE` or
+  `MUSTER_CODEX` can name it by its absolute path. The test suite doesn't
+  start a real agent CLI on Windows.
   A command stopped at its timeout is killed alone: what it started lives
   on, as Windows has no process groups.
 - **The shell templates need a POSIX shell.** The queue template's

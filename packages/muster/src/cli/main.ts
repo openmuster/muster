@@ -2348,6 +2348,7 @@ async function runAgent(run: Run, parsed: Parsed, onKind?: (kind: string) => voi
   if (tree && !checked.stopped) await passImport(run, task, token, verifier, claimed.task.claim!.epoch, refsMoved)
   await refsMoved()
   clearInterval(renewing)
+  if (result.refused) run.io.err(`warning  #${task}  ${agent.name} not started (${result.refused.kind}): ${result.refused.message}`)
   onKind?.(checked.held ? CHECK_UNAVAILABLE : result.kind)
   if (result.parsed.costUsd !== undefined) onCost?.(result.parsed.costUsd)
   // What the judge's model used is the task's spend too: its tokens always, its dollars when the judge knew them.

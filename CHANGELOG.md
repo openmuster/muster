@@ -24,6 +24,22 @@ daemon logs, or whose outgoing webhooks or watchers give up on an event.
   an earlier release wrote stays as it is. See "Secrets in what muster
   writes" in SECURITY.md.
 
+Affects every release up to 0.3.1-alpha.7 that has `mu run`, on Windows, or
+where `PATH` holds `.` or a folder inside the one the agent works in.
+
+- `mu run` started the agent's CLI (`claude`, `codex`, or the command after
+  `--`) by its bare name, in the folder the agent works in. Windows looks for
+  a bare name in that folder before `PATH`, and a relative `PATH` entry, or
+  one such as the project's `node_modules/.bin`, points into it everywhere, so
+  an agent, or a repository it cloned, could leave a `claude.exe` there for
+  the next run to start. `mu run` now starts the CLI by its absolute path,
+  found on its own `PATH` with those folders passed over, and on Windows by
+  the `.exe` and `.com` that `PATHEXT` lists. When the only match is inside
+  the agent's folder it starts nothing, releases the task and says so with
+  kind `program_in_tree`. `MUSTER_CLAUDE` and `MUSTER_CODEX` name the CLI by
+  its absolute path instead. The `git` that `--worktree` calls is found the
+  same way.
+
 Affects no release: a task's check is new since 0.3.1-alpha.7.
 
 - A runner no longer runs a task's check outside the confinement its agent
