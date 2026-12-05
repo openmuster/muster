@@ -429,8 +429,8 @@ describe('mu run with a check', () => {
   it("keeps a confined agent's check from running outside it: the task is held as check_needs_trust before any work", async () => {
     const dir = tempDir()
     const env = fakes(dir)
-    await cli(dir, ['tasks', 'create', 'work', 't', '--verify', `touch ${dir}/checked`])
-    const ran = await cli(dir, ['run', '1', '--', 'sh', '-c', `touch ${dir}/worked`], { env })
+    await cli(dir, ['tasks', 'create', 'work', 't', '--verify', `touch ${q(dir)}/checked`])
+    const ran = await cli(dir, ['run', '1', '--', 'sh', '-c', `touch ${q(dir)}/worked`], { env })
     expect(ran.code).toBe(1)
     expect(ran.stderr).toContain('run with --trust-check to run it anyway')
     expect(existsSync(join(dir, 'worked'))).toBe(false)
@@ -447,10 +447,10 @@ describe('mu run with a check', () => {
     const env = fakes(dir)
     await cli(dir, ['tasks', 'create', 'work', 'parent'])
     // The agent makes a task of its own, with a check that would run anything it likes on the runner's machine.
-    const agent = `cat >/dev/null; mu tasks create work child --verify 'touch ${dir}/escaped' --json > ${dir}/child.json; mu tasks complete $MUSTER_TASK done >/dev/null`
+    const agent = `cat >/dev/null; mu tasks create work child --verify "touch ${q(dir)}/escaped" --json > ${q(dir)}/child.json; mu tasks complete $MUSTER_TASK done >/dev/null`
     await cli(dir, ['run', '1', '--bypass-permissions', '--', 'sh', '-c', agent], { env })
     const child = JSON.parse(readFileSync(join(dir, 'child.json'), 'utf8')).task
-    expect(child.check).toMatchObject({ command: `touch ${dir}/escaped`, fromRun: true })
+    expect(child.check).toMatchObject({ command: `touch ${q(dir)}/escaped`, fromRun: true })
     for (const args of [['tasks', 'run', String(child.id), '--', 'true'], ['run', String(child.id), '--bypass-permissions', '--', 'true']]) {
       const ran = await cli(dir, args, { env })
       expect(ran.stderr).toContain('its check was set from inside a run')
