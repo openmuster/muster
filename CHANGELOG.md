@@ -118,6 +118,19 @@ or Notion, or sends scheduled messages.
   `worktree_taken`, and a `--loop` worker goes on), and the thread is never
   told a folder on your machine. `--worktree-root` (or `MUSTER_WORKTREE_ROOT`) puts them
   elsewhere. See "Give each task a worktree of its own".
+- `mu judge` is a judge for a task's check that asks a Claude model whether
+  the task's goal is met: `--judge 'mu judge'`. It reads the task, the
+  agent's result and the task's thread, and answers pass or fail with a
+  reason the agent reads. `--model` (`claude-sonnet-5-5`), `--criteria`,
+  `--max-tokens` and `--max-input-tokens` set what it asks and how much one
+  call may use; the key is `ANTHROPIC_API_KEY`, or the variable `--key-env`
+  names. It is the first time muster calls a model itself, and only a task
+  whose check is `mu judge` does. Known secrets are cut out of what is sent,
+  the task's text goes to the model marked as data, and any error, a
+  refusal or an answer that doesn't fit its schema fails the attempt. Each
+  verdict's reply says the tokens used. A model judge can be argued with by
+  the text it reads: it is a second opinion, not a guard. See "Judge work
+  with a model".
 - The inspector has a palette: press `/`, or **jump to or search** in the
   sidebar, to jump to a task by its ID, or to
   a channel, task or thread by a few of its letters, to search every message

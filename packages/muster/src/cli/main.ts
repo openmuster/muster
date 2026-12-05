@@ -35,6 +35,7 @@ import { HELP, helpFor, startHelp } from './help.ts'
 import { SHELLS, completion, type Shell } from './completion.ts'
 import { PLAIN, painter, type Paint } from './colour.ts'
 import { DOCTOR_SPEC, doctor, doctorText } from './doctor.ts'
+import { JUDGE_SPEC, judgeCommand } from './judge.ts'
 import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { conformance } from '../conformance.ts'
@@ -761,6 +762,13 @@ const commands: Record<string, Command> = {
       )
       return failed.length ? 1 : 0
     },
+  },
+
+  // A judge for a task's check that asks a model: it opens a board only to read the task's thread.
+  judge: {
+    spec: JUDGE_SPEC,
+    board: false,
+    run: (run, parsed) => judgeCommand(run.io, parsed),
   },
 
   doctor: {
