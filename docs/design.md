@@ -91,19 +91,31 @@ each scene finished to anyone who asked for less motion.
 
 ## Keys
 
-Keys are for working through a list, one row after another: the tasks and
-Activity. Every other list and form is clicked or tabbed through. The keys
-are Gmail's:
+Keys are for working through a list, one row after another (the tasks and
+Activity), and for acting on the one task whose thread is open. Every other
+list and form is clicked or tabbed through. The keys are Gmail's:
 
 - **`j` and `k`, or `↓` and `↑`:** move to the next and previous row that
   opens. The row the keys are on has the focus, drawn as the open row is.
 - **`Enter`:** opens the row's thread. The row does this itself, so a row
   reached by Tab opens the same way.
-- **`Esc`:** closes what is on top: the list of keys, then the drawer, then
-  the thread. Closing a thread puts the focus back on the row it was opened
-  from, so the next `j` carries on from there.
+- **`Esc`:** closes what is on top: the list of keys, then a question, then
+  the drawer, then the thread. Closing a thread puts the focus back on the
+  row it was opened from, so the next `j` carries on from there.
 - **`?`:** shows every key, over the page. While it is open the page under
   it hears nothing.
+
+With a task's thread open, one letter acts on that task, the way Gmail's act
+on the open mail: `c` claims, `d` completes, `e` renews, `u` releases, `b`
+blocks or unblocks, `a` goes to the box that answers it, `o` reopens, and
+`!` and `#` fail and cancel. They are `ACTIONS` in `app/store.ts`. A key whose
+action the task doesn't offer you does nothing, and is left to the browser.
+
+An action that can't be taken back asks first, in place of the row of
+actions, never in a dialog of the browser's: `fail #3?`, then the button that
+does it, filled and with the focus, then `keep it`. Enter goes ahead, and
+`Esc` or `keep it` puts the focus back where it was. Fail and cancel ask;
+nothing else does.
 
 Every key is a binding in one table in `app/main.tsx`, run by the one
 listener in `app/keys.ts` (`useKeys`), and `?` draws that table, so a key
@@ -136,6 +148,13 @@ not push the rest.
   They don't move, nothing presses them, and a screen reader hears the list
   is busy (`aria-busy`). A list says it is empty only once it knows. A count
   that isn't known yet, such as the open tasks in the sidebar, isn't drawn.
+- **A task's thread keeps one row for its actions,** one height whatever it
+  holds: the actions you may take, a question, or `no actions`. On a narrow
+  screen it scrolls sideways rather than wrapping. A new set of actions is
+  drawn as a new row, not the old buttons moved along. What the board said
+  to an action hangs under the row, over the thread, as the list's errors
+  do. The holder's line is two lines from the first paint, so a claim
+  arriving fills them.
 - **A list's rows may grow downward.** Nothing in the list's region is
   under them; the composer is pinned below it.
 - **A layer slides or fades.** The thread pane, the drawer and the list of
@@ -150,8 +169,12 @@ The page says in words what it shows by place, ink or glyph:
   from the first paint and drawn nowhere: a task that changes state or is new in the tasks
   and Activity, a new message in the channel you are reading, and a new
   reply in the open thread. What came with opening a view, and what this tab
-  wrote, isn't announced. Which change says what is `announcements` in
-  `app/store.ts`.
+  wrote, isn't announced. The open thread's task changing state is
+  announced wherever you are, by whoever. Which change says what is
+  `announcements` in `app/store.ts`. A refusal of an action is an alert,
+  read out at once.
+- **An action says its key:** each button has `aria-keyshortcuts`, and the
+  row of actions is a group named for its task (`actions on #3`).
 - **A list you work through with the keys is a listbox.** The tasks and
   Activity are each a `listbox` of `option` rows, and the row the keys are on
   is `aria-selected`. When they are on none, the task whose thread is open
@@ -180,9 +203,10 @@ So:
 - **Activity is a log, so it says the clock time** (the whole date before
   today) instead of "3m", and has no tooltip. On a narrow screen an event
   says who and when on a second line, so neither is cut short.
-- **A task's pane always has its holder's line,** `not held` until it is
-  claimed, so a claim arriving fills the line rather than pushing the
-  text down.
+- **A task's pane always has its holder's lines,** `not held` until it is
+  claimed, then who holds it, and its state with how long the lease has
+  left, so a claim arriving fills the lines rather than pushing the text
+  down.
 - **A channel's name the sidebar cuts short** is whole in the header of the
   view it opens, on a second line if it must be.
 

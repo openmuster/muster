@@ -1,11 +1,11 @@
 import { Activity, Bell, Hash, ListTodo, Menu, Paperclip, Tag, UserPlus, X } from 'lucide-react'
-import { useEffect, useReducer, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react'
+import { useEffect, useReducer, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode, type RefObject } from 'react'
 import { createRoot } from 'react-dom/client'
 import type { FeedEvent, ThreadSummary } from '../../core/reads.ts'
 import type { TaskListing, TaskState } from '../../core/tasks.ts'
 import type { Message } from '../../model.ts'
 import type { JoinRecord } from '../../serve/joins.ts'
-import { announcements, FIRST_RUN, firstRun, GLYPH, initial, link, openCount, reduce, TABS, tasksFor, who, type Tab } from './store.ts'
+import { ACTIONS, actionsFor, announcements, FIRST_RUN, firstRun, GLYPH, initial, link, openCount, reduce, refusal, requestFor, staleClaims, TABS, tasksFor, unchanged, who, type Kept, type Tab, type TaskAction, type Viewer } from './store.ts'
 import { MARK_PATH } from '../mark.ts'
 import { useKeys, type Binding } from './keys.ts'
 import { notices, permission, show, type Permission } from './notify.ts'
@@ -38,14 +38,43 @@ const TOKEN = pageToken()
 /** What the page says when it has no token, or one from an inspector that has since stopped. */
 const NO_TOKEN = 'This page needs the link mu inspect printed: open that one. A link to a view works once it has been opened here.'
 
+/** What the board said no with: its words, and the status the proxy answered with (403 for access, 409 for where a task stands). */
+class Refused extends Error {
+  status: number
+  constructor(message: string, status: number) {
+    super(message)
+    this.status = status
+  }
+}
+
 /** The page's data: every read and write goes through the board's own routes, by way of the proxy. */
 async function call<T>(route: string, args: unknown[] = [], as: string | null = null): Promise<T> {
-  if (TOKEN === null) throw new Error(NO_TOKEN)
+  if (TOKEN === null) throw new Refused(NO_TOKEN, 401)
   const response = await fetch(`/board/${route}`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-muster-inspect': TOKEN }, body: JSON.stringify({ args, as }) })
-  if (response.status === 401) throw new Error(NO_TOKEN)
+  if (response.status === 401) throw new Refused(NO_TOKEN, 401)
   const body = (await response.json()) as { ok?: T; error?: { message: string } }
-  if (body.error) throw new Error(body.error.message)
+  if (body.error) throw new Refused(body.error.message, response.status)
   return body.ok as T
+}
+
+/**
+ * The claims this page made, by task: the token the board answered each with, which is what settles it.
+ * They are kept for this address, as the page's own token is, so a reload still holds them.
+ */
+const CLAIMS = 'muster.claims'
+function keptClaims(): Record<string, Kept> {
+  try {
+    return JSON.parse(localStorage.getItem(CLAIMS) ?? '{}') as Record<string, Kept>
+  } catch {
+    return {}
+  }
+}
+function keepClaims(claims: Record<string, Kept>) {
+  try {
+    localStorage.setItem(CLAIMS, JSON.stringify(claims))
+  } catch {
+    // No storage: the claims last as long as this page does.
+  }
 }
 
 const ago = (at: string) => {
@@ -56,6 +85,7 @@ const ago = (at: string) => {
 const when = (at: string) => new Date(at).toLocaleString()
 /** A time in a log: the clock today, the whole date before. */
 const clock = (at: string) => (new Date(at).toDateString() === new Date().toDateString() ? new Date(at).toLocaleTimeString() : when(at))
+/** How long a lease has left, as `m:ss left`. */
 const left = (until: string) => {
   const s = Math.max(0, Math.round((Date.parse(until) - Date.now()) / 1000))
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')} left`
@@ -230,8 +260,8 @@ function App() {
   }, [])
 
   const refresh = async () => {
-    const [channels, tasks, head] = await Promise.all([call<{ channels: { path: string; threads: number }[] }>('channels'), Promise.all([call<{ tasks: TaskListing[] }>('taskList', [{ state: 'open', limit: 1000 }]), call<{ tasks: TaskListing[] }>('taskList', [{ state: 'all', latest: true, limit: 1000 }])]).then(([open, latest]) => ({ tasks: [...new Map([...open.tasks, ...latest.tasks].map((task) => [task.id, task])).values()].sort((a, b) => a.id - b.id) })), call<number>('head')])
-    dispatch({ type: 'snapshot', channels: channels.channels, tasks: tasks.tasks, cursor: head })
+    const [viewer, channels, tasks, head] = await Promise.all([call<Viewer>('caller', [], me).catch(() => null), call<{ channels: { path: string; threads: number }[] }>('channels'), Promise.all([call<{ tasks: TaskListing[] }>('taskList', [{ state: 'open', limit: 1000 }]), call<{ tasks: TaskListing[] }>('taskList', [{ state: 'all', latest: true, limit: 1000 }])]).then(([open, latest]) => ({ tasks: [...new Map([...open.tasks, ...latest.tasks].map((task) => [task.id, task])).values()].sort((a, b) => a.id - b.id) })), call<number>('head')])
+    dispatch({ type: 'snapshot', channels: channels.channels, tasks: tasks.tasks, cursor: head, viewer })
     if (view.kind === 'channel') dispatch({ type: 'threads', channel: view.path, threads: (await call<{ threads: ThreadSummary[] }>('readChannel', [{ channel: view.path, limit: 100 }])).threads })
     if (thread) {
       const open = await call<{ message: Message; replies: Message[] }>('readThread', [{ id: thread }])
@@ -285,7 +315,7 @@ function App() {
   useEffect(() => {
     if (thread === null) dispatch({ type: 'close' })
     void refresh().catch((error: Error) => dispatch({ type: 'error', error: error.message }))
-  }, [route.view.kind, view.kind === 'channel' ? view.path : '', thread])
+  }, [route.view.kind, view.kind === 'channel' ? view.path : '', thread, me])
 
   const write = async (key: string, pending: { thread: number | null; channel: string; text: string }, run: () => Promise<unknown>) => {
     dispatch({ type: 'sending', key, ...pending })
@@ -346,7 +376,7 @@ function App() {
   }
   /** J and K move down and up the rows that open, in the views that are lists to work through. */
   const move = (by: 1 | -1) => () => {
-    if (keys || (view.kind !== 'tasks' && view.kind !== 'activity')) return false
+    if (keys || asking || (view.kind !== 'tasks' && view.kind !== 'activity')) return false
     const rows = Array.from(document.querySelectorAll<HTMLElement>('main .rows [data-row]'))
     if (rows.length === 0) return false
     const at = rows.indexOf(document.activeElement as HTMLElement)
@@ -354,6 +384,83 @@ function App() {
     rows[on < 0 ? (by > 0 ? 0 : rows.length - 1) : Math.min(rows.length - 1, Math.max(0, on + by))]!.focus()
     return true
   }
+  // The task the open thread is, if it is one: the pane says who holds it, and offers what you may do to it.
+  const task = state.open ? state.tasks.find((each) => each.id === state.open!.message.id) : undefined
+  const [claims, setClaims] = useState(keptClaims)
+  const claimsNow = useRef(claims)
+  const saveClaims = (next: Record<string, Kept>) => {
+    claimsNow.current = next
+    keepClaims(next)
+    setClaims(next)
+  }
+  // A claim that was settled, or made again since, settles nothing: forget its token.
+  useEffect(() => {
+    const stale = staleClaims(claimsNow.current, state.tasks)
+    if (stale.length) saveClaims(Object.fromEntries(Object.entries(claimsNow.current).filter(([id]) => !stale.includes(id))))
+  }, [state.tasks])
+  const kept = task ? claims[task.id] : undefined
+  const available = task ? actionsFor(task, state.viewer, kept) : []
+  // Fail and cancel ask first, in the pane's row of actions, and Escape or "keep it" puts the focus back.
+  const [asking, setAsking] = useState<TaskAction | null>(null)
+  const askedFrom = useRef<HTMLElement | null>(null)
+  // What the board said to the last action, over the top of the thread: a refusal, or that nothing changed.
+  const [outcome, setOutcome] = useState<string | null>(null)
+  const actionsBar = useRef<HTMLDivElement>(null)
+  const replyBox = useRef<HTMLTextAreaElement>(null)
+  useEffect(() => {
+    setAsking(null)
+    setOutcome(null)
+  }, [thread])
+  const stopAsking = () => {
+    setAsking(null)
+    askedFrom.current?.focus()
+  }
+  // One action at a time: a second press while the board answers the first is swallowed, never sent twice.
+  const acting = useRef(false)
+  const act = async (action: TaskAction, text = '') => {
+    if (!task || acting.current) return
+    acting.current = true
+    const id = task.id
+    setAsking(null)
+    setOutcome(null)
+    const { route, args } = requestFor(action, task, claimsNow.current[id], text)
+    try {
+      const answer = await call<{ token?: string; task?: { claim: { epoch: number } | null }; answered?: { reply: { id: number } }[] }>(route, args, me)
+      if (action === 'claim' && answer.token && answer.task?.claim) saveClaims({ ...claimsNow.current, [id]: { token: answer.token, epoch: answer.task.claim.epoch } })
+      if (action === 'complete' || action === 'release' || action === 'fail' || (action === 'block' && task.state === 'claimed')) saveClaims(Object.fromEntries(Object.entries(claimsNow.current).filter(([each]) => Number(each) !== id)))
+      // An answer is a reply this tab wrote: it neither notifies nor is announced to it.
+      for (const each of answer.answered ?? []) wrote.current.add(each.reply.id)
+      setOutcome(unchanged(action, id, answer))
+    } catch (error) {
+      setOutcome(refusal(action, id, error instanceof Refused ? error : { status: 0, message: (error as Error).message }))
+    }
+    await refresh().catch((error: Error) => dispatch({ type: 'error', error: error.message }))
+    acting.current = false
+    // A button that did what it said is gone once the task moves on: the row of actions keeps the focus.
+    if (!document.activeElement || document.activeElement === document.body) actionsBar.current?.focus()
+  }
+  /** Does an action, asks first for one that asks, or for an answer, goes to the box it is typed in. */
+  const start = (action: TaskAction) => {
+    if (action === 'answer') replyBox.current?.focus()
+    else if (ACTIONS.find((each) => each.action === action)!.asks) {
+      askedFrom.current = document.activeElement as HTMLElement | null
+      setAsking(action)
+    } else void act(action)
+  }
+  // One key for each action, block and unblock sharing theirs: it does whichever the open task offers.
+  const actionKeys: Binding[] = [...new Map(ACTIONS.map((each) => [each.key, each])).values()].map((first) => ({
+    keys: [first.key],
+    shown: first.key,
+    does: first.does,
+    run: () => {
+      // A key pressed while an action is on its way does nothing, and nothing else either.
+      if (acting.current && !keys && available.some((each) => ACTIONS.find((item) => item.action === each)!.key === first.key)) return true
+      const action = keys || asking ? undefined : ACTIONS.find((each) => each.key === first.key && available.includes(each.action))
+      if (!action) return false
+      start(action.action)
+      return true
+    },
+  }))
   const bindings: Binding[] = [
     { keys: ['j', 'ArrowDown'], shown: 'j ↓', does: 'next task or event', run: move(1) },
     { keys: ['k', 'ArrowUp'], shown: 'k ↑', does: 'previous task or event', run: move(-1) },
@@ -361,9 +468,10 @@ function App() {
     {
       keys: ['Escape'],
       shown: 'esc',
-      does: 'close this list, the menu, or the thread, back on its row',
+      does: 'close this list, a question, the menu, or the thread, back on its row',
       run: () => {
         if (keys) showKeys(false)
+        else if (asking) stopAsking()
         else if (menu) setMenu(false)
         else if (thread !== null) {
           back.current = true
@@ -373,6 +481,7 @@ function App() {
       },
     },
     { keys: ['?'], shown: '?', does: 'show every key', run: () => (showKeys(!keys), true) },
+    ...actionKeys,
   ]
   useKeys(bindings)
 
@@ -389,8 +498,21 @@ function App() {
     if (lines.length) setSaid(lines.join('. '))
   }, [state, watched])
 
-  // The task the open thread is, if it is one: the pane says who holds it.
-  const task = state.open ? state.tasks.find((each) => each.id === state.open!.message.id) : undefined
+  // A held task's lease counts down in the pane. When it runs out no event says so: the board is asked again, once.
+  const [, tick] = useState(0)
+  const until = task?.claim?.until
+  useEffect(() => {
+    if (!until) return
+    const timer = setInterval(() => {
+      tick((n) => n + 1)
+      if (Date.parse(until) <= Date.now()) {
+        clearInterval(timer)
+        void refreshNow.current().catch(() => {})
+      }
+    }, 1000)
+    return () => clearInterval(timer)
+  }, [until])
+
   // Until the board's first answer a list draws placeholders, unless the board refused: then the error says why.
   const loading = !state.loaded && !state.error
   const loadingThreads = view.kind === 'channel' && state.threads[view.path] === undefined && !state.error
@@ -554,12 +676,48 @@ function App() {
             <span>#{state.open.message.channel}</span>
             <Link href={closeHref} go={go} className="icon" label="close"><X size={ICON} /></Link>
           </header>
+          {task && (
+            <div className="act">
+              {/* One row high whatever it holds: the actions, a question, or nothing to do. */}
+              <div className="actions" role="group" aria-label={`actions on #${task.id}`} tabIndex={-1} ref={actionsBar}>
+                {asking ? (
+                  <Asking action={asking} id={task.id} onYes={() => void act(asking)} onNo={stopAsking} />
+                ) : available.length ? (
+                  available.map((action) => {
+                    const each = ACTIONS.find((item) => item.action === action)!
+                    // Keyed by the whole set: a new set of actions is a new row, drawn in place, never the old buttons moved along.
+                    return (
+                      <button key={`${available.join(' ')} ${action}`} className="quiet" aria-keyshortcuts={each.key} onClick={() => start(action)}>
+                        {each.label}
+                      </button>
+                    )
+                  })
+                ) : (
+                  <span className="none">no actions</span>
+                )}
+              </div>
+              {outcome && (
+                <p className="error banner" role="alert" onClick={() => setOutcome(null)}>
+                  {outcome}
+                </p>
+              )}
+            </div>
+          )}
           <div className="messages">
             {[state.open.message, ...state.open.replies].map((message) => (
               <article key={message.id}>
                 <div className="by">{who(message.by)} · {when(message.at)}</div>
-                {/* A task's line is there from the first paint, so a claim arriving fills it rather than pushing the text. */}
-                {message.id === task?.id && <div className="by">{task.claim ? `held by ${who(task.claim.by)} until ${when(task.claim.until)}` : 'not held'}</div>}
+                {/* A task's two lines are there from the first paint, so a claim arriving fills them rather than pushing the text. */}
+                {message.id === task?.id && (
+                  <div className="by holder">
+                    <div>{task.claim ? `held by ${who(task.claim.by)}` : 'not held'}</div>
+                    <div>
+                      <State state={task.state} />
+                      {task.claim && ` · ${left(task.claim.until)}, until ${clock(task.claim.until)}`}
+                      {task.hold && ` · ${task.hold.kind}`}
+                    </div>
+                  </div>
+                )}
                 <div className="text">{message.deleted ? '(deleted)' : message.text}</div>
                 {Object.keys(message.labels).length > 0 && (
                   <div className="labels"><Tag size={ICON_SMALL} /> {Object.entries(message.labels).map(([key, value]) => <code key={key}>{key}={value}</code>)}</div>
@@ -571,7 +729,16 @@ function App() {
               <article key={write.key} className="pending"><div className="text">{write.text}</div></article>
             ))}
           </div>
-          <Composer label={`reply in #${state.open.message.id}`} placeholder="reply…" button="reply" onSend={(text) => write(`${Date.now()}`, { thread: state.open!.message.id, channel: state.open!.message.channel, text }, () => call('reply', [{ to: state.open!.message.id, text }], me))} />
+          {(() => {
+            const id = state.open.message.id
+            const reply = (text: string) => write(`${Date.now()}`, { thread: id, channel: state.open!.message.channel, text }, () => call('reply', [{ to: id, text }], me))
+            // A blocked task you may answer: the box answers it, a reply and an unblock in one write.
+            return available.includes('answer') ? (
+              <Composer key="answer" box={replyBox} label={`answer #${id}`} placeholder="answer…" button="answer" hint="enter to answer" other={{ button: 'reply only', onSend: reply }} onSend={(text) => act('answer', text)} />
+            ) : (
+              <Composer key="reply" box={replyBox} label={`reply in #${id}`} placeholder="reply…" button="reply" onSend={reply} />
+            )
+          })()}
         </section>
       )}
       {keys && (
@@ -672,19 +839,39 @@ function JoinRow(props: { join: JoinRecord; onAnswered: () => void; onError: (me
   )
 }
 
-function Composer(props: { label: string; placeholder: string; button: string; needsChannel?: boolean; onSend: (text: string, channel: string) => Promise<void> }) {
+/**
+ * The question a destructive action asks first, in place of the row of actions, so it pushes nothing:
+ * the focus goes to the button that does it, and Escape or "keep it" puts it back.
+ */
+function Asking(props: { action: TaskAction; id: number; onYes: () => void; onNo: () => void }) {
+  const yes = useRef<HTMLButtonElement>(null)
+  useEffect(() => yes.current?.focus(), [])
+  const label = ACTIONS.find((each) => each.action === props.action)!.label
+  return (
+    <>
+      <span className="ask" id="asking">{label} #{props.id}?</span>
+      <button ref={yes} aria-describedby="asking" onClick={props.onYes}>{label} #{props.id}</button>
+      <button className="quiet" onClick={props.onNo}>keep it</button>
+    </>
+  )
+}
+
+type Send = (text: string, channel: string) => Promise<void>
+
+function Composer(props: { label: string; placeholder: string; button: string; hint?: string; needsChannel?: boolean; box?: RefObject<HTMLTextAreaElement | null>; other?: { button: string; onSend: Send }; onSend: Send }) {
   const [text, setText] = useState('')
   const [channel, setChannel] = useState('')
-  const send = () => {
+  const send = (onSend: Send = props.onSend) => {
     const body = text.trim()
     if (!body || (props.needsChannel && !channel.trim())) return
     setText('')
-    void props.onSend(body, channel.trim().replace(/^#/, ''))
+    void onSend(body, channel.trim().replace(/^#/, ''))
   }
   return (
     <div className="composer">
       {props.needsChannel && <input aria-label="channel" value={channel} placeholder="#channel" onChange={(event) => setChannel(event.target.value)} />}
       <textarea
+        ref={props.box}
         aria-label={props.label}
         value={text}
         placeholder={props.placeholder}
@@ -698,8 +885,14 @@ function Composer(props: { label: string; placeholder: string; button: string; n
         }}
       />
       <div className="bar">
-        <span className="hint">enter to send · shift+enter for a new line</span>
-        <button onClick={send}>{props.button}</button>
+        <span className="hint">{props.hint ?? 'enter to send · shift+enter for a new line'}</span>
+        <span className="grow" />
+        {props.other && (
+          <button className="quiet" onClick={() => send(props.other!.onSend)}>
+            {props.other.button}
+          </button>
+        )}
+        <button onClick={() => send()}>{props.button}</button>
       </div>
     </div>
   )

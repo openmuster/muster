@@ -28,7 +28,7 @@ export const STYLE = `
   --font-mono: ui-monospace, SFMono-Regular, Menlo, monospace;
   --text-xs: 12px; --text-sm: 13px; --text-base: 16px; --leading: 1.5; --weight-strong: 600;
   --radius-full: 999px;
-  --header-h: 48px; --sidebar-w: 240px; --drawer-w: min(280px, 85vw); --pane-w: 420px;
+  --header-h: 48px; --actions-h: 44px; --sidebar-w: 240px; --drawer-w: min(280px, 85vw); --pane-w: 420px;
   --scrollbar: 6px; --tap: 40px; --col-state: 100px; --glyph-w: 2ch; --col-event: 124px; --col-id: 44px; --col-does: 20ch; --text-min: 180px;
   --duration-pulse: 1.6s;
   --press: 0.97; --faded: 0.5; --disabled: 0.4;
@@ -155,7 +155,8 @@ input[type="checkbox"] { accent-color: var(--fg); cursor: default; }
 textarea { resize: none; border: none; background: none; padding: ${s(1)} 0; outline: none; }
 .bar { display: flex; align-items: center; gap: ${s(3)}; color: var(--dim); font-size: var(--text-xs); user-select: none; }
 .bar.wrap { flex-wrap: wrap; }
-.bar .hint { display: none; min-width: 0; }
+/* A hint is one line whatever the buttons beside it, so a box that answers is the height of one that replies. */
+.bar .hint { display: none; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 button.quiet { margin-left: 0; background: none; color: var(--dim); border: var(--hairline) solid var(--line); }
 select { background: var(--panel); color: var(--fg); border: var(--hairline) solid var(--line); border-radius: var(--radius); padding: ${s(1.5)}; font: inherit; transition: border-color var(--duration-fast); }
 button { flex: none; margin-left: auto; background: var(--fg); color: var(--bg); border: none; border-radius: var(--radius-sm); padding: ${s(1.5)} ${s(3)}; font: inherit; white-space: nowrap; cursor: default; transition: transform var(--duration-fast) var(--ease-out); }
@@ -164,6 +165,15 @@ button:disabled { opacity: var(--disabled); }
 .pane { position: fixed; inset: 0; z-index: var(--z-pane); background: var(--bg); display: flex; flex-direction: column; transition: opacity var(--duration) var(--ease-out), transform var(--duration) var(--ease-out); }
 @starting-style { .pane { opacity: 0; transform: translateX(${s(3)}); } }
 .messages { flex: 1; overflow: auto; }
+/* What you may do to the task the thread is: one row, one height whatever it holds (actions, a question,
+   or nothing to do), that scrolls sideways on a narrow screen rather than growing. What the board said
+   to an action hangs under it, over the thread, as the list's errors do. */
+.act { position: relative; flex: none; border-bottom: var(--hairline) solid var(--line); }
+.actions { display: flex; align-items: center; gap: ${s(2)}; height: var(--actions-h); padding: 0 ${s(4)}; overflow-x: auto; scrollbar-width: none; white-space: nowrap; outline: none; }
+.actions::-webkit-scrollbar { display: none; }
+.actions button { margin-left: 0; padding: ${s(1)} ${s(2.5)}; }
+.actions .none, .actions .ask { color: var(--dim); }
+.holder > div { min-height: calc(1em * var(--leading)); }
 /* The list of every key, from ?: over everything, the page dimmed under it. */
 .veil { position: fixed; inset: 0; z-index: var(--z-keys); background: var(--scrim); }
 .keys { position: fixed; z-index: var(--z-keys); top: ${s(16)}; left: 50%; translate: -50% 0; width: min(var(--keys-w), calc(100% - ${s(8)})); background: var(--bg); border: var(--hairline) solid var(--line); border-radius: var(--radius); outline: none; transition: opacity var(--duration) var(--ease-out); }
@@ -180,7 +190,7 @@ article { padding: ${s(2.5)} ${s(4)}; }
 .labels code { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
 
 ${hover} { nav a:hover, nav button.ask:hover, .row:hover, .thread:hover, .icon:hover { background: var(--hover); transition-duration: 0s; } .tabs a:hover { color: var(--fg); } }
-@media (pointer: coarse) { nav a, nav button.ask, .tabs a, .row, .welcome .copy { min-height: var(--tap); } .icon { width: var(--tap); height: var(--tap); } input, textarea, select { font-size: var(--text-base); } }
+@media (pointer: coarse) { nav a, nav button.ask, .tabs a, .row, .welcome .copy, .actions button { min-height: var(--tap); } :root { --actions-h: calc(var(--tap) + ${s(2)}); } .icon { width: var(--tap); height: var(--tap); } input, textarea, select { font-size: var(--text-base); } }
 ${sm} {
   aside { position: static; width: var(--sidebar-w); flex: none; transform: none; visibility: visible; transition: none; }
   .scrim, .burger { display: none; }
