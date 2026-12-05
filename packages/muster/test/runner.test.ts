@@ -962,6 +962,23 @@ describe('mu run --sandbox --task-worktree', () => {
     expect(await states(dir)).toEqual(['completed', 'completed'])
   }, 30_000)
 
+  it('a first round in a new worktree of the repository may not write the task worktrees a bypassed run made in the board folder', async () => {
+    const dir = tempDir()
+    const at = gitRepo(dir)
+    const { mark } = await markOf(dir)
+    const inBoard = join(dir, 'board', 'trees')
+    const first = await newTask(dir)
+    expect((await cli(dir, ['run', String(first), '--agent', 'claude', '--bypass-permissions', '--task-worktree', '--cwd', at, '--worktree-root', inBoard], { env: leavesWork(dir) })).code).toBe(0)
+    const kept = treeFolder(at, mark, first, inBoard)
+    expect(existsSync(kept)).toBe(true)
+    // The worktree --cwd names is made after the claim: the repository is the one --worktree names.
+    const fresh = join(dir, 'wt')
+    const run = await cli(dir, ['run', String(await newTask(dir)), '--agent', 'claude', '--sandbox', '--worktree', at, '--cwd', fresh], { env: notesArgs(dir) })
+    expect(run.code, run.stderr).toBe(0)
+    expect(existsSync(join(fresh, '.git'))).toBe(true)
+    expect(deniedWrite(dir)).toEqual(expect.arrayContaining([`/${kept}`, `/${realpathSync(kept)}`]))
+  }, 30_000)
+
   it('a sandboxed run in the repository may not write the task worktrees a bypassed run made in it, with the board elsewhere', async () => {
     const dir = tempDir()
     const at = gitRepo(dir)

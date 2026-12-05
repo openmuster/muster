@@ -2256,7 +2256,7 @@ async function runAgent(run: Run, parsed: Parsed, onKind?: (kind: string) => voi
   if (planned && !on(parsed.flags, 'bypass-permissions')) refuseWritableRoot(planned, writable)
   // Where task worktrees go in this repository, which a sandbox locks where its agent may write: the default folders, this run's,
   // and every task clone made from it. Only a sandbox needs them: --sandbox, or a bypassed run outside text sandboxes.
-  const roots = sandboxed || on(parsed.flags, 'bypass-permissions') ? treeRoots(cwd, treeRootFlag, writable) : []
+  const roots = sandboxed || on(parsed.flags, 'bypass-permissions') ? treeRoots(cwd, treeRootFlag, writable, str(parsed.flags, 'worktree')) : []
   // The cache folders a sandboxed run makes: before the claim for --sandbox, or after it when outside text sandboxes a bypassed run. Removed however the run ends.
   const caches: string[] = []
   try {
@@ -2284,16 +2284,17 @@ function exposedRoot(planned: TreePlan | null, me: Holder, writable: string[] | 
 }
 
 /**
- * The folders task worktrees go in for the repository `cwd` is in: both defaults, as which one a run takes depends on where its board
+ * The folders task worktrees go in for the repository `cwd` is in, or that `worktree` names (`--worktree`: a first round makes its
+ * worktree at `cwd` only after the claim): both defaults, as which one a run takes depends on where its board
  * is, and `root` when it is named; and each task clone made from the repository, wherever it went, as an earlier run may have named
  * another root. In a task's clone, a repository of its own, those of the repository it was made from too, when that one confirms it
  * (`originsOf`): they only ever add locks. Each repository is asked on its own, so one that fails
  * costs only its own folders. None outside a repository but an absolute `root`.
  */
-function treeRoots(cwd: string, root: string | undefined, writable: string[]): string[] {
+function treeRoots(cwd: string, root: string | undefined, writable: string[], worktree?: string): string[] {
   let here: string
   try {
-    here = repoOf(cwd)
+    here = repoOf(worktree !== undefined ? resolvePath(worktree) : cwd)
   } catch {
     return root && isAbsolute(root) ? [root] : []
   }
