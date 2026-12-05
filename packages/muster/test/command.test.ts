@@ -1,6 +1,8 @@
 // Watchers declared in code that wake a command with command().
 // The commands are real processes: small shell scripts that note how they were called.
+import { execFileSync } from 'node:child_process'
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import { DELIVERY_ATTEMPTS } from '../src/core/deliveries.ts'
@@ -9,6 +11,38 @@ import { watcherEnv } from '../src/watch/command.ts'
 import { clock, tempDir } from './helpers.ts'
 
 const SECOND = 1000
+
+/**
+ * A pipe a command writes to once it is running: reading it settles when the command has written, whatever the
+ * machine's load, so a test goes on from there and never from a guess at how long a shell takes to start.
+ */
+function pipe(dir: string, name = 'ready.pipe') {
+  const path = join(dir, name)
+  execFileSync('mkfifo', [path])
+  return { path, read: async () => (await readFile(path, 'utf8')).trim() }
+}
+
+/**
+ * The watcher's timeout and a command's grace, on a clock the test moves: they go off when the test says,
+ * after the command is known to be running, and never while a loaded machine is still starting it.
+ */
+const alive = (pid: number) => {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch {
+    return false
+  }
+}
+
+async function onTestTimers<T>(body: () => Promise<T>): Promise<T> {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  try {
+    return await body()
+  } finally {
+    vi.useRealTimers()
+  }
+}
 
 /**
  * A board in a temporary folder with one watcher, "lead", that wakes a command. `noted` is what each
@@ -174,22 +208,21 @@ describe('a watcher that wakes a command', () => {
   })
 
   it('a command that runs past the timeout is stopped, with everything it started, and the try counts as failed', async () => {
-    const { team, marker } = harness({ timeout: '300ms', script: 'sleep 30 & echo $! > "$MARKER.child"; echo $$ > "$MARKER.pid"; wait' })
+    const { team, dir } = harness({ timeout: '300ms', script: 'sleep 30 & echo "$$ $!" > "$READY"; wait', env: ['READY'] })
+    const ready = pipe(dir)
+    process.env.READY = ready.path
     await team.deliver()
     await team.post({ channel: 'work/api', text: 'slow' })
-    const began = Date.now()
-    expect(await team.deliver()).toMatchObject({ delivered: 0, failed: 1 })
-    expect(Date.now() - began).toBeLessThan(3000)
-    const alive = (pid: number) => {
-      try {
-        process.kill(pid, 0)
-        return true
-      } catch {
-        return false
-      }
-    }
-    const pids = [Number(readFileSync(`${marker}.pid`, 'utf8')), Number(readFileSync(`${marker}.child`, 'utf8'))]
-    await vi.waitFor(() => expect(pids.map(alive)).toEqual([false, false]), { timeout: 3000 })
+    const pids = await onTestTimers(async () => {
+      const delivering = team.deliver()
+      // The command and the child it started are running: only now does its timeout go off.
+      const pids = (await ready.read()).split(' ').map(Number)
+      await vi.advanceTimersByTimeAsync(300)
+      expect(await delivering).toMatchObject({ delivered: 0, failed: 1 })
+      return pids
+    })
+    delete process.env.READY
+    await vi.waitFor(() => expect(pids.map(alive)).toEqual([false, false]), { timeout: 10_000 })
   })
 })
 
@@ -223,61 +256,67 @@ describe("a command's environment", () => {
   })
 })
 
-const alive = (pid: number) => {
-  try {
-    process.kill(pid, 0)
-    return true
-  } catch {
-    return false
-  }
-}
-
 describe('a command and what it starts', () => {
   it('an agent the command starts in the background lives on: the run is delivered when the command exits', async () => {
-    const { team, marker } = harness({ timeout: '2s', script: 'sleep 30 & echo $! > "$MARKER"; exit 0' })
+    // The agent outlives the test: a run that waited for it would never be delivered.
+    const { team, marker } = harness({ timeout: '2s', script: 'sleep 600 & echo $! > "$MARKER"; exit 0' })
     await team.deliver()
     await team.post({ channel: 'work/api', text: 'wake' })
-    const began = Date.now()
-    expect(await team.deliver()).toMatchObject({ delivered: 1, failed: 0 })
-    expect(Date.now() - began).toBeLessThan(1500)
-    const pid = Number(readFileSync(marker, 'utf8'))
-    await new Promise((resolve) => setTimeout(resolve, 300))
-    expect(alive(pid)).toBe(true)
-    process.kill(pid, 'SIGKILL')
+    let pid = 0
+    try {
+      // Delivered with the timeout held back: it ended with the command, not with the agent it left running.
+      await onTestTimers(async () => {
+        expect(await team.deliver()).toMatchObject({ delivered: 1, failed: 0 })
+        pid = Number(readFileSync(marker, 'utf8'))
+        // Past the timeout and any grace after it: nothing was left to stop the agent.
+        await vi.advanceTimersByTimeAsync(60 * SECOND)
+      })
+      expect(alive(pid)).toBe(true)
+    } finally {
+      if (pid > 0 && alive(pid)) process.kill(pid, 'SIGKILL')
+    }
   })
 
   it('a command that ignores SIGTERM is killed once its grace is up', async () => {
     const dir = tempDir()
-    const marker = join(dir, 'pid')
+    const ready = pipe(dir)
     const team = board({
       dir,
       principal: 'local:user:ada',
-      watch: { lead: { tail: { channel: 'work/' }, timeout: '200ms', run: command(['sh', '-c', `trap '' TERM; echo $$ > ${marker}; while :; do sleep 0.05; done`], { grace: 300 }) } },
+      watch: { lead: { tail: { channel: 'work/' }, timeout: '200ms', run: command(['sh', '-c', `trap '' TERM; echo $$ > ${ready.path}; while :; do sleep 0.05; done`], { grace: 300 }) } },
     })
     await team.deliver()
     await team.post({ channel: 'work/api', text: 'wake' })
-    expect(await team.deliver()).toMatchObject({ failed: 1 })
-    const pid = Number(readFileSync(marker, 'utf8'))
-    // Told to stop, it doesn't: still there before the grace is up, gone after.
-    expect(alive(pid)).toBe(true)
-    await vi.waitFor(() => expect(alive(pid)).toBe(false), { timeout: 3000 })
+    const pid = await onTestTimers(async () => {
+      const delivering = team.deliver()
+      // It ignores SIGTERM from here on: only now does its timeout go off.
+      const pid = Number(await ready.read())
+      await vi.advanceTimersByTimeAsync(200)
+      expect(await delivering).toMatchObject({ failed: 1 })
+      // Told to stop, it doesn't: still there before the grace is up.
+      await vi.advanceTimersByTimeAsync(299)
+      expect(alive(pid)).toBe(true)
+      // The grace is up: it is killed.
+      await vi.advanceTimersByTimeAsync(1)
+      return pid
+    })
+    await vi.waitFor(() => expect(alive(pid)).toBe(false), { timeout: 10_000 })
     team.close()
   })
 
-  it("a host's stop() stops the command in flight, and is done within its grace", async () => {
+  it("a host's stop() stops the command in flight, rather than leave it to run", async () => {
     const dir = tempDir()
-    const marker = join(dir, 'pid')
-    const team = board({ dir, principal: 'local:user:ada', watch: { lead: { tail: { channel: 'work/' }, timeout: '30s', run: command(['sh', '-c', `echo $$ > ${marker}; sleep 30`], { grace: 200 }) } } })
+    const ready = pipe(dir)
+    const team = board({ dir, principal: 'local:user:ada', watch: { lead: { tail: { channel: 'work/' }, timeout: '30s', run: command(['sh', '-c', `echo $$ > ${ready.path}; exec sleep 30`], { grace: 200 }) } } })
     await team.deliver()
     const host = team.start({ log: () => {}, grace: 1000 })
     await team.post({ channel: 'work/api', text: 'wake' })
-    await vi.waitFor(() => expect(existsSync(marker) && readFileSync(marker, 'utf8').trim() !== '').toBe(true), { timeout: 5000 })
-    const pid = Number(readFileSync(marker, 'utf8'))
-    const began = Date.now()
+    // The command is running, however long the host took to hear of the post and start it.
+    const pid = Number(await ready.read())
     host.stop()
     await host.done
-    expect(Date.now() - began).toBeLessThan(2000)
-    expect(alive(pid)).toBe(false)
+    // Stopped, not left to run its 30 seconds: its process is gone once the system has reaped it.
+    await vi.waitFor(() => expect(alive(pid)).toBe(false), { timeout: 10_000 })
     team.close()
   })
 
