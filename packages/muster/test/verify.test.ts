@@ -610,16 +610,17 @@ describe('mu run with a check', () => {
 
 /**
  * An agent's stand-in that writes the board's file itself, as a confined agent granted the board's folder can:
- * `tamper <task> '<check JSON>'` sets the task's check, `tamper <task> null` takes it away. Nothing on the board
- * says who wrote it.
+ * `tamper <task> '<check JSON>'` sets the task's check, `tamper <task> null` takes it away, `keep` leaves it, and
+ * a third word writes the task's state. Nothing on the board says who wrote it.
  */
 function tamperer(dir: string) {
   const script = join(dir, 'tamper.mjs')
   writeFileSync(script, `import { DatabaseSync } from 'node:sqlite'
-const [id, spec] = process.argv.slice(2)
+const [id, spec, state] = process.argv.slice(2)
 const db = new DatabaseSync(process.env.MUSTER_DIR + '/main.db')
 db.exec('pragma busy_timeout = 5000')
-db.prepare('update tasks set check_spec = ? where id = ?').run(spec === 'null' ? null : spec, Number(id))
+if (spec !== 'keep') db.prepare('update tasks set check_spec = ? where id = ?').run(spec === 'null' ? null : spec, Number(id))
+if (state) db.prepare('update tasks set state = ? where id = ?').run(state, Number(id))
 `)
   return fakes(dir, { tamper: `exec ${process.execPath} --no-warnings ${script} "$@"` })
 }
@@ -720,6 +721,19 @@ describe('only the check a runner claimed a task with runs', () => {
     const by = await cli(dir, ['tasks', 'run', String(id), ...trusted, '--json', '--', 'sh', '-c', `tamper ${id} null`], { env })
     expect(by.code).toBe(1)
     expect(json(by)).toMatchObject({ outcome: 'unchecked' })
+  })
+
+  it('a task whose state the agent writes as completed in the board file is said to have gone unchecked, check or none', async () => {
+    const dir = tempDir()
+    const env = tamperer(dir)
+    for (const spec of ['keep', 'null']) {
+      const id = json(await cli(dir, ['tasks', 'create', 'work', `t ${spec}`, '--verify', `touch ${dir}/checked`, '--json'])).task.id as number
+      const ran = await cli(dir, ['run', String(id), ...trusted, '--json', '--', 'sh', '-c', `cat >/dev/null; tamper $MUSTER_TASK ${spec} completed`], { env })
+      expect(ran.code).toBe(1)
+      expect(json(ran)).toMatchObject({ outcome: 'unchecked' })
+      expect((await replies(dir, id))[0]).toMatch(/^completed without its check/)
+    }
+    expect(existsSync(join(dir, 'checked'))).toBe(false)
   })
 })
 

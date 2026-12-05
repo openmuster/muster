@@ -209,10 +209,14 @@ export type Verified<R> = { run: R; stopped: boolean; held: boolean; hold?: stri
 /** Why a task whose check isn't the one claimed is held: the check, as it is now, is never run. */
 const changedCheck = (what: string) => `${what} after this runner claimed the task, so it wasn't run: a person reads the check, then unblocks the task for a runner`
 
-/** Whether a task was completed under this claim: by its holder, with no verdict from this runner, when a runner asks. */
+/**
+ * Whether a completed task was completed under this claim, or by a write that left no event (an agent that wrote
+ * the board's file), rather than under a later claim: only a later claim's completion is someone else's.
+ */
 async function completedUnder(team: Board, id: number, epoch: number): Promise<boolean> {
   const { events } = await team.events({ after: 0, filter: { re: id, types: ['task.completed'] } })
-  return (events.at(-1)?.data as { epoch?: unknown } | undefined)?.epoch === epoch
+  const last = (events.at(-1)?.data as { epoch?: unknown } | undefined)?.epoch
+  return !(typeof last === 'number' && last > epoch)
 }
 
 /**
@@ -232,8 +236,8 @@ export async function verifyUntilDone<R>(options: VerifyOptions<R>): Promise<Ver
   const expected = options.expected
   for (;;) {
     const task = await team.task(id)
-    // Completed under this claim with a check this runner never passed: its check was taken away, or the board
-    // written, before its holder said done. No claim is left to hold it by: it is said, and not counted as done.
+    // Completed under this claim with a check this runner never passed: its check was taken away, or the board's
+    // file written, before its holder said done. No claim is left to hold it by: it is said, and not counted as done.
     if (expected && task?.state === 'completed' && (await completedUnder(team, id, options.epoch).catch(() => true))) {
       await team.reply({ to: id, text: "completed without its check: the check this runner claimed it with was taken away, or the board was written, before it was said done. Nothing checked it: reopen it to have it checked." }).catch(() => {})
       return { ...end(false), unchecked: true }
