@@ -76,7 +76,8 @@ Affects no release: task worktrees are new since 0.3.1-alpha.7.
   clone. muster brings the task's branch in with `git fetch` of that one ref
   and every object checked, from a view of the clone muster makes, never
   reading the clone's own config; an object that fails holds the task with
-  kind `import_refused`. A link planted where a task's folder goes is
+  kind `import_refused`, and the task is never shown completed, even one
+  with no check its agent said was done. A link planted where a task's folder goes is
   refused, and the root and board folders are made 0700.
 - One task's agent could change another task's worktree when the board was
   kept in the repository (`--dir ./.muster`). The default folder for task
@@ -170,7 +171,16 @@ or Notion, or sends scheduled messages.
   its check there too. The clone reads your repository's objects as an
   alternate and copies none, and shares no refs, config or hooks with it.
   After each run of the agent, muster brings the branch into your
-  repository with `git fetch` of that one ref, every object checked. When
+  repository with `git fetch` of that one ref, every object checked. The
+  import is part of finishing: the agent's `mu tasks complete` leaves the
+  task `importing` (verifying, with no check), and it completes only once
+  its branch is in, and its check, if it has one, passed after that. A
+  branch that can't come in holds the task with kind `import_refused`,
+  never completed. Until it completes, such a task is claimed again only
+  by `mu run --task-worktree` (`workspace_required`), so neither its agent,
+  letting go of it, nor a runner with no clone finishes it without the
+  import. `mu tasks drop-workspace <id>` lets a person who manages its
+  channel, outside any run, finish it without the branch. When
   the task completes, the branch is kept, the clone removed, and the branch
   and its diff stat posted in the thread; when it fails or is released,
   the clone is kept for a look. `mu worktrees` lists them and

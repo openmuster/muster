@@ -8,7 +8,7 @@ export const ROUTES = [
   'post', 'reply', 'edit', 'remove', 'label', 'react', 'createChannel', 'workflowRequest',
   'readChannel', 'readThread', 'events', 'channels', 'search', 'actors', 'head', 'cursorGet', 'cursorSet',
   'taskCreate', 'taskPlan', 'taskPlanStages', 'taskClaim', 'taskRenew', 'taskRelease', 'taskComplete', 'taskFail', 'taskVerdict', 'taskBlock',
-  'taskUnblock', 'taskAnswer', 'taskReopen', 'taskCancel', 'taskAssign', 'taskNeeds', 'taskList', 'task', 'taskReport',
+  'taskUnblock', 'taskAnswer', 'taskReopen', 'taskCancel', 'taskAssign', 'taskDropWorkspace', 'taskNeeds', 'taskList', 'task', 'taskReport',
   'scheduleCreate', 'scheduleCancel', 'scheduleList', 'schemaAdd', 'schemaList', 'filePut', 'fileGet', 'budgetSet', 'budgets',
 ] as const
 
@@ -30,6 +30,7 @@ export const SANDBOX_ROUTES = [
  * A workflow request starts work beyond the sandbox: workers on the daemon's machine, which a steered
  * agent in a sandbox must not be able to set going. A report of how agents did and what they cost is the
  * owner's to read: an agent doing a task has no need of it. A check's verdict is its runner's: an agent that
- * could answer its own task's check could pass its own work.
+ * could answer its own task's check could pass its own work. Dropping a task's workspace mark lets it complete
+ * without its branch: an agent that could drop it could skip the import of its own work.
  */
-export const SANDBOX_CLOSED = ['scheduleCreate', 'scheduleCancel', 'scheduleList', 'schemaAdd', 'budgetSet', 'cursorGet', 'cursorSet', 'workflowRequest', 'taskReport', 'taskVerdict'] as const satisfies readonly (typeof ROUTES)[number][]
+export const SANDBOX_CLOSED = ['scheduleCreate', 'scheduleCancel', 'scheduleList', 'schemaAdd', 'budgetSet', 'cursorGet', 'cursorSet', 'workflowRequest', 'taskReport', 'taskVerdict', 'taskDropWorkspace'] as const satisfies readonly (typeof ROUTES)[number][]

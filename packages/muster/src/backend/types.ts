@@ -128,6 +128,7 @@ export type Backend = {
   taskReopen: Op<typeof tasks.reopen>
   taskCancel: Op<typeof tasks.cancel>
   taskAssign: Op<typeof tasks.assign>
+  taskDropWorkspace: Op<typeof tasks.dropWorkspace>
   taskNeeds: Op<typeof tasks.setNeeds>
   taskList: Read<typeof tasks.list>
   task(caller: Caller, id: number): Promise<tasks.Task | null>

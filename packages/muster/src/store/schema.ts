@@ -457,6 +457,16 @@ create table if not exists sync_outages (
       add('fail_kind', 'text')
     },
   },
+  {
+    // Whether a runner claimed a task for a task workspace: its holder's `complete` makes it verifying until a
+    // runner brings the branch in. Kept when the claim ends, so the task is claimed again only for a workspace,
+    // with a verifier, and cleared once it completes or a person drops it (`task.workspace_dropped`).
+    version: 16,
+    up: (raw) => {
+      const columns = (raw.prepare('pragma table_info(tasks)').all() as { name: string }[]).map((column) => column.name)
+      if (!columns.includes('workspace')) raw.exec('alter table tasks add column workspace integer not null default 0')
+    },
+  },
 ]
 
 /** The version of the tables this muster uses: the last step's. A file with a newer one is refused. */

@@ -59,15 +59,18 @@ export function messageLines(message: Message, now: number, options: { channel?:
   return lines.join('\n')
 }
 
-/** What a task's state reads as: a claimed task whose check is running reads `verifying`. */
-export const shownState = (task: Pick<Task, 'state' | 'verifying'>): string => (task.state === 'claimed' && task.verifying ? 'verifying' : task.state)
+/**
+ * What a task's state reads as: a claimed task whose check is running reads `verifying`, and one that waits
+ * only on its task workspace's branch coming into the repository reads `importing`.
+ */
+export const shownState = (task: Pick<Task, 'state' | 'verifying' | 'check'>): string => (task.state === 'claimed' && task.verifying ? (task.check === null ? 'importing' : 'verifying') : task.state)
 
-/** Where a task's check stands: the attempt it is on, of how many it may take. */
-const checkLine = (task: Task) => (task.check ? `check ${task.check.failed + 1} of ${task.check.attempts}` : '')
+/** Where a task's check stands: the attempt it is on, of how many it may take, after the import in a task workspace. */
+const checkLine = (task: Task) => (task.check ? `${task.workspace ? 'import, then ' : ''}check ${task.check.failed + 1} of ${task.check.attempts}` : '')
 
 export function taskState(task: Task, now: number, paint: Paint = PLAIN): string {
   const state = paint.state(task.state)
-  if (task.state === 'claimed' && task.claim && task.verifying) return `${paint.state('verifying')}  ${who(task.claim.by)} · ${checkLine(task)} · ${paint.dim(clock(Date.parse(task.claim.until) - now))} left`
+  if (task.state === 'claimed' && task.claim && task.verifying) return `${paint.state(shownState(task))}  ${[who(task.claim.by), checkLine(task), `${paint.dim(clock(Date.parse(task.claim.until) - now))} left`].filter(Boolean).join(' · ')}`
   if (task.state === 'claimed' && task.claim) return `${state}  ${who(task.claim.by)} · ${paint.dim(clock(Date.parse(task.claim.until) - now))} left`
   if (task.state === 'waiting') return `${state}  needs ${task.needs.map((id) => paint.dim(`#${id}`)).join(' ')}`
   if (task.state === 'blocked' && task.hold) return `${state}  ${task.hold.kind}${task.hold.reason ? `: ${firstLine(task.hold.reason, 60)}` : ''}`
@@ -94,7 +97,7 @@ export function taskRow(task: TaskListing, now: number, paint: Paint = PLAIN): s
   if (task.state === 'claimed' && task.claim) parts.push(`${who(task.claim.by)} · ${paint.dim(clock(Date.parse(task.claim.until) - now))} left`)
   if (task.state === 'waiting') parts.push(`needs ${task.needs.map((id) => paint.dim(`#${id}`)).join(' ')}`)
   if (task.state === 'blocked' && task.hold) parts.push(task.hold.kind)
-  if (task.state === 'claimed' && task.verifying) parts.push(checkLine(task))
+  if (task.state === 'claimed' && task.verifying && task.check) parts.push(checkLine(task))
   if (task.state === 'failed' && task.failKind) parts.push(task.failKind)
   if (task.for) parts.push(`for ${task.for}`)
   parts.push(`#${task.channel}`)

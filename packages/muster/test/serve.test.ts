@@ -109,6 +109,7 @@ describe('serve', () => {
       taskReopen: [{ id: task.id }],
       taskCancel: [{ id: task.id }],
       taskAssign: [{ id: task.id, for: 'fixer' }],
+      taskDropWorkspace: [{ id: task.id }],
       taskNeeds: [{ id: task.id, needs: [] }],
       taskList: [{ channel: 'security' }],
       // Over everything the token reaches: the owner's task must not be counted.

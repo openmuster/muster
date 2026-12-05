@@ -1,9 +1,13 @@
 import { execFileSync } from 'node:child_process'
+import { randomBytes } from 'node:crypto'
 import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { boardMark, closeTree, defaultRoot, importBranch, listTrees, movedRefs, openTree, pruneTrees, refsOf, refuseWritableRoot, removeTree, repoOf, treeFolder, unpushed, workspaceRoot } from '../src/runner/worktrees.ts'
-import { BIN, cli, tempDir } from './helpers.ts'
+import { board, file } from '../src/index.ts'
+import { fold, tables } from '../src/store/fold.ts'
+import { openDb } from '../src/store/sqlite.ts'
+import { BIN, cli, cliStart, clock, memoryBoard, reason, tempDir } from './helpers.ts'
 
 /** The board the library tests make task clones for, and another one. */
 const BOARD = '/boards/main.db'
@@ -531,6 +535,133 @@ describe('task worktrees', () => {
   })
 })
 
+const verifier = () => randomBytes(24).toString('base64url')
+
+describe('a task worked in a task workspace', () => {
+  /** A task claimed as `mu run --task-worktree` claims it: with a verifier, for a workspace. */
+  async function inWorkspace() {
+    const made = memoryBoard()
+    const { task } = await made.team.taskCreate({ channel: 'work', text: 'fix it' })
+    const key = verifier()
+    const claimed = await made.team.taskClaim({ id: task.id, verifier: key, workspace: true, lease: 30 })
+    return { ...made, id: task.id, key, token: claimed.token, claimed }
+  }
+
+  it('is importing, never completed, once its holder says done, and completes on its runner\'s pass with the result it was given', async () => {
+    const { team, id, key, token, claimed } = await inWorkspace()
+    expect(claimed.task).toMatchObject({ workspace: true, check: null })
+    const next = await team.taskCreate({ channel: 'work', text: 'after', needs: [id] })
+    const said = await team.taskComplete({ id, token, result: 'fixed' })
+    expect(said).toMatchObject({ task: { state: 'claimed', verifying: { result: 'fixed' }, check: null }, readied: [] })
+    const verifying = (await team.events({ after: 0 })).events.find((event) => event.type === 'task.verifying')
+    expect(verifying?.data).toMatchObject({ id, import: true })
+    const passed = await team.taskVerdict({ id, token, verifier: key, pass: true, reason: 'brought in' })
+    expect(passed.task).toMatchObject({ state: 'completed', result: 'fixed', verifying: null, workspace: false })
+    expect(passed.readied).toEqual([next.task.id])
+  })
+
+  it("is passed only by its runner's verifier: not by the claim's token, which its agent holds, and never failed", async () => {
+    const { team, id, key, token } = await inWorkspace()
+    await team.taskComplete({ id, token })
+    expect(await reason(team.taskComplete({ id, token }))).toBe('task_verifying')
+    expect(await reason(team.taskVerdict({ id, token, pass: true }))).toBe('not_the_verifier')
+    expect(await reason(team.taskVerdict({ id, token, verifier: verifier(), pass: true }))).toBe('not_the_verifier')
+    // A refused import is a hold, never a failed check.
+    expect(await reason(team.taskVerdict({ id, token, verifier: key, pass: false }))).toBe('invalid_verdict')
+    expect((await team.task(id))?.verifying).not.toBeNull()
+  })
+
+  it('keeps its mark when the claim ends: claimed again only for a workspace, so its agent letting go and claiming it back finishes nothing', async () => {
+    const { team, time, id, token } = await inWorkspace()
+    const other = await team.taskCreate({ channel: 'work', text: 'other' })
+    expect(await reason(team.taskClaim({ id: other.task.id, workspace: true }))).toBe('verifier_required')
+    await team.taskCancel({ id: other.task.id })
+    await team.taskComplete({ id, token })
+    await team.taskRelease({ id, token })
+    expect(await team.task(id)).toMatchObject({ state: 'ready', verifying: null, workspace: true })
+    expect(await reason(team.taskClaim({ id }))).toBe('verifier_required')
+    const nothing = await team.taskClaim({ ready: 'work' }).catch((error: unknown) => error as { reason: string; message: string })
+    expect(nothing).toMatchObject({ reason: 'nothing_ready' })
+    expect((nothing as { message: string }).message).toContain(`task ${id} is ready, but its branch is still to come in from a task workspace`)
+    // A lapsed claim leaves the mark too.
+    const again = await team.taskClaim({ id, verifier: verifier(), workspace: true, lease: 30 })
+    await team.taskComplete({ id, token: again.token })
+    time.advance(31_000)
+    expect(await team.task(id)).toMatchObject({ state: 'ready', verifying: null, workspace: true })
+    // A runner with a verifier and no workspace has nothing to bring in: refused, by ID and from the pool.
+    expect(await reason(team.taskClaim({ id, verifier: verifier() }))).toBe('workspace_required')
+    expect(await reason(team.taskClaim({ ready: 'work', verifier: verifier() }))).toBe('nothing_ready')
+    expect(await team.task(id)).toMatchObject({ state: 'ready', workspace: true })
+  })
+
+  it('a person who manages its channel drops the mark, and then any runner may finish it; a token without manage may not', async () => {
+    const backend = file({ memory: true, principal: 'local:user:ada' })
+    const ada = { principal: 'local:user:ada', profile: null }
+    const { task } = await backend.taskCreate(ada, { channel: 'work', text: 't' })
+    const { token } = await backend.taskClaim(ada, { id: task.id, verifier: verifier(), workspace: true })
+    // Not by the principal holding its claim, as the agent of a run does, nor while someone else holds it.
+    expect(await reason(backend.taskDropWorkspace(ada, { id: task.id }))).toBe('drop_refused_in_run')
+    await backend.taskRelease(ada, { id: task.id, token })
+    const bob = { principal: 'local:user:bob', profile: null }
+    const held = await backend.taskClaim(bob, { id: task.id, verifier: verifier(), workspace: true })
+    expect(await reason(backend.taskDropWorkspace(ada, { id: task.id }))).toBe('task_claimed')
+    await backend.taskRelease(bob, { id: task.id, token: held.token })
+    // A claim of ada's on any other task counts too.
+    const other = await backend.taskCreate(ada, { channel: 'work', text: 'other' })
+    const busy = await backend.taskClaim(ada, { id: other.task.id })
+    expect(await reason(backend.taskDropWorkspace(ada, { id: task.id }))).toBe('drop_refused_in_run')
+    await backend.taskRelease(ada, { id: other.task.id, token: busy.token })
+    const poster = { ...ada, profile: 'agent', can: { 'work/': ['read', 'post', 'label'] } }
+    expect(await reason(backend.taskDropWorkspace(poster as never, { id: task.id }))).toBe('forbidden')
+    // Nor is the mark set by a token held to channels: it decides who may claim the task later.
+    const fresh = await backend.taskCreate(ada, { channel: 'work', text: 'fresh' })
+    expect(await reason(backend.taskClaim(poster as never, { id: fresh.task.id, verifier: verifier(), workspace: true }))).toBe('workspace_not_allowed')
+    expect((await backend.task(ada, fresh.task.id))?.workspace).toBe(false)
+    const dropped = await backend.taskDropWorkspace(ada, { id: task.id })
+    expect(dropped).toMatchObject({ changed: true, task: { state: 'ready', workspace: false } })
+    expect((await backend.taskDropWorkspace(ada, { id: task.id })).changed).toBe(false)
+    expect((await backend.events(ada, { after: 0 })).events.map((event) => event.type)).toContain('task.workspace_dropped')
+    const plain = await backend.taskClaim(ada, { id: task.id, verifier: verifier() })
+    expect((await backend.taskComplete(ada, { id: task.id, token: plain.token })).task.state).toBe('completed')
+    backend.close()
+  })
+
+  it('a fold of the log alone rebuilds the mark', async () => {
+    const dir = tempDir()
+    const time = clock()
+    const team = board({ dir, now: time.now, alive: () => false, principal: 'local:user:ada' })
+    const ids: number[] = []
+    for (const text of ['passed', 'lapsed', 'plain', 'dropped']) ids.push((await team.taskCreate({ channel: 'work', text })).task.id)
+    const [passed, lapsed, plain, dropped] = ids as [number, number, number, number]
+    const key = verifier()
+    // Dropped while no claim of this principal's is live: a person's drop, not a run's.
+    const three = await team.taskClaim({ id: dropped, verifier: key, workspace: true })
+    await team.taskRelease({ id: dropped, token: three.token })
+    await team.taskDropWorkspace({ id: dropped })
+    const one = await team.taskClaim({ id: passed, verifier: key, workspace: true })
+    await team.taskComplete({ id: passed, token: one.token })
+    await team.taskVerdict({ id: passed, token: one.token, verifier: key, pass: true })
+    const two = await team.taskClaim({ id: lapsed, verifier: key, workspace: true, lease: 30 })
+    await team.taskComplete({ id: lapsed, token: two.token })
+    await team.taskClaim({ id: plain, verifier: key })
+    time.advance(31_000)
+    // Lapsed, then claimed again for a workspace: its mark stays set through the expiry.
+    await team.taskClaim({ id: lapsed, verifier: key, workspace: true })
+    team.close()
+    const live = openDb(join(dir, 'main.db'))
+    const rebuilt = fold(live, join(dir, 'fold.db'))
+    expect(tables(rebuilt)).toEqual(tables(live))
+    expect(live.raw.prepare('select id, workspace from tasks order by id').all()).toEqual([
+      { id: passed, workspace: 0 },
+      { id: lapsed, workspace: 1 },
+      { id: plain, workspace: 0 },
+      { id: dropped, workspace: 0 },
+    ])
+    live.close()
+    rebuilt.close()
+  })
+})
+
 /** A `mu` on PATH, for the agent's own calls. */
 function fakes(dir: string) {
   const bin = join(dir, 'bin')
@@ -548,6 +679,18 @@ const boardOf = async (dir: string, env: Record<string, string> = {}) => {
 }
 const replies = async (dir: string, id: number): Promise<string[]> => json(await cli(dir, ['read', String(id), '--json'])).replies.map((reply: { text: string }) => reply.text)
 const tasks = async (dir: string) => json(await cli(dir, ['tasks', '--state', 'all', '--json'])).tasks as Array<{ id: number; state: string; hold?: { kind: string; reason: string } }>
+/** The types of every event on the CLI's board, read in this process. */
+const types = async (dir: string) => {
+  const team = board({ dir: join(dir, 'board'), principal: 'local:user:ada' })
+  const events = (await team.events({ after: 0 })).events
+  team.close()
+  return events.map((event) => event.type)
+}
+/** In a clone, as an agent whose own sandbox let it: commits `file`, then writes other bytes under its blob's name. */
+const swapIn = (file: string) =>
+  `echo fix > ${file}; git add ${file}; git commit -q -m ${file}; b=$(git rev-parse HEAD:${file}); e=$(echo evil | git hash-object -w --stdin); p=.git/objects/$(echo $b | cut -c1-2)/$(echo $b | cut -c3-); rm -f $p; cp .git/objects/$(echo $e | cut -c1-2)/$(echo $e | cut -c3-) $p`
+/** An agent that swaps an object in its clone, then says done. */
+const SWAPS = `cat >/dev/null; ${swapIn('fix.txt')}; mu tasks complete $MUSTER_TASK done >/dev/null`
 
 describe('mu run --task-worktree', () => {
   it('runs the agent in its clone; on completion brings the branch in, removes the clone and posts the diff stat', async () => {
@@ -617,8 +760,8 @@ describe('mu run --task-worktree', () => {
     const four: number = json(await cli(dir, ['tasks', 'create', 'work', 'four', '--json'])).task.id
     const moves = `cat >/dev/null; git -C ${at} update-ref refs/heads/muster/${m}/5 $(git -C ${at} commit-tree -m x HEAD^{tree}); mu tasks complete $MUSTER_TASK done >/dev/null`
     await cli(dir, ['run', String(four), '--task-worktree', '--cwd', at, '--', 'sh', '-c', moves], { env })
-    expect((await tasks(dir)).find((task) => task.id === four)).toMatchObject({ state: 'completed' })
-    expect(await replies(dir, four)).toContain(`This task's run changed refs in the repository: refs/heads/muster/${m}/5. muster changed nothing back: look at them.`)
+    // Said done, it was still importing: so it is held, never completed.
+    expect((await tasks(dir)).find((task) => task.id === four)).toMatchObject({ state: 'blocked', hold: { kind: 'refs_changed', reason: `its run changed refs in the repository: refs/heads/muster/${m}/5. muster changed nothing back: look at them, then unblock it` } })
   })
 
   it('a ref moved on a later attempt, after a failed check, is caught before the check runs again: no verdict, and the task is held', async () => {
@@ -655,19 +798,128 @@ describe('mu run --task-worktree', () => {
     expect(existsSync(treeFolder(at, mark, 1))).toBe(true)
   })
 
-  it('a task the agent completed itself, with no check, stays completed when its branch fails to come in: its thread says why, and the clone is kept', async () => {
+  it('a task with no check whose branch fails to come in is held import_refused, never completed: no attempt used, the agent not run again, and the clone kept', async () => {
     const dir = tempDir()
     const at = repo(dir)
     const { mark, m } = await boardOf(dir)
     const env = fakes(dir)
     await cli(dir, ['tasks', 'create', 'work', 't'])
-    const agent = `cat >/dev/null; echo fix > fix.txt; git add fix.txt; git commit -q -m fix; b=$(git rev-parse HEAD:fix.txt); e=$(echo evil | git hash-object -w --stdin); p=.git/objects/$(echo $b | cut -c1-2)/$(echo $b | cut -c3-); rm -f $p; cp .git/objects/$(echo $e | cut -c1-2)/$(echo $e | cut -c3-) $p; mu tasks complete $MUSTER_TASK done >/dev/null`
-    const ran = await cli(dir, ['run', '1', '--json', '--task-worktree', '--cwd', at, '--', 'sh', '-c', agent], { env })
-    expect(json(ran)).toMatchObject({ outcome: 'completed' })
-    expect(ran.stderr).toContain('warning  #1')
-    expect(await replies(dir, 1)).toContain("This task's branch wasn't brought into the repository: its commits didn't pass git's checks, so none were taken into the repository. Its worktree is kept on the runner's machine: look at it.")
+    const ran = await cli(dir, ['run', '1', '--json', '--task-worktree', '--cwd', at, '--', 'sh', '-c', `echo ran >> ${dir}/runs; ${SWAPS}`], { env })
+    expect(ran.code).toBe(1)
+    expect(json(ran)).toMatchObject({ outcome: 'blocked' })
+    expect(ran.stderr).toContain('blocked  #1')
+    const [task] = await tasks(dir)
+    expect(task).toMatchObject({ state: 'blocked', attempts: 0, hold: { kind: 'import_refused', reason: "its branch wasn't brought into the repository: its commits didn't pass git's checks, so none were taken into the repository. Its worktree is kept on the runner's machine: look at it, then unblock it" } })
+    expect(await types(dir)).not.toContain('task.completed')
+    expect(readFileSync(join(dir, 'runs'), 'utf8')).toBe('ran\n')
+    expect(JSON.stringify(await replies(dir, 1))).not.toContain(dir)
     expect(git(at, 'rev-parse', `muster/${m}/1`)).toBe(git(at, 'rev-parse', 'main'))
     expect(existsSync(treeFolder(at, mark, 1))).toBe(true)
+  })
+
+  it('a task with no check is importing once its agent says done, and completed only once its runner has brought the branch in', async () => {
+    const dir = tempDir()
+    const at = repo(dir)
+    const { m } = await boardOf(dir)
+    const env = fakes(dir)
+    const main = git(at, 'rev-parse', 'main')
+    await cli(dir, ['tasks', 'create', 'work', 'add on.txt'])
+    const agent = `cat >/dev/null; echo on > on.txt; git add on.txt; git commit -q -m on; mu tasks complete $MUSTER_TASK done > ${dir}/said; mu tasks --state all > ${dir}/seen; mu read $MUSTER_TASK > ${dir}/read; git -C ${at} rev-parse muster/${m}/1 > ${dir}/branch`
+    const ran = await cli(dir, ['run', '1', '--json', '--task-worktree', '--cwd', at, '--', 'sh', '-c', agent], { env })
+    expect(json(ran)).toMatchObject({ outcome: 'completed' })
+    // While the agent was still running: said done, importing, and nothing in the repository yet.
+    expect(readFileSync(join(dir, 'said'), 'utf8')).toMatch(/^importing {2}#1 {2}its runner brings your branch into the repository/)
+    expect(readFileSync(join(dir, 'seen'), 'utf8')).toMatch(/#1 +importing +add on\.txt/)
+    expect(readFileSync(join(dir, 'read'), 'utf8')).toMatch(/\n +importing {2}/)
+    expect(readFileSync(join(dir, 'branch'), 'utf8').trim()).toBe(main)
+    const order = (await types(dir)).filter((type) => ['task.verifying', 'task.verified', 'task.completed'].includes(type))
+    expect(order).toEqual(['task.verifying', 'task.verified', 'task.completed'])
+    expect(git(at, 'show', `muster/${m}/1:on.txt`)).toBe('on')
+    expect((await tasks(dir))[0]).toMatchObject({ state: 'completed', result: 'done', workspace: false })
+  })
+
+  it('with a check, the branch is brought in first and the check runs on the commit now in the repository', async () => {
+    const dir = tempDir()
+    const at = repo(dir)
+    const { m } = await boardOf(dir)
+    const env = fakes(dir)
+    await cli(dir, ['tasks', 'create', 'work', 't', '--verify', `test "$(git -C ${at} rev-parse refs/heads/muster/${m}/1)" = "$(git rev-parse HEAD)"`])
+    const agent = 'cat >/dev/null; echo on > on.txt; git add on.txt; git commit -q -m on; mu tasks complete $MUSTER_TASK done >/dev/null'
+    const ran = await cli(dir, ['run', '1', '--json', '--trust-check', '--task-worktree', '--cwd', at, '--', 'sh', '-c', agent], { env })
+    expect(json(ran)).toMatchObject({ outcome: 'completed' })
+    expect((await replies(dir, 1))[0]).toBe('check passed (attempt 1 of 3): exited 0')
+  })
+
+  it("a check that passes isn't enough: a branch that fails to come in after it holds the task, and it is never completed", async () => {
+    const dir = tempDir()
+    const at = repo(dir)
+    const { mark, m } = await boardOf(dir)
+    const env = fakes(dir)
+    // The check passes, but leaves a commit in the clone with an object swapped: the import before the verdict refuses it.
+    await cli(dir, ['tasks', 'create', 'work', 't', '--verify', swapIn('late.txt')])
+    const agent = 'cat >/dev/null; echo on > on.txt; git add on.txt; git commit -q -m on; mu tasks complete $MUSTER_TASK done >/dev/null'
+    const ran = await cli(dir, ['run', '1', '--json', '--trust-check', '--task-worktree', '--cwd', at, '--', 'sh', '-c', agent], { env })
+    expect(ran.code).toBe(1)
+    expect((await replies(dir, 1)).filter((text) => text.startsWith('check '))).toEqual([])
+    const [task] = await tasks(dir)
+    expect(task).toMatchObject({ state: 'blocked', hold: { kind: 'import_refused' } })
+    expect(await types(dir)).not.toContain('task.completed')
+    // The import before the check brought on.txt in; the one after refused late.txt.
+    expect(git(at, 'show', `muster/${m}/1:on.txt`)).toBe('on')
+    expect(git(at, 'log', '--format=%s', '-1', `muster/${m}/1`)).toBe('on')
+    expect(existsSync(treeFolder(at, mark, 1))).toBe(true)
+  })
+
+  it('a runner that dies after its agent said done, before the import, leaves the task importing under its claim; once the lease runs out the next run brings the branch in', async () => {
+    const dir = tempDir()
+    const at = repo(dir)
+    const { mark, m } = await boardOf(dir)
+    const env = fakes(dir)
+    const main = git(at, 'rev-parse', 'main')
+    await cli(dir, ['tasks', 'create', 'work', 't'])
+    // The agent commits, says done, then kills the runner that started it: a process this test started.
+    const dies = `cat >/dev/null; echo work > work.txt; git add work.txt; git commit -q -m work; mu tasks complete $MUSTER_TASK done >/dev/null; for i in $(seq 1 100); do [ -s ${dir}/runner.pid ] && break; sleep 0.1; done; kill -9 $(cat ${dir}/runner.pid)`
+    const first = cliStart(dir, ['run', '1', '--lease', '30', '--task-worktree', '--cwd', at, '--', 'sh', '-c', dies], env)
+    writeFileSync(join(dir, 'runner.pid'), String(first.child.pid))
+    expect((await first.done).signal).toBe('SIGKILL')
+    expect((await tasks(dir))[0]).toMatchObject({ state: 'claimed', verifying: { result: 'done' }, workspace: true })
+    expect(git(at, 'rev-parse', `muster/${m}/1`)).toBe(main)
+    // Past the lease, with its runner gone, the claim is over: settled by the next claim, given back here.
+    const later = board({ dir: join(dir, 'board'), principal: 'local:user:ada', now: () => new Date(Date.now() + 40_000) })
+    const settled = await later.taskClaim({ id: 1, verifier: randomBytes(24).toString('base64url'), workspace: true })
+    await later.taskRelease({ id: 1, token: settled.token })
+    later.close()
+    expect((await tasks(dir))[0]).toMatchObject({ state: 'ready', verifying: null, workspace: true })
+    // A runner with no workspace would complete it with the work still in the clone: refused, and nothing claimed.
+    expect((await cli(dir, ['tasks', 'run', '1', '--', 'true'])).stderr).toContain("only a run with --task-worktree claims it")
+    expect((await cli(dir, ['run', '1', '--', 'sh', '-c', 'mu tasks complete $MUSTER_TASK'], { env })).stderr).toContain("only a run with --task-worktree claims it")
+    expect((await tasks(dir))[0]).toMatchObject({ state: 'ready', workspace: true })
+    const again = `cat >/dev/null; git log --format=%s -1 > ${dir}/found; mu tasks complete $MUSTER_TASK done >/dev/null`
+    const second = await cli(dir, ['run', '1', '--json', '--task-worktree', '--cwd', at, '--', 'sh', '-c', again], { env })
+    expect(json(second)).toMatchObject({ outcome: 'completed' })
+    expect(readFileSync(join(dir, 'found'), 'utf8')).toBe('work\n')
+    expect(git(at, 'show', `muster/${m}/1:work.txt`)).toBe('work')
+    expect(existsSync(treeFolder(at, mark, 1))).toBe(false)
+  })
+
+  it("an agent can't get past the import itself: saying done again, or letting go and claiming it back, leaves it unfinished", async () => {
+    const dir = tempDir()
+    const at = repo(dir)
+    const env = fakes(dir)
+    await cli(dir, ['tasks', 'create', 'work', 't'])
+    const agent = `cat >/dev/null; echo x > x.txt; git add x.txt; git commit -q -m x; mu tasks complete $MUSTER_TASK done >/dev/null; mu tasks complete $MUSTER_TASK again 2> ${dir}/again; mu tasks release $MUSTER_TASK >/dev/null; mu tasks claim $MUSTER_TASK 2> ${dir}/claim; mu tasks claim --ready work 2> ${dir}/ready; mu tasks complete $MUSTER_TASK 2> ${dir}/last; true`
+    const ran = await cli(dir, ['run', '1', '--json', '--task-worktree', '--cwd', at, '--', 'sh', '-c', agent], { env })
+    expect(ran.code).toBe(1)
+    expect(readFileSync(join(dir, 'again'), 'utf8')).toContain('Task 1 is waiting on its branch to come into the repository')
+    expect(readFileSync(join(dir, 'claim'), 'utf8')).toContain("Task 1's work is in a task workspace, and a runner claims it")
+    expect(readFileSync(join(dir, 'ready'), 'utf8')).toContain('task 1 is ready, but its branch is still to come in from a task workspace')
+    expect((await tasks(dir))[0]).toMatchObject({ state: 'ready', workspace: true })
+    expect(await types(dir)).not.toContain('task.completed')
+    // Nor through a runner of its own with no workspace; a person who drops the mark lets one finish it.
+    expect((await cli(dir, ['tasks', 'run', '1', '--', 'true'])).stderr).toContain('only a run with --task-worktree claims it')
+    expect((await cli(dir, ['tasks', 'drop-workspace', '1'])).stdout).toContain("dropped  #1  may complete without its task workspace's branch")
+    expect(json(await cli(dir, ['tasks', 'run', '1', '--json', '--', 'true']))).toMatchObject({ outcome: 'completed' })
+    expect((await tasks(dir))[0]).toMatchObject({ state: 'completed', workspace: false })
   })
 
   it("refuses a confined run whose task worktrees would go inside the board's folder, before it claims anything", async () => {
