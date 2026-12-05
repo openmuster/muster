@@ -2,9 +2,20 @@ import { file } from '../backend/file.ts'
 import { http } from '../backend/http.ts'
 import { Failure } from '../failure.ts'
 import { board, type Board } from '../handle.ts'
+import { str, type Flags } from './args.ts'
 
 /** Where a board is and who opens it, as the flags and the environment name it. */
 export type Where = { url?: string | undefined; token?: string | undefined; insecure?: boolean; dir?: string | undefined; name?: string | undefined; as?: string | undefined }
+
+/** Where the flags and the environment say the board is: what every command that opens one opens. */
+export const whereOf = (flags: Flags, env: NodeJS.ProcessEnv): Where => ({
+  url: str(flags, 'url') ?? env.MUSTER_URL,
+  token: env.MUSTER_TOKEN,
+  insecure: env.MUSTER_INSECURE_HTTP === '1',
+  dir: str(flags, 'dir') ?? env.MUSTER_DIR,
+  name: str(flags, 'board') ?? env.MUSTER_BOARD,
+  as: str(flags, 'as') ?? (env.MUSTER_PROFILE || undefined),
+})
 
 /** The board at a URL, with a token, or the file board in a folder: how the CLI opens one no board module chose. */
 export function openBoard(where: Where): Board {

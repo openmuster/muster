@@ -55,7 +55,8 @@ export type InboundWebhook = {
 const IN_CODE = 'board({ inbound })'
 /** The most a delivery's body may be: read before anything says who sent it, so it is held well under what a token's request gets. */
 export const INBOUND_MAX = 256 * 1024
-const MIN_SECRET = 16
+/** The fewest characters an inbound webhook's secret may have: `mu serve` refuses a shorter one. */
+export const MIN_SECRET = 16
 // No "." in a name, a delivery ID or a time: "." joins the parts of what is signed, so each part has one reading.
 const NAME = /^[a-z0-9][a-z0-9_-]{0,63}$/
 const DELIVERY = /^[A-Za-z0-9_-]{1,128}$/
