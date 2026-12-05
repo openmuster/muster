@@ -196,10 +196,12 @@ A check is a command that runs on the runner's machine, so:
   `--trust-check`.
 - A runner runs only the check it read when it claimed the task. A check
   changed, added or taken away while the agent works isn't run: the task is
-  held with kind `check_needs_trust`, and no attempt is used. A task whose
-  check was taken away before its agent said done is completed by the
-  board, as a task with no check is; the runner then says in the thread
-  that nothing checked it, and exits 1. Reopen it to have it checked.
+  held with kind `check_needs_trust`, and no attempt is used. A task
+  completed without the runner's own passing verdict, because its check was
+  taken away before its agent said done or its state was written in the
+  board's file, isn't taken as done: the runner says so in the thread,
+  reports `completed_unverified` and exits 1. On a board in a file it can't
+  undo the completion: reopen the task to have it checked.
 - Only the runner that claimed the task answers its check. It claims with a
   secret, a verifier, that it keeps from the agent, and a task with a check
   is claimed only with one (`verifier_required`). So an agent that holds the

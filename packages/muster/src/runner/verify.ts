@@ -52,6 +52,16 @@ export function sameCheck(a: TaskCheck | null, b: TaskCheck | null): boolean {
   return kindA === kindB && textA === textB && a.attempts === b.attempts && a.timeout === b.timeout && (a.fromRun === true) === (b.fromRun === true)
 }
 
+/**
+ * How a run ends when its task turned up completed without the passing verdict its runner owed it, its check's
+ * or its import's: something wrote the completion past them (its check taken away first, or the board's file
+ * written). The board's state isn't undone, which on a board in a file nothing can be sure of: it is said.
+ */
+export const UNVERIFIED = 'completed_unverified'
+
+/** What the task's thread is told of a completion its runner never passed. */
+export const UNVERIFIED_REPLY = "completed without this runner's verdict: its check or its import never passed here. It was completed past them (its check taken away first, or the board's file written), and nothing checked it. Reopen it to have it checked."
+
 /** How much of a check's output is kept and posted: its last part, where a failure says what failed. */
 export const OUTPUT_MAX = 6000
 
@@ -201,10 +211,10 @@ export type VerifyOptions<R> = {
 /**
  * How verifying ended: the last run, whether the check was stopped (no verdict written), whether the task was
  * held and with which `hold` kind (`check_unavailable`, `check_needs_trust`), whether it turned up completed
- * though its check never passed here (`unchecked`: its check was taken away, on a board an agent can write),
- * and what each judge's model call used, when it said.
+ * though its check never passed here (`unverified`, said on its thread: see `UNVERIFIED`), whether this runner
+ * passed it (`passed`), and what each judge's model call used, when it said.
  */
-export type Verified<R> = { run: R; stopped: boolean; held: boolean; hold?: string; unchecked?: true; used: ModelUsage[] }
+export type Verified<R> = { run: R; stopped: boolean; held: boolean; hold?: string; passed?: true; unverified?: true; used: ModelUsage[] }
 
 /** Why a task whose check isn't the one claimed is held: the check, as it is now, is never run. */
 const changedCheck = (what: string) => `${what} after this runner claimed the task, so it wasn't run: a person reads the check, then unblocks the task for a runner`
@@ -231,8 +241,8 @@ export async function verifyUntilDone<R>(options: VerifyOptions<R>): Promise<Ver
     // from what this runner saw alone, never from the board's events, which an agent that writes the file can
     // forge: only a claim this runner was told it lost (the signal) makes the task someone else's.
     if (expected && task?.state === 'completed' && !options.signal.aborted) {
-      await team.reply({ to: id, text: "completed without its check: the check this runner claimed it with was taken away, or the board was written, before it was said done. Nothing checked it: reopen it to have it checked." }).catch(() => {})
-      return { ...end(false), unchecked: true }
+      await team.reply({ to: id, text: UNVERIFIED_REPLY }).catch(() => {})
+      return { ...end(false), unverified: true }
     }
     if (!task || task.state !== 'claimed' || !task.verifying || task.claim?.epoch !== options.epoch) return end(false)
     // Only the check read at the claim runs. One changed, added or taken away since is held for a person:
@@ -267,6 +277,7 @@ export async function verifyUntilDone<R>(options: VerifyOptions<R>): Promise<Ver
       return end(false, held ? CHECK_UNAVAILABLE : undefined)
     }
     const answered = await team.taskVerdict({ id, token: options.token, pass: outcome.pass, reason: outcome.reason.slice(0, 900), ...(options.verifier ? { verifier: options.verifier } : {}), ...(outcome.usage ? { usage: outcome.usage } : {}) })
+    if (outcome.pass && answered.task.state === 'completed') return { ...end(false), passed: true }
     if (outcome.pass || answered.task.state !== 'claimed') return end(false)
     run = await options.again(attempt, check.attempts)
   }

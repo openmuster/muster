@@ -36,10 +36,12 @@ Affects no release: a task's check is new since 0.3.1-alpha.7.
   a later run to take as yours. A runner now also keeps the check it
   claimed the task with and runs only that one: a check changed, added or
   taken away during the run holds the task with kind `check_needs_trust`,
-  uses no attempt, and runs nothing. A task whose check was taken away
-  before its agent said done is completed by the board, as one with no
-  check is; the runner says on its thread that nothing checked it and exits
-  1. A board on a file is only as trusted as the least confined agent that
+  uses no attempt, and runs nothing. A task with a check or a task
+  worktree that turns up completed without the runner's own passing
+  verdict (its check taken away before its agent said done, or its state
+  written in the file) is not taken as done: the run brings no branch in,
+  keeps the clone, says so on the thread, reports `completed_unverified`
+  and exits 1. The completion itself stays on the board. A board on a file is only as trusted as the least confined agent that
   could write it; a served board, where agents hold claim-scoped tokens,
   keeps the rules below. Importing a task worktree's branch is muster's own
   step, not a check, and needs no flag. `mu tasks run` on a board in a file

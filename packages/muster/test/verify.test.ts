@@ -708,24 +708,24 @@ describe('only the check a runner claimed a task with runs', () => {
     expect(await typesOf(dir)).not.toContain('task.completed')
   })
 
-  it('a check taken away before the agent says done lets the board complete it, and the runner says it went unchecked', async () => {
+  it('a check taken away before the agent says done lets the board complete it, and the runner says it went unverified', async () => {
     const dir = tempDir()
     const env = tamperer(dir)
     await cli(dir, ['tasks', 'create', 'work', 't', '--verify', 'exit 1'])
     const agent = 'cat >/dev/null; tamper $MUSTER_TASK null; mu tasks complete $MUSTER_TASK done >/dev/null'
     const ran = await cli(dir, ['run', '1', ...trusted, '--json', '--', 'sh', '-c', agent], { env })
     expect(ran.code).toBe(1)
-    expect(json(ran)).toMatchObject({ outcome: 'unchecked' })
-    expect(ran.stderr).toContain('completed without the check it was claimed with')
-    expect((await replies(dir, 1))[0]).toMatch(/^completed without its check/)
+    expect(json(ran)).toMatchObject({ outcome: 'completed_unverified' })
+    expect(ran.stderr).toContain("completed without this runner's verdict")
+    expect((await replies(dir, 1))[0]).toMatch(/^completed without this runner's verdict/)
     // The same through mu tasks run.
     const id = json(await cli(dir, ['tasks', 'create', 'work', 'u', '--verify', 'exit 1', '--json'])).task.id as number
     const by = await cli(dir, ['tasks', 'run', String(id), ...trusted, '--json', '--', 'sh', '-c', `tamper ${id} null`], { env })
     expect(by.code).toBe(1)
-    expect(json(by)).toMatchObject({ outcome: 'unchecked' })
+    expect(json(by)).toMatchObject({ outcome: 'completed_unverified' })
   })
 
-  it('a task whose state the agent writes as completed in the board file is said to have gone unchecked, check or none, whatever events it forges', async () => {
+  it('a task whose state the agent writes as completed in the board file is said to have gone unverified, check or none, whatever events it forges', async () => {
     const dir = tempDir()
     const env = tamperer(dir)
     // The last also forges a later claim's completion event, as if someone else had completed it since.
@@ -733,8 +733,8 @@ describe('only the check a runner claimed a task with runs', () => {
       const id = json(await cli(dir, ['tasks', 'create', 'work', `t ${spec}${forged}`, '--verify', `touch ${dir}/checked`, '--json'])).task.id as number
       const ran = await cli(dir, ['run', String(id), ...trusted, '--json', '--', 'sh', '-c', `cat >/dev/null; tamper $MUSTER_TASK ${spec} completed${forged}`], { env })
       expect(ran.code).toBe(1)
-      expect(json(ran)).toMatchObject({ outcome: 'unchecked' })
-      expect((await replies(dir, id))[0]).toMatch(/^completed without its check/)
+      expect(json(ran)).toMatchObject({ outcome: 'completed_unverified' })
+      expect((await replies(dir, id))[0]).toMatch(/^completed without this runner's verdict/)
     }
     expect(existsSync(join(dir, 'checked'))).toBe(false)
   })

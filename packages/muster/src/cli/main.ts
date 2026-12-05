@@ -50,7 +50,7 @@ import { inspect } from '../inspect/server.ts'
 import { spawn as spawnProcess } from 'node:child_process'
 import { AGENTS, generic, isSessionId } from '../runner/agents.ts'
 import { KEEP_LOGS_MS, agentEnv, runLocal } from '../runner/local.ts'
-import { CHECK_NEEDS_TRUST, CHECK_UNAVAILABLE, verifyUntilDone } from '../runner/verify.ts'
+import { CHECK_NEEDS_TRUST, CHECK_UNAVAILABLE, UNVERIFIED, UNVERIFIED_REPLY, verifyUntilDone } from '../runner/verify.ts'
 import { failIdle, idleTimeout } from '../runner/idle.ts'
 import { boardMark, closeTree, importBranch, importReason, listTrees, movedReason, movedRefs, openTreeOr, planTree, pruneTrees, refsOf, refuseWritableRoot, repoOf, type TreeRow, workspaceRoot } from '../runner/worktrees.ts'
 import { resolve as resolvePath } from 'node:path'
@@ -2020,9 +2020,9 @@ async function runTask(run: Run, parsed: Parsed, target: string | undefined, me:
       done('released')
       return stopCode(run.io.stop)
     }
-    if (verified.unchecked) {
-      done('unchecked')
-      run.io.err(`warning  #${task}  completed without the check it was claimed with: see mu read ${task}`)
+    if (verified.unverified) {
+      done(UNVERIFIED)
+      run.io.err(`warning  #${task}  completed without this runner's verdict: see mu read ${task}`)
       return 1
     }
     const after = await run.team.task(task)
@@ -2142,11 +2142,11 @@ async function heldImport(run: Run, me: Holder, task: number, token: string, bro
  * is in (`refsMoved`, which holds the task otherwise), its runner answers with the verifier. A task with a
  * check was answered by its check, after the same import.
  */
-async function passImport(run: Run, task: number, token: string, verifier: string, epoch: number, refsMoved: () => Promise<boolean>) {
+async function passImport(run: Run, task: number, token: string, verifier: string, epoch: number, refsMoved: () => Promise<boolean>): Promise<boolean> {
   const now = await run.team.task(task)
-  if (now?.state !== 'claimed' || !now.verifying || now.check !== null || now.claim?.epoch !== epoch) return
-  if (await refsMoved()) return
-  await run.team.taskVerdict({ id: task, token, verifier, pass: true, reason: 'its branch was brought into the repository' }).catch(() => {})
+  if (now?.state !== 'claimed' || !now.verifying || now.check !== null || now.claim?.epoch !== epoch) return false
+  if (await refsMoved()) return false
+  return run.team.taskVerdict({ id: task, token, verifier, pass: true, reason: 'its branch was brought into the repository' }).then((done) => done.task.state === 'completed', () => false)
 }
 
 /** For a board in a file, its folder: a sandboxed agent is given it, to write the board. */
@@ -2279,7 +2279,11 @@ async function runAgent(run: Run, parsed: Parsed, onKind?: (kind: string) => voi
   // Once either fails, the task is held, and nothing more is answered.
   const refsBefore = tree && planned ? refsOf(planned.repo) : null
   let moved = false
-  const refsMoved = async () => (moved ||= refsBefore && tree && planned ? (await heldRefs(run, me, task, token, movedRefs(planned.repo, refsBefore))) || (await heldImport(run, me, task, token, () => importBranch(planned.repo, tree))) : false)
+  // Whether this runner gave the task the passing verdict it owes it, its check's or its import's. A task with
+  // either that is completed otherwise was completed past them: its branch is not brought in.
+  let passed = false
+  const pastUs = async () => !passed && (await run.team.task(task).then((now) => now?.state === 'completed', () => false))
+  const refsMoved = async () => (moved ||= refsBefore && tree && planned ? (await heldRefs(run, me, task, token, movedRefs(planned.repo, refsBefore))) || (!(await pastUs()) && (await heldImport(run, me, task, token, () => importBranch(planned.repo, tree)))) : false)
   const leaseS = (Date.parse(claimed.task.claim!.until) - Date.now()) / 1000
   const env: Record<string, string> = { MUSTER_TASK: String(task), ...(me.profile ? { MUSTER_PROFILE: me.profile } : {}), ...pairs(list(parsed.flags, 'env'), 'env') }
   // With the board's address goes what its owner said of the network it is on, or the agent's own mu would refuse it,
@@ -2365,19 +2369,25 @@ async function runAgent(run: Run, parsed: Parsed, onKind?: (kind: string) => voi
     },
   })
   if (checked.stopped && !lost) result = { ...result, kind: 'stopped' }
+  passed ||= checked.passed === true
   // Only a task claimed with no check waits on its import alone: one whose check was taken away was held above.
-  if (tree && !checked.stopped && claimed.task.check === null) await passImport(run, task, token, verifier, claimed.task.claim!.epoch, refsMoved)
+  if (tree && !checked.stopped && claimed.task.check === null) passed ||= await passImport(run, task, token, verifier, claimed.task.claim!.epoch, refsMoved)
   await refsMoved()
   clearInterval(renewing)
   onKind?.(checked.hold ?? result.kind)
-  if (checked.unchecked) run.io.err(`warning  #${task}  completed without the check it was claimed with: see mu read ${task}`)
   if (result.parsed.costUsd !== undefined) onCost?.(result.parsed.costUsd)
   // What the judge's model used is the task's spend too: its tokens always, its dollars when the judge knew them.
   const judged = spendOf(checked.used)
   if (judged.cost !== undefined) onCost?.(judged.cost)
   const after = await run.team.task(task)
   const stillOurs = after?.state === 'claimed' && after.claim?.epoch === claimed.task.claim!.epoch
-  let outcome: string = checked.unchecked ? 'unchecked' : (after?.state ?? 'gone')
+  // A task that owed this runner a verdict and is completed without one is said, never taken as done: the clone is kept.
+  const unverified = !lost && (claimed.task.check !== null || tree !== null) && !passed && after?.state === 'completed'
+  if (unverified) {
+    if (!checked.unverified) await run.team.reply({ to: task, text: UNVERIFIED_REPLY }).catch(() => {})
+    run.io.err(`warning  #${task}  completed without this runner's verdict: see mu read ${task}`)
+  }
+  let outcome: string = unverified ? UNVERIFIED : (after?.state ?? 'gone')
   if (stillOurs) {
     const settle = async () => {
       // An agent that never started did no work: the task goes back, and nothing counts against it.

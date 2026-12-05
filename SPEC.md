@@ -418,10 +418,14 @@ States: `waiting`, `ready`, `claimed`, `blocked`, `completed`, `failed`,
   the strong form, and keeps the rules above. A runner keeps the check it
   claimed the task with and runs only that one: a check the board shows
   changed, added or taken away since is not run, and the task is held with
-  kind `check_needs_trust`, using no attempt. A task completed under the
-  claim without the runner's verdict (its check taken away before its
-  holder said done) has no claim left to hold: the runner says so on the
-  thread and exits non-zero. A runner that loses the claim mid-check stops
+  kind `check_needs_trust`, using no attempt. A task with a check or a
+  workspace mark that is completed without the passing verdict its runner
+  posted itself (its check taken away before its holder said done, or its
+  state written in the board's file) is never taken as done. The runner
+  decides this from its own state, never the board's events, unless it was
+  told it lost the claim. It brings no branch in, keeps the clone, says so
+  on the thread, reports `completed_unverified` and exits non-zero. On a
+  board in a file the completion itself can't be undone. A runner that loses the claim mid-check stops
   the check and writes no verdict.
 - **A workspace mark** (muster's addition): a runner that works a task in a
   clone of its own (`mu run --task-worktree`) claims it with a verifier and

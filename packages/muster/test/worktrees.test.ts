@@ -939,6 +939,25 @@ describe('mu run --task-worktree', () => {
     expect(existsSync(join(dir, 'checked'))).toBe(false)
   })
 
+  it('a task with no check that the agent writes as completed in the board file is completed past its import: nothing comes in, the clone is kept, and the run says so', async () => {
+    const dir = tempDir()
+    const at = repo(dir)
+    const { mark, m } = await boardOf(dir)
+    const env = fakes(dir)
+    const main = git(at, 'rev-parse', 'main')
+    writeFileSync(join(dir, 'complete.mjs'), "import { DatabaseSync } from 'node:sqlite'\nconst db = new DatabaseSync(process.env.MUSTER_DIR + '/main.db')\ndb.exec('pragma busy_timeout = 5000')\ndb.prepare(\"update tasks set state = 'completed' where id = ?\").run(Number(process.argv[2]))\n")
+    await cli(dir, ['tasks', 'create', 'work', 't'])
+    const agent = `cat >/dev/null; echo x > x.txt; git add x.txt; git commit -q -m x; ${process.execPath} --no-warnings ${dir}/complete.mjs $MUSTER_TASK`
+    const ran = await cli(dir, ['run', '1', '--json', '--task-worktree', '--cwd', at, '--', 'sh', '-c', agent], { env })
+    expect(ran.code).toBe(1)
+    expect(json(ran)).toMatchObject({ outcome: 'completed_unverified' })
+    expect(ran.stderr).toContain("completed without this runner's verdict")
+    expect(existsSync(treeFolder(at, mark, 1))).toBe(true)
+    expect(git(at, 'rev-parse', `muster/${m}/1`)).toBe(main)
+    expect((await replies(dir, 1)).some((text) => text.startsWith("completed without this runner's verdict"))).toBe(true)
+    expect(await types(dir)).not.toContain('task.verified')
+  })
+
   it("refuses a confined run whose task worktrees would go inside the board's folder, before it claims anything", async () => {
     const dir = tempDir()
     const at = repo(dir)
