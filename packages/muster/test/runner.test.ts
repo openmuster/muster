@@ -1014,6 +1014,38 @@ describe('mu run --sandbox --task-worktree', () => {
     expect(deniedWrite(dir)).toEqual(expect.arrayContaining(kept.map((tree) => `/${tree}`)))
   }, 30_000)
 
+  it("a run in a clone of one of two repositories on a board locks that repository's clones, and takes nothing from the other or from a planted one", async () => {
+    const dir = tempDir()
+    const [web, api] = [gitRepo(dir), gitRepo(dir, 'api')]
+    const { mark, m } = await markOf(dir)
+    const inBoard = join(dir, 'board', 'trees')
+    // Bypassed runs leave a clone of web in web's default root and one in the board's folder, and a clone of api in the board's folder.
+    const made = async (repo: string, ...root: string[]) => {
+      const id = await newTask(dir)
+      expect((await cli(dir, ['run', String(id), '--agent', 'claude', '--bypass-permissions', '--task-worktree', '--cwd', repo, ...root], { env: leavesWork(dir) })).code).toBe(0)
+      return treeFolder(repo, mark, id, root[1])
+    }
+    const mine = await made(web)
+    const [ours, theirs] = [await made(web, '--worktree-root', inBoard), await made(api, '--worktree-root', inBoard)]
+    // Repositories a confined agent could have made, in the board's folder and in the clone, each recording the clone as its own.
+    const planted = [join(dir, 'board', 'planted'), join(mine, 'nested')]
+    for (const repo of planted) {
+      execFileSync('git', ['init', '-q', repo])
+      execFileSync('git', ['-C', repo, 'config', `branch.muster/${m}/99.musterClone`, mine])
+    }
+    // The clone names each of them, and api, as a repository it borrows objects from, as a bypassed agent could write.
+    const alternates = join(mine, '.git', 'objects', 'info', 'alternates')
+    writeFileSync(alternates, [readFileSync(alternates, 'utf8').trim(), ...[api, ...planted].map((repo) => join(repo, '.git', 'objects'))].join('\n') + '\n')
+    const run = await cli(dir, ['run', String(await newTask(dir)), '--agent', 'claude', '--sandbox', '--cwd', mine], { env: notesArgs(dir) })
+    expect(run.code, run.stderr).toBe(0)
+    const denied = deniedWrite(dir)
+    // web, which holds the clone and records it, gives its clone in the board's folder.
+    expect(denied).toEqual(expect.arrayContaining([`/${ours}`]))
+    // api records no clone at this path, and the planted ones lie where an agent writes: nothing of theirs is locked, in either form.
+    const both = (path: string) => [realpathSync(path), realpathSync(path).replace(realpathSync(dir), dir)]
+    expect(inside(denied, [theirs, ...planted].flatMap(both))).toEqual([])
+  }, 30_000)
+
   it('a sandboxed run in the repository may not write the task worktrees a bypassed run made in it, with the board elsewhere', async () => {
     const dir = tempDir()
     const at = gitRepo(dir)
