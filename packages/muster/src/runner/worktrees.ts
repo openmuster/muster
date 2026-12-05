@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs'
-import { dirname, isAbsolute, join, resolve } from 'node:path'
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import { Failure, misuse } from '../failure.ts'
 
 /**
@@ -319,19 +319,28 @@ export function closeTree(repo: string, tree: { path: string; branch: string; ba
   return { text: `${head}\n\nIts worktree is kept on the runner's machine: ${removed.dirty ? `it has ${removed.why}, which aren't on the branch` : removed.why}.`, ...(removed.detail ? { detail: removed.detail } : {}) }
 }
 
+/** A path with its links resolved, in its on-disk case, as far as it exists, and the rest as given. */
+function realish(path: string): string {
+  const parent = dirname(path)
+  if (existsSync(path) || parent === path) return realpathSync.native(path)
+  return join(realish(parent), basename(path))
+}
+
 /**
- * Whether `path`, or the folder it would be made in, is `folder` or inside it. Compared by device and inode,
- * not by name, from `path` up through each folder above it that exists: a name in another case on a
- * case-insensitive disk, or through a link, is the same folder. A `folder` not made yet is compared by name.
+ * Whether `path`, or the folder it would be made in, is `folder` or inside it, failing closed. Both are
+ * resolved through their links first, then compared by name and, from `path` up through each folder above it
+ * that exists, by device and inode: a name in another case on a case-insensitive disk, or a link, is the same
+ * folder. A `folder` with no inode to compare (not made yet) counts as holding it, unless `missing` is false.
  */
-function within(path: string, folder: string): boolean {
-  const target = statOf(resolve(folder))
-  // A folder not made yet has no inode: then by name.
-  if (target === null) return resolve(path) === resolve(folder) || resolve(path).startsWith(`${resolve(folder)}/`)
-  for (let at = resolve(path); ; at = dirname(at)) {
-    const here = statOf(at)
-    if (here !== null && here.dev === target.dev && here.ino === target.ino) return true
-    if (dirname(at) === at) return false
+function within(path: string, folder: string, missing = true): boolean {
+  const [at, around] = [realish(resolve(path)), realish(resolve(folder))]
+  if (at === around || at.startsWith(around.endsWith('/') ? around : `${around}/`)) return true
+  const target = statOf(around)
+  if (target === null) return missing
+  for (let here = at; ; here = dirname(here)) {
+    const found = statOf(here)
+    if (found !== null && found.dev === target.dev && found.ino === target.ino) return true
+    if (dirname(here) === here) return false
   }
 }
 const statOf = (path: string) => {
@@ -348,7 +357,8 @@ const statOf = (path: string) => {
  * its board's folder, and one task's agent must not reach another task's worktree.
  */
 export function defaultRoot(repo: string, boardDir: string | null): string {
-  return boardDir !== null && within(resolve(home(repo), DEFAULT_ROOT), boardDir) ? SIBLING_ROOT : DEFAULT_ROOT
+  // Where they go must not change once the board's folder is made: one not made yet is compared by name.
+  return boardDir !== null && within(resolve(home(repo), DEFAULT_ROOT), boardDir, false) ? SIBLING_ROOT : DEFAULT_ROOT
 }
 
 /** The folder a plan's worktrees go in, as an absolute path. */
@@ -360,6 +370,8 @@ const rootOf = (plan: { repo: string; root: string }) => (isAbsolute(plan.root) 
  * instructions, settings or a `.git` file in another task's worktree.
  */
 export function refuseWritableRoot(plan: { repo: string; root: string }, granted: readonly string[]): void {
+  // Made first, as muster would make them, so each has an inode to compare.
+  for (const folder of granted) mkdirSync(folder, { recursive: true, mode: 0o700 })
   const root = rootOf(plan)
   const holder = granted.find((folder) => within(root, folder))
   if (holder === undefined) return

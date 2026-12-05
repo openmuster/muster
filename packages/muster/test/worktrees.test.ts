@@ -117,10 +117,24 @@ describe('task worktrees', () => {
     expect(refused(join(board, 'a', 'b'))).toBe('worktree_root_writable')
     expect(refused('.muster-worktrees')).toBeNull()
     expect(refused(join(tempDir(), 'trees'))).toBeNull()
-    // A link to the board's folder, from outside the repository.
+    // A link to the board's folder, from outside the repository, and a link into it.
     const link = join(tempDir(), 'alias')
     symlinkSync(board, link)
     expect(refused(join(link, 'worktrees'))).toBe('worktree_root_writable')
+    mkdirSync(join(board, 'worktrees'))
+    const into = join(tempDir(), 'into')
+    symlinkSync(join(board, 'worktrees'), into)
+    expect(refused(into)).toBe('worktree_root_writable')
+    expect(refused(join(into, 'more'))).toBe('worktree_root_writable')
+    // A folder the agent is given that isn't made yet is made, and still holds the root.
+    const later = join(tempDir(), 'config')
+    try {
+      refuseWritableRoot(plan(join(later, 'trees')), [board, later])
+      throw new Error('not refused')
+    } catch (error) {
+      expect((error as { reason?: string }).reason).toBe('worktree_root_writable')
+    }
+    expect(existsSync(later)).toBe(true)
     // The same folder in another case, on a disk that ignores case (macOS by default).
     const upper = join(at, '.MUSTER')
     if (existsSync(upper)) expect(refused(join(upper, 'worktrees'))).toBe('worktree_root_writable')
