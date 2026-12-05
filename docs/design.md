@@ -99,11 +99,17 @@ list and form is clicked or tabbed through. The keys are Gmail's:
   opens. The row the keys are on has the focus, drawn as the open row is.
 - **`Enter`:** opens the row's thread. The row does this itself, so a row
   reached by Tab opens the same way.
-- **`Esc`:** closes what is on top: the list of keys, then a question, then
-  the drawer, then the thread. Closing a thread puts the focus back on the
+- **`Esc`:** closes what is on top: the list of keys, then the palette, then
+  a question, then the drawer, then the thread. Closing a thread puts the focus back on the
   row it was opened from, so the next `j` carries on from there.
 - **`?`:** shows every key, over the page. While it is open the page under
   it hears nothing.
+- **`/`:** opens the palette, Gmail's search key, over the page as the list
+  of keys is. It is a box you type in, so the page's keys are text there:
+  `↓`, `↑`, Enter and `Esc` are the box's own, and `Esc` puts the focus back
+  where it was. While it is open the page under it hears nothing, as under
+  the list of keys. A row in the sidebar opens it too, for a screen with no
+  key to press. Cmd-K is not bound, by the rule below.
 
 With a task's thread open, one letter acts on that task, the way Gmail's act
 on the open mail: `c` claims, `d` completes, `e` renews, `u` releases, `b`
@@ -157,8 +163,12 @@ not push the rest.
   arriving fills them.
 - **A list's rows may grow downward.** Nothing in the list's region is
   under them; the composer is pinned below it.
-- **A layer slides or fades.** The thread pane, the drawer and the list of
-  keys move by `transform` and `opacity`, which aren't layout shifts.
+- **A layer slides or fades.** The thread pane, the drawer, the list of
+  keys and the palette move by `transform` and `opacity`, which aren't
+  layout shifts. The palette's count is one line from the first paint, and
+  its list grows downward: what the board's search finds is listed last, so
+  it pushes nothing already there, and an answer to anything but what the
+  box says now is dropped.
 
 ## What a screen reader hears
 
@@ -179,6 +189,10 @@ The page says in words what it shows by place, ink or glyph:
   Activity are each a `listbox` of `option` rows, and the row the keys are on
   is `aria-selected`. When they are on none, the task whose thread is open
   is. A copy button says `copied` in its own polite region.
+- **The palette is a combobox:** its list is a `listbox`, the option the
+  keys are on is its `aria-activedescendant` and is `aria-selected`, and the
+  line under the box, how many it lists and whether the board is still
+  being searched, is its own polite region.
 - **Every box you type in has a name:** the composer's text area says what
   it writes (`new task`, `message #<channel>`, `reply in #<id>`), and the
   channel box is `channel`.

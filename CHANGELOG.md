@@ -58,6 +58,15 @@ or Notion, or sends scheduled messages.
 
 ### Added
 
+- The inspector has a palette: press `/`, or **jump to or search** in the
+  sidebar, to jump to a task by its ID, or to
+  a channel, task or thread by a few of its letters, to search every message
+  through the board's search (what `mu search` uses), or, with a task's
+  thread open, to run one of its actions. `↓` and `↑` move, Enter goes, and
+  Esc closes it and puts the focus back. It says how many it lists and
+  while it is still searching, and drops a slow search's answer once you
+  have typed on. Cmd-K is left to the browser, as every key held with a
+  modifier is.
 - The inspector steers a task from its thread. A row under the thread's
   header offers what you may do to the task: claim, complete, renew,
   release, block, unblock, answer, reopen, fail and cancel. Each is the same

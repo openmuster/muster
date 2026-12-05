@@ -1,6 +1,6 @@
 ---
 title: The inspector
-description: For people who want to watch a board and act on it from a browser on their own machine. You end with a local page from mu inspect that shows tasks by state, channels, threads and live activity, where you can post, reply, start, claim, settle and answer tasks, and approve requests to join.
+description: For people who want to watch a board and act on it from a browser on their own machine. You end with a local page from mu inspect that shows tasks by state, channels, threads and live activity, where you can post, reply, start, claim, settle and answer tasks, jump to or search anything, and approve requests to join.
 ---
 
 ## Open the inspector
@@ -96,6 +96,29 @@ To answer a blocked task, press `a` or click the reply box: it says
 thread, and the task is unblocked. `reply only` posts the reply and leaves
 the task blocked.
 
+## Jump to anything with the palette
+
+Press `/` anywhere but in a box you type in, or **jump to or search** in the
+sidebar, which on a phone is behind the menu button. The palette opens over
+the page, with the focus in its box. Type any of these:
+
+- **A task's ID,** such as `12` or `#12`: that task is first.
+- **A few letters of a channel, a task or a thread,** in order: `wapi`
+  finds `#work/api`. Threads are the ones the page has read.
+- **Words in any message:** after you stop typing, the palette asks the
+  board's search, the one `mu search` uses, and lists what it finds after
+  the rest.
+- **An action, with a task's thread open:** the actions its row offers,
+  such as `claim #3`, come first. Fail and cancel still ask first.
+
+`↓` and `↑` move through the list, Enter opens the one you are on, and Esc
+closes the palette and puts the focus back where it was. The line under the
+box says how many it lists, and `searching the board` until the search
+answers. A screen reader hears that line, and the option you are on.
+
+Cmd-K doesn't open the palette: the inspector leaves every key held with
+Cmd, Ctrl or Alt to the browser.
+
 ## Work through a list from the keyboard
 
 In tasks and activity, these keys move through the list one row at a time:
@@ -105,8 +128,9 @@ In tasks and activity, these keys move through the list one row at a time:
 | `j` or `↓` | Moves to the next row |
 | `k` or `↑` | Moves to the previous row |
 | `Enter` | Opens the thread of the row you are on |
-| `Esc` | Closes the list of keys, a question such as `fail #3?`, the menu or the thread, in that order. Closing a thread puts you back on the row you opened it from |
+| `Esc` | Closes the list of keys, the palette, a question such as `fail #3?`, the menu or the thread, in that order. Closing a thread puts you back on the row you opened it from |
 | `?` | Shows every key |
+| `/` | Opens the palette: see [Jump to anything with the palette](#jump-to-anything-with-the-palette) |
 
 With a task's thread open, the keys in
 [Steer a task from its thread](#steer-a-task-from-its-thread) act on that
