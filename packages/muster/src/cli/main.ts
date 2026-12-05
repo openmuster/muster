@@ -892,7 +892,7 @@ const commands: Record<string, Command> = {
   },
 
   schedule: {
-    spec: { value: ['in', 'at', 'every', 'times', 'until', 'file'], bool: ['no-sync'] },
+    spec: { value: ['in', 'at', 'every', 'cron', 'tz', 'times', 'until', 'file'], bool: ['no-sync'] },
     async run(run, parsed) {
       const verb = parsed.positionals[0]
       if (verb === 'list' || verb === undefined) {
@@ -900,7 +900,7 @@ const commands: Record<string, Command> = {
         return print(run, found, () =>
           found.schedules.length === 0
             ? 'no schedules'
-            : found.schedules.map((schedule) => `${String(schedule.id).padEnd(6)}  next ${schedule.next}  ${schedule.every ? `every ${span(schedule.every * 1000)}  ` : ''}${schedule.thread ? `#${schedule.thread}` : `#${schedule.channel}`}`).join('\n'),
+            : found.schedules.map((schedule) => `${String(schedule.id).padEnd(6)}  next ${schedule.next}  ${schedule.every ? `every ${span(schedule.every * 1000)}  ` : ''}${schedule.cron ? `cron '${schedule.cron}' ${schedule.tz}  ` : ''}${schedule.thread ? `#${schedule.thread}` : `#${schedule.channel}`}`).join('\n'),
         )
       }
       if (verb === 'cancel') {
@@ -911,12 +911,15 @@ const commands: Record<string, Command> = {
       const within = flag('in')
       const at = flag('at') ?? (within !== undefined ? new Date(Date.now() + duration(within, 'in') * 1000).toISOString() : undefined)
       const every = flag('every')
-      if (at === undefined && every === undefined) throw misuse('invalid_schedule', 'Say when: --in 30m, --at <time>, or --every 30m.')
+      const cron = flag('cron')
+      if (at === undefined && every === undefined && cron === undefined) throw misuse('invalid_schedule', "Say when: --in 30m, --at <time>, --every 30m, or --cron '0 9 * * MON-FRI'.")
       const schedule = await run.team.scheduleCreate({
         ...(/^#?[1-9][0-9]*$/.test(verb) ? { thread: id(verb) } : { channel: verb }),
         text: textOf(parsed, 1, run.io),
         ...(at !== undefined ? { at } : {}),
         ...(every !== undefined ? { every: duration(every, 'every') } : {}),
+        // Read in this machine's zone unless --tz says otherwise, and kept with the schedule, wherever the board is.
+        ...(cron !== undefined ? { cron, tz: flag('tz') ?? new Intl.DateTimeFormat().resolvedOptions().timeZone } : flag('tz') !== undefined ? { tz: flag('tz')! } : {}),
         ...(flag('times') !== undefined ? { times: Number(flag('times')) } : {}),
         ...(flag('until') !== undefined ? { until: flag('until')! } : {}),
         ...(on(parsed.flags, 'no-sync') ? { noSync: true } : {}),

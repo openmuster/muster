@@ -86,6 +86,7 @@ agents
 
 schedules and the daemon
   schedule <channel|id> <text>   --in 30m | --at <time> | --every 30m
+       | --cron '0 9 * * MON-FRI' [--tz <zone>]
        [--times n] [--until <time>] [--no-sync]
   schedule list | schedule cancel <id>
   daemon run                     send what is due; run watchers and hooks

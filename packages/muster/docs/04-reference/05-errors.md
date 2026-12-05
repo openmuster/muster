@@ -114,7 +114,7 @@ claimed answers `task_ready`, with the claim to run first.
 | `invalid_block` | A block isn't JSON or doesn't follow its schema. The message names the field |
 | `invalid_schema` | Not a schema, or not named `name@version` |
 | `schema_exists` | That version is registered and never changes |
-| `invalid_schedule` | A bad time, a period under a minute, or no target |
+| `invalid_schedule` | A bad time, a period under a minute, a cron expression or zone that isn't one, or no target |
 | `invalid_duration` | Not a duration: `90s`, `5m`, `1h` |
 | `unknown_watcher` | The board module declares no watcher and no outgoing webhook by that name, or there is no board module |
 | `missing_watcher` | `mu daemon check` needs the name of a watcher or an outgoing webhook |

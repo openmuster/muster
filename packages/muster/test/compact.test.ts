@@ -67,6 +67,7 @@ describe('board compact', () => {
     await team.budgetSet({ channel: 'dev', usd: 12.5 })
     await team.budgetSet({ channel: 'ops', usd: 3 })
     await team.schemaAdd({ name: 'sandbox@1', schema: { type: 'object', properties: { ok: { type: 'boolean' } } } })
+    await team.scheduleCreate({ channel: 'dev', text: 'weekly', cron: '0 9 * * MON', tz: 'Europe/Bucharest' })
     time.advance(31 * DAY)
     await team.post({ channel: 'dev', text: 'another month on' })
     // The same board, kept whole: a copy taken before compaction, written to in the same way after it.
@@ -236,6 +237,24 @@ describe('board compact', () => {
     const tick = await backend.scheduleTick({ principal: 'board', profile: null })
     expect(tick.canceled).toEqual([schedule.id])
     backend.close()
+    team.close()
+  })
+
+  it('a cron schedule keeps its expression and zone once its making is compacted, and still sends at its time', async () => {
+    const dir = tempDir()
+    const time = clock()
+    const team = open(dir, time)
+    // The 15th at 09:00 in Bucharest: 07:00 UTC in winter.
+    const schedule = await team.scheduleCreate({ channel: 'dev', text: 'mid-month', cron: '0 9 15 * *', tz: 'Europe/Bucharest' })
+    time.advance(31 * DAY)
+    await team.post({ channel: 'dev', text: 'a month on' })
+    expect((await team.backend.compact({})).to).toBeGreaterThanOrEqual(schedule.id)
+    expect((await team.scheduleList()).schedules).toMatchObject([{ id: schedule.id, cron: '0 9 15 * *', tz: 'Europe/Bucharest', next: '2026-01-15T07:00:00.000Z' }])
+    // Its January slot passed while nobody ticked: skipped, and February's is worked out from the kept expression.
+    expect((await team.scheduleTick()).skipped).toEqual([schedule.id])
+    time.advance(Date.parse('2026-02-15T07:00:00.000Z') - time.now().getTime())
+    expect((await team.scheduleTick()).sent).toEqual([schedule.id])
+    expect((await team.scheduleList()).schedules[0]!.next).toBe('2026-03-15T07:00:00.000Z')
     team.close()
   })
 

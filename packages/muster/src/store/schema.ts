@@ -413,6 +413,16 @@ create trigger events_no_delete before delete on events when old.seq > (select c
       }
     },
   },
+  {
+    // Cron schedules: the expression and the IANA zone it is read in, both null for a schedule sent on a period
+    // or once. The ticker works out each next send from these, so a checkpoint keeps them with the rest of the row.
+    version: 13,
+    up: (raw) => {
+      const columns = (raw.prepare('pragma table_info(schedules)').all() as { name: string }[]).map((column) => column.name)
+      if (!columns.includes('cron')) raw.exec('alter table schedules add column cron text')
+      if (!columns.includes('tz')) raw.exec('alter table schedules add column tz text')
+    },
+  },
 ]
 
 /** The version of the tables this muster uses: the last step's. A file with a newer one is refused. */

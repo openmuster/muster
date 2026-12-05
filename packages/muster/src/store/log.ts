@@ -186,8 +186,8 @@ export function apply(db: Db, event: BoardEvent) {
 
     case 'schedule.created':
       raw
-        .prepare('insert into schedules (id, principal, profile, channel, thread, text, every_s, times, until, next_at, jti, no_sync) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
-        .get(event.seq, event.by.principal, event.by.profile, event.channel, data.thread ?? null, data.text, data.every ?? null, data.times ?? null, data.until ?? null, data.first, data.jti ?? null, data.noSync ? 1 : 0)
+        .prepare('insert into schedules (id, principal, profile, channel, thread, text, every_s, times, until, next_at, jti, no_sync, cron, tz) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+        .get(event.seq, event.by.principal, event.by.profile, event.channel, data.thread ?? null, data.text, data.every ?? null, data.times ?? null, data.until ?? null, data.first, data.jti ?? null, data.noSync ? 1 : 0, data.cron ?? null, data.tz ?? null)
       break
 
     case 'schedule.canceled':
