@@ -5,6 +5,7 @@ import { dirname, join } from 'node:path'
 import type { Agent, ExitKind, Parsed, PermissionMode } from './agents.ts'
 import { idleWatch } from './idle.ts'
 import { agentLogs } from './logs.ts'
+import { WINDOWS_ENV } from '../process.ts'
 
 export type RunRequest = {
   agent: Agent
@@ -74,7 +75,7 @@ const ALWAYS = ['PATH', 'HOME', 'USER', 'LOGNAME', 'SHELL', 'LANG', 'LC_ALL', 'T
  */
 export function agentEnv(agent: Agent, request: Pick<RunRequest, 'env' | 'envAllow'>, from: NodeJS.ProcessEnv = process.env): Record<string, string> {
   const env: Record<string, string> = {}
-  for (const name of [...ALWAYS, ...agent.envKeys, ...(request.envAllow ?? [])]) {
+  for (const name of [...ALWAYS, ...(process.platform === 'win32' ? WINDOWS_ENV : []), ...agent.envKeys, ...(request.envAllow ?? [])]) {
     const value = from[name]
     if (value !== undefined) env[name] = value
   }
