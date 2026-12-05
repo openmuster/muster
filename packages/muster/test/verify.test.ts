@@ -570,14 +570,15 @@ describe('mu run with a check', () => {
 
   it('mu tasks claim refuses a task with a check, and mu tasks run is how a person completes it', async () => {
     const dir = tempDir()
-    await cli(dir, ['tasks', 'create', 'work', 't', '--verify', `test -f ${dir}/made`])
+    await cli(dir, ['tasks', 'create', 'work', 't', '--verify', `test -f ${q(dir)}/made`])
     const claimed = await cli(dir, ['tasks', 'claim', '1'])
     expect(claimed.code).toBe(1)
     expect(claimed.stderr).toContain('Task 1 has a check, so a runner claims it')
     expect((await cli(dir, ['tasks', 'verdict', '1', '--pass'])).code).toBe(2)
     // The work is done by hand; a command that does nothing says so, and the check decides.
     writeFileSync(join(dir, 'made'), '')
-    const ran = await cli(dir, ['tasks', 'run', '1', '--result', 'made it by hand', '--', 'true'])
+    // node, not true: Windows has no true.exe on PATH.
+    const ran = await cli(dir, ['tasks', 'run', '1', '--result', 'made it by hand', '--', process.execPath, '-e', ''])
     expect(ran.code).toBe(0)
     expect(json(await cli(dir, ['tasks', '--state', 'all', '--json'])).tasks[0]).toMatchObject({ state: 'completed', result: 'made it by hand' })
     expect(await replies(dir, 1)).toEqual(['check passed (attempt 1 of 3): exited 0'])
