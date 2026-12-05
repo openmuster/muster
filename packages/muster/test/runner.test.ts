@@ -801,8 +801,8 @@ describe('mu run --sandbox', () => {
 })
 
 /** A real repository with one commit on main, as its folder really is, and who commits in it: what --task-worktree opens a worktree of. */
-const gitRepo = (dir: string) => {
-  const path = join(dir, 'web')
+const gitRepo = (dir: string, name = 'web') => {
+  const path = join(dir, name)
   mkdirSync(path)
   const git = (...args: string[]) => execFileSync('git', ['-C', path, ...args], { stdio: 'pipe' })
   git('init', '-q', '-b', 'main')
@@ -994,6 +994,24 @@ describe('mu run --sandbox --task-worktree', () => {
     expect(run.code, run.stderr).toBe(0)
     expect(existsSync(join(fresh, '.git'))).toBe(true)
     expect(deniedWrite(dir)).toEqual(expect.arrayContaining([`/${kept}`, `/${realpathSync(kept)}`]))
+  }, 30_000)
+
+  it('a run with --worktree and a --cwd in another repository may not write the task worktrees either one has in the board folder', async () => {
+    const dir = tempDir()
+    const [web, api] = [gitRepo(dir), gitRepo(dir, 'api')]
+    const { mark } = await markOf(dir)
+    const inBoard = join(dir, 'board', 'trees')
+    const kept: string[] = []
+    for (const repo of [web, api]) {
+      const id = await newTask(dir)
+      expect((await cli(dir, ['run', String(id), '--agent', 'claude', '--bypass-permissions', '--task-worktree', '--cwd', repo, '--worktree-root', inBoard], { env: leavesWork(dir) })).code).toBe(0)
+      kept.push(treeFolder(repo, mark, id, inBoard))
+    }
+    expect(kept.map((tree) => existsSync(tree))).toEqual([true, true])
+    // The working folder is already a repository, so no worktree is made: the run works in api, and --worktree names web.
+    const run = await cli(dir, ['run', String(await newTask(dir)), '--agent', 'claude', '--sandbox', '--worktree', web, '--cwd', api], { env: notesArgs(dir) })
+    expect(run.code, run.stderr).toBe(0)
+    expect(deniedWrite(dir)).toEqual(expect.arrayContaining(kept.map((tree) => `/${tree}`)))
   }, 30_000)
 
   it('a sandboxed run in the repository may not write the task worktrees a bypassed run made in it, with the board elsewhere', async () => {

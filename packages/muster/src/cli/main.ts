@@ -2284,21 +2284,24 @@ function exposedRoot(planned: TreePlan | null, me: Holder, writable: string[] | 
 }
 
 /**
- * The folders task worktrees go in for the repository `cwd` is in, or that `worktree` names (`--worktree`: a first round makes its
- * worktree at `cwd` only after the claim): both defaults, as which one a run takes depends on where its board
- * is, and `root` when it is named; each task clone made from the repository, wherever it went, as an earlier run may have named
+ * The folders task worktrees go in for the repository `cwd` is in, and the one `worktree` names (`--worktree`: a first round makes
+ * its worktree at `cwd` only after the claim, and a `cwd` already in another repository keeps that one's): both defaults, as which
+ * one a run takes depends on where its board is, and `root` when it is named; each task clone made from the repository, wherever it went, as an earlier run may have named
  * another root; and the repository's linked worktrees, which a run in a clone doesn't see from there. In a task's clone, a
  * repository of its own, those of the repository it was made from too, when that one confirms it
  * (`originsOf`): they only ever add locks. Each repository is asked on its own, so one that fails
  * costs only its own folders. None outside a repository but an absolute `root`.
  */
 function treeRoots(cwd: string, root: string | undefined, writable: string[], worktree?: string): string[] {
-  let here: string
-  try {
-    here = repoOf(worktree !== undefined ? resolvePath(worktree) : cwd)
-  } catch {
-    return root && isAbsolute(root) ? [root] : []
-  }
+  // Each looked up on its own: a `cwd` not made yet, or a folder in no repository, costs only its own.
+  const here = [...new Set([cwd, ...(worktree !== undefined ? [resolvePath(worktree)] : [])].flatMap((from) => {
+    try {
+      return [repoOf(from)]
+    } catch {
+      return []
+    }
+  }))]
+  if (!here.length) return root && isAbsolute(root) ? [root] : []
   const of = (repo: string): string[] => {
     try {
       return [...[DEFAULT_ROOT, SIBLING_ROOT, ...(root ? [root] : [])].map((one) => workspaceRoot({ repo, boardDir: null, root: one })), ...clonesOf(repo), ...worktreesOf(repo)]
@@ -2313,13 +2316,15 @@ function treeRoots(cwd: string, root: string | undefined, writable: string[], wo
       return []
     }
   }
-  let found: string[] = []
-  try {
-    found = originsOf(here, cwd, writable)
-  } catch {
-    // A hint that can't be read is no origin: the repository here keeps its own folders.
-  }
-  return [...new Set([...of(here), ...found.flatMap(origin)])]
+  const found = here.flatMap((repo) => {
+    try {
+      return originsOf(repo, cwd, writable)
+    } catch {
+      // A hint that can't be read is no origin: the repository here keeps its own folders.
+      return []
+    }
+  })
+  return [...new Set([...here.flatMap(of), ...found.flatMap(origin)])]
 }
 
 /** Why a sandboxed run can't start here: its working folder holds a secret, or this machine (or the agent installed on it) can't be sandboxed. */
