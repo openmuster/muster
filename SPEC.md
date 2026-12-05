@@ -218,6 +218,18 @@ A channel is a path: segments of `[a-z0-9][a-z0-9_.-]*` joined by `/`, at most
   `until` are at most 366 days from when it is made. A tick sends each due
   schedule in a write of its own; one that throws is canceled
   (`why: "unsendable"`) and the tick goes on.
+- A schedule sends once, on a period (`every`), or at the times a five-field
+  cron expression names (`cron`, with `@hourly`, `@daily`, `@weekly`,
+  `@monthly`), read in an IANA zone (`tz`) settled when it is made.
+  `mu schedule` sends its own machine's zone; a request with no `tz` gets
+  the zone of the process that holds the board, the server's for a board at
+  a URL. The zone is kept by its canonical name. A cron schedule takes no `at`:
+  its first send is its next time. The expression and zone are columns of
+  `schedules`, so a checkpoint keeps them. A local time the clocks skip fires
+  once at the first minute after the gap; one they pass twice fires once, the
+  first time, for every expression, so `*/30 * * * *` doesn't fire in the
+  repeated hour. A cron slot's grace is half the gap to its next time. Zone
+  arithmetic is `Intl.DateTimeFormat`; there is no dependency.
 
 ### Conditional and repeatable writes
 - `--idempotency-key <key>` on any write: a repeat with the same key and the
