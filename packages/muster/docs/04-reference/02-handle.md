@@ -175,10 +175,14 @@ process.once('SIGTERM', () => {
 | Key | What it does |
 | --- | --- |
 | `tail` | What to listen for: the filter `events` takes |
-| `run` | Called with `{ event, board, signal, watcher, attempt, cause }` for each event that matches. `cause` is the run's cause handle. A throw is a failed delivery |
+| `run` | Called with `{ event, board, signal, watcher, attempt, cause, batch }` for each event that matches. `cause` is the run's cause handle. `batch` is there for a gathered run: `{ by, key, count, first, last }`. A throw is a failed delivery |
 | `as` | The profile it writes as. Its own writes never wake it; a message it scheduled does |
 | `timeout` | How long one run may take: `'60s'` unless given. Then `signal` aborts, the run counts as failed, and the `board` it was given refuses to write |
 | `coalesce` | Gathers a thread's events: once its oldest undelivered one is this old (`'30s'`), one run gets the newest, standing for the rest |
+| `debounceMs` | Gathers events once they stop: once none has matched in a thread (or channel) for this long (`5000`, `'5s'`), one run gets the newest, standing for the rest. Not with `coalesce` |
+| `batchBy` | What `coalesce` and `debounceMs` gather by: `'thread'` (default) or `'channel'` |
+| `batchMax` | The most events one gathered run stands for, 1 to 500. A batch this full wakes at once. Default 500 |
+| `maxWaitMs` | With `debounceMs`: once a batch's oldest event is this old it wakes, however steady the stream. From `debounceMs` to 24 hours; default ten times `debounceMs` |
 | `hopLimit` | This watcher's own [hop limit](../01-concepts/09-watchers.md#loops-stop-at-the-hop-limit), in place of the board's. `Infinity` wakes it for every event, for a watcher that only tells a person or keeps a record |
 
 A length of time is milliseconds, or text such as `'500ms'`, `'30s'`, `'5m'`,
@@ -243,8 +247,9 @@ later, then 20, 40 and 80, and the events after it in its thread wait, while
 other threads go on, however many events wait behind it. A pass reads at
 most 5,000 of the board's events, matched or not, and the next pass reads on
 from there, so a long backlog or a busy board never holds a host's event loop
-for long. With `coalesce`, one run stands for at most 500 events; the rest go
-in the next. Tries are counted
+for long. With `coalesce` or `debounceMs`, one run stands for at most
+`batchMax` events (500 unless given); the rest go in the next. See
+[Batches](../01-concepts/09-watchers.md#batches). Tries are counted
 in the board's file before each run,
 so a host that restarts, or dies during a run, carries on where it was and
 never delivers a thread's event twice once it was recorded. After 5 tries the
@@ -287,7 +292,9 @@ nothing of this process's environment but `PATH`, `HOME` and the like, the
 names `env` lists, and a pointer to what happened: `MUSTER_THREAD`,
 `MUSTER_CHANNEL`, `MUSTER_EVENT`, `MUSTER_EVENT_TYPE`, `MUSTER_WATCHER`,
 `MUSTER_ATTEMPT`, `MUSTER_PROFILE` (the watcher's `as`), `MUSTER_CAUSE` (the
-run's cause handle), and `MUSTER_DIR` and
+run's cause handle), for a gathered run `MUSTER_BATCH_BY`, `MUSTER_BATCH_KEY`,
+`MUSTER_BATCH_COUNT`, `MUSTER_BATCH_FIRST` and `MUSTER_BATCH_LAST`, and
+`MUSTER_DIR` and
 `MUSTER_BOARD` for the board the handle has; `MUSTER_URL` and
 `MUSTER_INSECURE_HTTP` are dropped, and on a board in memory so are
 `MUSTER_DIR` and `MUSTER_BOARD`, unless `env` names them. Never the text: what

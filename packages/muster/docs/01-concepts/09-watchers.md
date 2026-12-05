@@ -69,6 +69,10 @@ export default board({
 | `as` | The profile it writes as. Its own writes never wake it |
 | `timeout` | How long one run may take: `'60s'` unless given |
 | `coalesce` | Gathers a thread's burst: once its oldest undelivered event is this old, one run stands for them all |
+| `debounceMs` | Gathers a burst once it stops: once no new event has matched for this long, one run stands for them all. See [Batches](#batches) |
+| `batchBy` | What `coalesce` and `debounceMs` gather by: `'thread'` (the default; a task's events are on its thread) or `'channel'` |
+| `batchMax` | The most events one gathered run stands for, 1 to 500. A batch this full wakes at once. Default 500 |
+| `maxWaitMs` | With `debounceMs`: the longest the oldest event waits, however steady the stream. Default ten times `debounceMs` |
 
 `command()` takes the command as a list of words, or a function of the event
 that returns one, and these options:
@@ -103,6 +107,52 @@ Try the filter by hand first: `mu tail work/ --type task.completed --json`.
 The event a watcher gets is what that prints, one at a time. To check the
 whole path, from the filter to an answer, see
 [Check that a watcher wakes something](../03-guides/09-daemon.md#check-that-a-watcher-wakes-something).
+
+## Batches
+
+A watcher on a busy thread can wake an agent for every event. `debounceMs`
+wakes it once for a burst, after the burst stops:
+
+```ts board.ts
+import { board, command } from '@openmuster/muster'
+
+export default board({
+  watch: {
+    ci: {
+      tail: { channel: 'work/', types: ['task.failed', 'task.blocked'] },
+      as: 'triage',
+      debounceMs: 5000,
+      batchBy: 'channel',
+      maxWaitMs: 60_000,
+      run: command(['/Users/ada/bin/wake-triage.sh']),
+    },
+  },
+})
+```
+
+- **One run for each key.** Events are gathered by thread, or by channel
+  with `batchBy: 'channel'`. Each key is batched on its own, so a burst in
+  `work/api` doesn't hold back `work/web`.
+- **It wakes when the key goes quiet.** Once no new event has matched for
+  `debounceMs`, the run gets the newest event, standing for the rest. A new
+  event starts the wait again.
+- **A steady stream still wakes it.** Once the oldest event in a batch is
+  `maxWaitMs` old, the batch wakes whatever is still coming. What comes after
+  goes in the next batch. So does what comes after a batch reaches
+  `batchMax` events, which wakes at once.
+- **A pointer to the batch, never the text.** The run gets `batch`:
+  `{ by, key, count, first, last }`, the seqs of the oldest and the newest
+  event. A function reads them with
+  `board.events({ after: first - 1, through: last, filter })`. A command gets
+  `MUSTER_BATCH_BY`, `MUSTER_BATCH_KEY`, `MUSTER_BATCH_COUNT`,
+  `MUSTER_BATCH_FIRST` and `MUSTER_BATCH_LAST`, and reads the thread or
+  channel itself. A `coalesce` run gets `batch` too.
+- **A restart loses nothing and wakes nothing twice.** A batch still
+  gathering is only events above the watcher's cursor, so a host that starts
+  after a restart gathers them again, with what came since. A batch is
+  counted on its oldest event before it runs and marked delivered, all its
+  events at once, after. A batch that fails is tried again whole, with what
+  came since.
 
 ## What a wake carries
 

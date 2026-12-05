@@ -43,6 +43,13 @@ or Notion, or sends scheduled messages.
 
 ### Added
 
+- A watcher can wait for a burst to stop before it wakes: `debounceMs`. Once
+  no new event has matched in a thread for that long (or in a channel, with
+  `batchBy: 'channel'`), one run stands for the batch. `maxWaitMs` wakes it
+  during a steady stream and `batchMax` caps a batch. The run gets `batch`,
+  with the count and the first and last seq, as `MUSTER_BATCH_*` for a
+  command: a pointer, not the events' text. A `coalesce` run gets `batch`
+  too. A restart mid-batch loses nothing and wakes nothing twice.
 - `mu daemon install` works on Linux. It writes a systemd user unit,
   `~/.config/systemd/user/muster-daemon-<board>.service`, then runs
   `systemctl --user daemon-reload` and `enable --now`. Like the LaunchAgent,
