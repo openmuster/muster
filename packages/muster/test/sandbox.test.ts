@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from 'node:child_process'
-import { existsSync, linkSync, mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, linkSync, mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs'
 import { userInfo } from 'node:os'
 import { dirname, join, relative } from 'node:path'
 import { describe, expect, it } from 'vitest'
@@ -271,6 +271,40 @@ describe('sandboxPlan', () => {
     // Under a condition that doesn't hold, so git itself reads the repository's config without complaint.
     git(repo, 'config', 'includeIf.onbranch:feature.path', '~no-such-user-muster/x.inc')
     expect(() => sandboxPlan({ ...base, home: join(dir, 'home'), cwd: repo })).toThrow(expect.objectContaining({ reason: 'sandbox_unavailable', message: expect.stringContaining(join(repo, '.git/config')) }))
+  })
+
+  it("a config git can't list stops the plan: an include it reads now and can't expand, includes deeper than 10, a bad line", () => {
+    const dir = realpathSync(tempDir())
+    /** The refusal a plan for a new repository meets once `setup` has run, as its reason and message. */
+    const refusal = (name: string, setup: (repo: string) => void) => {
+      const repo = join(dir, name)
+      mkdirSync(join(repo, 'conf'), { recursive: true })
+      git(repo, 'init', '-q')
+      setup(repo)
+      try {
+        sandboxPlan({ ...base, home: join(dir, 'home'), cwd: repo })
+        return 'planned'
+      } catch (error) {
+        return `${(error as { reason?: string }).reason}: ${(error as Error).message}`
+      }
+    }
+    const refusals = [
+      // Written by hand: git would refuse to read the config back to set it.
+      refusal('unexpandable', (repo) => appendFileSync(join(repo, '.git/config'), '[include]\n\tpath = ~no-such-user-muster/x.inc\n')),
+      refusal('deep', (repo) => {
+        for (let i = 0; i < 12; i++) writeFileSync(join(repo, `conf/i${i}.inc`), `[include]\n\tpath = i${i + 1}.inc\n`)
+        git(repo, 'config', 'include.path', '../conf/i0.inc')
+      }),
+      refusal('bad line', (repo) => {
+        writeFileSync(join(repo, 'conf/git.inc'), '[core]\n\tbad line\n')
+        git(repo, 'config', 'include.path', '../conf/git.inc')
+      }),
+    ]
+    expect(refusals).toEqual([
+      expect.stringMatching(/^sandbox_unavailable: .*could not expand include path '~no-such-user-muster\/x\.inc'/),
+      expect.stringMatching(/^sandbox_unavailable: .*exceeded maximum include depth/),
+      expect.stringMatching(/^sandbox_unavailable: .*bad config line 2/),
+    ])
   })
 
   it('each config file is read from the working folder, not the folder mu was started in', () => {

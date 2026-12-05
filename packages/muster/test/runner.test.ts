@@ -441,6 +441,22 @@ describe('mu run --sandbox', () => {
     expect(existsSync(join(dir, 'called'))).toBe(false)
   }, 30_000)
 
+  it("a config git can't list in the folder stops the run before the agent starts, and gives the task back", async () => {
+    const dir = tempDir()
+    const env = sandboxFakes(dir, [`echo called > ${dir}/called`, ...done])
+    const repo = repoOf(dir)
+    execFileSync('git', ['init', '-q', repo])
+    // A bad line in an include git reads now: git can't list the folder's config at all.
+    mkdirSync(join(repo, 'conf'))
+    writeFileSync(join(repo, 'conf/git.inc'), '[core]\n\tbad line\n')
+    execFileSync('git', ['-C', repo, 'config', 'include.path', '../conf/git.inc'])
+    await cli(dir, ['tasks', 'create', 'work', 't'])
+    const run = await cli(dir, ['run', '1', '--agent', 'claude', '--cwd', repo, '--sandbox', '--json'], { env })
+    expect([run.code, JSON.parse(run.stderr).error.reason]).toEqual([1, 'sandbox_unavailable'])
+    expect(await states(dir)).toEqual(['ready'])
+    expect(existsSync(join(dir, 'called'))).toBe(false)
+  }, 30_000)
+
   it.runIf(process.platform === 'linux')('with no sandbox on this machine it takes no claim and says why', async () => {
     const dir = tempDir()
     const env = { ...sandboxFakes(dir, [`echo called > ${dir}/called`, ...done]), PATH: `${join(dir, 'bin')}:${dirname(process.execPath)}` }

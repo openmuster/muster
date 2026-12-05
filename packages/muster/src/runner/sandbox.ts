@@ -120,12 +120,19 @@ const INCLUDE_KEYS = '^include(if\\..+)?\\.path$'
 /**
  * Every config file git reads in `cwd`, as git's own `--includes` finds them, and every file an include in any of them names, read
  * now or not (a conditional include for another branch), followed to what those name in turn. Relative origins are resolved against
- * `base`, the folder git ran in. Nothing when git can't list the config; a failure when it can't expand an include's name.
+ * `base`, the folder git ran in. Nothing when git can't start or `cwd` isn't there; a failure when git can't list the config or
+ * expand an include's name.
  */
 function configFiles(cwd: string, base: string, home: string): string[] {
   const git = (args: string[]) => spawnSync('git', args, { env: cleanEnv({ HOME: home }), stdio: ['ignore', 'pipe', 'pipe'], timeout: 10_000 })
+  const why = (result: ReturnType<typeof git>) => result.stderr?.toString().trim().split('\n')[0] || 'git gave no reason'
+  // A folder that isn't there has no config of its own, and no agent starts in it.
+  if (!existsSync(cwd)) return []
   const read = git(['-C', cwd, 'config', '-z', '--list', '--show-origin', '--includes'])
-  if (read.status !== 0) return []
+  // A git that never started reads no config. One that started and failed (a bad line, includes nested more than 10 deep, an
+  // include it reads now and can't expand) may be leaving out a file it would run.
+  if (read.error && !read.pid) return []
+  if (read.status !== 0) throw new Failure('sandbox_unavailable', `A sandbox can't tell which config git would run: git can't list the config in ${cwd} (${why(read)}).`, { hint: 'Fix the config or the include git names, then run it again.' })
   // With `--show-origin`: an origin, then the key, a newline and the value, each ended by a NUL.
   const parts = read.stdout.toString().split('\0')
   const files = new Set<string>()
@@ -140,10 +147,7 @@ function configFiles(cwd: string, base: string, home: string): string[] {
       // In the working folder: git started in a repository it can't read fails there, whatever the file.
       const named = git(['-C', cwd, 'config', '-z', '--file', file, '--type=path', '--get-regexp', INCLUDE_KEYS])
       if (named.status === 1) continue
-      if (named.status !== 0) {
-        const why = named.stderr?.toString().trim().split('\n')[0] || 'git gave no reason'
-        throw new Failure('sandbox_unavailable', `A sandbox can't tell which config git would run: git can't read the includes in ${file} (${why}).`, { hint: 'Fix or remove that include, then run it again.' })
-      }
+      if (named.status !== 0) throw new Failure('sandbox_unavailable', `A sandbox can't tell which config git would run: git can't read the includes in ${file} (${why(named)}).`, { hint: 'Fix or remove that include, then run it again.' })
       // Without an origin: the key, a newline and the value.
       for (const entry of named.stdout.toString().split('\0')) {
         const at = entry.indexOf('\n')
