@@ -133,8 +133,9 @@ What read old events before compaction existed now reads tables kept from
 the log, so the board shows the same afterwards: the report (`task_holds`,
 `tasks.updated_at`), the actors a caller held to channels sees
 (`actor_channels`), a schedule's token and `noSync` (`schedules.jti`,
-`schedules.no_sync`), and when the board last set a label, which sync
-compares with a platform's time (`label_times`). A step that adds such a
+`schedules.no_sync`), when the board last set a label, which sync
+compares with a platform's time (`label_times`), and who each message
+mentions, as muster settled it (`messages.mentions`). A step that adds such a
 table fills it from the log, and must ship before any board is compacted:
 from then on the log no longer has every event. A column a checkpoint lacks
 takes its default when it is restored.
@@ -191,6 +192,13 @@ A channel is a path: segments of `[a-z0-9][a-z0-9_.-]*` joined by `/`, at most
 - Mentions: `@handle` that names exactly one known actor is stored as
   `@[actor-id]` at write time. Actors with that profile name are considered
   first, then principals whose last part is that name.
+- Who a message mentions is what the policy settled when a person or agent
+  posted or edited it, kept in the event (`mentions`) and with the message.
+  Every read and match of a mention uses that list: `read --mentions`,
+  `--mentions` and `for` on the feed, watchers and notifications. None parses
+  `@[` out of text later. Text muster didn't settle (what sync imports or a
+  platform edits, what an inbound webhook posts, what a schedule sends)
+  mentions nobody, whatever it spells out, and is shown as written.
 - `labels` is a map. Key: `[a-z0-9][a-z0-9_.-]{0,63}`. Value: at most 256
   characters, no control characters. Keys under `board.` are written only by
   the board (`reserved_label`).
@@ -422,7 +430,8 @@ Specified as they are built: see `docs/`. Their rules in brief:
   the check, and every refusal before it is verified reads the same. A
   delivery ID is an idempotency key under the webhook's principal,
   `inbound:<name>`, so a retry writes nothing. What it writes is labelled
-  `source=<name>`, mentions nobody (its `@[` is stored as `@ [`), and a task
+  `source=<name>`, mentions nobody (its `@[` is also stored as `@ [`, so it
+  doesn't read as one), and a task
   it makes is held, kind
   `inbound`, unless the module says `ready: true`. A secret that isn't set
   stops `mu serve` before it listens.

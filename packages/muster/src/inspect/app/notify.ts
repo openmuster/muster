@@ -13,8 +13,12 @@ export function permission(): Permission {
   return typeof Notification === 'undefined' ? 'unsupported' : Notification.permission
 }
 
-/** A stored mention as people typed it: `@[local:user:ada+claude]` reads `@claude`. */
-export const readable = (text: string) => text.replace(/@\[([^\]\s]+)\]/g, (_whole, id: string) => `@${id.slice(Math.max(id.lastIndexOf('+'), id.lastIndexOf(':')) + 1)}`)
+/**
+ * A stored mention as people typed it: `@[local:user:ada+claude]` reads `@claude`. Only the mentions the board
+ * settled are shown so: anything else spelled that way, such as text sync brought in, is shown as written.
+ */
+export const readable = (text: string, mentions: readonly string[]) =>
+  text.replace(/@\[([^\]\s]+)\]/g, (whole, id: string) => (mentions.includes(id) ? `@${id.slice(Math.max(id.lastIndexOf('+'), id.lastIndexOf(':')) + 1)}` : whole))
 
 export type Notice = { title: string; body: string; tag: string; href: string }
 
@@ -28,8 +32,9 @@ export function notices(events: FeedEvent[], wrote: ReadonlySet<number>): Notice
   const out: Notice[] = []
   for (const event of events) {
     if (event.for !== 'mention' || event.type !== 'message.posted' || wrote.has(event.seq) || event.channel === null) continue
-    const data = event.data as { text?: unknown }
-    const text = readable(event.message?.text ?? (typeof data.text === 'string' ? data.text : ''))
+    const data = event.data as { text?: unknown; mentions?: unknown }
+    const settled = Array.isArray(data.mentions) ? data.mentions.filter((id): id is string => typeof id === 'string') : []
+    const text = readable(event.message?.text ?? (typeof data.text === 'string' ? data.text : ''), settled)
     const by = event.by.profile ?? event.by.principal.slice(event.by.principal.lastIndexOf(':') + 1)
     const thread = event.thread ?? event.seq
     out.push({

@@ -375,6 +375,44 @@ create trigger events_no_delete before delete on events when old.seq > (select c
       }
     },
   },
+  {
+    // Who each message mentions, as muster settled it when the message was posted or last edited: reads that
+    // look for a mention look here, never in the text, where text muster didn't settle could spell one out.
+    version: 12,
+    up: (raw) => {
+      const columns = (raw.prepare('pragma table_info(messages)').all() as { name: string }[]).map((column) => column.name)
+      if (columns.includes('mentions')) return
+      raw.exec("alter table messages add column mentions text not null default '[]'")
+      // Filled from the log as a fold fills it: the mentions of each message's latest post or edit, none once
+      // deleted. What sync imported says it mentions nobody, so it gains none, whatever its text says.
+      const settled = (data: Record<string, unknown>) => JSON.stringify(Array.isArray(data.mentions) ? data.mentions.filter((id) => typeof id === 'string') : [])
+      const latest = (upTo: number) => {
+        const out = new Map<number, string>()
+        const rows = raw.prepare("select seq, type, data from events where type in ('message.posted', 'message.edited', 'message.deleted') and seq <= ? order by seq").iterate(upTo) as Iterable<{ seq: number; type: string; data: string }>
+        for (const row of rows) {
+          const data = JSON.parse(row.data) as Record<string, unknown>
+          if (row.type === 'message.posted') out.set(row.seq, settled(data))
+          else if (typeof data.id === 'number') out.set(data.id, row.type === 'message.deleted' ? '[]' : settled(data))
+        }
+        return out
+      }
+      const set = raw.prepare('update messages set mentions = ? where id = ?')
+      for (const [id, mentions] of latest(Number.MAX_SAFE_INTEGER)) if (mentions !== '[]') set.get(mentions, id)
+      // A compacted board's checkpoint keeps each message as a row: it gets the same, as of the checkpoint's seq,
+      // so a fold from it gives these tables. A message whose events were already removed has none to give.
+      const point = raw.prepare('select seq from checkpoints').get() as { seq: number } | undefined
+      if (point) {
+        const before = latest(point.seq)
+        const rows = raw.prepare("select n, row from checkpoint_rows where name = 'messages'").all() as { n: number; row: string }[]
+        const keep = raw.prepare("update checkpoint_rows set row = ? where name = 'messages' and n = ?")
+        for (const saved of rows) {
+          const row = JSON.parse(saved.row) as Record<string, unknown>
+          row.mentions = before.get(row.id as number) ?? '[]'
+          keep.get(JSON.stringify(row), saved.n)
+        }
+      }
+    },
+  },
 ]
 
 /** The version of the tables this muster uses: the last step's. A file with a newer one is refused. */
