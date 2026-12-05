@@ -3,12 +3,15 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import type { Backend } from '../backend/types.ts'
 import { VERSION } from '../version.ts'
 import { cursorAhead, Failure, misuse } from '../failure.ts'
-import { profileName, WORKFLOWS_PROFILE, type Caller, type Permission } from '../model.ts'
+import { parseCause, profileName, WORKFLOWS_PROFILE, type Caller, type Permission } from '../model.ts'
 import { memoryRegistry, mintToken, PERMISSIONS, type MintRequest, type Registry } from './tokens.ts'
 import { verify, type Claims } from './token.ts'
 import { normalCode } from './joins.ts'
 import { ROUTES, SANDBOX_ROUTES } from './routes.ts'
 import { clientOf, limiter, type LimitedRoute } from './limits.ts'
+import { feedHub, type FeedTimer } from './feeds.ts'
+import { randomBytes } from 'node:crypto'
+import { armInbound, checkHeaders, decoyInbound, deliveryKey, INBOUND_MAX, isInboundName, refusal, written, type ArmedInbound, type InboundWebhook } from './inbound.ts'
 
 export { ROUTES }
 const ALLOWED = new Set<string>(ROUTES)
@@ -71,10 +74,15 @@ function signInCaller(said: unknown): Caller | string {
   const principal = `sso:${id.toLowerCase()}`
   return { principal, profile: named, can: can as Record<string, Permission[]>, meter: '', ...(noSync === true ? { noSync: true as const } : {}), ...(named ? { profileHeld: true as const } : {}) }
 }
-/** A refusal that doesn't count against the caller's address: the board couldn't reach an issuer, which is not the caller's doing. */
-const UNCOUNTED = new Set(['issuer_unreachable'])
+/**
+ * A refusal that doesn't count against the caller's address: the board couldn't reach an issuer, or can't read an
+ * inbound webhook's secret, which is not the caller's doing.
+ */
+const UNCOUNTED = new Set(['issuer_unreachable', 'inbound_unavailable'])
 /** Room for one file, as base64, and its envelope. */
 const BODY_MAX = 36 * 1024 * 1024
+/** The most events one read for a feed takes; a feed with more to read reads again at once. */
+const FEED_PAGE = 200
 /** A webhook is read before anything can say who sent it, so it gets far less room than a request with a token. */
 const WEBHOOK_MAX = 1024 * 1024
 
@@ -113,8 +121,15 @@ export type ServeOptions = {
   tokens?: Registry
   /** Host names requests may come for, beside the address it listens on. */
   hosts?: readonly string[]
-  /** Milliseconds between looks at the log for an open feed. */
+  /**
+   * Milliseconds between looks at the board's head for events another process wrote, shared by every open feed.
+   * A write this server makes wakes its feeds at once. Default 2000.
+   */
   feedInterval?: number
+  /** Milliseconds between checks of an open feed's token, or its sign-in, rounded to looks at the head. Default 4000. */
+  feedRecheck?: number
+  /** Times the feeds' looks at the head. For tests, which run them by hand. */
+  feedTimer?: FeedTimer
   /**
    * MCP over HTTP at `/api/board/mcp`, for agents on other machines. It is handed one JSON-RPC message
    * and the caller's own token and profile, so the tool can do exactly what that token can, and no more.
@@ -132,7 +147,17 @@ export type ServeOptions = {
   log?: (line: string) => void
   /** Who a request with no token is from, for a board behind a sign-in. None unless the owner's module gives one. */
   authenticate?: Authenticate
+  /** The inbound webhooks the owner's module declares, at `/api/board/inbound/<name>`. None unless it declares some. */
+  inbound?: readonly InboundWebhook[]
+  /** Where the inbound webhooks' secrets are read from. Default: `process.env`. */
+  env?: NodeJS.ProcessEnv
+  /** The variables the module's outgoing hooks sign with: an inbound webhook's secret must not hold the same value. */
+  outgoing?: readonly string[]
 }
+
+/** An inbound webhook's answers: what its sender can act on, and nothing about why a signature failed. */
+const inboundStatus = (failure: Failure) =>
+  failure.reason === 'body_too_large' ? 413 : failure.reason === 'inbound_unavailable' ? 503 : statusOf(failure)
 
 /**
  * The board over HTTP. Every request names its caller with a token this board signed: the token fixes
@@ -143,7 +168,17 @@ export function createHandler(options: ServeOptions) {
   const extra = new Set((options.hosts ?? []).map((host) => host.toLowerCase()))
 
   // The board's own list where it keeps one, so a token stopped with `mu token revoke` is stopped here too.
-  const tokens = options.tokens ?? options.backend.registry?.() ?? memoryRegistry()
+  // Asked for on first use, not here: the backend's list is in the board's file, and the server listens, and answers
+  // its health check, before that file is open.
+  let kept: Registry | undefined
+  const registry = () => (kept ??= options.tokens ?? options.backend.registry?.() ?? memoryRegistry())
+  const tokens: Registry = {
+    record: (token) => registry().record(token),
+    revoke: (id) => registry().revoke(id),
+    revoked: (id) => registry().revoked(id),
+    stopped: (id) => registry().stopped(id),
+    list: (at) => registry().list(at),
+  }
   const claimsOf = (req: IncomingMessage): Claims => {
     const header = req.headers.authorization
     const claims = verify([options.key, ...(options.retired ?? [])], header?.startsWith('Bearer ') ? header.slice(7) : undefined, now())
@@ -151,6 +186,15 @@ export function createHandler(options: ServeOptions) {
     if (claims.jti && tokens.revoked(claims.jti)) throw new Failure('unauthorized', 'That token was revoked.', { hint: 'Get a new one from whoever runs the board.' })
     return claims
   }
+  // Every open feed waits here, so N idle feeds cost one look at the head per interval, not N reads of the log.
+  const feeds = feedHub({
+    head: () => options.backend.head({ principal: 'board', profile: null }),
+    onAppend: options.backend.onAppend ? (listener) => options.backend.onAppend!(listener) : undefined,
+    onRevoke: options.backend.onRevoke ? (listener) => options.backend.onRevoke!(listener) : undefined,
+    interval: options.feedInterval,
+    recheck: options.feedRecheck,
+    timer: options.feedTimer,
+  })
   // The routes that take no token are open to anyone who reaches the board: each address gets an allowance on each.
   const limits = limiter({ now })
   /** Takes one from the address's allowance, or says how long to wait for it. */
@@ -185,7 +229,10 @@ export function createHandler(options: ServeOptions) {
     const profile = claims.profile ?? (typeof asked === 'string' && asked.length > 0 ? profileName(asked) : null)
     // The daemon's own profile: what it writes as marks a workflow's run, so only the board itself writes as it.
     if (profile === WORKFLOWS_PROFILE && claims.can) throw new Failure('forbidden', `Only the board itself writes as ${WORKFLOWS_PROFILE}.`, { hint: 'Use another profile.' })
-    return { principal: claims.sub, profile, ...(claims.can ? { can: claims.can, meter: claims.sub.startsWith('oidc:') ? '' : (claims.jti ?? claims.profile ?? '') } : {}), ...(claims.noSync ? { noSync: true as const } : {}), ...(claims.profile ? { profileHeld: true as const } : {}), ...(claims.jti ? { token: claims.jti } : {}) }
+    // What woke the run making the request, as its header says. The policy reads the event again, and
+    // ignores one the caller can't read: the most a caller can do is leave it out, and write as a person.
+    const cause = parseCause(typeof req.headers['x-muster-cause'] === 'string' ? req.headers['x-muster-cause'] : null)
+    return { principal: claims.sub, profile, ...(cause ? { cause } : {}), ...(claims.can ? { can: claims.can, meter: claims.sub.startsWith('oidc:') ? '' : (claims.jti ?? claims.profile ?? '') } : {}), ...(claims.noSync ? { noSync: true as const } : {}), ...(claims.profile ? { profileHeld: true as const } : {}), ...(claims.jti ? { token: claims.jti } : {}) }
   }
   /**
    * The caller the owner's `authenticate` names for a request with no token. Nobody, or a hook that fails, is
@@ -210,6 +257,73 @@ export function createHandler(options: ServeOptions) {
     return caller
   }
 
+  // The inbound webhooks' secrets are read together on the first delivery, and kept: a problem with one is said once,
+  // and stops them all, as it stops `mu serve` before it listens.
+  const inbound = new Map((options.inbound ?? []).map((hook) => [hook.name, hook]))
+  let armed: Map<string, ArmedInbound> | null | undefined
+  // A name the module doesn't declare is checked against a key nobody holds, so it costs what a declared one does.
+  const decoy = decoyInbound(randomBytes(32))
+  /**
+   * A delivery to an inbound webhook. Its sender holds no token: the webhook's secret is what proves it, and until
+   * it has, every refusal reads the same and counts against the address. A name the module doesn't declare goes
+   * through the same checks, in the same order, and is refused as a bad signature is, so nobody without a
+   * secret can tell which names the board has. What it writes is the owner's choice, from the module: the
+   * channel, a message or a task, and which fields of the payload go where.
+   */
+  const deliver = async (req: IncomingMessage, res: ServerResponse, name: string) => {
+    await limited(req, 'inbound', async () => {
+      // A module that declares none has no names to find: the route is one the board doesn't have.
+      if (inbound.size === 0) throw new Failure('not_found', 'No such route.')
+      if (req.method !== 'POST') throw misuse('method_not_allowed', 'An inbound webhook takes POST.')
+      if (armed === undefined) {
+        try {
+          armed = new Map(armInbound([...inbound.values()], options.env, options.outgoing).map((hook) => [hook.name, hook]))
+        } catch (error) {
+          options.log?.(`error  inbound: ${error instanceof Error ? error.message : String(error)}`)
+          armed = null
+        }
+      }
+      if (armed === null) throw new Failure('inbound_unavailable', "This webhook can't take deliveries now. Whoever runs the board can see why in its output.")
+      // The body is capped before anything else is done with it, and read as bytes: the signature is over those.
+      const tooLarge = () => misuse('body_too_large', `A delivery is at most ${INBOUND_MAX / 1024} KB.`)
+      if (Number(req.headers['content-length'] ?? 0) > INBOUND_MAX) throw tooLarge()
+      const chunks: Buffer[] = []
+      let size = 0
+      for await (const chunk of req) {
+        size += (chunk as Buffer).length
+        if (size > INBOUND_MAX) throw tooLarge()
+        chunks.push(chunk as Buffer)
+      }
+      const body = Buffer.concat(chunks)
+      checkHeaders(req.headers)
+      const key = armed.get(name)
+      const hook = inbound.get(name)
+      // Checked whether or not the name is declared: refusal() always does all its work, and is always called.
+      const why = refusal(key ?? decoy, req.headers, body, now())
+      if (!key || !hook || why !== null) {
+        // Why is the owner's to read: told to the sender, it would help someone without the secret more than one with it.
+        options.log?.(`refused inbound ${isInboundName(name) ? name : 'a name no webhook can have'}: ${key && hook ? why : 'no inbound webhook has that name'}`)
+        throw new Failure('unauthorized', "This webhook couldn't verify the request.")
+      }
+      let payload: unknown
+      try {
+        payload = JSON.parse(body.toString('utf8'))
+      } catch {
+        throw misuse('invalid_json', "The delivery's body isn't JSON.")
+      }
+      const message = written(hook, payload)
+      const delivery = req.headers['muster-delivery']
+      // A retry carries the same ID and gets the first answer, whatever its body says now: nothing is written twice.
+      const once = typeof delivery === 'string' && delivery.length > 0 ? { idempotencyKey: deliveryKey(delivery), idempotencyMatch: 'shape' as const } : {}
+      const caller: Caller = { principal: `inbound:${name}`, profile: null, can: { [hook.channel]: ['post'] }, meter: '', inbound: name }
+      const request = { channel: hook.channel, ...message, ...once }
+      if (hook.creates === 'message') return send(res, 200, { ok: { id: (await options.backend.post(caller, request)).id } })
+      // Held unless the owner said otherwise: its brief is a stranger's words, and somebody looks before an agent works on it.
+      const hold = hook.ready ? {} : { hold: { kind: 'inbound', reason: `From the inbound webhook "${name}".` } }
+      return send(res, 200, { ok: { id: (await options.backend.taskCreate(caller, { ...request, ...hold })).message.id } })
+    })
+  }
+
   return async function handle(req: IncomingMessage, res: ServerResponse) {
     try {
       const host = (req.headers.host ?? '').toLowerCase()
@@ -229,6 +343,9 @@ export function createHandler(options: ServeOptions) {
         return send(res, 200, { ok: { version: VERSION } })
       }
       if (!url.pathname.startsWith(MOUNT + '/')) throw new Failure('not_found', 'No such route.')
+      // Everything past here may read the board: its file is opened without blocking this thread, so a writer that
+      // holds it in another process keeps this request waiting, and nothing else.
+      await options.backend.ready?.()
       if (url.pathname.startsWith(MOUNT + '/webhooks/') && req.method === 'POST') {
         // A platform can't hold a token of ours: its own signature, checked by the provider, is what proves it.
         const chunks: Buffer[] = []
@@ -252,6 +369,16 @@ export function createHandler(options: ServeOptions) {
         for (const note of answer.skipped ?? []) options.log?.(`skipped sync ${note}`)
         res.writeHead(answer.status, { 'content-type': 'text/plain' })
         return res.end(answer.body)
+      }
+      if (url.pathname.startsWith(MOUNT + '/inbound/')) {
+        try {
+          return await deliver(req, res, url.pathname.slice((MOUNT + '/inbound/').length))
+        } catch (error) {
+          if (!(error instanceof Failure)) throw error
+          if (error.cause instanceof Error) options.log?.(`error  ${req.method} ${url.pathname}: ${error.reason}: ${error.cause.message}`)
+          const wait = error.reason === 'rate_limited' ? error.data?.retryAfter : undefined
+          return send(res, inboundStatus(error), { error: error.toJSON(), exit: error.exit }, wait === undefined ? {} : { 'retry-after': String(wait) })
+        }
       }
       const route = url.pathname.slice(MOUNT.length + 1)
       // A token made for a sandbox reads and writes the board and does nothing else with it, whatever the
@@ -352,6 +479,8 @@ export function createHandler(options: ServeOptions) {
         if (route === 'tokenRevoke') {
           const id = (request as { id?: unknown } | undefined)?.id
           if (typeof id !== 'string' || (held.profile !== null && !visible().some((token) => token.id === id)) || !tokens.revoke(id)) throw new Failure('not_found', 'No such token.')
+          // Revoked here, so its feeds end now rather than at their next check.
+          feeds.revoked(id)
           return send(res, 200, { ok: { revoked: id } })
         }
         return send(res, 200, { ok: mintToken(options.key, tokens, { principal: held.sub, claims: held }, (request ?? {}) as MintRequest, now()) })
@@ -434,7 +563,11 @@ export function createHandler(options: ServeOptions) {
       if (route === 'feed' && req.method === 'GET') {
         // Listened for before anything is awaited: a client that leaves while the feed is opening ends it too.
         let open = true
-        req.on('close', () => (open = false))
+        let feed: ReturnType<typeof feeds.open> | null = null
+        req.on('close', () => {
+          open = false
+          if (feed) feeds.close(feed)
+        })
         // A live feed: every matching event after a cursor, as it happens. `id:` is the cursor to come back with.
         const filter: Record<string, unknown> = {}
         for (const key of ['channel', 'by', 'mentions', 'text'] as const) if (url.searchParams.get(key)) filter[key] = url.searchParams.get(key)
@@ -453,28 +586,53 @@ export function createHandler(options: ServeOptions) {
         res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store', connection: 'keep-alive' })
         if (!open) return res.end()
         res.write(`: connected\n\n`)
+        // It reads when something was appended past it, and checks its caller on a timer: see feedHub.
+        const watching = feeds.open(caller.token ?? null, after)
+        feed = watching
         let quiet = 0
         let reader = caller
-        while (open) {
-          // The token is asked about on every turn, so a feed ends when its token is revoked or runs out.
-          try {
-            if (signedIn) {
-              // Asked again each turn, as a token is: a feed ends when its person signs out, and reads with what they may do now.
-              const fresh = await signIn(req, url)
-              if (fresh.principal !== caller.principal || fresh.profile !== caller.profile) break
-              reader = fresh
-            } else claimsOf(req)
-          } catch {
-            break
+        try {
+          while (open) {
+            await feeds.wait(watching)
+            if (!open || watching.done) break
+            if (watching.check) {
+              watching.check = false
+              // A feed ends when its token is revoked or runs out, found at this check.
+              try {
+                if (signedIn) {
+                  // Asked again at each check, as a token is: a feed ends when its person signs out, and reads with what they may do now.
+                  const fresh = await signIn(req, url)
+                  if (fresh.principal !== caller.principal || fresh.profile !== caller.profile) break
+                  reader = fresh
+                } else claimsOf(req)
+              } catch {
+                break
+              }
+              // A comment now and then keeps a quiet connection from being closed by whatever sits between.
+              if (++quiet % 4 === 0) res.write(`: ${after}\n\n`)
+            }
+            if (watching.data) {
+              watching.data = false
+              // Checked before every read, not only on the timer: a token that ran out, or was revoked by another
+              // process, reads nothing more, however soon a write wakes it. A sign-in is asked on the timer.
+              if (!signedIn) {
+                try {
+                  claimsOf(req)
+                } catch {
+                  break
+                }
+              }
+              const page = await options.backend.events(reader, { after, filter, limit: FEED_PAGE })
+              after = watching.after = page.cursor
+              // Written without waiting for a slow reader to drain: what it hasn't read yet is held in memory, unbounded.
+              for (const event of page.events) res.write(`id: ${event.seq}\nevent: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`)
+              if (page.events.length) quiet = 0
+              // A full page means there may be more: it reads on.
+              if (page.events.length === FEED_PAGE) watching.data = true
+            }
           }
-          const page = await options.backend.events(reader, { after, filter })
-          after = page.cursor
-          // Written without waiting for a slow reader to drain: what it hasn't read yet is held in memory, unbounded.
-          for (const event of page.events) res.write(`id: ${event.seq}\nevent: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`)
-          quiet = page.events.length ? 0 : quiet + 1
-          // A comment now and then keeps a quiet connection from being closed by whatever sits between.
-          if (quiet > 0 && quiet % 30 === 0) res.write(`: ${after}\n\n`)
-          await new Promise((resolve) => setTimeout(resolve, options.feedInterval ?? 500))
+        } finally {
+          feeds.close(watching)
         }
         res.end()
         return

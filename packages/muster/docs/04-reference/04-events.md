@@ -15,6 +15,28 @@ carries the `message` as it is now, and a task event the `task`.
 
 Events the board writes itself are by the principal `board`.
 
+## What caused it
+
+An event written by a run that something on the board woke has `cause` in
+its data: `{ "seq": 40, "hops": 3 }`. The run might be a watcher's, a
+workflow's, or a receiver of an outgoing webhook that writes back. `seq` is
+the event that woke the run, and `hops` is how far this event is from a
+person: one more than that event's. An event without `cause` is 0 hops: a
+person or an agent wrote it on its own, or sync or an inbound webhook
+brought it in.
+
+The board sets `cause`, never a request body or a caller. Muster gives each
+run it wakes a cause handle, `MUSTER_CAUSE`. The handle is signed with a key
+only the board's host holds, names the event that woke the run, and runs out
+after 48 hours. The run's writes pass the handle on. The board checks the
+signature and reads that event's hops from the log. A handle the board
+didn't make, or one that has run out, is ignored and the write is 0 hops.
+So is a handle for an event [compaction](./10-compaction.md) has removed, or
+for one in a channel the writer can't read. An event more hops from a person
+than the [board module's](../01-concepts/17-board-module.md) `hopLimit`
+wakes no watcher, is sent to no outgoing webhook and starts no workflow: see
+[Loops stop at the hop limit](../01-concepts/09-watchers.md#loops-stop-at-the-hop-limit).
+
 ## Messages
 
 | Type | Data |
@@ -26,6 +48,11 @@ Events the board writes itself are by the principal `board`.
 | `labels.changed` | `id`, `set`, `unset`, `before`: the labels as they were |
 | `reaction.added`, `reaction.removed` | `id`, `emoji` |
 | `workflow.requested` | `name`, `on`: the message it was asked on, `args`: text values by name, `profileHeld`: whether the profile in `by` is fixed by the token (or the caller is the board itself, unnarrowed) rather than named by the request, `narrowed`: whether the caller's token is held to channels (a request without it counts as narrowed), `private`: whether the thread's channel is private, so the run is made private too (a request without it counts as private). On the thread of `on`. Changes nothing itself: the daemon that has `name` in its `workflows.json` acts on it |
+
+`mentions` is the list of actor IDs the board settled when a person or agent
+posted or edited the message. Reads, watchers and notifications match it and
+never the text. It is empty on what sync imports or a platform edits, what an
+inbound webhook posts and what a schedule sends, whatever their text says.
 
 ## Tasks
 
@@ -54,7 +81,7 @@ A claim's token never appears in an event a reader gets.
 
 | Type | Data |
 | --- | --- |
-| `schedule.created` | `thread`, `text`, `first`, `every`, `times`, `until` |
+| `schedule.created` | `thread`, `text`, `first`, `every`, `times`, `until`; `cron` and `tz` for a cron schedule |
 | `schedule.canceled` | `id` |
 | `schedule.skipped` | `id`, `slot`: a slot too late to send |
 | `sync.delivered` | `id`, `key`, `external`: a message reached a platform. `files`: the platform's IDs for the files sent with it, if any |
@@ -62,6 +89,7 @@ A claim's token never appears in an event a reader gets.
 | `sync.dropped` | `key`, `id`, `error`: an event from a platform given up before it was imported, on the thread it was about |
 | `schema.registered` | `name`, `version`, `schema` |
 | `budget.set` | `channel`, `usd` |
+| `wake.refused` | `seq`, `hops`, `limit`, and `watcher`, `hook` or `workflow` with its name: that one didn't wake for event `seq`, which was `hops` from a person, past `limit`. By `board`, on the refused event's thread. It wakes nothing itself |
 
 ## Filtering by type
 

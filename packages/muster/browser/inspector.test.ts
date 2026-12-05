@@ -4,6 +4,8 @@ import { chromium, type Browser, type BrowserContextOptions, type Page } from 'p
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
 import { board, file } from '../src/index.ts'
 import { inspect } from '../src/inspect/server.ts'
+import { FIRST_RUN, GLYPH } from '../src/inspect/app/store.ts'
+import type { TaskState } from '../src/core/tasks.ts'
 
 const BUNDLE = fileURLToPath(new URL('../dist/inspect/app.js', import.meta.url))
 
@@ -22,18 +24,30 @@ afterAll(async () => {
 })
 
 /** A board with a little on it, the real inspector server in front, and the built page open in a browser. */
-async function open(path = '/', options: { context?: BrowserContextOptions; channels?: string[] } = {}) {
+async function open(path = '/', options: { context?: BrowserContextOptions; channels?: string[]; hold?: string[]; noTasks?: boolean } = {}) {
   const backend = file({ memory: true, principal: 'local:user:ada' })
   const team = board({ backend })
   const kickoff = await team.as('lead').post({ channel: 'general', text: 'kickoff: fix the login redirect' })
-  const { task: ready } = await team.as('lead').taskCreate({ channel: 'work/api', text: 'Follow only same-origin paths' })
-  const { task: taken } = await team.as('lead').taskCreate({ channel: 'work/api', text: 'Add a test for the redirect' })
-  await team.as('claude').taskClaim({ id: taken.id })
+  // With `noTasks`, a board that has a message and no task, as a new one does once someone has posted.
+  const make = (text: string) => (options.noTasks ? { task: undefined as never } : team.as('lead').taskCreate({ channel: 'work/api', text }))
+  const { task: ready } = await make('Follow only same-origin paths')
+  const { task: taken } = await make('Add a test for the redirect')
+  if (!options.noTasks) await team.as('claude').taskClaim({ id: taken.id })
   for (const channel of options.channels ?? []) await team.as('lead').post({ channel, text: `first in ${channel}` })
   const serving = await inspect({ backend })
   const context = await browser.newContext(options.context)
   await context.addInitScript(SHIFTS)
   const page = await context.newPage()
+  // The board routes named in `hold` get no answer until `release()`: the page as it is before the board answers.
+  let release = () => {}
+  const held = new Promise<void>((resolve) => (release = resolve))
+  const hold = options.hold ?? []
+  if (hold.length) {
+    await page.route('**/board/*', async (route) => {
+      if (hold.includes(new URL(route.request().url()).pathname.slice('/board/'.length))) await held
+      await route.continue()
+    })
+  }
   const errors: string[] = []
   page.on('pageerror', (error) => errors.push(error.message))
   page.on('console', (message) => message.type() === 'error' && errors.push(message.text()))
@@ -43,8 +57,8 @@ async function open(path = '/', options: { context?: BrowserContextOptions; chan
   })
   // The link `mu inspect` prints, to the view asked for: the token rides after the #.
   await page.goto(`${serving.url}${path}#k=${serving.token}`)
-  await page.locator('header em.live').waitFor()
-  return { page, team, serving, errors, kickoff, ready, taken }
+  if (!hold.length) await page.locator('header em.live').waitFor()
+  return { page, team, serving, errors, kickoff, ready, taken, release }
 }
 
 const rows = (page: Page) => page.locator('.rows .row .text')
@@ -388,6 +402,170 @@ describe('the inspector, in a browser', () => {
       // The board's answer for the missing thread is the one failed request.
       expect(errors.filter((error) => !error.includes('status of 404'))).toEqual([])
     }
+  })
+
+  it('marks each task state with a glyph of its own, in the ink of its word, and a task changing state moves nothing', async () => {
+    for (const context of [DESKTOP, PHONE]) {
+      const { page, team, ready, errors } = await open('/?state=all', { context })
+      const lead = team.as('lead')
+      const make = async (text: string) => (await lead.taskCreate({ channel: 'work/api', text })).task
+      await lead.taskCreate({ channel: 'work/api', text: 'Waits for the redirect fix', needs: [ready.id] })
+      await lead.taskBlock({ id: (await make('Held for a decision')).id, reason: 'which origin?' })
+      const done = await make('Done already')
+      await team.as('claude').taskComplete({ id: done.id, token: (await team.as('claude').taskClaim({ id: done.id })).token, result: 'ok' })
+      const broke = await make('Broke on the way')
+      await team.as('claude').taskFail({ id: broke.id, token: (await team.as('claude').taskClaim({ id: broke.id })).token, reason: 'no' })
+      await lead.taskCancel({ id: (await make('Not needed')).id })
+      await expect.poll(() => page.locator('.rows .row').count(), { timeout: 5000 }).toBe(7)
+      // Each state's word comes after its glyph, which a screen reader skips.
+      const states = await page.locator('.rows .row').evaluateAll((els) =>
+        els.map((el) => ({ state: el.className.split(' ')[1] as string, said: el.querySelector('.state')!.textContent, hidden: el.querySelector('.state .glyph')?.getAttribute('aria-hidden') })),
+      )
+      expect(states.map((row) => row.state).sort()).toEqual(['blocked', 'canceled', 'claimed', 'completed', 'failed', 'ready', 'waiting'])
+      for (const row of states) expect(row, row.state).toEqual({ state: row.state, said: `${GLYPH[row.state as TaskState]}${row.state}`, hidden: 'true' })
+      // What needs someone (ready, claimed, failed, held) is in the foreground ink; the rest is dim. No other colour.
+      const ink = await page.evaluate(() => {
+        const colour = (selector: string) => getComputedStyle(document.querySelector(selector)!).color
+        return { fg: colour('.rows .row .text'), dim: colour('.rows .row .meta'), states: Object.fromEntries(Array.from(document.querySelectorAll('.rows .row')).map((el) => [el.className.split(' ')[1], getComputedStyle(el.querySelector('.state .glyph')!).color])) }
+      })
+      for (const state of ['ready', 'claimed', 'failed', 'blocked']) expect(ink.states[state], state).toBe(ink.fg)
+      for (const state of ['waiting', 'completed', 'canceled']) expect(ink.states[state], state).toBe(ink.dim)
+      // The glyph and the longest word fit their column, and whatever a glyph's width in the font, the text
+      // after the state starts in one place on every row.
+      expect(await page.locator('.rows .row .state').evaluateAll((els) => els.filter((el) => el.scrollWidth > el.clientWidth).map((el) => el.textContent))).toEqual([])
+      expect(new Set(await page.locator('.rows .row .text').evaluateAll((els) => els.map((el) => el.getBoundingClientRect().x))).size).toBe(1)
+      await page.evaluate(() => ((window as unknown as { shifts: unknown[] }).shifts.length = 0))
+      await team.as('codex').taskClaim({ id: ready.id })
+      await expect.poll(() => page.locator(`[data-row="task-${ready.id}"] .state`).textContent(), { timeout: 5000 }).toBe(`${GLYPH.claimed}claimed`)
+      await page.waitForTimeout(500)
+      expect(await shifts(page), `a claim, ${context.viewport.width}px`).toEqual([])
+      expect(errors).toEqual([])
+    }
+  })
+
+  it('draws still rows of dim dots until the board first answers, never "no tasks", and the real rows take their place without moving anything', async () => {
+    for (const [context, touch] of [[DESKTOP, false], [PHONE, false], [{ ...PHONE, hasTouch: true, isMobile: true }, true]] as const) {
+      const at = `${context.viewport.width}px${touch ? ', touch' : ''}`
+      for (const [view, route, real] of [['/', 'taskList', '.rows .row'], ['/c/general', 'readChannel', '.rows .thread'], ['/activity', 'events', '.rows .row']] as const) {
+        const { page, release, errors } = await open(view, { context, hold: [route] })
+        const skeleton = page.locator('.rows .skeleton')
+        await skeleton.first().waitFor()
+        await page.waitForTimeout(300)
+        // Nothing says the list is empty while it isn't known, and a screen reader hears that it is busy.
+        expect(await page.locator('.rows .empty').count(), `${view}, ${at}`).toBe(0)
+        expect(await skeleton.count()).toBe(3)
+        expect(await page.locator('.rows').getAttribute('aria-busy')).toBe('true')
+        expect(await skeleton.first().getAttribute('aria-hidden')).toBe('true')
+        expect(await skeleton.first().textContent()).toMatch(/^·+$/)
+        // A placeholder is still: it doesn't pulse or shimmer.
+        expect(await skeleton.first().evaluate((el) => el.getAnimations({ subtree: true }).length)).toBe(0)
+        const before = (await skeleton.first().boundingBox())!
+        release()
+        await page.locator(`${real}:not(.skeleton)`).first().waitFor()
+        expect(await skeleton.count()).toBe(0)
+        expect(await page.locator('.rows').getAttribute('aria-busy')).toBe('false')
+        // Each placeholder was a real row's height, where the first real row is.
+        const after = await box(page, `${real}:not(.skeleton)`)
+        expect([before.y, before.height], `${view}, ${at}`).toEqual([after.y, after.height])
+        await page.waitForTimeout(500)
+        expect(await shifts(page), `${view}, ${at}`).toEqual([])
+        expect(errors).toEqual([])
+      }
+    }
+  })
+
+  it('welcomes you to a board with no tasks with three commands to copy, and only to such a board', async () => {
+    for (const [context, touch] of [[DESKTOP, false], [PHONE, false], [{ ...PHONE, hasTouch: true, isMobile: true }, true]] as const) {
+      const at = `${context.viewport.width}px${touch ? ', touch' : ''}`
+      const { page, team, errors } = await open('/', { context: { ...context, permissions: ['clipboard-read', 'clipboard-write'] }, noTasks: true })
+      const welcome = page.locator('.rows .welcome')
+      await welcome.waitFor()
+      if (touch) for (const copy of await welcome.locator('button.copy').all()) expect((await copy.boundingBox())!.height, at).toBeGreaterThanOrEqual(40)
+      expect(await page.locator('.rows .empty').count()).toBe(0)
+      expect(await welcome.locator('.command').allTextContents()).toEqual(FIRST_RUN.map((step) => step.command))
+      // On every tab: the board has no tasks, whichever state you look at.
+      await page.locator('.tabs a', { hasText: /^completed$/ }).click()
+      await welcome.waitFor()
+      // Each command is whole on the screen, and nothing is wider than it.
+      for (const step of FIRST_RUN) expect(await whole(page, '.welcome', step.command), `${step.command}, ${at}`).toBe(true)
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth), at).toBe(true)
+      // Copy puts the command on the clipboard, and saying so moves nothing.
+      const copy = welcome.locator('button.copy').nth(1)
+      const width = (await copy.boundingBox())!.width
+      await copy.click()
+      await expect.poll(() => copy.textContent()).toBe('copied')
+      expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(FIRST_RUN[1].command)
+      expect((await copy.boundingBox())!.width).toBe(width)
+      await page.waitForTimeout(300)
+      expect(await shifts(page), at).toEqual([])
+      // The first task takes its place.
+      await team.as('lead').taskCreate({ channel: 'work', text: 'fix the login redirect' })
+      await page.locator('.tabs a', { hasText: /^open$/ }).click()
+      await expect.poll(() => rows(page).allTextContents(), { timeout: 5000 }).toEqual(['fix the login redirect'])
+      expect(await welcome.count()).toBe(0)
+      await page.locator('.tabs a', { hasText: /^completed$/ }).click()
+      expect(await page.locator('.rows .empty').textContent()).toBe('no completed tasks')
+      expect(errors).toEqual([])
+    }
+    // A board with tasks never shows it, not even before its first answer or on a tab with none.
+    const { page, release } = await open('/?state=failed', { hold: ['taskList'] })
+    await page.locator('.rows .skeleton').first().waitFor()
+    expect(await page.locator('.welcome').count()).toBe(0)
+    release()
+    await page.locator('.rows .empty').waitFor()
+    expect(await page.locator('.welcome').count()).toBe(0)
+  })
+
+  it('tells a screen reader what changes under the open view, marks the row the keys are on as selected, and names every box you type in', async () => {
+    const { page, team, ready, errors } = await open()
+    const live = page.locator('[role="status"][aria-live="polite"]')
+    // There from the first paint, and silent about what the page opened with.
+    expect(await live.count()).toBe(1)
+    await expect.poll(() => rows(page).count()).toBe(2)
+    await page.waitForTimeout(1500)
+    expect(await live.textContent()).toBe('')
+    // A task changing state in the tasks view.
+    await team.as('codex').taskClaim({ id: ready.id })
+    await expect.poll(() => live.textContent(), { timeout: 5000 }).toBe(`#${ready.id} claimed: Follow only same-origin paths`)
+    expect(await shifts(page)).toEqual([])
+    // What you start yourself isn't news to you.
+    await page.getByRole('textbox', { name: 'channel' }).fill('#work/web')
+    await page.getByRole('textbox', { name: 'new task' }).fill('Started here')
+    await page.getByRole('textbox', { name: 'new task' }).press('Enter')
+    await expect.poll(() => rows(page).allTextContents()).toContain('Started here')
+    await page.waitForTimeout(1500)
+    expect(await live.textContent()).toBe(`#${ready.id} claimed: Follow only same-origin paths`)
+    // The keys select a row in a list of options, one at a time.
+    const list = page.getByRole('listbox', { name: 'open tasks' })
+    const selected = () => list.getByRole('option', { selected: true }).allTextContents()
+    expect(await selected()).toEqual([])
+    await page.locator('main header b').click()
+    await page.keyboard.press('j')
+    expect(await list.getByRole('option').count()).toBe(3)
+    expect((await selected()).map((text) => text.includes('Follow only same-origin paths'))).toEqual([true])
+    await page.keyboard.press('j')
+    expect((await selected()).map((text) => text.includes('Add a test for the redirect'))).toEqual([true])
+    // A new message in the channel you are reading, and a reply in the thread you have open.
+    await page.locator('nav a', { hasText: 'general' }).click()
+    await expect.poll(() => page.locator('.rows .thread').count()).toBe(1)
+    await team.as('lead').post({ channel: 'general', text: 'standup in five\nbring numbers' })
+    // A channel you went to after the page opened is kept up to date as one it opened on is.
+    await expect.poll(() => page.locator('.rows .thread').count(), { timeout: 5000 }).toBe(2)
+    await expect.poll(() => live.textContent(), { timeout: 5000 }).toBe('lead via ada in #general: standup in five')
+    // A channel lists its threads by their last message, so a reply would move them: the reply is to a task.
+    await page.locator('nav a', { hasText: 'tasks' }).click()
+    await page.locator('.rows .row', { hasText: 'Follow only same-origin paths' }).click()
+    await page.locator('.pane article').first().waitFor()
+    expect(await page.getByRole('textbox', { name: `reply in #${ready.id}` }).count()).toBe(1)
+    await page.waitForTimeout(1500)
+    await page.evaluate(() => ((window as unknown as { shifts: unknown[] }).shifts.length = 0))
+    await team.as('claude').reply({ to: ready.id, text: 'on it' })
+    await expect.poll(() => live.textContent(), { timeout: 5000 }).toBe(`claude via ada replied in #${ready.id}: on it`)
+    // What it says is drawn nowhere and moves nothing.
+    expect(await live.evaluate((el) => getComputedStyle(el).position)).toBe('absolute')
+    expect(await live.evaluate((el) => el.getBoundingClientRect().width)).toBeLessThanOrEqual(1)
+    expect(await shifts(page)).toEqual([])
+    expect(errors).toEqual([])
   })
 
   it('keeps nothing a phone needs in a tooltip: what a title says is shown whole where a tap reaches it', async () => {

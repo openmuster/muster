@@ -2,7 +2,8 @@ import { Failure, misuse } from '../failure.ts'
 import { channelPath, messageText, type By, type Caller } from '../model.ts'
 import { append } from '../store/log.ts'
 import { checkBlocks } from './blocks.ts'
-import { allowed, authorize, byOf, findMessage, messageFor, type Context } from './context.ts'
+import { allowed, appendAs, authorize, byOf, findMessage, messageFor, type Context } from './context.ts'
+import { nextFire, parseCron, zoneOf, type Cron } from './cron.ts'
 
 export type Schedule = {
   id: number
@@ -11,6 +12,9 @@ export type Schedule = {
   thread: number | null
   text: string
   every: number | null
+  /** A cron expression, for a schedule that sends at the times it names, and the IANA zone it is read in. */
+  cron: string | null
+  tz: string | null
   times: number | null
   until: string | null
   fired: number
@@ -21,14 +25,16 @@ export type Schedule = {
 export const EVERY_MIN_S = 60
 /** How far out a schedule reaches: its period, its first send and its stop. A year, and a day for a leap year. */
 export const AHEAD_MAX_S = 366 * 86_400
-/** How late a slot may be and still be sent: half the period, between two minutes and two hours. */
-export const graceMs = (everyS: number | null) => Math.min(Math.max((everyS ?? 240) * 500, 120_000), 7_200_000)
+/** The longest a slot may be late and still be sent. */
+const GRACE_MAX_MS = 7_200_000
+/** How late a slot may be and still be sent: half the period, between two minutes and two hours. A cron schedule's period is the gap to its next time. */
+export const graceMs = (everyS: number | null) => Math.min(Math.max((everyS ?? 240) * 500, 120_000), GRACE_MAX_MS)
 /** At most this many schedules catch up in one tick after downtime; the rest wait for the next. */
 export const CATCH_UP_MAX = 5
 /** How many schedules one token held to channels may have going at once. The board's owner has no such limit. */
 export const SCHEDULES_MAX = 20
 
-type Row = { id: number; principal: string; profile: string | null; channel: string; thread: number | null; text: string; every_s: number | null; times: number | null; until: string | null; fired: number; next_at: string | null; canceled: number; jti: string | null; no_sync: number }
+type Row = { id: number; principal: string; profile: string | null; channel: string; thread: number | null; text: string; every_s: number | null; times: number | null; until: string | null; fired: number; next_at: string | null; canceled: number; jti: string | null; no_sync: number; cron: string | null; tz: string | null }
 
 const toSchedule = (row: Row): Schedule => ({
   id: row.id,
@@ -37,6 +43,8 @@ const toSchedule = (row: Row): Schedule => ({
   thread: row.thread,
   text: row.text,
   every: row.every_s,
+  cron: row.cron,
+  tz: row.tz,
   times: row.times,
   until: row.until,
   fired: row.fired,
@@ -49,10 +57,14 @@ export type ScheduleRequest = {
   channel?: string
   thread?: number
   text: string
-  /** When the first one goes out. Default: one period from now, or now for a one-off. */
+  /** When the first one goes out. Default: one period from now, or now for a one-off. Not with `cron`. */
   at?: string
   /** Seconds between sends. */
   every?: number
+  /** A five-field cron expression, or `@hourly`, `@daily`, `@weekly`, `@monthly`: it sends at each time it names. Not with `every`. */
+  cron?: string
+  /** The IANA zone `cron` is read in. Default: the zone of the machine that makes it. */
+  tz?: string
   times?: number
   until?: string
   /** What it sends stays on the board, never mirrored to a synced platform, as a post's `noSync`. */
@@ -64,14 +76,11 @@ export function create(ctx: Context, caller: Caller, request: ScheduleRequest): 
   if (request.every !== undefined && (!Number.isFinite(request.every) || request.every < EVERY_MIN_S)) throw misuse('invalid_schedule', `--every is at least ${EVERY_MIN_S} seconds.`)
   if (request.times !== undefined && (!Number.isInteger(request.times) || request.times < 1)) throw misuse('invalid_schedule', '--times is a whole number of at least 1.')
   if (request.every !== undefined && request.every > AHEAD_MAX_S) throw misuse('invalid_schedule', '--every is at most a year.')
+  for (const [name, given] of [['--cron', request.cron], ['--tz', request.tz]] as const) if (given !== undefined && typeof given !== 'string') throw misuse('invalid_schedule', `${name} is text.`)
+  if (request.cron !== undefined && request.every !== undefined) throw misuse('invalid_schedule', 'A schedule sends on --every or on --cron, not both.')
+  if (request.cron !== undefined && request.at !== undefined) throw misuse('invalid_schedule', "A cron schedule's first send is the next time it names: it takes no --at or --in.")
+  if (request.tz !== undefined && request.cron === undefined) throw misuse('invalid_schedule', '--tz is the zone a --cron expression is read in: give it with --cron.')
   for (const instant of [request.at, request.until]) if (instant !== undefined && Number.isNaN(Date.parse(instant))) throw misuse('invalid_schedule', `"${instant}" isn't a time.`)
-  const now = ctx.now()
-  // Held to a year out, so every date a schedule computes is one a Date can hold: one that can't would stop every tick.
-  const horizon = now.getTime() + AHEAD_MAX_S * 1000
-  const first = request.at !== undefined ? new Date(request.at) : new Date(now.getTime() + (request.every ?? 0) * 1000)
-  if (first.getTime() > horizon || (request.until !== undefined && Date.parse(request.until) > horizon)) {
-    throw misuse('invalid_schedule', 'A schedule reaches at most a year out: its first send and its stop.')
-  }
   return ctx.db.write(() => {
     let channel: string
     let thread: number | null = null
@@ -82,15 +91,29 @@ export function create(ctx: Context, caller: Caller, request: ScheduleRequest): 
     } else if (request.channel !== undefined) channel = channelPath(request.channel)
     else throw misuse('invalid_schedule', 'Name a channel or a thread.')
     authorize(caller, channel, 'post')
+    // Read only once the caller may post here: an expression or zone from someone who may not is never parsed.
+    const cron = request.cron === undefined ? null : { text: request.cron.trim(), parsed: parseCron(request.cron) }
+    // Settled now and kept: the zone it was made in, so moving the board to another machine changes nothing.
+    const tz = cron === null ? null : zoneOf(request.tz ?? new Intl.DateTimeFormat().resolvedOptions().timeZone)
+    const now = ctx.now()
+    // Held to a year out, so every date a schedule computes is one a Date can hold: one that can't would stop every tick.
+    const horizon = now.getTime() + AHEAD_MAX_S * 1000
+    const fires = cron === null ? null : nextFire(cron.parsed, tz!, now.getTime())
+    if (cron !== null && fires === null) throw misuse('invalid_schedule', `"${cron.text}" never fires.`)
+    const first = fires !== null ? new Date(fires) : request.at !== undefined ? new Date(request.at) : new Date(now.getTime() + (request.every ?? 0) * 1000)
+    if (first.getTime() > horizon || (request.until !== undefined && Date.parse(request.until) > horizon)) {
+      throw misuse('invalid_schedule', 'A schedule reaches at most a year out: its first send and its stop.')
+    }
     // What a schedule sends is a message like any other, so its data is checked like any other's, now: nobody is there to refuse it when it goes out.
     checkBlocks(ctx, text)
     if (caller.can && caller.token) {
       const going = (ctx.db.raw.prepare('select count(*) as n from schedules where canceled = 0 and next_at is not null and jti = ?').get(caller.token) as { n: number }).n
       if (going >= SCHEDULES_MAX) throw new Failure('too_many_schedules', `This token has ${SCHEDULES_MAX} schedules going, which is the most it may.`, { hint: 'Cancel one with mu schedule cancel, or ask whoever runs the board.' })
     }
-    const event = append(
-      ctx.db,
-      { type: 'schedule.created', by: byOf(caller), channel, thread, data: { thread, text, first: first.toISOString(), every: request.every ?? null, times: request.every === undefined ? 1 : (request.times ?? null), until: request.until ?? null, ...(caller.token ? { jti: caller.token } : {}), ...(request.noSync === true || caller.noSync === true ? { noSync: true } : {}) } },
+    const event = appendAs(
+      ctx,
+      caller,
+      { type: 'schedule.created', by: byOf(caller), channel, thread, data: { thread, text, first: first.toISOString(), every: request.every ?? null, ...(cron ? { cron: cron.text, tz } : {}), times: request.every === undefined && cron === null ? 1 : (request.times ?? null), until: request.until ?? null, ...(caller.token ? { jti: caller.token } : {}), ...(request.noSync === true || caller.noSync === true ? { noSync: true } : {}) } },
       now.toISOString(),
     )
     return find(ctx, event.seq)!
@@ -120,7 +143,7 @@ export function cancel(ctx: Context, caller: Caller, request: { id: number }): S
     if (!mine(caller, schedule) && !manages) throw new Failure('not_yours', `Schedule ${request.id} isn't yours to cancel.`)
     // Its own to cancel, and canceling is a write: it takes what making the schedule took.
     if (!manages) authorize(caller, schedule.channel, 'post')
-    if (!schedule.canceled) append(ctx.db, { type: 'schedule.canceled', by: byOf(caller), channel: schedule.channel, thread: schedule.thread, data: { id: schedule.id } }, ctx.now().toISOString())
+    if (!schedule.canceled) appendAs(ctx, caller, { type: 'schedule.canceled', by: byOf(caller), channel: schedule.channel, thread: schedule.thread, data: { id: schedule.id } }, ctx.now().toISOString())
     return find(ctx, request.id)!
   })
 }
@@ -171,14 +194,21 @@ function sendDue(ctx: Context, id: number, now: number, stopped: ((token: string
     const by: By = { principal: row.principal, profile: row.profile }
     // The slot to send is the latest one due: the ones before it were missed, and one message stands for them.
     let slot = Date.parse(row.next_at)
-    if (row.every_s !== null) slot += Math.floor((now - slot) / (row.every_s * 1000)) * row.every_s * 1000
+    let following: number | null
+    let period = row.every_s
+    if (row.cron !== null) {
+      ;({ slot, following } = cronSlot(parseCron(row.cron), row.tz!, slot, now))
+      period = following === null ? null : (following - slot) / 1000
+    } else {
+      if (row.every_s !== null) slot += Math.floor((now - slot) / (row.every_s * 1000)) * row.every_s * 1000
+      following = row.every_s === null ? null : slot + row.every_s * 1000
+    }
     const fired = row.fired + 1
-    const following = row.every_s === null ? null : slot + row.every_s * 1000
     const over = following === null || (row.times !== null && fired >= row.times) || (row.until !== null && following > Date.parse(row.until))
     const next = over ? null : new Date(following!).toISOString()
     const at = new Date(now).toISOString()
     const root = row.thread === null ? null : findMessage(ctx.db, row.thread)
-    if (now - slot > graceMs(row.every_s) || (row.thread !== null && (!root || root.deleted))) {
+    if (now - slot > graceMs(period) || (row.thread !== null && (!root || root.deleted))) {
       append(ctx.db, { type: 'schedule.skipped', by: { principal: 'board', profile: null }, channel: row.channel, thread: row.thread, data: { id, slot: new Date(slot).toISOString(), next } }, at)
       skipped.push(id)
       return
@@ -198,4 +228,24 @@ function sendDue(ctx: Context, id: number, now: number, stopped: ((token: string
     )
     sent.push(id)
   })
+}
+
+/**
+ * A cron schedule's latest slot due by `now`, from the one it was waiting for, and the time after it. Only the
+ * last two hours, the longest grace, are walked: a slot before them is skipped whichever it is, so a schedule
+ * that fires each minute and was asleep a month costs a hundred and twenty steps, not forty thousand.
+ */
+function cronSlot(cron: Cron, tz: string, due: number, now: number): { slot: number; following: number | null } {
+  let slot = due
+  const floor = now - GRACE_MAX_MS - 60_000
+  if (slot < floor) {
+    const probe = nextFire(cron, tz, floor)
+    if (probe === null || probe > now) return { slot, following: probe }
+    slot = probe
+  }
+  for (;;) {
+    const following = nextFire(cron, tz, slot)
+    if (following === null || following > now) return { slot, following }
+    slot = following
+  }
 }

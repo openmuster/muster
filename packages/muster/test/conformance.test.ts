@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { join } from 'node:path'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { conformance, mint } from '../src/index.ts'
 import { cli, cliStart, memoryBoard, tempDir } from './helpers.ts'
 import { descriptionFile } from '../src/daemon/steps.ts'
@@ -1260,11 +1260,20 @@ export const Sandbox = { async create(template, options) {
 
   it('a wait that never answers still ends at the deadline', async () => {
     const { attend } = await import('../src/cli/main.ts')
-    const began = Date.now()
-    // As a runner that answers 5xx for ever: wait() never settles.
-    const exit = await attend(() => new Promise(() => {}), new AbortController().signal, Date.now() + 300)
-    expect(exit).toBeNull()
-    expect(Date.now() - began).toBeLessThan(2000)
+    // On a clock the test moves: on the wall clock a busy machine made the deadline look missed.
+    vi.useFakeTimers()
+    try {
+      // As a runner that answers 5xx for ever: wait() never settles.
+      let exit: number | null | undefined
+      const attending = attend(() => new Promise(() => {}), new AbortController().signal, Date.now() + 300).then((code) => (exit = code))
+      await vi.advanceTimersByTimeAsync(299)
+      expect(exit).toBeUndefined()
+      await vi.advanceTimersByTimeAsync(1)
+      expect(exit).toBeNull()
+      await attending
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('cloudflare: a --ready --loop worker with --push opens a pull request per task, each from its own container', async () => {
@@ -1468,12 +1477,14 @@ export const Sandbox = { async create(template, options) {
 
   it('vercel: --detach starts it and returns, leaving the sandbox to its timeout', async () => {
     const dir = tempDir()
+    // The agent's command ends 5 s after it starts. A run that waited for it would have logged that it
+    // ended; timing the run instead measured how fast a busy machine starts Node.
     const sdk = fakeSdk(dir, { after: 5000 })
-    const started = Date.now()
     const run = await cli(dir, ['run', '12', '--runner', 'vercel', '--agent', 'claude', '--detach', '--json'], { env: { ...board, ...sdk.env } })
-    expect(Date.now() - started).toBeLessThan(4000)
     expect(JSON.parse(run.stdout)).toEqual({ task: 12, runner: 'vercel', run: 'sbx_44' })
-    expect((await sdk.read()).some((e) => e.deleted || e.update === 'deny-all')).toBe(false)
+    const lines = await sdk.read()
+    expect(lines.some((e) => e.run?.detached)).toBe(true)
+    expect(lines.some((e) => 'exited' in e || e.deleted || e.update === 'deny-all')).toBe(false)
   })
 
   it('vercel: stopping mu run here ends the sandbox too', async () => {

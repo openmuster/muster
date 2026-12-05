@@ -7,8 +7,8 @@
 export const ROUTES = [
   'post', 'reply', 'edit', 'remove', 'label', 'react', 'createChannel', 'workflowRequest',
   'readChannel', 'readThread', 'events', 'channels', 'search', 'actors', 'head', 'cursorGet', 'cursorSet',
-  'taskCreate', 'taskPlan', 'taskClaim', 'taskRenew', 'taskRelease', 'taskComplete', 'taskFail', 'taskBlock',
-  'taskUnblock', 'taskReopen', 'taskCancel', 'taskAssign', 'taskNeeds', 'taskList', 'task', 'taskReport',
+  'taskCreate', 'taskPlan', 'taskPlanStages', 'taskClaim', 'taskRenew', 'taskRelease', 'taskComplete', 'taskFail', 'taskBlock',
+  'taskUnblock', 'taskAnswer', 'taskReopen', 'taskCancel', 'taskAssign', 'taskNeeds', 'taskList', 'task', 'taskReport',
   'scheduleCreate', 'scheduleCancel', 'scheduleList', 'schemaAdd', 'schemaList', 'filePut', 'fileGet', 'budgetSet', 'budgets',
 ] as const
 
@@ -19,8 +19,8 @@ export const ROUTES = [
 export const SANDBOX_ROUTES = [
   'post', 'reply', 'edit', 'remove', 'label', 'react', 'createChannel',
   'readChannel', 'readThread', 'events', 'channels', 'search', 'actors', 'head',
-  'taskCreate', 'taskPlan', 'taskClaim', 'taskRenew', 'taskRelease', 'taskComplete', 'taskFail', 'taskBlock',
-  'taskUnblock', 'taskReopen', 'taskCancel', 'taskAssign', 'taskNeeds', 'taskList', 'task',
+  'taskCreate', 'taskPlan', 'taskPlanStages', 'taskClaim', 'taskRenew', 'taskRelease', 'taskComplete', 'taskFail', 'taskBlock',
+  'taskUnblock', 'taskAnswer', 'taskReopen', 'taskCancel', 'taskAssign', 'taskNeeds', 'taskList', 'task',
   'schemaList', 'filePut', 'fileGet', 'budgets',
 ] as const satisfies readonly (typeof ROUTES)[number][]
 

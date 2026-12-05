@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto'
 import { chmodSync, cpSync, existsSync, mkdirSync } from 'node:fs'
 import { homedir, userInfo } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -5,6 +6,7 @@ import type { Context } from '../core/context.ts'
 import { messageFor } from '../core/context.ts'
 import * as blocks from '../core/blocks.ts'
 import * as compaction from '../core/compact.ts'
+import { causeKeyFrom } from '../core/causes.ts'
 import * as deliveries from '../core/deliveries.ts'
 import * as files from '../core/files.ts'
 import type { FileStore } from '../store/files.ts'
@@ -18,9 +20,9 @@ import * as workflows from '../core/workflows.ts'
 import { Failure, misuse } from '../failure.ts'
 import { profileName, type Caller } from '../model.ts'
 import { sameProcess } from '../process.ts'
-import { ensureSchema } from '../store/schema.ts'
-import { openDb, ownerOnly, type Db } from '../store/sqlite.ts'
-import { catchUp, deliverPending, holdCatchUp, importPending, readPending, receive, type Sync } from '../sync/engine.ts'
+import { ensureSchema, settle } from '../store/schema.ts'
+import { isBusyFailure, openDb, ownerOnly, type Db } from '../store/sqlite.ts'
+import { catchUp, deliverPending, holdCatchUp, importPending, outages, readPending, receive, type Sync } from '../sync/engine.ts'
 import { workingPending } from '../sync/working.ts'
 import { resolveSync } from '../sync/declare.ts'
 import { fetchFiles } from '../sync/files.ts'
@@ -37,6 +39,8 @@ export type FileOptions = {
   /** The key tokens are signed with, and the list of tokens made. Default: the ones kept for this board in the config folder. */
   key?: Buffer
   tokens?: Registry
+  /** How a long-lived process pauses between tries to open a board another process holds. For tests. */
+  wait?: (ms: number) => Promise<void>
   /** Keeps the board in memory: nothing is written, and it's gone with the process. For tests. */
   memory?: boolean
   now?: () => Date
@@ -97,11 +101,58 @@ export function file(options: FileOptions = {}): Backend {
     db = opened
     return opened
   }
-  const ctx = (): Context => ({ db: open(), now: options.now ?? (() => new Date()), alive: options.alive ?? sameProcess, ...(options.files ? { files: options.files } : {}) })
+  // A long-lived process waits for a busy file without blocking its thread, then opens it as above.
+  let readying: Promise<void> | null = null
+  const ready = (): Promise<void> => {
+    if (db || options.memory) return Promise.resolve()
+    readying ??= settle(where(), options.wait ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms))))
+      .then(
+        () => void open(),
+        (error) => {
+          // Still busy: the next caller tries again. Anything else is said as opening it says it.
+          if (isBusyFailure(error)) throw error
+          open()
+        },
+      )
+      .catch((error) => {
+        // Whatever failed, the next caller starts again rather than being handed this failure for good.
+        readying = null
+        throw error
+      })
+    return readying
+  }
+  const ctx = (): Context => ({ db: open(), now: options.now ?? (() => new Date()), alive: options.alive ?? sameProcess, causeKey, causeKeys, ...(options.files ? { files: options.files } : {}) })
+  // Cause handles are made and checked with a key of their own, from the board's signing key, so the processes a
+  // host wakes on this machine check them too. It is read each time, never kept, so a host and what it wakes
+  // agree after the key is rotated; a handle made just before checks with the retired key. A board in memory
+  // with no key given is this process's alone.
+  const memoryKey = options.memory && !options.key ? randomBytes(32) : null
+  const causeKey = () => memoryKey ?? causeKeyFrom(signingKey())
+  const causeKeys = () => (memoryKey ? [memoryKey] : [causeKeyFrom(signingKey()), ...oldKeys().map(causeKeyFrom)])
   /** The board's list of the tokens it made: a table in the board itself. */
   const signingKey = () => options.key ?? boardKey(where())
   const oldKeys = () => (options.key ? [] : retiredKeys(where()))
-  const registry = (): Registry => options.tokens ?? dbRegistry(open(), () => (options.now ?? (() => new Date()))().getTime())
+  // Told of every token this process revokes, whichever way it is asked: what ends a served board's open feeds at once.
+  const revokers = new Set<(id: string) => void>()
+  const registry = (): Registry => {
+    const kept = options.tokens ?? dbRegistry(open(), () => (options.now ?? (() => new Date()))().getTime())
+    return {
+      ...kept,
+      revoke(id) {
+        const done = kept.revoke(id)
+        if (done) {
+          for (const listener of [...revokers]) {
+            try {
+              listener(id)
+            } catch {
+              // The token is revoked: a listener that fails is its own problem.
+            }
+          }
+        }
+        return done
+      },
+    }
+  }
   const principal = options.principal ?? `local:user:${userInfo().username.toLowerCase().replace(/[^a-z0-9_.-]/g, '-')}`
 
   // A caller held to some channels is told which are private, so the rules can keep it out of them.
@@ -120,6 +171,7 @@ export function file(options: FileOptions = {}): Backend {
     get where() {
       return where()
     },
+    ready,
     async self(profile) {
       return { principal, profile: profile === null ? null : profileName(profile) }
     },
@@ -137,6 +189,13 @@ export function file(options: FileOptions = {}): Backend {
       begin: async (request) => deliveries.begin(ctx(), request),
       finish: async (request) => deliveries.finish(ctx(), request),
       advance: async (caller, request) => deliveries.advance(ctx(), caller, request),
+      refuse: async (request) => deliveries.refuse(ctx(), request),
+      cause: async (request) => deliveries.cause(ctx(), request),
+    },
+    onAppend: (listener) => open().onAppend(listener),
+    onRevoke(listener) {
+      revokers.add(listener)
+      return () => revokers.delete(listener)
     },
     joinStore: () => dbJoins(open(), () => (options.now ?? (() => new Date()))().getTime()),
     // On the board's own machine the caller is its owner: they answer requests to join.
@@ -190,6 +249,7 @@ export function file(options: FileOptions = {}): Backend {
     cursorSet: async (caller, name, seq) => reads.cursorSet(ctx(), caller, name, seq),
     taskCreate: op(tasks.create),
     taskPlan: op(tasks.plan),
+    taskPlanStages: op(tasks.planStages),
     taskClaim: op(tasks.claim),
     taskRenew: op(tasks.renew),
     taskRelease: op(tasks.release),
@@ -197,6 +257,7 @@ export function file(options: FileOptions = {}): Backend {
     taskFail: op(tasks.fail),
     taskBlock: op(tasks.block),
     taskUnblock: op(tasks.unblock),
+    taskAnswer: op(tasks.answer),
     taskReopen: op(tasks.reopen),
     taskCancel: op(tasks.cancel),
     taskAssign: op(tasks.assign),
@@ -286,6 +347,7 @@ export function file(options: FileOptions = {}): Backend {
     },
     syncs: Object.freeze(Object.keys(options.sync ?? {})),
     syncCheck: () => void syncOf(),
+    syncOutages: async () => outages(ctx()),
     syncReceive: async (key, received) => {
       hold()
       return receive(ctx(), syncOf(), key, received)

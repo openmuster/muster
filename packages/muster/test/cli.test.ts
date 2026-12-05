@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
+import { HELP } from '../src/cli/help.ts'
 import { cli, cliStart, tempDir } from './helpers.ts'
 
 /** Names a message's files as a board made before it refused such names could hold them: written to its file directly. */
@@ -228,6 +229,47 @@ describe('cli', () => {
     expect((await cli(dir, ['tasks', 'complete', '1', 'built'])).stdout).toBe('completed  #1\nready      #3\n')
   })
 
+  it('tasks answer replies to each held task and unblocks it, says what it skipped, and takes the last argument as the text', async () => {
+    const dir = tempDir()
+    await cli(dir, ['tasks', 'create', 'work/a', 'retry 3 or 5?', '--hold', 'needs_input'])
+    await cli(dir, ['tasks', 'create', 'work/b', 'which region?', '--hold', 'needs_input'])
+    await cli(dir, ['tasks', 'create', 'work/b', 'after the launch', '--hold', 'backlog'])
+    const run = await cli(dir, ['tasks', 'answer', '1', '4', '7', '3'])
+    expect([run.code, lines(run.stdout)]).toEqual([0, ['answered  #1  ready', 'answered  #4  ready', 'skipped   #7  Task 7 is blocked as backlog, not needs_input.']])
+    expect(JSON.parse((await cli(dir, ['read', '4', '--json'])).stdout).replies.map((reply: { text: string }) => reply.text)).toEqual(['3'])
+    const none = await cli(dir, ['tasks', 'answer', '--channel', 'work/', 'again', '--json'])
+    expect([none.code, JSON.parse(none.stdout)]).toEqual([0, { answered: [], skipped: [] }])
+    const backlog = await cli(dir, ['tasks', 'answer', '--channel', 'work/', '--kind', 'backlog', 'now'])
+    expect(lines(backlog.stdout)).toEqual(['answered  #7  ready'])
+    expect((await cli(dir, ['tasks', 'answer', '1'])).code).toBe(2)
+    expect((await cli(dir, ['tasks', 'answer', '1', 'x', '--channel', 'work'])).code).toBe(2)
+  })
+
+  it('tasks answer writes nothing when one task is refused, and names it', async () => {
+    const dir = tempDir()
+    await cli(dir, ['tasks', 'create', 'work', 'first?', '--hold', 'needs_input', '--as', 'lead'])
+    await cli(dir, ['tasks', 'create', 'work', 'theirs?', '--hold', 'needs_input', '--as', 'other'])
+    const run = await cli(dir, ['tasks', 'answer', '1', '4', 'yes', '--as', 'lead', '--json'])
+    expect(run.code).toBe(1)
+    expect(JSON.parse(run.stderr).error).toMatchObject({ reason: 'answer_refused', data: { errors: [{ id: 4, reason: 'task_not_owned' }] } })
+    expect(JSON.parse((await cli(dir, ['tasks', 'work', '--json'])).stdout).tasks.map((task: { state: string }) => task.state)).toEqual(['blocked', 'blocked'])
+  })
+
+  it('tasks plan queues stages from JSON on stdin, says what it made, and refuses a bad plan by its path', async () => {
+    const dir = tempDir()
+    const plan = { channel: 'work', note: 'Rate limits for checkout.', stages: [[{ title: 'Design it' }], [{ title: 'Build it', assignee: 'worker' }, { title: 'Test it' }]] }
+    const run = await cli(dir, ['tasks', 'plan', '-', '--idempotency-key', 'p1'], { input: JSON.stringify(plan) })
+    expect([run.code, lines(run.stdout)]).toEqual([0, ['note     #1  #work', 'created  #2  ready    stage 1', 'created  #4  waiting  stage 2', 'created  #6  waiting  stage 2']])
+    const again = await cli(dir, ['tasks', 'plan', '-', '--idempotency-key', 'p1', '--json'], { input: JSON.stringify(plan) })
+    expect(JSON.parse(again.stdout).stages.map((stage: { id: number }[]) => stage.map((task) => task.id))).toEqual([[2], [4, 6]])
+    const bad = await cli(dir, ['tasks', 'plan', '-', '--json'], { input: JSON.stringify({ channel: 'work', stages: [[{ title: 'a' }], [{ body: 'no title' }]] }) })
+    expect([bad.code, JSON.parse(bad.stderr).error.data.errors]).toEqual([2, [{ path: 'stages[1][0].title', message: 'A task needs a title.' }]])
+    expect((await cli(dir, ['tasks', 'plan', '-'], { input: 'not json' })).code).toBe(2)
+    // A keyed plan, a list, is pointed at the command that takes it.
+    const keyed = await cli(dir, ['tasks', 'plan', '-', '--json'], { input: JSON.stringify([{ key: 'a', text: 'a' }]) })
+    expect([keyed.code, JSON.parse(keyed.stderr).error.reason, JSON.parse(keyed.stderr).error.hint]).toEqual([2, 'invalid_plan', expect.stringContaining('mu tasks create <channel> --file -')])
+  })
+
   it('queues a plan from a file', async () => {
     const dir = tempDir()
     writeFileSync(join(dir, 'plan.json'), JSON.stringify([{ key: 'limiter', text: 'Add a rate limiter' }, { key: 'review', text: 'Review it', needs: [{ key: 'limiter' }] }]))
@@ -404,18 +446,18 @@ describe('cli', () => {
     for (const args of [['frob', '--help'], ['help', 'frob'], ['frob']]) {
       const run = await cli(dir, args)
       expect([args, run.code, run.stdout]).toEqual([args, 2, ''])
-      expect(lines(run.stderr)).toEqual(['error: Unknown command "frob".', '', '  mu help lists the commands.'])
+      expect(lines(run.stderr)).toEqual(['error: Unknown command "frob".', '', '  mu help --all lists the commands.'])
     }
     const json = await cli(dir, ['frob', '--help', '--json'])
     expect(json.stdout).toBe('')
     expect(JSON.parse(json.stderr).error.reason).toBe('unknown_command')
     const way = async (name: string) => lines((await cli(dir, [name, '--help'])).stderr).slice(2)
-    expect(await way('task')).toEqual(['  Did you mean mu tasks?', '  mu help'])
-    expect(await way('serach')).toEqual(['  Did you mean mu search?', '  mu help'])
-    expect(await way('claim')).toEqual(['  Did you mean mu tasks claim?', '  mu help'])
-    expect(await way('assign')).toEqual(['  Did you mean mu tasks assign?', '  mu help'])
-    expect(await way('grep')).toEqual(['  Did you mean mu search?', '  mu help'])
-    expect(await way('mentions')).toEqual(['  Did you mean mu wait --mentions <who>?', '  mu help'])
+    expect(await way('task')).toEqual(['  Did you mean mu tasks?', '  mu help --all'])
+    expect(await way('serach')).toEqual(['  Did you mean mu search?', '  mu help --all'])
+    expect(await way('claim')).toEqual(['  Did you mean mu tasks claim?', '  mu help --all'])
+    expect(await way('assign')).toEqual(['  Did you mean mu tasks assign?', '  mu help --all'])
+    expect(await way('grep')).toEqual(['  Did you mean mu search?', '  mu help --all'])
+    expect(await way('mentions')).toEqual(['  Did you mean mu wait --mentions <who>?', '  mu help --all'])
     expect((await cli(dir, ['help', 'tasks'])).code).toBe(0)
     // An option is not a command: the command comes first.
     for (const args of [['--json', 'whoami'], ['--as', 'claude', 'post', 'general', 'hi'], ['constructor']]) {
@@ -427,7 +469,7 @@ describe('cli', () => {
 
   it("a command's help is its own lines from the whole help, and ends with what every command takes", async () => {
     const dir = tempDir()
-    const whole = lines((await cli(dir, ['help'])).stdout)
+    const whole = lines((await cli(dir, ['help', '--all'])).stdout)
     const read = await cli(dir, ['read', '--help'])
     expect(read.code).toBe(0)
     expect(lines(read.stdout)).toEqual([
@@ -439,7 +481,7 @@ describe('cli', () => {
       '       [--text <words>] [--mentions <who>] [--cursor <name>]',
       '',
       'global: [--as <profile>] [--board <name>] [--dir <path>] [--url <board url>] [--json]',
-      'mu help lists every command.',
+      'mu help --all lists every command.',
     ])
     expect((await cli(dir, ['help', 'read'])).stdout).toBe(read.stdout)
     // Asked with arguments in place, as an agent does when a command was refused.
@@ -456,7 +498,7 @@ describe('cli', () => {
     expect(named.size).toBeGreaterThan(20)
     for (const name of named) {
       const page = lines((await cli(dir, [name, '--help'])).stdout)
-      expect([name, page[0], page.at(-1)]).toEqual([name, `mu ${name}`, 'mu help lists every command.'])
+      expect([name, page[0], page.at(-1)]).toEqual([name, `mu ${name}`, 'mu help --all lists every command.'])
       expect([name, page.slice(1, -2).filter((line) => !whole.includes(line))]).toEqual([name, []])
       expect([name, page.length < whole.length / 2]).toEqual([name, true])
     }
@@ -485,10 +527,37 @@ describe('cli', () => {
     }
   })
 
-  it('every command in the help exists, and help is what a bare mu prints', async () => {
+  it('mu help is a short page to start from, and --all is the whole help, unchanged', async () => {
     const dir = tempDir()
-    const help = (await cli(dir, [])).stdout
-    expect(help).toBe((await cli(dir, ['help'])).stdout)
+    const all = await cli(dir, ['help', '--all'])
+    expect([all.code, all.stdout]).toEqual([0, HELP + '\n'])
+    expect((await cli(dir, ['--help', '--all'])).stdout).toBe(all.stdout)
+    const short = await cli(dir, ['help'])
+    expect(short.code).toBe(0)
+    for (const args of [[], ['--help']]) expect((await cli(dir, args)).stdout).toBe(short.stdout)
+    const page = lines(short.stdout)
+    expect(page.length).toBeLessThan(30)
+    // Where to start: these commands, each as its lines in the whole help, so the two can't disagree.
+    const start = page.slice(page.indexOf('start here') + 1, page.indexOf('', page.indexOf('start here')))
+    const forms = start.filter((line) => /^ {2}[a-z]/.test(line)).map((line) => line.trim().split(/\s+/).slice(0, 2).filter((word) => /^[a-z]+$/.test(word)))
+    expect(forms.map((words) => (words[0] === 'tasks' ? words.join(' ') : words[0]))).toEqual(['demo', 'post', 'tasks create', 'tasks claim', 'run', 'inspect', 'doctor'])
+    for (const line of start) expect([line, HELP.split('\n').includes(line)]).toEqual([line, true])
+    // Each names a real command: its own help page is that form.
+    for (const words of forms) {
+      const help = await cli(dir, [...(words[0] === 'tasks' ? words : words.slice(0, 1)), '--help'])
+      expect([words, help.code, lines(help.stdout)[0]]).toEqual([words, 0, `mu ${(words[0] === 'tasks' ? words : words.slice(0, 1)).join(' ')}`])
+    }
+    // The groups are the whole help's sections, in order.
+    const titles = HELP.split('\n\n').slice(2).map((section) => section.split('\n')[0]!).filter((title) => !title.includes(':'))
+    const groups = page.slice(page.indexOf('groups') + 1, page.indexOf('', page.indexOf('groups'))).join(' ').split(',').map((title) => title.trim())
+    expect(groups).toEqual(titles)
+    expect(page.at(-1)).toBe('mu help <command> shows one command; mu help --all shows them all.')
+  })
+
+  it('every command in the help exists, and a bare mu prints what mu help does', async () => {
+    const dir = tempDir()
+    expect((await cli(dir, [])).stdout).toBe((await cli(dir, ['help'])).stdout)
+    const help = (await cli(dir, ['help', '--all'])).stdout
     const named = [...help.matchAll(/^  ([a-z]+)[ \n]/gm)].map((match) => match[1]!).filter((name) => !['Text', 'Every'].includes(name))
     for (const name of new Set(named)) {
       const run = await cli(dir, [name, '--bogus-flag-for-test'])

@@ -28,6 +28,9 @@ const isBusy = (error: unknown) => {
   return (code !== undefined && ((code & 0xff) === 5 || (code & 0xff) === 6)) || /database is locked|database table is locked/.test(message)
 }
 
+/** Whether a failure is a busy file that tries ran out on: what `openDb` with `once` throws, for its caller to wait out. */
+export const isBusyFailure = (error: unknown) => isBusy(error) || (error instanceof Failure && error.reason === 'busy')
+
 /** Sleeps in this thread: a CLI process has nothing else to do while it waits for the writer. */
 function pause(ms: number) {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)
@@ -52,6 +55,13 @@ export type Db = {
   readonly path: string
   /** Runs `fn` in one write transaction. Only BEGIN and COMMIT are retried when busy: `fn` runs once. */
   write<T>(fn: () => T): T
+  /** Says event `seq` was appended to the log. Inside a write it is told once the write commits, and not at all if it rolls back. */
+  appended(seq: number): void
+  /**
+   * Calls `listener` with the newest seq after each write on this connection that appended to the log commits.
+   * A write that appended nothing (a lease, a cursor) calls nothing. Returns how to stop listening.
+   */
+  onAppend(listener: (seq: number) => void): () => void
   close(): void
 }
 
@@ -74,7 +84,13 @@ export function ownerOnly(path: string) {
   }
 }
 
-export function openDb(path: string, options: { readonly?: boolean } = {}): Db {
+/**
+ * `once` tries each step once and waits for no lock, SQLite's busy timeout included: a busy file fails at once, as
+ * `busy`, for a caller that waits without blocking its thread to try again (see `settle`).
+ */
+export function openDb(path: string, options: { readonly?: boolean; once?: boolean } = {}): Db {
+  const tries = options.once ? 0 : OPEN_TRIES
+  const boundaryTries = options.once ? 0 : BUSY_TRIES
   if (path !== ':memory:' && !options.readonly) mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
   if (path !== ':memory:' && !options.readonly) ownerOnly(path)
   let raw: DatabaseSync
@@ -83,11 +99,11 @@ export function openDb(path: string, options: { readonly?: boolean } = {}): Db {
   } catch (error) {
     throw new Failure('no_store', `Couldn't open the board at ${path}.`, { hint: String((error as Error).message) })
   }
-  raw.exec('pragma busy_timeout = 5000')
+  raw.exec(`pragma busy_timeout = ${options.once ? 0 : 5000}`)
   if (path !== ':memory:') {
     // A file that isn't a database, or one SQLite can no longer read, is set aside and never written over.
     try {
-      whileBusy(() => raw.prepare('select count(*) from sqlite_master').get())
+      whileBusy(() => raw.prepare('select count(*) from sqlite_master').get(), tries)
     } catch (error) {
       raw.close()
       const message = String((error as Error).message)
@@ -105,19 +121,30 @@ export function openDb(path: string, options: { readonly?: boolean } = {}): Db {
     })
   }
   if (!options.readonly) {
-    const mode = whileBusy(() => (raw.prepare('pragma journal_mode = wal').get() as { journal_mode: string }).journal_mode)
+    let mode: string
+    try {
+      mode = whileBusy(() => (raw.prepare('pragma journal_mode = wal').get() as { journal_mode: string }).journal_mode, tries)
+    } catch (error) {
+      raw.close()
+      throw error
+    }
     if (path !== ':memory:' && mode !== 'wal') {
       raw.close()
       throw new Failure('no_wal', `The filesystem under ${path} can't keep a write-ahead log.`, {
         hint: 'Keep the board on a local disk: pass --dir or set MUSTER_DIR.',
       })
     }
-    whileBusy(() => {
-      raw.exec('pragma synchronous = full')
-      raw.exec('pragma checkpoint_fullfsync = 1')
-      raw.exec('pragma wal_autocheckpoint = 100')
-      raw.exec('pragma journal_size_limit = 8388608')
-    })
+    try {
+      whileBusy(() => {
+        raw.exec('pragma synchronous = full')
+        raw.exec('pragma checkpoint_fullfsync = 1')
+        raw.exec('pragma wal_autocheckpoint = 100')
+        raw.exec('pragma journal_size_limit = 8388608')
+      }, tries)
+    } catch (error) {
+      raw.close()
+      throw error
+    }
   }
   raw.exec('pragma foreign_keys = on')
 
@@ -128,8 +155,22 @@ export function openDb(path: string, options: { readonly?: boolean } = {}): Db {
         return
       } catch (error) {
         if (!isBusy(error)) throw error
-        if (attempt >= BUSY_TRIES) throw new Failure('busy', 'The board is busy: other writers held it too long.', { hint: 'Run the command again.' })
+        if (attempt >= boundaryTries) throw new Failure('busy', 'The board is busy: other writers held it too long.', { hint: 'Run the command again.' })
         pause(20 + Math.floor(Math.random() * 130))
+      }
+    }
+  }
+
+  const listeners = new Set<(seq: number) => void>()
+  // The newest seq the open write appended, told once it commits.
+  let writing = false
+  let pending = 0
+  const tell = (seq: number) => {
+    for (const listener of [...listeners]) {
+      try {
+        listener(seq)
+      } catch {
+        // The write has committed: a listener that fails is its own problem, never the writer's.
       }
     }
   }
@@ -139,24 +180,44 @@ export function openDb(path: string, options: { readonly?: boolean } = {}): Db {
     path,
     write(fn) {
       boundary('begin immediate')
+      writing = true
+      pending = 0
       let result: ReturnType<typeof fn>
       try {
-        result = fn()
-      } catch (error) {
-        raw.exec('rollback')
-        throw error
-      }
-      try {
-        boundary('commit')
-      } catch (error) {
         try {
+          result = fn()
+        } catch (error) {
           raw.exec('rollback')
-        } catch {
-          // The transaction is already gone.
+          throw error
         }
+        try {
+          boundary('commit')
+        } catch (error) {
+          try {
+            raw.exec('rollback')
+          } catch {
+            // The transaction is already gone.
+          }
+          throw error
+        }
+      } catch (error) {
+        writing = false
+        pending = 0
         throw error
       }
+      writing = false
+      const seq = pending
+      pending = 0
+      if (seq > 0) tell(seq)
       return result
+    },
+    appended(seq) {
+      if (writing) pending = Math.max(pending, seq)
+      else tell(seq)
+    },
+    onAppend(listener) {
+      listeners.add(listener)
+      return () => listeners.delete(listener)
     },
     close() {
       raw.close()

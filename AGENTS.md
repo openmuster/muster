@@ -98,17 +98,26 @@ too (`src/cli/module.ts`).
 2. Merge it to `main`, then push the tag `v<version>`.
 3. `.github/workflows/release.yml` checks that the tag matches the version,
    runs `pnpm check`, packs the package, installs the tarball and runs it,
-   and attaches it as `muster-<version>.tgz` and as `muster.tgz`, with a
-   `SHA256SUMS` file, to a GitHub release that isn't "latest" yet. Its `npm`
-   job publishes that tarball to npm with no token: npm trusts this workflow
-   (trusted publishing: repository `openmuster/muster`, workflow
-   `release.yml`, no environment, set on the package's page on npm). Only
-   once npm's `latest` is that version does the `latest` job mark the GitHub
+   and attaches it as `muster-<version>.tgz` and as `muster.tgz`, with an
+   SPDX SBOM (`muster-<version>.spdx.json`, from `pnpm sbom`) and a
+   `SHA256SUMS` file, to a GitHub release that isn't "latest" yet. Its
+   `provenance` job signs build provenance for the digests the release job
+   computed from its own pack, after checking the release holds exactly those
+   bytes, and only when that run made the release. `image-provenance` signs
+   the digest the image job's push reported. Its `npm` job publishes that tarball to npm with no token:
+   npm trusts this workflow (trusted publishing: repository
+   `openmuster/muster`, workflow `release.yml`, no environment, set on the
+   package's page on npm). Only those three jobs hold an OIDC token, and none
+   of them runs an install or a build. Only once npm's `latest` is that
+   version, and the files are attested, does the `latest` job mark the GitHub
    release latest, and the `image` job push the container image as `latest`,
    so none of them disagree.
 4. If a job fails, fix the cause and re-run the failed jobs: every one can
    run again. The `npm` job skips a version npm already has, so one published
    by hand (checked against the release's `SHA256SUMS`) finishes the run too.
+   The one exception is `provenance` after the `release` job ran again and
+   found the release already there: it signs nothing it didn't build, and
+   fails. Before npm has the version, delete the release and run again.
 
 Versions: there is one line, `main`, and each release from it is the one the
 install line gives. Only the latest release gets fixes: a security fix is a
@@ -163,7 +172,8 @@ restating it, and name that in the table. A new rule gets a row.
 | A single log | Each fact on a board is one event. Tables are updated in the same transaction and can be rebuilt from the log alone, starting from its checkpoint once it is compacted | `test/store.test.ts` (a fold of the log rebuilds every table); `test/compact.test.ts` (a fold from the checkpoint gives the same tables) |
 | Compaction removes only what nothing needs | `mu board compact` never passes a stored cursor, an undelivered event or a workflow request, and what the board shows is the same after it. A reader that looked something up in old events reads a table instead | `test/compact.test.ts`; a new reader of old events is judgment |
 | The board says who wrote it | Authorship, mentions and `board.*` labels come from the verified caller, never from a request body | `test/serve.test.ts` (a token can't forge who wrote); the conformance suite, `src/conformance.ts`, run by `test/conformance.test.ts` (reserved labels) |
-| No commands in the database | What runs is code the operator wrote: watchers, sync and outgoing webhooks are declared in a board module, a file outside any board, with secrets named by `env()`. A row says what happened, never what to run or where to send it | Judgment |
+| No commands in the database | What runs is code the operator wrote: watchers, sync, and outgoing and inbound webhooks are declared in a board module, a file outside any board, with secrets named by `env()`. A row says what happened, never what to run or where to send it | Judgment |
+| Outside text wakes nobody | What sync brings in and what an inbound webhook posts mentions nobody: a stranger's words can't wake an agent by naming it. A mention is what muster settled at write time, kept with the message; no read, watcher or notification parses `@[` out of text later. An inbound webhook's task is held until someone looks, unless the module says otherwise | `test/mentions.test.ts` (a Slack import, a Slack edit and a schedule that spell out `@[id]` are found by no read, match no watcher and notify nobody); `test/inbound.test.ts` (a name in a delivery stays text; a task is held as `inbound`) |
 | Deadlines are stored, not timed | Nothing depends on a timer having gone off | Partly: `test/leases.test.ts` (a lapsed lease), `test/daemon.test.ts` (slots missed while down); otherwise judgment |
 | Leave judgment to the model | No keyword or emoji triggers, no automatic decoration, no rules that guess what a message means. Pass on what was written and give agents tools | Judgment |
 | No favourite agent | The core reads no agent-specific environment variables and assumes no particular terminal or vendor | `test/agents-env.test.ts` (variables); the terminal and vendor part is judgment |

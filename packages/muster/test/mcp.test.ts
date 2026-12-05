@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process'
+import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { refusal } from '../src/cli/mcp.ts'
@@ -78,6 +79,11 @@ describe('mu mcp', () => {
     const dir = tempDir()
     const mcp = client(dir, { MUSTER_PROFILE: 'ide-agent' })
     expect((await mcp.mu('post', 'general', 'hello from an agent with no shell')).content[0].text).toBe('posted  #1  #general')
+    // The docs that ship are there too: a search, and a long page whole.
+    expect((await mcp.mu('docs', 'search', 'a claim from a run that keeps nothing')).content[0].text).toMatch(/^concepts\/tasks\s+A claim from a run that keeps nothing$/m)
+    const long = (await mcp.mu('docs', 'guides/sandboxed-agents')).content[0].text as string
+    expect(long.length).toBeGreaterThan(30_000)
+    expect(long.trimEnd().endsWith(readFileSync(join(import.meta.dirname, '..', 'docs', '03-guides', '06-sandboxed-agents.md'), 'utf8').trimEnd().split('\n').at(-1)!)).toBe(true)
     await cli(dir, ['tasks', 'create', 'work', 'summarise the design'])
     const claimed = await mcp.mu('tasks', 'claim', '--ready', 'work')
     expect([claimed.isError, claimed.content[0].text]).toEqual([false, expect.stringMatching(/^#2  yours for 15m/)])
@@ -88,6 +94,17 @@ describe('mu mcp', () => {
     // A failure comes back as the CLI words it, marked as one, and --json gives a document.
     const missing = await mcp.mu('read', '999', '--json')
     expect([missing.isError, JSON.parse(missing.content[0].text).error.reason]).toEqual([true, 'not_found'])
+    mcp.close()
+  })
+
+  it('answers many held tasks through the tool, as the CLI does', async () => {
+    const dir = tempDir()
+    await cli(dir, ['tasks', 'create', 'work', 'retry 3 or 5?', '--hold', 'needs_input'])
+    await cli(dir, ['tasks', 'create', 'work', 'which region?', '--hold', 'needs_input'])
+    const mcp = client(dir)
+    const answered = await mcp.mu('tasks', 'answer', '--channel', 'work', 'use the defaults')
+    expect([answered.isError, answered.content[0].text]).toEqual([false, 'answered  #1  ready\nanswered  #4  ready'])
+    expect(await states(dir)).toEqual({ 1: 'ready', 4: 'ready' })
     mcp.close()
   })
 
@@ -307,6 +324,8 @@ describe('mu mcp', () => {
   it('gives no shell and no way to the machine\'s files, and answers a bad request without dying', async () => {
     expect(refusal(['tasks', 'run', '1', '--', 'sh'])).toMatch(/after "--"|starts a command/)
     expect(refusal(['tasks', 'run', '1'])).toMatch(/starts a command/)
+    expect(refusal(['tasks', 'plan', '/etc/hosts'])).toMatch(/reads a plan from this machine/)
+    expect(refusal(['tasks', 'plan', '-'])).toMatch(/reads a plan from this machine/)
     // The verb is found wherever it sits: a flag put before it doesn't hide it.
     expect(refusal(['tasks', '--json', 'run', '1'])).toMatch(/starts a command/)
     expect(refusal(['tasks', '--label', 'a=b', 'run', '--ready', 'work'])).toMatch(/starts a command/)

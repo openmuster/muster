@@ -190,7 +190,12 @@ idle minutes. That worker takes the run's ready tasks one after another, the
 answered one first. It is limited to that run's tasks, as the workers
 `mu serve` starts are, with the same runner, agent, repository and `--push`
 as `workflows.json`. `answer.sh` starts none while a worker of the run is
-still going on this machine; that one takes the task.
+still going on this board; that one takes the task. It asks with
+`mu workflow lock <channel> --pid $$`, which checks the workers `mu serve`
+recorded for this board's run and holds the run's lock while the script
+stays. Another board on this machine with a run of the same name, such as
+`cards/card-5`, neither holds it nor waits on it. A worker or script that
+ended holds nothing, so there is no lock to remove by hand.
 
 `answer.sh` stays until its worker ends, since that worker pushes the work
 step's change from this machine, as the run's own worker does. If the worker

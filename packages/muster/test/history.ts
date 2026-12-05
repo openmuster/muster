@@ -29,7 +29,10 @@ export async function history(dir: string, seed: number, steps: number, time = c
     time.advance(Math.floor(next() * 200_000))
     const actor = Math.floor(next() * who.length)
     const me = who[actor]!
-    const text = `${pick(words)} ${pick(words)} ${step}`
+    // Every other write mentions someone, by handle or by ID, so a fold and a checkpoint keep mentions too. Picked
+    // by step, not at random, so a seed's history is the one it was.
+    const mention = ['', '@lead ', '', '@worker ', '', '@[local:user:ada+reviewer] '][step % 6]!
+    const text = `${mention}${pick(words)} ${pick(words)} ${step}`
     const some = () => pick(messages)
     try {
       switch (Math.floor(next() * 17)) {

@@ -1,9 +1,10 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import * as fs from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { join } from 'node:path'
 import { afterAll, describe, expect, it } from 'vitest'
 import { main } from '../src/cli/main.ts'
-import { compareVersions } from '../src/cli/update.ts'
+import { compareVersions, keep, readChecked, type Checked } from '../src/cli/update.ts'
 import { VERSION } from '../src/version.ts'
 import { tempDir } from './helpers.ts'
 
@@ -33,9 +34,16 @@ async function run(dir: string, args: string[], env: Record<string, string> = {}
   return { code, err }
 }
 const checkFile = (dir: string) => join(dir, 'config', 'update-check.json')
-async function checked(dir: string) {
-  for (let i = 0; i < 250 && !existsSync(checkFile(dir)); i++) await new Promise((resolve) => setTimeout(resolve, 20))
-  return JSON.parse(readFileSync(checkFile(dir), 'utf8')) as { checked: number; latest: string | null }
+/**
+ * What the check in the background kept, once it is what `done` waits for. Read as a command reads it: the
+ * check's process writes the file while the test looks, and a file caught half-written is not there yet.
+ */
+async function checked(dir: string, done: (kept: Checked) => boolean = () => true) {
+  for (const end = Date.now() + 20_000; Date.now() < end; await new Promise((resolve) => setTimeout(resolve, 20))) {
+    const kept = readChecked(checkFile(dir))
+    if (kept && done(kept)) return kept
+  }
+  throw new Error(`the check kept nothing new in ${checkFile(dir)}`)
 }
 const ON = { MUSTER_UPDATE_CHECK: '1' }
 const NOTICE = `muster 99.0.0 is out; this is ${VERSION}. npm install -g @openmuster/muster`
@@ -101,15 +109,58 @@ describe('the update check', () => {
     writeFileSync(checkFile(dir), JSON.stringify({ checked: Date.now() - 2 * 86_400_000, latest: VERSION }))
     latest = null
     const before = asked
+    const began = Date.now()
     expect((await run(dir, ['channels'], ON)).err).toEqual([])
-    for (let i = 0; i < 250 && (JSON.parse(readFileSync(checkFile(dir), 'utf8')) as { checked: number }).checked < Date.now() - 86_400_000; i++) await new Promise((resolve) => setTimeout(resolve, 20))
-    const kept = JSON.parse(readFileSync(checkFile(dir), 'utf8')) as { checked: number; latest: string }
+    // The failed request is kept as a check made now, with what was known before it.
+    const kept = await checked(dir, (each) => each.checked >= began)
     expect(kept.latest).toBe(VERSION)
-    expect(Date.now() - kept.checked).toBeLessThan(60_000)
     expect(asked - before).toBe(1)
     await run(dir, ['channels'], ON)
     await new Promise((resolve) => setTimeout(resolve, 300))
     expect(asked - before).toBe(1)
     latest = '99.0.0'
+  })
+
+  it('keeps a check whole: a reader at any point of the write finds the last check or this one, never part of one', () => {
+    const dir = tempDir()
+    const path = join(dir, 'update-check.json')
+    const before: Checked = { checked: 1, latest: '0.3.1-alpha.1' }
+    const after: Checked = { checked: 2, latest: '0.3.1-alpha.2' }
+    writeFileSync(path, JSON.stringify(before))
+    const seen: unknown[] = []
+    const look = () => seen.push(JSON.parse(readFileSync(path, 'utf8')))
+    // Every write the check makes stops halfway, as a write on a busy machine can, and the file is read right then.
+    const halting = {
+      ...fs,
+      writeFileSync: (file: string, data: string) => {
+        fs.writeFileSync(file, data.slice(0, Math.floor(data.length / 2)))
+        look()
+        fs.writeFileSync(file, data)
+        look()
+      },
+      renameSync: (from: string, to: string) => {
+        look()
+        fs.renameSync(from, to)
+        look()
+      },
+    }
+    keep(halting, path, after)
+    expect(seen.length).toBeGreaterThan(2)
+    for (const each of seen) expect([before, after]).toContainEqual(each)
+    expect(seen.at(-1)).toEqual(after)
+    expect(readdirSync(dir)).toEqual(['update-check.json'])
+  })
+
+  it('leaves no file of its own behind when the write fails', () => {
+    const dir = tempDir()
+    const path = join(dir, 'update-check.json')
+    const failing = {
+      ...fs,
+      renameSync: () => {
+        throw new Error('rename refused')
+      },
+    }
+    expect(() => keep(failing, path, { checked: 1, latest: null })).toThrow('rename refused')
+    expect(readdirSync(dir)).toEqual([])
   })
 })

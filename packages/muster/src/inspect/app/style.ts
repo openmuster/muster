@@ -29,7 +29,7 @@ export const STYLE = `
   --text-xs: 12px; --text-sm: 13px; --text-base: 16px; --leading: 1.5; --weight-strong: 600;
   --radius-full: 999px;
   --header-h: 48px; --sidebar-w: 240px; --drawer-w: min(280px, 85vw); --pane-w: 420px;
-  --scrollbar: 6px; --tap: 40px; --col-state: 84px; --col-event: 124px; --col-id: 44px; --text-min: 180px;
+  --scrollbar: 6px; --tap: 40px; --col-state: 100px; --glyph-w: 2ch; --col-event: 124px; --col-id: 44px; --col-does: 20ch; --text-min: 180px;
   --duration-pulse: 1.6s;
   --press: 0.97; --faded: 0.5; --disabled: 0.4;
   --z-banner: 5; --z-pane: 10; --z-scrim: 20; --z-drawer: 30; --z-keys: 40; --keys-w: 360px;
@@ -103,6 +103,11 @@ header a.icon { margin-left: auto; }
 .row .meta { flex: none; }
 .row .state { width: var(--col-state); flex: none; color: var(--dim); }
 .row.claimed .state, .row.ready .state { color: var(--fg); }
+/* What needs someone is in the foreground ink too: a failed task, and a held one. */
+.row.failed .state, .row.blocked .state { color: var(--fg); }
+/* A state's glyph has a box of its own, one line high and the same width whatever character it is, so a
+   glyph the font lacks, drawn from a fallback, moves neither the word after it nor the row. */
+.glyph { display: inline-block; width: var(--glyph-w); height: calc(1em * var(--leading)); overflow: hidden; vertical-align: top; font-variant-emoji: text; }
 .row.event .state { width: var(--col-event); overflow: hidden; text-overflow: ellipsis; }
 .row .id { color: var(--dim); width: var(--col-id); flex: none; }
 .row .text { overflow: hidden; text-overflow: ellipsis; flex: 0 1000 auto; min-width: var(--text-min); }
@@ -121,7 +126,22 @@ code { border: var(--hairline) solid var(--line); border-radius: var(--radius-sm
 .text { white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; cursor: text; }
 .row .text { white-space: nowrap; cursor: default; }
 .pending { opacity: var(--faded); }
+/* Said to a screen reader and drawn nowhere: out of the page's flow, so what it says moves nothing. */
+.sr { position: absolute; width: var(--hairline); height: var(--hairline); margin: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+/* A list before the board's first answer: real rows of dim dots, still, that nothing can press. */
+.skeleton, .skeleton .state, .skeleton .text, .skeleton .meta { color: var(--dim); pointer-events: none; user-select: none; }
 .empty { color: var(--dim); padding: ${s(4)}; margin: 0; }
+/* A board with no tasks yet: three commands to start with, each on its own line with its button. */
+.welcome { padding: ${s(4)}; }
+.welcome p { margin: 0 0 ${s(3)}; color: var(--dim); }
+.welcome ol { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: ${s(2)}; }
+.welcome li { display: flex; flex-wrap: wrap; align-items: center; gap: ${s(1)} ${s(3)}; }
+.welcome .does { flex: none; width: var(--col-does); color: var(--dim); }
+.welcome .command { flex: 0 1 auto; min-width: 0; padding: ${s(1)} ${s(2)}; font-size: var(--text-sm); color: var(--fg); overflow-wrap: anywhere; user-select: all; cursor: text; }
+/* As wide as "selected", the longest thing it says, from the first paint, and its word starts in one place: what it says moves nothing. */
+.welcome .copy { flex: none; margin-left: 0; padding: ${s(1)} ${s(2)}; font-size: var(--text-xs); min-width: calc(8ch + ${s(4)} + var(--hairline) * 2); text-align: start; }
+/* On a narrow screen what a command does goes on a line of its own, above it. */
+@container (max-width: ${ROWS.where}px) { .welcome .does { width: 100%; } }
 .error { margin: 0; padding: ${s(2)} ${s(4)}; border-bottom: var(--hairline) solid var(--line); transition: opacity var(--duration) var(--ease-out), transform var(--duration) var(--ease-out); }
 /* What went wrong with a read or a write lies over the top of the list, hung under the header, rather
    than pushing the list down: nothing moves after it is drawn. A click takes it away. */
@@ -160,7 +180,7 @@ article { padding: ${s(2.5)} ${s(4)}; }
 .labels code { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
 
 ${hover} { nav a:hover, nav button.ask:hover, .row:hover, .thread:hover, .icon:hover { background: var(--hover); transition-duration: 0s; } .tabs a:hover { color: var(--fg); } }
-@media (pointer: coarse) { nav a, nav button.ask, .tabs a, .row { min-height: var(--tap); } .icon { width: var(--tap); height: var(--tap); } input, textarea, select { font-size: var(--text-base); } }
+@media (pointer: coarse) { nav a, nav button.ask, .tabs a, .row, .welcome .copy { min-height: var(--tap); } .icon { width: var(--tap); height: var(--tap); } input, textarea, select { font-size: var(--text-base); } }
 ${sm} {
   aside { position: static; width: var(--sidebar-w); flex: none; transform: none; visibility: visible; transition: none; }
   .scrim, .burger { display: none; }

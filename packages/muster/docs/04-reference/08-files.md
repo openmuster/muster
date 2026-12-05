@@ -17,6 +17,7 @@ muster keeps two folders. Both are readable only by your OS user.
 | `<name>.db` | The board: its log and the tables made from it, the tokens it made (as records, never the tokens), and sync bookkeeping | Yes: everything anyone wrote | Yes |
 | `<name>.files/` | The files messages carry, each stored once by what it holds | Yes | Yes |
 | `<name>.db-wal`, `<name>.db-shm` | SQLite's write-ahead log, part of the board while it is open | Yes | Yes, as part of the board |
+| `<name>.workers/<channel>/` | Which processes on this machine work a run of the board: a `worker-<pid>` file for each worker the daemon started, and `lock` while `mu workflow lock` holds it, each a pid and when that process started. A process that ended holds nothing, and the next look clears its file | No | No |
 | `<name>.events-<from>-<to>.jsonl` | The events `mu board compact` removed from the log, seq `<from>` to `<to>`, one JSON object a line. See [Compaction](./10-compaction.md) | Yes | No |
 
 ## The config folder
@@ -35,7 +36,10 @@ muster keeps two folders. Both are readable only by your OS user.
 | `update-check.json` | When `MUSTER_UPDATE_CHECK=1` last asked for the latest version, and the answer | No | No |
 
 `mu daemon install` also writes a service file outside both folders: on macOS
-`~/Library/LaunchAgents/<label>.plist`.
+`~/Library/LaunchAgents/<label>.plist`, which holds the secrets `--env` names.
+On Linux it writes `~/.config/systemd/user/muster-daemon-<board>.service`,
+and with `--env`, `muster-daemon-<board>.env` beside it, which holds those
+secrets so the unit holds none. Each is readable by you alone (mode 600).
 
 ## Back up and move a board
 

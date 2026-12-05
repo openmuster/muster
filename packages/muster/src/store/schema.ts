@@ -1,4 +1,4 @@
-import { whileBusy, type Db } from './sqlite.ts'
+import { isBusyFailure, openDb, whileBusy, type Db } from './sqlite.ts'
 
 /**
  * One numbered step in the shape of a board's file. `up` takes a file at the version before `version`
@@ -375,6 +375,70 @@ create trigger events_no_delete before delete on events when old.seq > (select c
       }
     },
   },
+  {
+    // Who each message mentions, as muster settled it when the message was posted or last edited: reads that
+    // look for a mention look here, never in the text, where text muster didn't settle could spell one out.
+    version: 12,
+    up: (raw) => {
+      const columns = (raw.prepare('pragma table_info(messages)').all() as { name: string }[]).map((column) => column.name)
+      if (columns.includes('mentions')) return
+      raw.exec("alter table messages add column mentions text not null default '[]'")
+      // Filled from the log as a fold fills it: the mentions of each message's latest post or edit, none once
+      // deleted. What sync imported says it mentions nobody, so it gains none, whatever its text says.
+      const settled = (data: Record<string, unknown>) => JSON.stringify(Array.isArray(data.mentions) ? data.mentions.filter((id) => typeof id === 'string') : [])
+      const latest = (upTo: number) => {
+        const out = new Map<number, string>()
+        const rows = raw.prepare("select seq, type, data from events where type in ('message.posted', 'message.edited', 'message.deleted') and seq <= ? order by seq").iterate(upTo) as Iterable<{ seq: number; type: string; data: string }>
+        for (const row of rows) {
+          const data = JSON.parse(row.data) as Record<string, unknown>
+          if (row.type === 'message.posted') out.set(row.seq, settled(data))
+          else if (typeof data.id === 'number') out.set(data.id, row.type === 'message.deleted' ? '[]' : settled(data))
+        }
+        return out
+      }
+      const set = raw.prepare('update messages set mentions = ? where id = ?')
+      for (const [id, mentions] of latest(Number.MAX_SAFE_INTEGER)) if (mentions !== '[]') set.get(mentions, id)
+      // A compacted board's checkpoint keeps each message as a row: it gets the same, as of the checkpoint's seq,
+      // so a fold from it gives these tables. A message whose events were already removed has none to give.
+      const point = raw.prepare('select seq from checkpoints').get() as { seq: number } | undefined
+      if (point) {
+        const before = latest(point.seq)
+        const rows = raw.prepare("select n, row from checkpoint_rows where name = 'messages'").all() as { n: number; row: string }[]
+        const keep = raw.prepare("update checkpoint_rows set row = ? where name = 'messages' and n = ?")
+        for (const saved of rows) {
+          const row = JSON.parse(saved.row) as Record<string, unknown>
+          row.mentions = before.get(row.id as number) ?? '[]'
+          keep.get(JSON.stringify(row), saved.n)
+        }
+      }
+    },
+  },
+  {
+    // Cron schedules: the expression and the IANA zone it is read in, both null for a schedule sent on a period
+    // or once. The ticker works out each next send from these, so a checkpoint keeps them with the rest of the row.
+    version: 13,
+    up: (raw) => {
+      const columns = (raw.prepare('pragma table_info(schedules)').all() as { name: string }[]).map((column) => column.name)
+      if (!columns.includes('cron')) raw.exec('alter table schedules add column cron text')
+      if (!columns.includes('tz')) raw.exec('alter table schedules add column tz text')
+    },
+  },
+  {
+    version: 14,
+    up: (raw) =>
+      raw.exec(`
+-- Platforms a sync found down, by the sync's name, and when each may be asked again: kept in the board so a
+-- restart, or another process on the same board, doesn't ask a platform that is down at once. Times are
+-- milliseconds. A row goes when the platform answers. Bookkeeping: not in the log.
+create table if not exists sync_outages (
+  key text primary key,
+  times integer not null,
+  since integer not null,
+  last integer not null,
+  until integer not null
+) without rowid;
+`),
+  },
 ]
 
 /** The version of the tables this muster uses: the last step's. A file with a newer one is refused. */
@@ -386,9 +450,9 @@ export const STORE_VERSION = MIGRATIONS[MIGRATIONS.length - 1]!.version
  * before it. Another process may be upgrading the same file: each step reads the version again once it
  * holds the lock, and skips what that process already did.
  */
-export function migrate(db: Db, steps: readonly Migration[]) {
+export function migrate(db: Db, steps: readonly Migration[], tries?: number) {
   const latest = steps.at(-1)?.version ?? 0
-  const read = () => whileBusy(() => (db.raw.prepare('pragma user_version').get() as { user_version: number }).user_version)
+  const read = () => whileBusy(() => (db.raw.prepare('pragma user_version').get() as { user_version: number }).user_version, tries)
   const tooNew = (version: number) => new Error(`store_too_new:${version}`)
   let version = read()
   if (version > latest) throw tooNew(version)
@@ -403,13 +467,43 @@ export function migrate(db: Db, steps: readonly Migration[]) {
         db.raw.exec(`pragma user_version = ${step.version}`)
         version = step.version
       }),
+      tries,
     )
   }
 }
 
 /** Makes the tables in a new file, upgrades one an older muster made, and refuses one a newer muster made. */
-export function ensureSchema(db: Db) {
-  migrate(db, MIGRATIONS)
+export function ensureSchema(db: Db, tries?: number) {
+  migrate(db, MIGRATIONS, tries)
+}
+
+/**
+ * The most tries `settle` makes, 20 to 150 ms apart: about 5 seconds before it says `busy`. The CLI's own wait is
+ * longer, about 48 seconds, since each of its tries also waits out SQLite's busy timeout in the thread.
+ */
+const SETTLE_TRIES = 60
+
+/**
+ * Waits, without blocking this thread, until the board's file opens and is up to date, then lets it go. Each try
+ * takes no lock SQLite would wait for, and a file another process holds is tried again after an awaited pause. For a
+ * process with other work while it waits: a server answering health checks, a daemon that must hear a signal. After
+ * it, `openDb` and `ensureSchema` find nothing to wait for unless another writer holds the file again just then.
+ * Throws `busy` once the tries run out, and anything else at once.
+ */
+export async function settle(path: string, sleep: (ms: number) => Promise<void>, tries = SETTLE_TRIES): Promise<void> {
+  for (let attempt = 0; ; attempt++) {
+    let db: Db | null = null
+    try {
+      db = openDb(path, { once: true })
+      ensureSchema(db, 0)
+      return
+    } catch (error) {
+      if (!isBusyFailure(error) || attempt >= tries) throw error
+    } finally {
+      db?.close()
+    }
+    await sleep(20 + Math.floor(Math.random() * 130))
+  }
 }
 
 /** The tables a fold of the log rebuilds, and a checkpoint keeps, for the fold test and for repair. */

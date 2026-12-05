@@ -183,6 +183,16 @@ export async function conformance(team: Board): Promise<Check[]> {
     const carried = await reasonOf(a.post({ channel, text: 'renamed', attachments: [{ ...stored, name: '.conformance' }] }))
     return (alone === 'invalid_file' && carried === 'invalid_file') || `stored: ${alone}, on a message: ${carried}`
   })
+  await check("a cause handle the board didn't make stamps nothing: what it writes is a person's", async () => {
+    const asked = await a.post({ channel, text: 'a person asks' })
+    // Shaped like a handle, good for years, and signed by nobody: it counts for no more than leaving it out.
+    const forged = b.causedBy(`v1.${asked.id}.${Date.now() + 365 * 86_400_000}.${'A'.repeat(43)}`)
+    await forged.reply({ to: asked.id, text: 'claims to be deep in a chain' })
+    await forged.label({ id: asked.id, set: { seen: 'yes' } })
+    await forged.as('conformance-a').taskCreate({ channel, text: 'work' })
+    const stamped = (await team.events({ after: asked.id, filter: { channel }, limit: 50 })).events.filter((event) => (event.data as { cause?: unknown }).cause !== undefined)
+    return stamped.length === 0 || `stamped ${stamped.map((event) => event.type).join()}`
+  })
   await check('what does not exist is not found', async () => (await reasonOf(team.readThread({ id: 2_000_000_000 }))) === 'not_found')
   return out
 }

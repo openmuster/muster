@@ -1,9 +1,10 @@
 import type { FileStore } from '../store/files.ts'
 import { createHash } from 'node:crypto'
 import { Failure, misuse } from '../failure.ts'
-import { actorId, inScope, LIMITS, type Attachment, type By, type Caller, type Message, type Permission } from '../model.ts'
+import { actorId, hopsOf, inScope, LIMITS, type Attachment, type By, type Caller, type Cause, type Message, type Permission } from '../model.ts'
 import { append, type Draft } from '../store/log.ts'
 import { blocksIn } from './blocks.ts'
+import { readCause } from './causes.ts'
 import type { Db } from '../store/sqlite.ts'
 
 /** How many a read returns: what was asked, held to a ceiling. Anything but a whole number of at least 1 is refused, so no value slips past the ceiling. */
@@ -21,6 +22,10 @@ export type Context = {
   alive: (pid: number, start: string) => boolean
   /** Where the board keeps its files' bytes, when not the folder beside its file. */
   files?: FileStore
+  /** The key this board makes cause handles with: only where the board's host is. */
+  causeKey?: () => Buffer
+  /** The keys it checks them with: the current one, then those from signing keys since retired. */
+  causeKeys?: () => Buffer[]
 }
 
 export const byOf = (caller: Caller): By => ({ principal: caller.principal, profile: caller.profile })
@@ -111,6 +116,49 @@ export type IdempotencyMatch = 'exact' | 'shape'
 export const fingerprintBy = (request: { idempotencyMatch?: IdempotencyMatch }, whole: unknown, shape: Record<string, unknown>): unknown => (request.idempotencyMatch === 'shape' ? { shape } : whole)
 
 /**
+ * What the policy stamps on an event a caller writes: the event that woke the run writing it, and its hops,
+ * one more than that event's as the log has it. The caller brings only a handle this board made when it woke
+ * the run (`mintCause`), never a count: a handle the board didn't make, one that ran out, one naming an event
+ * compaction removed or one in a channel the caller can't read stamps nothing, and what it writes is a
+ * person's. So does a key that can't be read: the write goes ahead as a person's. The limit stops loops; it
+ * never lets a caller keep its writes from a watcher. Called inside the write transaction.
+ */
+export function stampOf(ctx: Context, caller: Caller): Cause | null {
+  if (caller.cause === undefined || !ctx.causeKeys) return null
+  let seq: number | null = null
+  try {
+    for (const key of ctx.causeKeys()) if ((seq = readCause(key, caller.cause, ctx.now().getTime())) !== null) break
+  } catch {
+    return null
+  }
+  if (seq === null) return null
+  const row = ctx.db.raw.prepare('select channel, data from events where seq = ?').get(seq) as { channel: string | null; data: string } | undefined
+  if (!row || (row.channel !== null && !allowed(caller, row.channel, 'read'))) return null
+  return { seq, hops: hopsOf({ data: JSON.parse(row.data) as Record<string, unknown> }) + 1 }
+}
+
+/** What the board appends when a write finds a claim that ran out: the lapse caused it, not the write that found it. */
+const lapse = (draft: Draft) => draft.type === 'task.expired' || draft.type === 'task.extended' || (draft.type === 'task.blocked' && draft.data.kind === 'failing')
+
+/**
+ * Stamps a draft with its cause when the caller's write made it: what the caller wrote, and what the board
+ * appends because of it (a task its completion readied, a hold its edit set off, a cancel its delete made),
+ * so a loop that runs through the board's own events still counts. A lapsed claim the write happened to find
+ * is the board's alone, and stamped with nothing.
+ */
+export function stamped(caller: Caller, cause: Cause | null, draft: Draft): Draft {
+  if (cause === null) return draft
+  const own = draft.by.principal === caller.principal && draft.by.profile === caller.profile
+  if (!own && (draft.by.principal !== 'board' || lapse(draft))) return draft
+  return { ...draft, data: { ...draft.data, cause } }
+}
+
+/** Appends what a caller writes, stamped with its cause. Runs inside a write transaction. */
+export function appendAs(ctx: Context, caller: Caller, draft: Draft, at: string) {
+  return append(ctx.db, stamped(caller, stampOf(ctx, caller), draft), at)
+}
+
+/**
  * Runs a write once per idempotency key. A repeat with the same request gets the first answer, read
  * again; the same key on a different request is refused.
  */
@@ -124,7 +172,12 @@ export function once<T>(
 ): T {
   const at = ctx.now().toISOString()
   return ctx.db.write(() => {
-    const emit = (draft: Draft) => append(ctx.db, draft, at)
+    // Read once, on the first event the write appends: a write that appends nothing reads nothing.
+    let cause: Cause | null | undefined
+    const emit = (draft: Draft) => {
+      if (cause === undefined) cause = stampOf(ctx, caller)
+      return append(ctx.db, stamped(caller, cause, draft), at)
+    }
     if (key === undefined) return run(emit).answer
     if (key.length === 0 || key.length > LIMITS.idempotencyKey) throw new Failure('invalid_idempotency_key', 'An idempotency key is 1 to 200 characters.', { exit: 2 })
     const scoped = `${actorId(byOf(caller))}\n${key}`

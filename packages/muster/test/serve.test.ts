@@ -7,6 +7,10 @@ import { processStart } from '../src/process.ts'
 import { mintToken, TOKENS_MAX, type MintRequest } from '../src/serve/tokens.ts'
 import { ROUTES } from '../src/serve/routes.ts'
 import { cli, cliStart, clock, reason, tempDir } from './helpers.ts'
+import { join } from 'node:path'
+import type { Backend } from '../src/backend/types.ts'
+import type { FeedTimer } from '../src/serve/feeds.ts'
+import type { Registry } from '../src/serve/tokens.ts'
 
 async function served() {
   const time = clock()
@@ -92,6 +96,7 @@ describe('serve', () => {
       cursorSet: ['watch:security', 0],
       taskCreate: [{ channel: 'security', text: 'x' }],
       taskPlan: [{ channel: 'security', tasks: [{ key: 'a', text: 'x' }] }],
+      taskPlanStages: [{ channel: 'security', note: 'x', stages: [[{ title: 'x' }]] }],
       taskClaim: [{ id: task.id }],
       taskRenew: [{ id: task.id }],
       taskRelease: [{ id: task.id }],
@@ -99,6 +104,7 @@ describe('serve', () => {
       taskFail: [{ id: task.id }],
       taskBlock: [{ id: task.id }],
       taskUnblock: [{ id: task.id }],
+      taskAnswer: [{ ids: [task.id], text: 'x' }],
       taskReopen: [{ id: task.id }],
       taskCancel: [{ id: task.id }],
       taskAssign: [{ id: task.id, for: 'fixer' }],
@@ -127,7 +133,9 @@ describe('serve', () => {
         answer = await backend[route]!(me, ...cases[route])
       } catch (error) {
         // Refused because of where it was aimed, not because the case was malformed: that would prove nothing.
-        const reason = (error as { reason?: string }).reason
+        // An answer to many tasks is refused as a whole, and says each task's reason in its data.
+        const refusal = error as { reason?: string; data?: { errors?: { reason: string }[] } }
+        const reason = refusal.reason === 'answer_refused' ? refusal.data?.errors?.[0]?.reason : refusal.reason
         if (reason !== 'not_found' && reason !== 'forbidden') refusedOtherwise.push(`${route}: ${reason}`)
         continue
       }
@@ -330,6 +338,10 @@ describe('serve', () => {
     expect(await reason(reader.taskNeeds({ id: task.id, needs: [held.id] }))).toBe('forbidden')
     expect(await reason(reader.taskBlock({ id: task.id, reason: 'mine now' }))).toBe('forbidden')
     expect(await reason(reader.taskUnblock({ id: held.id }))).toBe('forbidden')
+    // Answering many at once takes what each reply and unblock takes: refused as a whole, with each task's reason.
+    const answered = await reader.taskAnswer({ ids: [held.id], text: 'go' }).catch((error: { reason: string; data: { errors: { reason: string }[] } }) => error)
+    expect(answered).toMatchObject({ reason: 'answer_refused', data: { errors: [{ id: held.id, reason: 'forbidden' }] } })
+    expect((await owner.readThread({ id: held.id })).replies).toEqual([])
     expect(await reason(reader.taskReopen({ id: failed.task.id }))).toBe('forbidden')
     const standup = await owner.scheduleCreate({ channel: 'work', text: 'standup', every: 600 })
     expect(await reason(reader.scheduleCancel({ id: standup.id }))).toBe('forbidden')
@@ -787,27 +799,6 @@ describe('serve', () => {
     await server.close()
   })
 
-  it('a feed that is open ends when its token is revoked', async () => {
-    const time = clock()
-    const backend = file({ memory: true, principal: 'local:user:ada', now: time.now })
-    const key = randomBytes(32)
-    const server = await listen({ backend, key, now: () => time.now().getTime(), feedInterval: 20 })
-    const exp = Math.floor(time.now().getTime() / 1000) + 600
-    const token = mint(key, { sub: 'local:user:ada', profile: 'fixer', can: { 'work/': ['read'] }, exp, jti: 'tok-feed' })
-    backend.registry!().record({ id: 'tok-feed', profile: 'fixer', can: { 'work/': ['read'] }, exp, at: 1, revoked: false })
-    const response = await fetch(`${server.url}/feed?channel=work`, { headers: { authorization: `Bearer ${token}` } })
-    expect(response.status).toBe(200)
-    const reader = response.body!.getReader()
-    await reader.read()
-    await backend.tokens.revoke({ id: 'tok-feed' })
-    const ended = (async () => {
-      for (;;) if ((await reader.read()).done) return 'ended'
-    })()
-    expect(await Promise.race([ended, new Promise((resolve) => setTimeout(() => resolve('still open'), 1500))])).toBe('ended')
-    await reader.cancel().catch(() => {})
-    await server.close()
-  })
-
   it("a token made for a sandbox calls the routes a sandbox may and no others, whatever network it is behind", async () => {
     const { as, owner, raw, token, server, time } = await served()
     const can = { 'work/': ['read', 'post', 'react', 'label'] as const }
@@ -1005,4 +996,222 @@ describe('a wait over a URL, through an outage', () => {
     expect(JSON.parse(refused.stderr).error.reason).not.toBe('bad_answer')
     await close()
   }, 60_000)
+})
+
+/** The feeds' timer, run by hand: `tick()` runs what is timed, as its `ms` going by would, and lets the feeds act on it. */
+function handTimer() {
+  let due: { fn: () => Promise<void>; ms: number } | null = null
+  const timer: FeedTimer = (fn, ms) => {
+    const entry = { fn, ms }
+    due = entry
+    return () => {
+      if (due === entry) due = null
+    }
+  }
+  return {
+    timer,
+    /** How far off what is timed is, or null when nothing is. */
+    ms: () => due?.ms ?? null,
+    async tick() {
+      const now = due
+      due = null
+      if (!now) throw new Error('nothing is timed')
+      await now.fn()
+      await settle()
+    },
+  }
+}
+
+/** Lets what is already under way in this process finish: no time passes. */
+const settle = () => new Promise((resolve) => setImmediate(resolve))
+
+/** Opens a feed and reads it as it comes. */
+async function feedOf(url: string, token: string, query = '') {
+  const response = await fetch(`${url}/feed?${query}`, { headers: { authorization: `Bearer ${token}` } })
+  expect(response.status).toBe(200)
+  const reader = response.body!.getReader()
+  let text = ''
+  let ended = false
+  const until = async (wanted: string) => {
+    while (!text.includes(wanted)) {
+      const chunk = await reader.read()
+      if (chunk.done) throw new Error(`the feed ended before ${wanted}`)
+      text += new TextDecoder().decode(chunk.value)
+    }
+  }
+  await until(': connected')
+  return {
+    until,
+    /** Resolves once the server ends the stream, with everything it sent. */
+    end: async () => {
+      while (!ended) {
+        const chunk = await reader.read()
+        ended = chunk.done
+        if (chunk.value) text += new TextDecoder().decode(chunk.value)
+      }
+      return text
+    },
+    close: () => reader.cancel().catch(() => {}),
+  }
+}
+
+describe('the live feed', () => {
+  it('a write through the server reaches an open feed at once, without waiting for a look at the head', async () => {
+    const time = clock()
+    const hand = handTimer()
+    const backend = file({ memory: true, principal: 'local:user:ada', now: time.now })
+    const key = randomBytes(32)
+    const server = await listen({ backend, key, now: () => time.now().getTime(), feedTimer: hand.timer })
+    const token = mint(key, { sub: 'local:user:ada', profile: null, exp: Math.floor(time.now().getTime() / 1000) + 600 })
+    const feed = await feedOf(server.url, token, 'channel=work')
+    // Through the server, as an agent writes: nothing is ticked, so only the write itself can wake the feed.
+    await board({ backend: http({ url: server.url, token }) }).post({ channel: 'work', text: 'over http' })
+    await feed.until('over http')
+    // And by the process itself, as a watcher or a sync does.
+    await board({ backend }).post({ channel: 'work', text: 'in process' })
+    await feed.until('in process')
+    expect(hand.ms()).toBe(2000)
+    await feed.close()
+    await server.close()
+  })
+
+  it('a write from another process reaches an open feed at the next look at the head, 2 seconds at most', async () => {
+    const dir = tempDir()
+    const time = clock()
+    const hand = handTimer()
+    const backend = file({ dir: join(dir, 'board'), principal: 'local:user:ada', now: time.now })
+    const key = randomBytes(32)
+    const server = await listen({ backend, key, now: () => time.now().getTime(), feedTimer: hand.timer })
+    const feed = await feedOf(server.url, mint(key, { sub: 'local:user:ada', profile: null, exp: Math.floor(Date.now() / 1000) + 600 }), 'channel=work')
+    expect((await cli(dir, ['post', 'work', 'from another process'])).code).toBe(0)
+    // One look at the head, which is timed 2 seconds out, finds it.
+    expect(hand.ms()).toBe(2000)
+    await hand.tick()
+    await feed.until('from another process')
+    await feed.close()
+    await server.close()
+  })
+
+  it('a token revoked by another process ends its feed within 4 seconds, and one revoked through the server at once', async () => {
+    const dir = tempDir()
+    const time = clock()
+    const hand = handTimer()
+    const backend = file({ dir: join(dir, 'board'), principal: 'local:user:ada', now: time.now })
+    const key = backend.signingKey!()
+    const server = await listen({ backend, key, now: () => time.now().getTime(), feedTimer: hand.timer })
+    const elsewhere = await backend.tokens.create({ profile: 'fixer', can: { 'work/': ['read'] }, ttl: 600 })
+    const here = await backend.tokens.create({ profile: 'fixer', can: { 'work/': ['read'] }, ttl: 600 })
+    const owner = await backend.tokens.create({ profile: null, can: {}, ttl: 600 })
+    const first = await feedOf(server.url, elsewhere.token, 'channel=work')
+    const second = await feedOf(server.url, here.token, 'channel=work')
+    expect((await cli(dir, ['token', 'revoke', elsewhere.record.id])).code).toBe(0)
+    // Two looks at the head, 2 seconds apart, and the second checks every feed's token again.
+    expect(hand.ms()).toBe(2000)
+    await hand.tick()
+    expect(hand.ms()).toBe(2000)
+    await hand.tick()
+    await first.end()
+    // Through the server's own route: nothing is ticked.
+    await board({ backend: http({ url: server.url, token: owner.token }) }).backend.tokens.revoke({ id: here.record.id })
+    await second.end()
+    await server.close()
+  })
+
+  it('a token revoked in the process by any path ends its feed at once, and what is written next never reaches it', async () => {
+    const time = clock()
+    const hand = handTimer()
+    const key = randomBytes(32)
+    const backend = file({ memory: true, principal: 'local:user:ada', now: time.now, key })
+    const server = await listen({ backend, key, now: () => time.now().getTime(), feedTimer: hand.timer })
+    const made = await backend.tokens.create({ profile: 'fixer', can: { 'work/': ['read'] }, ttl: 600 })
+    const feed = await feedOf(server.url, made.token, 'channel=work')
+    // The library's own call, as a module or the CLI on the board's machine makes it: not the server's route.
+    await backend.tokens.revoke({ id: made.record.id })
+    // It ends with nothing written and nothing ticked: the revoke alone ends it.
+    const ended = feed.end()
+    await ended
+    await board({ backend }).post({ channel: 'work', text: 'after the revoke' })
+    expect(await ended).not.toContain('after the revoke')
+    await server.close()
+  })
+
+  it('a token revoked by another process reads nothing more once a write wakes its feed, before any check is due', async () => {
+    const dir = tempDir()
+    const time = clock()
+    const hand = handTimer()
+    const backend = file({ dir: join(dir, 'board'), principal: 'local:user:ada', now: time.now })
+    const key = backend.signingKey!()
+    const server = await listen({ backend, key, now: () => time.now().getTime(), feedTimer: hand.timer })
+    const made = await backend.tokens.create({ profile: 'fixer', can: { 'work/': ['read'] }, ttl: 600 })
+    const feed = await feedOf(server.url, made.token, 'channel=work')
+    expect((await cli(dir, ['token', 'revoke', made.record.id])).code).toBe(0)
+    // Nothing is ticked: the write wakes the feed, and the read it would make is refused.
+    await board({ backend }).post({ channel: 'work', text: 'after the revoke' })
+    expect(await feed.end()).not.toContain('after the revoke')
+    await server.close()
+  })
+
+  it('a token that ran out gets nothing on the next write, before any check is due', async () => {
+    const time = clock()
+    const hand = handTimer()
+    const key = randomBytes(32)
+    const backend = file({ memory: true, principal: 'local:user:ada', now: time.now, key })
+    const server = await listen({ backend, key, now: () => time.now().getTime(), feedTimer: hand.timer })
+    const token = mint(key, { sub: 'local:user:ada', profile: null, exp: Math.floor(time.now().getTime() / 1000) + 60 })
+    const feed = await feedOf(server.url, token, 'channel=work')
+    time.advance(61_000)
+    await board({ backend }).post({ channel: 'work', text: 'after it ran out' })
+    expect(await feed.end()).not.toContain('after it ran out')
+    await server.close()
+  })
+
+  it('50 idle feeds cost one look at the head per 2 seconds and a token check each per 4, and a write one read each', async () => {
+    const time = clock()
+    const hand = handTimer()
+    const key = randomBytes(32)
+    const backend = file({ memory: true, principal: 'local:user:ada', now: time.now, key })
+    const counts = { head: 0, events: 0, revoked: 0 }
+    const counted: Backend = {
+      ...backend,
+      head: async (caller) => {
+        counts.head++
+        return backend.head(caller)
+      },
+      events: async (caller, request) => {
+        counts.events++
+        return backend.events(caller, request)
+      },
+    }
+    const registry = backend.registry!()
+    const tokens: Registry = {
+      ...registry,
+      revoked: (id) => {
+        counts.revoked++
+        return registry.revoked(id)
+      },
+    }
+    const server = await listen({ backend: counted, key, tokens, now: () => time.now().getTime(), feedTimer: hand.timer })
+    const made = await backend.tokens.create({ profile: null, can: {}, ttl: 600 })
+    const feeds = []
+    for (let i = 0; i < 50; i++) feeds.push(await feedOf(server.url, made.token, 'channel=work'))
+    // Each has read once since it opened.
+    for (let i = 0; i < 100 && counts.events < 100; i++) await settle()
+    Object.assign(counts, { head: 0, events: 0, revoked: 0 })
+    for (let i = 0; i < 10; i++) await hand.tick()
+    // 20 seconds: ten looks at the head in all, no reads, five checks of each token. Polling every 500 ms was 2,000.
+    expect(counts).toEqual({ head: 10, events: 0, revoked: 250 })
+    // A write that appends nothing to the log (a lease, a cursor) wakes nobody.
+    await backend.leases!.take({ name: 'tick', holder: 'test', ttl: 30_000 })
+    await settle()
+    expect(counts.events).toBe(0)
+    // A write that does: one read each, each after a check of its token, and no look at the head.
+    await board({ backend }).post({ channel: 'work', text: 'for all' })
+    await Promise.all(feeds.map((feed) => feed.until('for all')))
+    expect(counts).toEqual({ head: 10, events: 50, revoked: 300 })
+    // Once none is open, nothing is timed.
+    await Promise.all(feeds.map((feed) => feed.close()))
+    for (let i = 0; i < 100 && hand.ms() !== null; i++) await settle()
+    expect(hand.ms()).toBeNull()
+    await server.close()
+  })
 })

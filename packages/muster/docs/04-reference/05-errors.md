@@ -35,7 +35,7 @@ claimed answers `task_ready`, with the claim to run first.
 | --- | --- |
 | `not_found` | No such message, channel or schedule, or one you may not read |
 | `forbidden` | You may not do that there |
-| `unauthorized` | No token, or one this board did not sign, or one that ran out |
+| `unauthorized` | No token, or one this board did not sign, or one that ran out. From an inbound webhook: a delivery it couldn't verify, or one to a name the board module doesn't declare, answered alike |
 | `not_yours` | A message or schedule that isn't yours to change |
 | `empty_text` | A message needs text |
 | `text_too_long` | Over 10,000 characters, or a result over 1,000 |
@@ -85,7 +85,7 @@ claimed answers `task_ready`, with the claim to run first.
 | `reserved_kind` | A kind only the board uses: `edited`, `failing` |
 | `hold_and_claim` | A task made held can't also be claimed as it is made |
 | `invalid_state` | Not a task state |
-| `invalid_plan` | A plan with a missing or repeated key, a task with no text, a need that isn't a key or an ID, or one that waits for a later task |
+| `invalid_plan` | A plan with a missing or repeated key, a task with no text, a need that isn't a key or an ID, or one that waits for a later task. For a staged plan, `data.errors` lists each problem as `{ path, message }`, with a path such as `stages[1][2].title` |
 | `empty_plan` | A plan that isn't a list of tasks, or has none |
 | `plan_too_large` | Over 100 tasks |
 | `over_budget` | The channel's budget is spent. `data` has the amounts |
@@ -94,6 +94,8 @@ claimed answers `task_ready`, with the claim to run first.
 | `missing_reason` | `tasks fail` needs a reason |
 | `missing_assignee` | `tasks assign` needs `--for` or `--pool` |
 | `missing_command` | `tasks run` needs a command after `--` |
+| `answer_refused` | `tasks answer` couldn't answer some of the tasks it named, so it wrote nothing. `data.errors` has each one's `id`, `reason` and `message` |
+| `too_many_tasks` | `tasks answer` reaches at most 100 tasks |
 
 ## Files, data, schedules
 
@@ -114,7 +116,7 @@ claimed answers `task_ready`, with the claim to run first.
 | `invalid_block` | A block isn't JSON or doesn't follow its schema. The message names the field |
 | `invalid_schema` | Not a schema, or not named `name@version` |
 | `schema_exists` | That version is registered and never changes |
-| `invalid_schedule` | A bad time, a period under a minute, or no target |
+| `invalid_schedule` | A bad time, a period under a minute, a cron expression or zone that isn't one, or no target |
 | `invalid_duration` | Not a duration: `90s`, `5m`, `1h` |
 | `unknown_watcher` | The board module declares no watcher and no outgoing webhook by that name, or there is no board module |
 | `missing_watcher` | `mu daemon check` needs the name of a watcher or an outgoing webhook |
@@ -123,6 +125,9 @@ claimed answers `task_ready`, with the claim to run first.
 | `watcher_not_running` | `mu daemon check` on a watcher a board module declares, and nothing holds its lease: it is declared but not started |
 | `daemon_stopped` | The daemon crashed on start too often and stopped restarting. It tries again after an hour; fix what its log says, then `mu daemon reset` to try now |
 | `allow_host_required` | `mu serve --host` beyond this machine needs `--allow-host`, or `MUSTER_ALLOW_HOSTS` |
+| `worker_running` | `mu workflow lock` found a worker of that run going on this board: one the daemon started, or the lock's holder. `data.pid` is its process |
+| `invalid_pid` | `mu workflow lock` or `unlock` needs `--pid`, the process that holds the lock, and for a lock it must be running |
+| `board_elsewhere` | `mu workflow lock` on a board reached over HTTP. A run's worker lock is kept beside the board's file: run it there |
 | `wake_failed` | The watcher ran its command five times and it failed each time. Its log says why |
 | `hook_failed` | `mu daemon check` sent a signed ping to an outgoing webhook, and nothing answered or the receiver refused it. `data.status` is the HTTP status, or null |
 
@@ -143,12 +148,18 @@ claimed answers `task_ready`, with the claim to run first.
 | `archive_failed` | `mu board compact` couldn't write the removed events to their file beside the board. Nothing was removed; the message says why |
 | `missing_path` | A command needs a path |
 | `no_skills` | This install doesn't carry the skills |
-| `invalid_config` | A variable a module's hook names with `env()` isn't set or is too short, or a watcher or hook in a board module is named like a workflow in `workflows.json`. The message says what |
+| `no_docs` | This install doesn't carry the docs |
+| `invalid_config` | A variable a module's hook or inbound webhook names with `env()` isn't set or is too short, an inbound webhook's secret holds the same value as another webhook's, or a watcher or hook in a board module is named like a workflow in `workflows.json`. The message says what |
 | `config_retired` | A `watchers.json`, `sync.json` or `hooks.json` is left in `~/.config/muster/` from before board modules. None is read: `mu daemon run` (which exits 0) and `mu serve` refuse to start until it is moved into a board module and deleted. The hint shows a module that does what it did; [Porting](./07-porting.md) has each field |
 | `missing_env` | `daemon install --env` named a variable that is not set |
+| `no_service_manager` | `mu daemon install` found nothing to install with: a Linux machine with no systemd user manager, or a system other than macOS and Linux. Nothing was written; run `mu daemon run` under the supervisor you have |
 | `invalid_env` | `env()` was given something that isn't an environment variable's name |
 | `invalid_sync` | A sync given to `board({ sync })` is wrong: a key that isn't a sync name, a value that isn't `github()`, `linear()`, `slack()` or `notion()`, a missing `secret`, a bad `filter` or `filesPerDayMB`, or a `sync` beside a `backend` |
 | `invalid_hook` | A hook given to `board({ hooks })` is wrong: a bad name, a key it doesn't take, a URL that isn't https, a secret not named with `env()`, a filter that isn't one, or a name a watcher in the module has. The message names the hook |
+| `invalid_hop_limit` | `hopLimit` given to `board()` isn't a whole number of 0 or more |
+| `invalid_cause` | A cause given to `board({ cause })` or `causedBy()` isn't a cause handle as muster makes them |
+| `invalid_notify` | `ntfy()` or `macos()` was given something wrong: a topic that isn't one, a server that isn't https off this machine, a token not named with `env()`, `kinds` that aren't hold kinds, or a `link` that isn't a function |
+| `invalid_inbound` | An inbound webhook given to `board({ inbound })` is wrong: a bad name, a key it doesn't take, a secret not named with `env()`, a channel that isn't one, a path that isn't one, a label it can't map, a timestamp beside a bearer secret, or a name a watcher, hook or sync in the module has. The message names the webhook |
 | `invalid_watch` | A watcher given to `board({ watch })` is wrong: a bad name, a key it doesn't take, a filter that isn't one. The message names the watcher |
 | `watch_aborted` | A watcher's run wrote after its `timeout`, or after it was aborted. Its writes are refused, and the try counted as failed |
 | `watch_started` | This process already runs the watchers of that board from another `board()` handle with other watchers. Declare them all on one handle |
@@ -164,7 +175,7 @@ claimed answers `task_ready`, with the claim to run first.
 | `bad_answer` | It answered with something that isn't a board's answer |
 | `port_in_use` | The port is taken |
 | `invalid_permission` | Not a permission |
-| `body_too_large` | A request body over 36 MB, or a webhook body over 1 MB |
+| `body_too_large` | A request body over 36 MB, a webhook body over 1 MB, or a delivery to an inbound webhook over 256 KB |
 | `invalid_json` | A request body that isn't JSON |
 | `method_not_allowed` | Board routes take POST |
 | `unknown_agent` | No agent by that name |
@@ -212,8 +223,12 @@ claimed answers `task_ready`, with the claim to run first.
 | `joins_closed` | The board wasn't served with `--allow-joins`: ask its owner for a token |
 | `insecure_url` | A token goes to a board, and a run's credentials to a runner Worker, over https, or plain http to this machine. `MUSTER_INSECURE_HTTP=1` lets your own token cross plain http on a network that is private some other way; a job's token for `mu token exchange` never does |
 | `exchange_closed` | The board's owner named no workload in `oidc.json`, or the board is on this machine and needs no token |
+| `invalid_delivery` | A delivery to an inbound webhook whose `muster-delivery` isn't 1 to 128 letters, digits, `_` and `-`. Refused before its signature is checked |
+| `invalid_timestamp` | A delivery to an inbound webhook whose `muster-timestamp` isn't whole seconds in digits. Refused before its signature is checked |
+| `missing_field` | A delivery to an inbound webhook has no text at the path its title is mapped from. The message names the path. Nothing was written |
+| `inbound_unavailable` | An inbound webhook under `team.fetch` whose secret isn't set, is too short, or holds the same value as another webhook's. Its owner's log names the variables |
 | `issuer_unreachable` | The board couldn't fetch the keys of a workload's issuer. It asks again after a minute |
-| `rate_limited` | One address used up its allowance of requests to join, or of refused pickups or sign-ins as a workload. `data.retryAfter` is the seconds to wait. See [the limits](./03-http.md#limits-on-the-routes-with-no-token) |
+| `rate_limited` | One address used up its allowance of requests to join, or of refused pickups, sign-ins as a workload or deliveries to inbound webhooks. `data.retryAfter` is the seconds to wait. See [the limits](./03-http.md#limits-on-the-routes-with-no-token) |
 | `too_many_joins` | 20 requests to join are waiting already: try again in a few minutes |
 | `unknown_join` | No request is waiting under that code, or the secret doesn't match. A request lasts 15 minutes |
 | `join_answered` | That request was already approved or refused |
@@ -230,6 +245,11 @@ claimed answers `task_ready`, with the claim to run first.
 | `unknown_command` | No such command, with `--help` too. The hint names the one that was likely meant |
 | `unknown_flag` | No such flag for that command |
 | `missing_value` | A flag needs a value |
+| `missing_shell` | `mu completion` needs a shell: `zsh`, `bash` or `fish` |
+| `unknown_shell` | `mu completion` has no script for that shell. The hint names the one that was likely meant |
+| `unknown_topic` | `mu docs` has no page by that name. The hint names the one that was likely meant |
+| `ambiguous_topic` | More than one page ends in that word: the hint names each, to give in full |
+| `missing_query` | `mu docs search` needs the words to look for |
 | `module_not_found` | No board module at the path given with `--module` or `MUSTER_MODULE` |
 | `module_failed` | The board module didn't load: Node's message, and what to change in the module. `mu daemon run` says so and exits 0, so a service manager leaves it stopped; `mu serve` serves the board without it |
 | `module_not_a_board` | The board module exports no board: `export default board({ ... })`, or `export const team` |

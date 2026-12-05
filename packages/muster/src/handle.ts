@@ -1,11 +1,12 @@
 import { file, type FileOptions } from './backend/file.ts'
 import type { Backend } from './backend/types.ts'
-import type { Caller } from './model.ts'
+import { CAUSE_HANDLE, HOP_LIMIT, parseCause, type Caller } from './model.ts'
 import { mount, type MountOptions } from './serve/fetch.ts'
 import { deliver, start, type Delivered, type Host, type StartOptions, type WatchState } from './watch/host.ts'
 import { checkWatchers, type Watch } from './watch/watch.ts'
 import { checkSync, envNames, resolveSync } from './sync/declare.ts'
 import { checkHooks, IN_CODE, type Hook, type HookOptions } from './daemon/hooks.ts'
+import { checkInbound, type InboundOptions, type InboundWebhook } from './serve/inbound.ts'
 import { Failure, misuse } from './failure.ts'
 import type { Filter } from './core/reads.ts'
 import { VERSION } from './version.ts'
@@ -27,6 +28,8 @@ export type DeclaredWatcher = { readonly name: string; readonly tail: Filter; re
 export type DeclaredSync = { readonly key: string; readonly type: string; readonly env: readonly string[] }
 /** An outgoing webhook a handle declares: its secret by the name of its variable, never its value. */
 export type DeclaredHook = Readonly<Hook>
+/** An inbound webhook a handle declares: its secret by the name of its variable, never its value. */
+export type DeclaredInbound = Readonly<InboundWebhook>
 
 export type BoardOptions = FileOptions & {
   /** Where the board lives. Default: `file()` with the options beside it. */
@@ -42,8 +45,25 @@ export type BoardOptions = FileOptions & {
    * Outgoing webhooks: signed POSTs of what matches each `tail`, with the secret named by `env()`. Declaring them reads nothing: `start()` reads each secret, and sends.
    */
   hooks?: HookOptions[]
+  /**
+   * Inbound webhooks by name: a signed POST to `/api/board/inbound/<name>` on `mu serve` or `fetch` posts a message
+   * or makes a task in one channel, with the secret named by `env()`. Declaring them reads nothing.
+   */
+  inbound?: Record<string, InboundOptions>
   /** How `fetch` serves the board: the path it is mounted at, and the host names it answers for. */
   serve?: MountOptions
+  /**
+   * How many hops from a person an event may be and still wake a watcher, be sent to an outgoing webhook or
+   * start a workflow. A person's write is 0 hops; what a run woken by it writes is 1, and so on. Default 8.
+   * Loop protection, not access control. A watcher or hook can set its own, `Infinity` for one that takes every event.
+   */
+  hopLimit?: number
+  /**
+   * The cause handle muster gave the run this handle writes for: what it writes is stamped one hop further
+   * from a person than the event that woke it. Default: `MUSTER_CAUSE`, which a watcher's `command()` and a
+   * workflow's workers are started with. Only a handle the board made counts.
+   */
+  cause?: string | null
 }
 
 type Bound<F> = F extends (caller: Caller, ...rest: infer A) => infer T ? (...rest: A) => T : never
@@ -58,8 +78,17 @@ export type Board = { [K in keyof Methods]: Bound<Methods[K]> } & {
   readonly sync: readonly DeclaredSync[]
   /** The outgoing webhooks this handle declares, in the order given. `start()` sends them. */
   readonly hooks: readonly DeclaredHook[]
+  /** The inbound webhooks this handle declares. `mu serve` and `fetch` take their deliveries. */
+  readonly inbound: readonly DeclaredInbound[]
   /** The same board, writing as one of your profiles. */
   as(profile: string | null): Board
+  /**
+   * The same board, writing for a run muster woke, with the cause handle it was given (`MUSTER_CAUSE`, or
+   * a watcher's `context.cause`): each write is stamped one hop further from a person. Null writes as a person.
+   */
+  causedBy(cause: string | null): Board
+  /** How many hops from a person an event may be and still wake a watcher, be sent to a hook or start a workflow: the module's `hopLimit`. */
+  readonly hopLimit: number
   whoami(): Promise<{ principal: string; profile: string | null; mode: 'file' | 'serve'; where: string }>
   /**
    * Runs the watchers, the sync and the hooks in this process until stopped, and returns at once. Never await
@@ -79,14 +108,22 @@ export type Board = { [K in keyof Methods]: Bound<Methods[K]> } & {
 const METHODS = [
   'post', 'reply', 'edit', 'remove', 'label', 'react', 'createChannel', 'workflowRequest',
   'readChannel', 'readThread', 'events', 'channels', 'search', 'actors', 'head', 'cursorGet', 'cursorSet',
-  'taskCreate', 'taskPlan', 'taskClaim', 'taskRenew', 'taskRelease', 'taskComplete', 'taskFail', 'taskBlock',
-  'taskUnblock', 'taskReopen', 'taskCancel', 'taskAssign', 'taskNeeds', 'taskList', 'task', 'taskReport',
+  'taskCreate', 'taskPlan', 'taskPlanStages', 'taskClaim', 'taskRenew', 'taskRelease', 'taskComplete', 'taskFail', 'taskBlock',
+  'taskUnblock', 'taskAnswer', 'taskReopen', 'taskCancel', 'taskAssign', 'taskNeeds', 'taskList', 'task', 'taskReport',
   'scheduleCreate', 'scheduleCancel', 'scheduleList', 'scheduleTick', 'schemaAdd', 'schemaList', 'filePut', 'fileGet', 'budgetSet', 'budgets',
 ] as const satisfies readonly (keyof Methods)[]
 
+/** A cause handle given in code: the text muster gave the run, as it gave it. */
+function checkCause(cause: string): string {
+  if (typeof cause !== 'string' || !CAUSE_HANDLE.test(cause)) throw misuse('invalid_cause', "A cause is the handle muster gave the run, as MUSTER_CAUSE or a watcher's context.cause has it.")
+  return cause
+}
+
 /** A handle on a board: `board()` is the default board in `~/.muster`, as you. */
 export function board(options: BoardOptions = {}): Board {
-  const { backend: given, as: profile, watch, hooks: hookOptions, serve, ...fileOptions } = options
+  const { backend: given, as: profile, watch, hooks: hookOptions, inbound: inboundOptions, serve, hopLimit: limit, cause: givenCause, ...fileOptions } = options
+  const hopLimit = limit ?? HOP_LIMIT
+  if (!Number.isSafeInteger(hopLimit) || hopLimit < 0) throw misuse('invalid_hop_limit', '`hopLimit` is a whole number of hops, 0 or more: how far from a person an event may be and still wake something.')
   // Checked now, so a bad watcher is the module's mistake, said once. Nothing is opened or started.
   const watchers = checkWatchers(watch)
   const sync = checkSync(fileOptions.sync)
@@ -99,22 +136,31 @@ export function board(options: BoardOptions = {}): Board {
   const both = hooks.find((hook) => watchers.some((watcher) => watcher.name === hook.name))
   if (both) throw new Failure('invalid_hook', `A watcher and a hook in ${IN_CODE} are both named "${both.name}".`, { exit: 2, hint: 'Rename one: a name is one watcher or hook.' })
   const declaredHooks: readonly DeclaredHook[] = Object.freeze(hooks.map((hook) => Object.freeze({ ...hook, tail: structuredClone(hook.tail) })))
+  // One name is one thing: a source label and an author name the webhook, and must not be mistaken for anything else.
+  const inbound: readonly DeclaredInbound[] = Object.freeze(
+    checkInbound(inboundOptions, new Set([...watchers.map((watcher) => watcher.name), ...hooks.map((hook) => hook.name), ...Object.keys(sync)]), new Set(hooks.map((hook) => hook.secret))).map((hook) =>
+      Object.freeze({ ...hook, map: Object.freeze({ ...hook.map, labels: Object.freeze({ ...hook.map.labels }) }) }),
+    ),
+  )
   // Where each watcher's reading has got to, shared by start() and deliver() on this handle.
   const states = new Map<string, WatchState>()
   const declared: readonly DeclaredWatcher[] = Object.freeze(watchers.map((watcher) => Object.freeze({ name: watcher.name, tail: structuredClone(watcher.tail), as: watcher.as ?? null })))
   const backend = given ?? file(fileOptions)
   // Opens nothing until its first request.
-  const served = mount(backend, { ...serve, ...(fileOptions.now ? { now: fileOptions.now } : {}) })
+  const served = mount(backend, { ...serve, inbound, outgoing: hooks.map((hook) => hook.secret), ...(fileOptions.now ? { now: fileOptions.now } : {}) })
   let root: Board
-  const make = (as: string | null): Board => {
+  const make = (as: string | null, cause: string | null): Board => {
     let caller: Promise<Caller> | null = null
-    const who = () => (caller ??= backend.self(as))
+    const who = () => (caller ??= backend.self(as).then((me) => (cause ? { ...me, cause } : me)))
     const handle = {
       backend,
       watchers: declared,
       sync: syncs,
       hooks: declaredHooks,
-      as: (next: string | null) => make(next),
+      inbound,
+      hopLimit,
+      as: (next: string | null) => make(next, cause),
+      causedBy: (next: string | null) => make(as, next === null ? null : checkCause(next)),
       async whoami() {
         const me = await who()
         return { principal: me.principal, profile: me.profile, mode: backend.kind === 'file' ? ('file' as const) : ('serve' as const), where: backend.where }
@@ -137,6 +183,7 @@ export function board(options: BoardOptions = {}): Board {
     return handle as unknown as Board
   }
   const fromEnv = process.env.MUSTER_PROFILE
-  root = make(profile !== undefined ? profile : fromEnv && fromEnv.length > 0 ? fromEnv : null)
+  const cause = givenCause !== undefined ? (givenCause === null ? null : checkCause(givenCause)) : parseCause(process.env.MUSTER_CAUSE)
+  root = make(profile !== undefined ? profile : fromEnv && fromEnv.length > 0 ? fromEnv : null, cause)
   return root
 }

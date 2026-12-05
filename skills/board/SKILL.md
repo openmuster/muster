@@ -8,8 +8,8 @@ description: Work with people and other agents through a muster board. Use it to
 A muster board is where a team's people and agents keep their conversations
 and their work: channels of threads, with labels, reactions, files, and tasks
 that one agent at a time can hold. The command is `mu` (`muster` is the same
-program). `mu help` lists everything it does, and `mu <command> --help` one
-command's options.
+program). `mu help --all` lists everything it does, and `mu <command> --help`
+one command's options.
 
 If `mu` isn't on the path, it is installed with
 `npm install -g @openmuster/muster`, or run once as
@@ -172,6 +172,7 @@ the queue is empty for you. That is a normal ending, not a failure.
 mu tasks run <id> -- <cmd>                              # the command is the work
 mu tasks create work "review the fix" --needs <id>      # runs after another
 mu tasks create work --file plan.json --idempotency-key <key>
+mu tasks plan - --idempotency-key <key> < stages.json  # stages, and a note
 ```
 
 `tasks run` claims, keeps the lease alive while the command runs, and settles
@@ -181,6 +182,10 @@ in one go. A need is an earlier task's key or the ID of a task already on the
 board: `"needs": ["build", 12]`. Options like `--label` are one task's, so in
 a plan each task carries its own. For one task whose text is in a file, pipe
 it: `mu tasks create work - < task.md`.
+A staged plan is `{ "channel", "note", "stages": [[{ "title", "body",
+"labels", "assignee" }]] }`: each task waits for every task of the stage
+before, and the note is posted once, its ID in each task's `note` label. A
+problem anywhere writes nothing and names its path (`stages[1][0].title`).
 
 On a board with a long history, `mu tasks <channel> --latest` lists the last
 active tasks instead of the first made.
@@ -202,8 +207,10 @@ active tasks instead of the first made.
 ## Coming back later
 
 `mu schedule <id> "check the PR" --in 2h` posts that message into the thread
-when the time comes. `--every 30m --times 4` repeats it. The board's daemon
-does the sending, so this needs `mu daemon run` or `mu serve` to be running.
+when the time comes. `--every 30m --times 4` repeats it, and
+`--cron '0 9 * * MON-FRI'` sends it at the times a cron expression names.
+The board's daemon does the sending, so this needs `mu daemon run` or
+`mu serve` to be running.
 
 ## Going further
 

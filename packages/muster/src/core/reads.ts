@@ -40,9 +40,6 @@ const clampLimit = (limit: number | undefined) => limitOf(limit, LIMITS.read, LI
 /** Whether an actor's ID is the one a `--mentions` names: the whole ID, or its profile or the end of its principal. */
 const named = (id: string, who: string) => id === who || id.endsWith(`+${who}`) || id.endsWith(`:${who}`)
 
-/** The actors a stored text mentions: a mention is kept in the text as `@[actor-id]`. */
-const mentionedIn = (text: string) => [...text.matchAll(/@\[([^\]\s]+)\]/g)].map((match) => match[1]!)
-
 /** The rowids a full-text query matches, or null when there is no query. */
 function textMatches(ctx: Context, text: string | undefined): Set<number> | null {
   if (text === undefined) return null
@@ -89,9 +86,10 @@ export function readChannel(
       if (!inThread.some((reply) => found.has(reply.id))) continue
     }
     if (request.mentions !== undefined) {
-      // In the root or any reply still there: a thread is where someone was asked.
-      const said = ctx.db.raw.prepare("select text from messages where thread = ? and deleted = 0 and text like '%@[%'").all(message.id) as { text: string }[]
-      if (!said.some((reply) => mentionedIn(reply.text).some((id) => named(id, request.mentions!)))) continue
+      // In the root or any reply still there: a thread is where someone was asked. Who a message mentions is what
+      // muster settled when it was written, never what its text spells out: imported text can hold `@[actor-id]`.
+      const said = ctx.db.raw.prepare("select mentions from messages where thread = ? and deleted = 0 and mentions != '[]'").all(message.id) as { mentions: string }[]
+      if (!said.some((reply) => (JSON.parse(reply.mentions) as string[]).some((id) => named(id, request.mentions!)))) continue
     }
     if (threads.length === limit) {
       more = true

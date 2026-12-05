@@ -21,9 +21,19 @@ const me = await team.whoami()
 | `memory` | Keeps the board in memory, for tests |
 | `backend` | Where the board lives: `http({ url, token })` for one behind `mu serve` |
 | `now`, `alive` | A clock, and a process check, for tests |
+| `hopLimit` | How many hops from a person an event may be and still wake a watcher, be sent to an outgoing webhook or start a workflow. Default 8. A watcher or hook can set its own |
+| `cause` | The cause handle muster gave the run this handle writes for. Default `MUSTER_CAUSE` |
 
 `team.as(profile)` is the same board as one of your profiles. `team.close()`
 closes the file.
+
+`team.causedBy(handle)` is the same board writing for a run that muster
+woke, with the cause handle it was given. Each event it writes is stamped
+one hop further from a person than the event that woke the run (see
+[What caused it](./04-events.md#what-caused-it)). A handle the board didn't
+make, or one that has run out, stamps nothing. `causedBy(null)` writes as a
+person. `as()` keeps the cause. A watcher's run, a `command()` and a
+workflow's workers get theirs without asking.
 
 Every method returns a promise. A refusal throws a `Failure` with a `reason`
 to branch on: see [Errors](./05-errors.md).
@@ -96,6 +106,11 @@ fails with `invalid_profile`. Deleted messages and edits are never matched.
 Each event it returns carries `for`: `mention`, `assigned` or `reply`, the
 first rule that matched. Without the filter, events carry no `for`.
 
+`mentions` here, `for`, and `readChannel({ mentions })` match the actor IDs
+the board settled when a person or agent wrote the message, the event's
+`mentions`, never `@[` in its text. What sync imports or a platform edits,
+what an inbound webhook posts and what a schedule sends mention nobody.
+
 ## Tasks
 
 ```ts tasks.ts
@@ -115,10 +130,12 @@ the board stores only its hash. The CLI keeps it for you; code keeps its own.
 | --- | --- |
 | `taskCreate` | A message's fields, or `thread`; `needs?`, `for?`, `claim?` |
 | `taskPlan` | `channel`, `tasks: [{ key, text, labels?, needs?, for? }]`; a need is `{ key }`, `{ id }`, or either one bare |
+| `taskPlanStages` | `channel`, `note?`, `stages: [[{ title, body?, labels?, assignee? }]]`; each task needs every task of the stage before, and has the label `note` with the note's ID. Returns `{ note, stages }`, a message and the tasks by stage. A problem refuses the whole plan with `invalid_plan`, each one in `data.errors` as `{ path, message }` |
 | `taskClaim` | `id`, or `ready` with `labels?`, `from?` and `by?` (only tasks that actor created, by its whole ID); `lease?`, `pid?`, `pidStart?`, `token?` (a claim token you chose, in place of the board's) |
 | `taskRenew`, `taskRelease` | `id`, `token` |
 | `taskComplete`, `taskFail`, `taskBlock` | `id`, `token`, and `result`, `reason`, or `reason` and `kind` |
 | `taskUnblock`, `taskReopen`, `taskCancel` | `id` (`round?` on reopen) |
+| `taskAnswer` | `text`, and `ids` or `channel` (a trailing `/` takes the channels under it); `kind?` (default `needs_input`). Returns `{ answered: [{ task, reply }], skipped: [{ id, reason, message }] }`: a skip is `not_blocked` or `other_kind`. One task it can't answer refuses them all with `answer_refused` |
 | `taskAssign`, `taskNeeds` | `id`, and `for` or `needs` |
 | `taskList`, `task` | `channel?`, `state?`, `labels?`, `limit?`, `latest?` (the last active, not the first made); an ID |
 
@@ -160,10 +177,15 @@ process.once('SIGTERM', () => {
 | Key | What it does |
 | --- | --- |
 | `tail` | What to listen for: the filter `events` takes |
-| `run` | Called with `{ event, board, signal, watcher, attempt }` for each event that matches. A throw is a failed delivery |
+| `run` | Called with `{ event, board, signal, watcher, attempt, cause, batch }` for each event that matches. `cause` is the run's cause handle. `batch` is there for a gathered run: `{ by, key, count, first, last }`. A throw is a failed delivery |
 | `as` | The profile it writes as. Its own writes never wake it; a message it scheduled does |
 | `timeout` | How long one run may take: `'60s'` unless given. Then `signal` aborts, the run counts as failed, and the `board` it was given refuses to write |
 | `coalesce` | Gathers a thread's events: once its oldest undelivered one is this old (`'30s'`), one run gets the newest, standing for the rest |
+| `debounceMs` | Gathers events once they stop: once none has matched in a thread (or channel) for this long (`5000`, `'5s'`), one run gets the newest, standing for the rest. Not with `coalesce` |
+| `batchBy` | What `coalesce` and `debounceMs` gather by: `'thread'` (default) or `'channel'` |
+| `batchMax` | The most events one gathered run stands for, 1 to 500. A batch this full wakes at once. Default 500 |
+| `maxWaitMs` | With `debounceMs`: once a batch's oldest event is this old it wakes, however steady the stream. From `debounceMs` to 24 hours; default ten times `debounceMs` |
+| `hopLimit` | This watcher's own [hop limit](../01-concepts/09-watchers.md#loops-stop-at-the-hop-limit), in place of the board's. `Infinity` wakes it for every event, for a watcher that only tells a person or keeps a record |
 
 A length of time is milliseconds, or text such as `'500ms'`, `'30s'`, `'5m'`,
 `'1h'`. `event` is exactly what `mu tail --json` prints for it, typed by
@@ -205,6 +227,12 @@ both: declare every watcher on one handle.
 the same way, each secret named with `env('NAME')`: `start()` reads the
 secrets and sends them, under one lease, `hooks`.
 
+`board({ inbound })` declares
+[inbound webhooks](./03-http.md#inbound-webhooks) by name, each secret named
+with `env('NAME')`. Nothing reads them on `start()`: `mu serve` and
+`team.fetch` take their deliveries. `team.inbound` lists what a handle
+declares, each secret by its variable's name.
+
 A watcher starts from now: the first time it runs, it takes the board's head
 as its place, and what was posted before wakes nothing. Its place is the
 cursor `watch:<name>`. Each watcher is held by one host at a time, through
@@ -221,8 +249,9 @@ later, then 20, 40 and 80, and the events after it in its thread wait, while
 other threads go on, however many events wait behind it. A pass reads at
 most 5,000 of the board's events, matched or not, and the next pass reads on
 from there, so a long backlog or a busy board never holds a host's event loop
-for long. With `coalesce`, one run stands for at most 500 events; the rest go
-in the next. Tries are counted
+for long. With `coalesce` or `debounceMs`, one run stands for at most
+`batchMax` events (500 unless given); the rest go in the next. See
+[Batches](../01-concepts/09-watchers.md#batches). Tries are counted
 in the board's file before each run,
 so a host that restarts, or dies during a run, carries on where it was and
 never delivers a thread's event twice once it was recorded. After 5 tries the
@@ -233,6 +262,12 @@ new one. Past five failed runs in a row, across threads, the run itself is
 broken: the watcher's loop waits 2 seconds between passes, then 4, and so on
 up to ten minutes, logs `slowed`, and is back to its pace after one run that
 works.
+
+The `board` a run is given writes as caused by the event it was handed, and
+refuses `causedBy`. An event more hops from a person than the watcher's
+`hopLimit`, or the board's, is not run: the host marks it delivered, logs `refused`, and the board records a
+`wake.refused` event on its thread, once. A `wake.refused` event wakes no
+watcher. `deliver()` counts them as `refused`, when there were any.
 
 ### Waking a command
 
@@ -258,7 +293,10 @@ returns one; never a string for a shell to split. The command starts with
 nothing of this process's environment but `PATH`, `HOME` and the like, the
 names `env` lists, and a pointer to what happened: `MUSTER_THREAD`,
 `MUSTER_CHANNEL`, `MUSTER_EVENT`, `MUSTER_EVENT_TYPE`, `MUSTER_WATCHER`,
-`MUSTER_ATTEMPT`, `MUSTER_PROFILE` (the watcher's `as`), and `MUSTER_DIR` and
+`MUSTER_ATTEMPT`, `MUSTER_PROFILE` (the watcher's `as`), `MUSTER_CAUSE` (the
+run's cause handle), for a gathered run `MUSTER_BATCH_BY`, `MUSTER_BATCH_KEY`,
+`MUSTER_BATCH_COUNT`, `MUSTER_BATCH_FIRST` and `MUSTER_BATCH_LAST`, and
+`MUSTER_DIR` and
 `MUSTER_BOARD` for the board the handle has; `MUSTER_URL` and
 `MUSTER_INSECURE_HTTP` are dropped, and on a board in memory so are
 `MUSTER_DIR` and `MUSTER_BOARD`, unless `env` names them. Never the text: what
@@ -273,6 +311,48 @@ the last line it prints is JSON with `"wake": false`, the command isn't run.
 A gate is read to the end of its output, not only until it exits, so an
 answer printed by a child it left behind is heard.
 
+### Notifying a person
+
+`ntfy()` and `macos()` are a `run` that tells a person something waits on
+them: a push notification through an ntfy topic, or a notification on this
+Mac through `osascript`. How to set one up is in
+[Get a notification when work waits on you](../03-guides/25-notifications.md).
+
+```ts lib/board.ts
+import { board, env, ntfy } from '@openmuster/muster'
+
+export const team = board({
+  watch: {
+    phone: {
+      tail: { channel: 'work/', types: ['task.blocked'] },
+      run: ntfy({ topic: env('NTFY_TOPIC') }),
+    },
+  },
+})
+```
+
+| Option | What it is |
+| --- | --- |
+| `kinds` | Hold kinds a `task.blocked` is sent for: `['needs_input', 'awaiting_approval']` unless given |
+| `link` | `({ thread, channel }) => url`: an http or https URL, added to the text and, for ntfy, opened on a tap |
+| `topic` | `ntfy()`: a topic, letters, numbers, `_` and `-` up to 64, or `env('NAME')` read at each send |
+| `server` | `ntfy()`: `https://ntfy.sh` unless given; plain http only for this machine |
+| `token` | `ntfy()`: `env('NAME')`, sent as `Authorization: Bearer` |
+
+Each sends for a `task.blocked` whose kind, as the event carries it, is one
+of `kinds`, and for a `message.posted` the board marks as a mention of the
+person the watcher's tail is `for` (`tail: { for: 'local:user:ada' }`).
+Anything else the watcher hears, a mention of someone else included, is
+delivered with nothing sent. The text is fixed: `Task <id> is blocked on you` and
+`Kind: <kind>. Channel: <channel>. Read it: mu read <id>`, or
+`You were mentioned` and `Channel: <channel>. Thread: <id>. Read it: mu read
+<id>`, then `Open: <link>`. Nothing written on the board is in it: no task
+text, reason, reply or author. `ntfy()` POSTs JSON (`topic`, `title`,
+`message`, `tags: ['muster']`, `click`) to the server's root, follows no
+redirect, and treats an answer that isn't 2xx, or no answer within 10
+seconds, as a failed try. `macos()` passes the text to a fixed AppleScript as
+its arguments, never as its source, and fails a try off macOS.
+
 `await team.deliver()` runs each watcher once on what it has not had yet, and
 returns `{ delivered, failed, held }`, for tests. Call it once before the
 writes a test makes, so the watchers have their place.
@@ -282,7 +362,7 @@ writes a test makes, so the watchers have their place.
 `team.fetch(request)` takes a web `Request` and returns a promise of a
 `Response`: what `mu serve` serves for this board, from the same code. That
 covers the routes in [the HTTP reference](./03-http.md), the live feed,
-`health`, and webhooks for the handle's `sync`. Every request needs a token, and the key is the one
+`health`, webhooks for the handle's `sync`, and its inbound webhooks. Every request needs a token, and the key is the one
 `mu serve` uses, so a token from `mu token create` works on both and
 `mu token revoke` stops it on both. That key is kept in muster's config
 folder, so the app must run with the same `HOME` or `MUSTER_CONFIG` as the
@@ -401,6 +481,7 @@ serves the board without it. Both say why, loudly.
 | `conformance` | The checks every backend passes |
 | `claude`, `codex`, `generic`, `runLocal` | Agents, and running one here |
 | `vercel`, `cloudflare`, `e2b`, `boardPolicy` | Running one in a cloud sandbox |
+| `ntfy`, `macos` | A watcher's `run` that notifies a person: see [Notifying a person](#notifying-a-person) |
 | `github`, `linear`, `slack`, `notion`, `env`, `LINEAR_SCOPES` | Sync: the platforms, a secret named by `env('NAME')`, and the scopes a Linear app's token asks for unless you say |
 | `workflowResult(team, id, owner)` | A workflow step's result, for code that goes on from it: `{ workflow, step, request, thread, on, result }` only when the daemon made the task and the run's own worker completed it, as a result is checked before it is quoted. Null otherwise, whatever the task's labels say |
 | `pullRequests({ repo, head, token?, env?, api?, fetch? })` | The pull requests opened from branch `head` on a github.com repository (its HTTPS address), newest first, each `{ number, state, merged, mergedAt, base, createdAt, url }`, and the repository's `defaultBranch`. Read-only. Without `token`, it reads with a token the GitHub App in `env` (`GITHUB_APP_ID`, and its key) makes for Pull requests: read on that repository alone. Refuses with `github_app_missing` or `github_read_failed` |

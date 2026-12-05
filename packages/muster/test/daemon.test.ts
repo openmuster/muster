@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:net'
 import type { AddressInfo } from 'node:net'
 import { basename, dirname, join } from 'node:path'
@@ -6,6 +6,8 @@ import { DatabaseSync } from 'node:sqlite'
 import { describe, expect, it } from 'vitest'
 import { FAILING_PAUSE, runDaemon } from '../src/daemon/daemon.ts'
 import { plist } from '../src/daemon/launchd.ts'
+import { managerFor } from '../src/daemon/service.ts'
+import { envFile, unit } from '../src/daemon/systemd.ts'
 import { checkWrite, type Checkable } from '../src/daemon/check.ts'
 import { EXAMPLES, PORTING_URL, RETIRED } from '../src/config/retired.ts'
 import { DELIVERY_ATTEMPTS } from '../src/core/deliveries.ts'
@@ -145,6 +147,84 @@ describe('schedules', () => {
     expect(await reason(team.scheduleCreate({ text: 'x', every: 600 }))).toBe('invalid_schedule')
   })
 
+  it('a cron schedule sends at each time its expression names, in its zone, and only then', async () => {
+    const { team, time } = memoryBoard()
+    // 2026-01-01 is a Thursday; 09:00 in Bucharest is 07:00 UTC in winter.
+    const schedule = await team.scheduleCreate({ channel: 'work', text: 'standup', cron: '0 9 * * MON-FRI', tz: 'Europe/Bucharest' })
+    expect(schedule).toMatchObject({ cron: '0 9 * * MON-FRI', tz: 'Europe/Bucharest', every: null, times: null, next: '2026-01-01T07:00:00.000Z' })
+    const sent: string[] = []
+    for (let i = 0; i < 4 * 24; i++) {
+      time.advance(60 * MIN)
+      if ((await team.scheduleTick()).sent.length) sent.push(time.now().toISOString())
+    }
+    expect(sent).toEqual(['2026-01-01T07:00:00.000Z', '2026-01-02T07:00:00.000Z'])
+    expect((await team.scheduleList()).schedules).toMatchObject([{ id: schedule.id, cron: '0 9 * * MON-FRI', next: '2026-01-05T07:00:00.000Z' }])
+  })
+
+  it('a cron schedule after downtime sends one message for the slots missed, skips one past its grace, and stays in step', async () => {
+    const { team, time } = memoryBoard()
+    await team.scheduleCreate({ channel: 'work', text: 'tick', cron: '*/10 * * * *', tz: 'UTC' })
+    time.advance(53 * MIN)
+    expect((await team.scheduleTick()).sent).toHaveLength(1)
+    expect(await texts(team, 'work')).toEqual(['tick'])
+    expect((await team.scheduleList()).schedules[0]!.next).toBe('2026-01-01T01:00:00.000Z')
+    time.advance(13 * MIN)
+    expect(await team.scheduleTick()).toMatchObject({ sent: [], skipped: [expect.any(Number)] })
+    expect((await team.scheduleList()).schedules[0]!.next).toBe('2026-01-01T01:10:00.000Z')
+    // A day asleep: the slot is a day late, so it is skipped, and the next is the next ten minutes, not every one missed.
+    time.advance(24 * 60 * MIN)
+    expect(await team.scheduleTick()).toMatchObject({ sent: [], skipped: [expect.any(Number)] })
+    expect((await team.scheduleList()).schedules[0]!.next).toBe('2026-01-02T01:10:00.000Z')
+  })
+
+  it('a daily cron schedule asleep for days is skipped, not sent late, and waits for its next day', async () => {
+    const { team, time } = memoryBoard()
+    await team.scheduleCreate({ channel: 'work', text: 'daily', cron: '@daily', tz: 'UTC' })
+    time.advance((3 * 24 + 5) * 60 * MIN)
+    expect(await team.scheduleTick()).toMatchObject({ sent: [], skipped: [expect.any(Number)] })
+    expect(await texts(team, 'work')).toEqual([])
+    expect((await team.scheduleList()).schedules[0]!.next).toBe('2026-01-05T00:00:00.000Z')
+  })
+
+  it('a cron schedule stops after --times and at --until', async () => {
+    const { team, time } = memoryBoard()
+    await team.scheduleCreate({ channel: 'work', text: 'counted', cron: '@hourly', tz: 'UTC', times: 2 })
+    await team.scheduleCreate({ channel: 'work', text: 'until', cron: '@hourly', tz: 'UTC', until: '2026-01-01T03:30:00.000Z' })
+    for (let i = 0; i < 6; i++) {
+      time.advance(60 * MIN)
+      await team.scheduleTick()
+    }
+    expect((await texts(team, 'work')).sort()).toEqual(['counted', 'counted', 'until', 'until', 'until'])
+    expect((await team.scheduleList()).schedules).toEqual([])
+  })
+
+  it('refuses a cron schedule that is not one, as data that says why', async () => {
+    const { team } = memoryBoard()
+    const refusal = async (request: Record<string, unknown>) => {
+      const error = await team.scheduleCreate({ channel: 'work', text: 'x', ...request } as never).then(() => undefined, (failure: { reason: string; message: string; hint?: string }) => failure)
+      return error && { reason: error.reason, message: error.message, hint: error.hint }
+    }
+    expect(await refusal({ cron: '0 9 * * MOM' })).toMatchObject({ reason: 'invalid_schedule', hint: 'Did you mean MON?' })
+    expect(await refusal({ cron: '61 * * * *' })).toMatchObject({ reason: 'invalid_schedule', message: expect.stringContaining('61') })
+    expect(await refusal({ cron: '0 0 31 2 *' })).toMatchObject({ reason: 'invalid_schedule', message: expect.stringContaining('never') })
+    expect(await refusal({ cron: '@daily', tz: 'Mars/Olympus_Mons' })).toMatchObject({ reason: 'invalid_schedule', message: expect.stringContaining('Mars/Olympus_Mons') })
+    expect(await refusal({ cron: '@daily', every: 600 })).toMatchObject({ reason: 'invalid_schedule' })
+    expect(await refusal({ cron: '@daily', at: '2026-01-02T00:00:00.000Z' })).toMatchObject({ reason: 'invalid_schedule' })
+    expect(await refusal({ every: 600, tz: 'UTC' })).toMatchObject({ reason: 'invalid_schedule' })
+    // Its first send is more than a year out: the next 29 February is in 2028.
+    expect(await refusal({ cron: '0 0 29 2 *', tz: 'UTC' })).toMatchObject({ reason: 'invalid_schedule', message: expect.stringContaining('year') })
+    expect((await team.scheduleList()).schedules).toEqual([])
+  })
+
+  it('a caller who may not post in the channel is refused for that before its cron or zone is read', async () => {
+    const time = clock()
+    const backend = file({ memory: true, principal: 'local:user:ada', now: time.now })
+    const held = { principal: 'local:user:ada', profile: 'bot', can: { dev: ['read', 'post'] }, token: 'jti-1' } as Parameters<typeof backend.scheduleCreate>[0]
+    expect(await backend.scheduleCreate(held, { channel: 'work', text: 'x', cron: '@bogus', tz: 'x'.repeat(65) }).catch((error: { reason: string }) => error.reason)).toBe('not_found')
+    expect(await backend.scheduleCreate(held, { channel: 'dev', text: 'x', cron: '@daily', tz: 'x'.repeat(65) }).catch((error: { reason: string }) => error.reason)).toBe('invalid_schedule')
+    expect(await backend.scheduleCreate(held, { channel: 'dev', text: 'x', cron: 5 as never }).catch((error: { reason: string }) => error.reason)).toBe('invalid_schedule')
+  })
+
   it('two tickers on one board file send each slot once', async () => {
     const dir = tempDir()
     const time = clock()
@@ -159,6 +239,26 @@ describe('schedules', () => {
     a.close()
     b.close()
   })
+})
+
+describe('mu schedule --cron', () => {
+  it('makes a cron schedule read in --tz, or in the zone of the machine that makes it, lists it, and refuses a bad one as data', async () => {
+    const dir = tempDir()
+    const made = await cli(dir, ['schedule', 'work', 'standup', '--cron', '0 9 * * MON-FRI', '--tz', 'Europe/Bucharest', '--json'])
+    expect(made.code).toBe(0)
+    expect(JSON.parse(made.stdout).schedule).toMatchObject({ cron: '0 9 * * MON-FRI', tz: 'Europe/Bucharest', every: null })
+    const here = await cli(dir, ['schedule', 'work', 'nightly', '--cron', '@daily', '--json'], { env: { TZ: 'America/New_York' } })
+    expect(JSON.parse(here.stdout).schedule).toMatchObject({ cron: '@daily', tz: 'America/New_York' })
+    const listed = await cli(dir, ['schedule', 'list'])
+    expect(listed.stdout).toMatch(/^\d+ +next \S+ {2}cron '0 9 \* \* MON-FRI' Europe\/Bucharest {2}#work$/m)
+    expect(listed.stdout).toMatch(/^\d+ +next \S+ {2}cron '@daily' America\/New_York {2}#work$/m)
+    const wrong = await cli(dir, ['schedule', 'work', 'x', '--cron', '0 9 * * MOM', '--json'])
+    expect(wrong.code).toBe(2)
+    expect(wrong.stdout).toBe('')
+    expect(JSON.parse(wrong.stderr).error).toMatchObject({ reason: 'invalid_schedule', hint: 'Did you mean MON?' })
+    const plain = await cli(dir, ['schedule', 'work', 'x', '--every', '1h', '--cron', '@daily'])
+    expect([plain.code, plain.stderr]).toEqual([2, expect.stringContaining('not both')])
+  }, 60_000)
 })
 
 describe('the daemon', () => {
@@ -265,6 +365,30 @@ describe('the daemon', () => {
     expect(await after.leases!.holder('tick')).toBeNull()
     after.close()
   }, 40_000)
+
+  it('the daemon sends a cron schedule at its time, once, however often it ticks after', async () => {
+    const { team, time } = memoryBoard()
+    time.advance(7 * 60 * MIN)
+    // 09:30 in Bucharest is 07:30 UTC in winter.
+    const schedule = await team.scheduleCreate({ channel: 'work', text: 'standup', cron: '30 9 * * *', tz: 'Europe/Bucharest' })
+    const stop = new AbortController()
+    const log: string[] = []
+    let ticks = 0
+    // Each pause between ticks is a minute on the test's clock: an hour of ticking.
+    await runDaemon({
+      team,
+      stop: stop.signal,
+      log: (line) => log.push(`${time.now().toISOString()} ${line}`),
+      deps: { now: () => time.now().getTime() },
+      sleep: async () => {
+        time.advance(MIN)
+        if (++ticks >= 60) stop.abort()
+      },
+    })
+    expect(log).toEqual([`2026-01-01T07:30:00.000Z sent      schedule ${schedule.id}`])
+    const sent = (await team.readChannel({ channel: 'work' })).threads.map((thread) => [thread.message.text, thread.message.at])
+    expect(sent).toEqual([['standup', '2026-01-01T07:30:00.000Z']])
+  })
 
   it.each(RETIRED)('a %s left from before board modules makes mu daemon run and mu serve refuse, with the module that does what it did', async (name) => {
     const dir = tempDir()
@@ -738,4 +862,99 @@ export default board({
     expect(run.code).toBe(1)
     expect(JSON.parse(run.stderr).error).toMatchObject({ reason: 'timeout', data: { thread: 2 } })
   }, 30_000)
+})
+
+describe('the systemd user unit', () => {
+  it('restarts after a crash but not after a clean exit, starts with the session, and holds no secret', () => {
+    const text = unit({ board: 'main', program: ['/usr/bin/node', '/opt/mu ster/cli.js', 'daemon', 'run', '--module', '/home/ada/100%/$HOME.ts'], dir: '/home/ada/.muster', log: '/home/ada/.config/muster/logs/daemon-main.log', env: { PATH: '/usr/bin:/bin', MUSTER_BOARD: 'main' }, envFile: '/home/ada/.config/systemd/user/muster-daemon-main.env', cwd: '/home/ada/work' })
+    const lines = text.split('\n')
+    expect(lines).toContain('Restart=on-failure')
+    expect(lines).toContain('RestartSec=30')
+    expect(lines).toContain('TimeoutStopSec=60')
+    expect(lines).toContain('StartLimitIntervalSec=0')
+    expect(lines).toContain('WantedBy=default.target')
+    expect(lines).toContain('Type=simple')
+    // Each argument is one word: a space stays inside it, % is not a specifier and $ not a variable.
+    expect(lines).toContain('ExecStart="/usr/bin/node" "/opt/mu ster/cli.js" "daemon" "run" "--module" "/home/ada/100%%/$$HOME.ts"')
+    expect(lines).toContain('Environment="MUSTER_DIR=/home/ada/.muster"')
+    expect(lines).toContain('Environment="PATH=/usr/bin:/bin"')
+    expect(lines).toContain('Environment="MUSTER_BOARD=main"')
+    expect(lines).toContain('EnvironmentFile=/home/ada/.config/systemd/user/muster-daemon-main.env')
+    expect(lines).toContain('WorkingDirectory=/home/ada/work')
+    expect(lines).toContain('StandardOutput=append:/home/ada/.config/muster/logs/daemon-main.log')
+    expect(lines).toContain('StandardError=append:/home/ada/.config/muster/logs/daemon-main.log')
+    // In Environment= only % is special to systemd; a quote and a backslash are escaped.
+    expect(unit({ board: 'a', program: ['x'], log: 'l', env: { ODD: 'a "b" \\c $d 5%' } }).split('\n')).toContain('Environment="ODD=a \\"b\\" \\\\c $d 5%%"')
+    expect(unit({ board: 'a', program: ['x'], log: 'l' })).not.toContain('EnvironmentFile=')
+  })
+
+  it('writes a secret into its environment file, quoted so systemd reads it back as it was', () => {
+    expect(envFile({ GITHUB_TOKEN: 'ghp_value', ODD: 'a "b" \\c $d `e` 5%' })).toBe('GITHUB_TOKEN="ghp_value"\nODD="a \\"b\\" \\\\c \\$d \\`e\\` 5%"\n')
+  })
+})
+
+describe('mu daemon install on Linux (systemctl faked)', () => {
+  it('writes for launchd on macOS, systemd on Linux, and neither elsewhere, unless a stand-in says which', () => {
+    expect([managerFor({}, 'darwin'), managerFor({}, 'linux'), managerFor({}, 'win32')]).toEqual(['launchd', 'systemd', null])
+    expect([managerFor({ MUSTER_SYSTEMCTL: '/x' }, 'darwin'), managerFor({ MUSTER_LAUNCHCTL: '/x' }, 'linux')]).toEqual(['systemd', 'launchd'])
+  })
+
+  /** A systemctl that notes each call, and says a unit is enabled once `enable` ran for it. */
+  const fakeSystemctl = (dir: string, extra = '') => {
+    const calls = join(dir, 'systemctl.calls')
+    const fake = join(dir, 'systemctl')
+    writeFileSync(fake, `#!/bin/sh\n${extra}echo "$@" >> ${calls}\ncase "$2" in enable) touch ${dir}/enabled;; disable) rm -f ${dir}/enabled;; is-enabled) [ -f ${dir}/enabled ] || exit 1;; esac\nexit 0\n`, { mode: 0o755 })
+    return { calls, env: { MUSTER_SYSTEMCTL: fake } }
+  }
+  const seen = (calls: string) => (existsSync(calls) ? readFileSync(calls, 'utf8').trim().split('\n') : [])
+
+  it('writes the unit and an owner-only environment file, reloads, enables and starts it; status, reset and uninstall follow', async () => {
+    const dir = tempDir()
+    const { calls, env } = fakeSystemctl(dir)
+    const secret = { GITHUB_WEBHOOK_SECRET: 'whsec_value' }
+    const unitAt = join(dir, '.config', 'systemd', 'user', 'muster-daemon-main.service')
+    const envAt = join(dir, '.config', 'systemd', 'user', 'muster-daemon-main.env')
+    const installed = await cli(dir, ['daemon', 'install', '--env', 'GITHUB_WEBHOOK_SECRET', '--json'], { env: { ...env, ...secret } })
+    expect(installed.code).toBe(0)
+    expect(JSON.parse(installed.stdout)).toMatchObject({ installed: unitAt, secrets: envAt })
+    expect(seen(calls)).toEqual(['--user show-environment', '--user daemon-reload', '--user enable --now muster-daemon-main.service'])
+    const text = readFileSync(unitAt, 'utf8')
+    expect(text).not.toContain('whsec_value')
+    expect(text).toContain(`EnvironmentFile=${envAt}`)
+    expect(text).toMatch(/^ExecStart=.*"daemon" "run"$/m)
+    expect(readFileSync(envAt, 'utf8')).toBe('GITHUB_WEBHOOK_SECRET="whsec_value"\n')
+    expect(statSync(unitAt).mode & 0o777).toBe(0o600)
+    expect(statSync(envAt).mode & 0o777).toBe(0o600)
+    expect(JSON.parse((await cli(dir, ['daemon', 'status', '--json'], { env })).stdout).installed).toBe(true)
+    // Installing again rewrites both, still owner-only, and restarts what runs; without --env the secrets file goes.
+    chmodSync(unitAt, 0o644)
+    expect((await cli(dir, ['daemon', 'install'], { env })).code).toBe(0)
+    expect(statSync(unitAt).mode & 0o777).toBe(0o600)
+    expect(existsSync(envAt)).toBe(false)
+    expect(readFileSync(unitAt, 'utf8')).not.toContain('EnvironmentFile=')
+    expect(seen(calls).slice(3)).toEqual(['--user is-enabled --quiet muster-daemon-main.service', '--user show-environment', '--user daemon-reload', '--user enable --now muster-daemon-main.service', '--user restart muster-daemon-main.service'])
+    const reset = await cli(dir, ['daemon', 'reset'], { env })
+    expect(reset.stdout).toContain('started   muster-daemon-main.service')
+    expect(seen(calls)).toContain('--user start muster-daemon-main.service')
+    expect((await cli(dir, ['daemon', 'uninstall'], { env })).stdout).toBe(`removed  ${unitAt}\n`)
+    expect(existsSync(unitAt)).toBe(false)
+    expect(seen(calls).slice(-2)).toEqual(['--user disable --now muster-daemon-main.service', '--user daemon-reload'])
+    expect((await cli(dir, ['daemon', 'uninstall'], { env })).stdout).toBe('not installed\n')
+  }, 60_000)
+
+  it('says so clearly on a machine with no systemd, and writes nothing', async () => {
+    const dir = tempDir()
+    const missing = await cli(dir, ['daemon', 'install', '--json'], { env: { MUSTER_SYSTEMCTL: join(dir, 'no-such-systemctl') } })
+    expect(missing.code).toBe(1)
+    expect(JSON.parse(missing.stderr).error).toMatchObject({ reason: 'no_service_manager', message: expect.stringContaining('no systemd user manager') })
+    // systemctl there, but no user manager to talk to, as in a container or a session without one.
+    const { env } = fakeSystemctl(dir, `[ "$2" = show-environment ] && { echo 'Failed to connect to bus: No medium found' >&2; exit 1; }\n`)
+    const unreachable = await cli(dir, ['daemon', 'install'], { env })
+    expect(unreachable.code).toBe(1)
+    expect(unreachable.stderr).toContain('Failed to connect to bus: No medium found')
+    expect(existsSync(join(dir, '.config', 'systemd'))).toBe(false)
+    // Status and uninstall still answer.
+    expect(JSON.parse((await cli(dir, ['daemon', 'status', '--json'], { env: { MUSTER_SYSTEMCTL: join(dir, 'no-such-systemctl') } })).stdout).installed).toBe(false)
+    expect((await cli(dir, ['daemon', 'uninstall'], { env: { MUSTER_SYSTEMCTL: join(dir, 'no-such-systemctl') } })).stdout).toBe('not installed\n')
+  }, 60_000)
 })

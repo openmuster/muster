@@ -1,9 +1,9 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
 import { Failure, misuse } from '../failure.ts'
-import { actorId, channelScope, inScope, KIND, labelFilter, matchesLabels, profileName, type By, type Caller, type Message } from '../model.ts'
+import { actorId, channelPath, channelScope, inScope, KIND, labelFilter, labelKey, labelValue, LIMITS, matchesLabels, messageText, profileName, type By, type Caller, type Message } from '../model.ts'
 import { append, type Draft } from '../store/log.ts'
-import { allowed, authorize, byOf, findMessage, fingerprintBy, limitOf, messageFor, once, type Context, type IdempotencyMatch } from './context.ts'
-import { hooks, post, type PostRequest } from './messages.ts'
+import { allowed, appendAs, authorize, byOf, findMessage, fingerprintBy, limitOf, messageFor, once, type Context, type IdempotencyMatch } from './context.ts'
+import { hooks, post, reply, type PostRequest } from './messages.ts'
 
 export const LEASE_MIN_S = 30
 export const LEASE_DEFAULT_S = 900
@@ -304,7 +304,7 @@ export function setBudget(ctx: Context, caller: Caller, request: { channel: stri
   if (request.usd !== null && !(Number.isFinite(request.usd) && request.usd > 0)) throw misuse('invalid_budget', 'A budget is an amount in dollars, more than 0.')
   if (caller.can !== undefined && !allowed(caller, channel, 'manage')) throw new Failure('forbidden', `You can't set a budget for "${channel}".`)
   return ctx.db.write(() => {
-    append(ctx.db, { type: 'budget.set', by: byOf(caller), channel, data: { channel, usd: request.usd } }, ctx.now().toISOString())
+    appendAs(ctx, caller, { type: 'budget.set', by: byOf(caller), channel, data: { channel, usd: request.usd } }, ctx.now().toISOString())
     return { channel, usd: request.usd, spent: spent(ctx, channel) }
   })
 }
@@ -510,6 +510,133 @@ export function plan(ctx: Context, caller: Caller, request: { channel: string; t
   )
 }
 
+/** One task of a staged plan: what `tasks create` takes, with the text as a title and an optional body. */
+export type StagedTask = { title: string; body?: string; labels?: Record<string, string>; assignee?: string }
+
+/** Stages that run in order, each task of a stage waiting for every task of the one before, and a note they all read. */
+export type StagedPlan = { channel: string; note?: string; stages: StagedTask[][]; idempotencyKey?: string; idempotencyMatch?: IdempotencyMatch }
+
+export type Staged = { note: Message | null; stages: Task[][] }
+
+/** The label that points each task of a staged plan at the plan's note, by the note's ID. */
+const NOTE_LABEL = 'note'
+
+const TASK_FIELDS = ['title', 'body', 'labels', 'assignee']
+const PLAN_FIELDS = ['channel', 'note', 'stages', 'idempotencyKey', 'idempotencyMatch']
+const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value)
+
+/** Runs a check that throws a `Failure`, and keeps what it said under a path instead. */
+function checked<T>(problems: { path: string; message: string }[], path: string, check: () => T): T | undefined {
+  try {
+    return check()
+  } catch (error) {
+    if (!(error instanceof Failure)) throw error
+    problems.push({ path, message: error.message })
+    return undefined
+  }
+}
+
+/**
+ * A staged plan as it will be written, checked whole before anything is: it comes from a file or a request,
+ * so nothing about its shape is taken on trust. Every problem is named by its path (`stages[1][2].title`),
+ * with the checks `tasks create` makes.
+ */
+function stagesOf(request: StagedPlan): { channel: string; note: string | null; stages: { text: string; labels: Record<string, string>; for: string | undefined }[][] } {
+  const problems: { path: string; message: string }[] = []
+  const problem = (path: string, message: string) => void problems.push({ path, message })
+  if (!isRecord(request)) throw misuse('invalid_plan', 'A staged plan is { "channel", "note", "stages" }.')
+  for (const key of Object.keys(request)) if (!PLAN_FIELDS.includes(key)) problem(key, `"${key}" isn't part of a staged plan: it has ${PLAN_FIELDS.slice(0, 3).join(', ')}.`)
+  const channel = typeof request.channel === 'string' ? checked(problems, 'channel', () => channelPath(request.channel)) : (problem('channel', 'A staged plan names the channel its tasks go in.'), undefined)
+  let note: string | null = null
+  if (request.note !== undefined) {
+    if (typeof request.note !== 'string') problem('note', 'The note is text.')
+    else note = checked(problems, 'note', () => messageText(request.note!)) ?? null
+  }
+  const stages: { text: string; labels: Record<string, string>; for: string | undefined }[][] = []
+  if (!Array.isArray(request.stages) || request.stages.length === 0) problem('stages', 'A staged plan is a list of stages, with at least one.')
+  else {
+    const total = request.stages.reduce((sum: number, stage: unknown) => sum + (Array.isArray(stage) ? stage.length : 0), 0)
+    if (total > PLAN_MAX) problem('stages', `A plan holds at most ${PLAN_MAX} tasks; this one has ${total}.`)
+    request.stages.forEach((stage: unknown, s) => {
+      const at = `stages[${s}]`
+      if (!Array.isArray(stage) || stage.length === 0) return problem(at, 'A stage is a list of tasks, with at least one.')
+      // Every task of the next stage waits for each of this one's, and a task waits for at most NEEDS_MAX.
+      if (s < request.stages.length - 1 && stage.length > NEEDS_MAX) problem(at, `A stage another follows holds at most ${NEEDS_MAX} tasks, as a task waits for at most ${NEEDS_MAX}; this one has ${stage.length}.`)
+      stages.push(
+        stage.map((task: unknown, t) => {
+          const here = `${at}[${t}]`
+          if (!isRecord(task)) {
+            problem(here, `A task is { ${TASK_FIELDS.map((field) => `"${field}"`).join(', ')} }.`)
+            return { text: '', labels: {}, for: undefined }
+          }
+          for (const key of Object.keys(task)) if (!TASK_FIELDS.includes(key)) problem(`${here}.${key}`, `"${key}" isn't part of a staged task: it has ${TASK_FIELDS.join(', ')}.${key === 'needs' ? ' A task waits for the stage before it.' : ''}`)
+          const { title, body, labels, assignee } = task
+          if (typeof title !== 'string' || title.trim().length === 0) problem(`${here}.title`, 'A task needs a title.')
+          else if (/[\r\n]/.test(title)) problem(`${here}.title`, 'A title is one line: put the rest in "body".')
+          if (body !== undefined && typeof body !== 'string') problem(`${here}.body`, 'A body is text.')
+          const text = typeof title === 'string' ? (typeof body === 'string' && body.length > 0 ? `${title}\n\n${body}` : title) : ''
+          if (typeof title === 'string' && title.length > 0) checked(problems, typeof body === 'string' ? `${here}.body` : `${here}.title`, () => messageText(text))
+          const clean: Record<string, string> = {}
+          if (labels !== undefined && !isRecord(labels)) problem(`${here}.labels`, 'Labels are { "key": "value" }.')
+          else if (labels !== undefined) {
+            if (Object.keys(labels).length > LIMITS.labels) problem(`${here}.labels`, `A task carries at most ${LIMITS.labels} labels.`)
+            for (const [key, value] of Object.entries(labels)) {
+              const path = `${here}.labels.${key}`
+              if (note !== null && key === NOTE_LABEL) problem(path, `The plan has a note, and "${NOTE_LABEL}" is the label that points each task at it.`)
+              else if (typeof value !== 'string') problem(path, 'A label\'s value is text.')
+              else if (checked(problems, path, () => labelKey(key)) !== undefined && checked(problems, path, () => labelValue(key, value)) !== undefined) clean[key] = value
+            }
+          }
+          let assigned: string | undefined
+          if (assignee !== undefined) assigned = typeof assignee === 'string' ? checked(problems, `${here}.assignee`, () => profileName(assignee)) : (problem(`${here}.assignee`, "An assignee is a profile's name."), undefined)
+          return { text, labels: clean, for: assigned }
+        }),
+      )
+    })
+  }
+  if (problems.length) {
+    const shown = problems.slice(0, 3).map((each) => `${each.path}: ${each.message}`).join(' ')
+    throw new Failure('invalid_plan', `The plan has ${problems.length === 1 ? 'a problem' : `${problems.length} problems`}, so nothing was written. ${shown}${problems.length > 3 ? ` And ${problems.length - 3} more.` : ''}`, { exit: 2, data: { errors: problems } })
+  }
+  return { channel: channel!, note, stages }
+}
+
+/**
+ * Queues a staged plan in one write: the note first, as a message of its own in the plan's channel, then each
+ * stage's tasks, each waiting for every task of the stage before (`needs`) and labelled with the note's ID.
+ * It writes what posting the note and a `tasks create` for each task would, in the same order.
+ */
+export function planStages(ctx: Context, caller: Caller, request: StagedPlan): Staged {
+  const plan = stagesOf(request)
+  const recall = (ref: { note: number | null; stages: number[][] }): Staged => ({
+    note: ref.note === null ? null : findMessage(ctx.db, ref.note)!,
+    stages: ref.stages.map((ids) => ids.map((id) => view(ctx, id))),
+  })
+  return once(
+    ctx,
+    caller,
+    request.idempotencyKey,
+    fingerprintBy(request, { op: 'tasks.stages', ...plan }, { op: 'tasks.stages', channel: plan.channel }),
+    (emit) => {
+      const note = plan.note === null ? null : postInside(ctx, caller, { channel: plan.channel, text: plan.note }, emit)
+      const pointer: Record<string, string> = note === null ? {} : { [NOTE_LABEL]: String(note.id) }
+      let before: number[] = []
+      const stages = plan.stages.map((stage) => {
+        const made = stage.map((task) => {
+          const root = postInside(ctx, caller, { channel: plan.channel, text: task.text, labels: { ...task.labels, ...pointer } }, emit)
+          makeTask(ctx, caller, root, { needs: before, for: task.for }, emit)
+          return root.id
+        })
+        before = made
+        return made
+      })
+      const ref = { note: note?.id ?? null, stages }
+      return { answer: recall(ref), ref }
+    },
+    recall,
+  )
+}
+
 export type ClaimRequest = {
   id?: number
   /** Take the oldest ready task in this channel or subtree. */
@@ -694,6 +821,98 @@ export function unblock(ctx: Context, caller: Caller, request: { id: number }): 
     emit({ type: `task.${restingState(ctx, needs)}`, by: byOf(caller), channel: root.channel, thread: root.id, data: { id: row.id, from: 'blocked' } })
     return { task: view(ctx, row.id), changed: true }
   })
+}
+
+/** The most tasks one answer reaches: as many as a plan makes. */
+const ANSWER_MAX = PLAN_MAX
+
+export type AnswerRequest = {
+  /** The tasks to answer, by ID. Give these or `channel`. */
+  ids?: number[]
+  /** Every task blocked with `kind` in this channel, or under it with a trailing `/`, that the caller may read. */
+  channel?: string
+  /** The hold kind a task must be blocked with to be answered. Default `needs_input`. */
+  kind?: string
+  /** The answer, posted as a reply in each task's thread. */
+  text: string
+  idempotencyKey?: string
+}
+
+/** A task an answer left alone, and why: it isn't blocked, or it is blocked for something other than the kind asked about. */
+export type AnswerSkip = { id: number; reason: 'not_blocked' | 'other_kind'; message: string }
+export type Answered = { answered: { task: Task; reply: Message }[]; skipped: AnswerSkip[] }
+
+/**
+ * Answers many held tasks in one write: a reply in each one's thread with the same text, then an unblock,
+ * each with the checks it takes on its own. A task that isn't blocked with the kind asked about is skipped,
+ * and said so. Any other refusal is about the task it names, and they are all returned together: then
+ * nothing is written, so an answer never reaches some of the tasks it was meant for and not the rest.
+ */
+export function answer(ctx: Context, caller: Caller, request: AnswerRequest): Answered {
+  const text = messageText(request.text)
+  const kind = request.kind ?? 'needs_input'
+  if (!KIND.test(kind)) throw misuse('invalid_kind', `"${kind}" isn't a kind.`, 'A kind is lowercase letters, numbers, ".", "_" and "-".')
+  const byIds = request.ids !== undefined
+  if (byIds === (request.channel !== undefined)) throw misuse('invalid_args', 'Name the tasks to answer, or a channel, not both.', 'mu tasks answer <id>... "<text>", or mu tasks answer --channel <channel> "<text>".')
+  if (byIds && (!Array.isArray(request.ids) || request.ids.length === 0 || !request.ids.every(isId))) throw misuse('invalid_id', 'Name the tasks to answer by their IDs.')
+  const ids = byIds ? [...new Set(request.ids)] : []
+  if (ids.length > ANSWER_MAX) throw misuse('too_many_tasks', `An answer reaches at most ${ANSWER_MAX} tasks.`, 'Answer them in several writes.')
+  const scope = byIds ? null : channelScope(request.channel!)
+  const nested: Context = { ...ctx, db: { ...ctx.db, write: (fn) => fn() } }
+  const recall = (ref: { answered: [number, number][]; skipped: AnswerSkip[] }): Answered => ({
+    answered: ref.answered.map(([id, replyId]) => ({ task: view(ctx, id), reply: findMessage(ctx.db, replyId)! })),
+    skipped: ref.skipped,
+  })
+  return once(
+    ctx,
+    caller,
+    request.idempotencyKey,
+    { op: 'tasks.answer', ids, channel: scope, kind, text },
+    () => {
+      // The tasks a channel holds that are waiting on this kind of answer, oldest first: one the caller can't read isn't there for it.
+      const targets = byIds
+        ? ids
+        : (ctx.db.raw.prepare("select id from tasks where state = 'blocked' and hold_kind = ? order by id").all(kind) as { id: number }[])
+            .map((row) => ({ id: row.id, root: findMessage(ctx.db, row.id) }))
+            .filter(({ root }) => root !== null && !root.deleted && inScope(root.channel, scope!) && allowed(caller, root.channel, 'read'))
+            .map(({ id }) => id)
+      if (targets.length > ANSWER_MAX) throw new Failure('too_many_tasks', `${targets.length} tasks in ${request.channel} wait on ${kind}, and an answer reaches at most ${ANSWER_MAX}.`, { hint: 'Narrow it to a channel under this one, or name the tasks by ID.' })
+      const answered: [number, number][] = []
+      const skipped: AnswerSkip[] = []
+      const errors: { id: number; reason: string; message: string }[] = []
+      for (const id of targets) {
+        try {
+          const { row } = taskFor(ctx, caller, id)
+          if (row.state !== 'blocked') {
+            skipped.push({ id, reason: 'not_blocked', message: `Task ${id} is ${row.state}, not blocked.` })
+            continue
+          }
+          if (row.hold_kind !== kind) {
+            skipped.push({ id, reason: 'other_kind', message: `Task ${id} is blocked as ${row.hold_kind}, not ${kind}.` })
+            continue
+          }
+          // The same two writes, with the same checks, as answering it on its own: the reply first, so whoever
+          // takes the task next finds the answer in its thread.
+          const posted = reply(nested, caller, { to: id, text })
+          unblock(nested, caller, { id })
+          answered.push([id, posted.id])
+        } catch (error) {
+          if (!(error instanceof Failure)) throw error
+          errors.push({ id, reason: error.reason, message: error.message })
+        }
+      }
+      if (errors.length) {
+        const named = errors.map((error) => `#${error.id} ${error.reason}`).join(', ')
+        throw new Failure('answer_refused', `${errors.length} of ${targets.length} ${targets.length === 1 ? 'task' : 'tasks'} can't be answered (${named}), so none was.`, {
+          hint: 'Leave those out, or have their owner answer them.',
+          data: { errors },
+        })
+      }
+      const ref = { answered, skipped }
+      return { answer: recall(ref), ref }
+    },
+    recall,
+  )
 }
 
 export function reopen(ctx: Context, caller: Caller, request: { id: number; round?: boolean }): { task: Task; changed: boolean } {

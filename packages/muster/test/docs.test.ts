@@ -1,11 +1,11 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import ts from 'typescript'
 import { describe, expect, it } from 'vitest'
 import { cli, tempDir } from './helpers.ts'
 import { GLOBAL } from '../src/cli/args.ts'
-import { HELP } from '../src/cli/help.ts'
+import { HELP, startHelp } from '../src/cli/help.ts'
 import { SPECS } from '../src/cli/main.ts'
 import { FILE_MAX } from '../src/core/files.ts'
 import { LEASE_DEFAULT_S, LEASE_MAX_S, LEASE_MIN_S, NEEDS_MAX, PLAN_MAX, RESULT_MAX } from '../src/core/tasks.ts'
@@ -105,8 +105,10 @@ describe('docs and skills', () => {
     expect(broken).toEqual([])
   })
 
-  it('the CLI reference page is what mu help prints', () => {
-    expect(readFileSync(join(root, 'packages/muster/docs/04-reference/01-cli.md'), 'utf8')).toContain(HELP)
+  it('the CLI reference page is what mu help and mu help --all print', () => {
+    const page = readFileSync(join(root, 'packages/muster/docs/04-reference/01-cli.md'), 'utf8')
+    expect(page).toContain(HELP)
+    expect(page).toContain(startHelp())
   })
 
   it('every reason the code refuses with is on the errors page', () => {
@@ -137,6 +139,20 @@ describe('docs and skills', () => {
     const types = [...log.matchAll(/case '([a-z_.]+)':/g)].map((match) => match[1]!)
     expect(types.length).toBeGreaterThan(25)
     expect(types.filter((type) => !page.includes('`' + type + '`'))).toEqual([])
+  })
+
+  it('no two pages in a section share a number: the number orders them, and gives each its own place', () => {
+    const docs = join(root, 'packages/muster/docs')
+    const shared: string[] = []
+    for (const section of readdirSync(docs, { withFileTypes: true }).filter((entry) => entry.isDirectory())) {
+      const byNumber = new Map<string, string[]>()
+      for (const name of readdirSync(join(docs, section.name))) {
+        const number = /^(\d+)-/.exec(name)?.[1]
+        if (number) byNumber.set(number, [...(byNumber.get(number) ?? []), name])
+      }
+      for (const names of byNumber.values()) if (names.length > 1) shared.push(`${section.name}: ${names.join(', ')}`)
+    }
+    expect(shared).toEqual([])
   })
 
   it('every page the index links to exists, and every page is linked from the index', () => {
@@ -247,7 +263,13 @@ describe('the TypeScript the docs show', () => {
         return parsed.get(file)
       }
       const program = ts.createProgram([join(dir, block.name)], options(dir), host)
-      for (const diagnostic of ts.getPreEmitDiagnostics(program)) {
+      // Only the block's own files are checked: muster's source is checked once by `pnpm typecheck`, and
+      // checking all of it again for every block is what made this test take minutes on a busy machine.
+      // What a block does with muster's types is still an error in the block's file.
+      const own = program.getSourceFiles().filter((file) => [dir, realpathSync(dir)].some((at) => file.fileName.startsWith(`${at}/`)))
+      expect(own.map((file) => file.fileName)).toContainEqual(expect.stringMatching(new RegExp(`/${block.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`)))
+      const diagnostics = [...program.getOptionsDiagnostics(), ...program.getGlobalDiagnostics(), ...own.flatMap((file) => [...program.getSyntacticDiagnostics(file), ...program.getSemanticDiagnostics(file)])]
+      for (const diagnostic of diagnostics) {
         failed.push(`${where(block)}: ${ts.flattenDiagnosticMessageText(diagnostic.messageText, '\n')}`)
       }
     }

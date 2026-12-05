@@ -4,14 +4,15 @@ import { RELEASE_HOSTS, VERSION, releaseTarball } from '../version.ts'
 import { ask as askForUpdate, checkPath, readChecked, updateNotice } from './update.ts'
 import { readFileSync } from 'node:fs'
 import type { Filter } from '../core/reads.ts'
-import type { PlanTask, Task, TaskState } from '../core/tasks.ts'
+import type { PlanTask, StagedPlan, Task, TaskState } from '../core/tasks.ts'
 import { cursorAhead, Failure, misuse } from '../failure.ts'
 import { ROOT, board, type Board } from '../handle.ts'
 import type { Host } from '../watch/host.ts'
 import { processStart } from '../process.ts'
-import { cursor, duration, GLOBAL, id, list, on, pairs, parse, str, type Flags, type Parsed, type Spec } from './args.ts'
+import { cursor, duration, GLOBAL, id, list, on, pairs, parse, str, type Flags, type Parsed, type Spec, distance } from './args.ts'
+import { findPage, pageText, readPages, searchDocs } from './docs.ts'
 import { claimFolder, dropClaim, heldClaim, keepClaim, type Holder } from './claims.ts'
-import { eventLine, messageLines, reportText, span, taskRow, taskState, jsonText, terminalText, threadLines, who } from './format.ts'
+import { eventLine, messageLines, outageText, reportText, span, taskRow, taskState, jsonText, terminalText, threadLines, who } from './format.ts'
 import { FAILING_PAUSE, clashWithWorkflows, daemonWorkflows, runDaemon } from '../daemon/daemon.ts'
 import { keepSecret } from '../config/redact.ts'
 import { leftover, refuseRetired } from '../config/retired.ts'
@@ -22,11 +23,16 @@ import { DESCRIPTION_READ_MAX, descriptionFile, FillRefused, fillResults, imageP
 import { DROPPED, HOOKS_LEASE, armHooks, ping, why } from '../daemon/hooks.ts'
 import { GAVE_UP, checkWrite } from '../daemon/check.ts'
 import * as guard from '../daemon/guard.ts'
+import { boardOpened } from '../daemon/lease.ts'
+import { hasFolder, releaseLock, takeLock } from '../daemon/worker-lock.ts'
 import { answer as answerMcp, headerProblem as mcpHeaders } from './mcp.ts'
 import { stopAll as stopMcpTasks } from './mcp-tasks.ts'
 import * as launchd from '../daemon/launchd.ts'
+import { managerFor, services } from '../daemon/service.ts'
+import * as systemd from '../daemon/systemd.ts'
 import { configDir } from './claims.ts'
-import { HELP, helpFor } from './help.ts'
+import { HELP, helpFor, startHelp } from './help.ts'
+import { SHELLS, completion, type Shell } from './completion.ts'
 import { PLAIN, painter, type Paint } from './colour.ts'
 import { DOCTOR_SPEC, doctor, doctorText } from './doctor.ts'
 import { mkdtempSync, rmSync } from 'node:fs'
@@ -46,11 +52,12 @@ import { boardHost, isThisMachine, sandboxPlan, secretIn, type SandboxPlan } fro
 import { outsideAuthors } from '../runner/outside.ts'
 import { resolve as resolvePath } from 'node:path'
 import { http } from '../backend/http.ts'
-import { openBoard } from './open.ts'
+import { openBoard, whereOf } from './open.ts'
 import { isLoopback, listen, type Authenticate } from '../serve/server.ts'
 import { boardKey, dropRetiredKeys, retiredKeys, rotateKey } from '../serve/token.ts'
 import { loadOidc } from '../serve/oidc.ts'
-import { actorId, fileName, INVISIBLE, profileName } from '../model.ts'
+import { armInbound } from '../serve/inbound.ts'
+import { actorId, fileName, INVISIBLE, parseCause, profileName, WAKE_REFUSED } from '../model.ts'
 import { fileURLToPath } from 'node:url'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -122,6 +129,28 @@ async function moduleWatchers(run: Run) {
       return { name: watcher.name, tail: watcher.tail, as: watcher.as, holder: held?.holder ?? null, lag: behind }
     }),
   )
+}
+
+/** How far back `mu daemon status` looks for wake-ups refused at the hop limit, in events. */
+const REFUSED_LOOK = 5000
+
+/**
+ * The wake-ups refused at the hop limit in the latest stretch of the log: how many, and the latest. A
+ * loop that was stopped is something to look at, so status says so; `mu tail --type wake.refused` lists them.
+ */
+async function refusedWakes(run: Run): Promise<{ limit: number; count: number; latest: number | null; looked: number }> {
+  const root = (run.team as unknown as Record<symbol, () => Board>)[ROOT]!()
+  const head = await root.head()
+  const read = (after: number) => root.events({ after, filter: { types: [WAKE_REFUSED] }, limit: 1000, through: head })
+  // A board compacted past that stretch reads what it holds.
+  const page = await read(Math.max(0, head - REFUSED_LOOK)).catch((error) => {
+    if ((error as { reason?: string }).reason === 'cursor_compacted') return read(0)
+    throw error
+  })
+  const latest = page.events.at(-1)
+  // The limit the latest refusal was past, as it recorded it: a watcher or hook may have its own.
+  const limit = typeof latest?.data.limit === 'number' ? latest.data.limit : run.team.hopLimit
+  return { limit, count: page.events.length, latest: latest?.seq ?? null, looked: REFUSED_LOOK }
 }
 
 /** What a module declares, by name, for the check against workflows.json. */
@@ -340,7 +369,15 @@ const filterOf = (parsed: Parsed, channelAt: number): Filter => {
 
 const FEED: Spec = { value: ['re', 'by', 'mentions', 'text', 'for', 'after', 'timeout', 'last'], many: ['label', 'type', 'kind'], bool: ['root'] }
 
-type Command = { spec: Spec; run: (run: Run, parsed: Parsed) => Promise<number | void> }
+/** A command, and how it is run. One with `board: false` reads nothing of a board's, and runs with none opened. */
+type Command = { spec: Spec; board?: false; run: (run: Run, parsed: Parsed) => Promise<number | void> }
+
+/** The board a command that opens none is given: it has no reason to touch it. */
+const NO_BOARD = new Proxy({} as Board, {
+  get(_, key) {
+    throw new Error(`This command opens no board, and read its ${String(key)}.`)
+  },
+})
 
 const WRITE: Spec = { value: ['file', 'idempotency-key', 'after', 'if-revision'], many: ['label', 'attach'], bool: ['no-sync'] }
 
@@ -566,7 +603,7 @@ const commands: Record<string, Command> = {
   },
 
   workflow: {
-    spec: { value: ['on'], many: ['arg'] },
+    spec: { value: ['on', 'pid'], many: ['arg'] },
     async run(run, parsed) {
       const verb = parsed.positionals[0]
       if (verb === 'list') {
@@ -584,7 +621,23 @@ const commands: Record<string, Command> = {
         const sent = await run.team.workflowRequest({ name, on: target, args: pairs(list(parsed.flags, 'arg'), 'arg') })
         return print(run, sent, () => `requested  ${name}  on #${target}  (seq ${sent.seq})`)
       }
-      throw misuse('invalid_workflow', 'Use: mu workflow list, or mu workflow run <name> --on <id> [--arg k=v]...')
+      if (verb === 'lock' || verb === 'unlock') {
+        const channel = parsed.positionals[1]
+        if (channel === undefined) throw misuse('invalid_channel', `Name the run's channel: mu workflow ${verb} cards/card-12 --pid $$.`)
+        const pid = Number(str(parsed.flags, 'pid'))
+        if (!Number.isInteger(pid) || pid <= 0) throw misuse('invalid_pid', `mu workflow ${verb} needs --pid: the process that holds the lock while it runs.`, 'In a shell script, --pid $$.')
+        // Kept beside the board's file: what works a run on this machine, of this board and no other.
+        const where = run.team.backend.where
+        if (run.team.backend.kind !== 'file' || !hasFolder(where)) throw new Failure('board_elsewhere', `The board at ${where} keeps no worker locks here.`, { hint: 'Run it on the machine the board\'s file is on, as mu serve does.' })
+        if (verb === 'unlock') {
+          releaseLock(where, channel, pid)
+          return print(run, { channel, pid, held: false }, () => `unlocked  ${channel}`)
+        }
+        const other = takeLock(where, channel, pid)
+        if (other !== null) throw new Failure('worker_running', `A worker of ${channel} is still going on this board: pid ${other.pid}.`, { hint: 'It takes the run\'s ready tasks: leave them to it.', data: { pid: other.pid } })
+        return print(run, { channel, pid, held: true }, () => `locked  ${channel}  for pid ${pid}`)
+      }
+      throw misuse('invalid_workflow', 'Use: mu workflow list, mu workflow run <name> --on <id> [--arg k=v]..., or mu workflow lock|unlock <channel> --pid <pid>')
     },
   },
 
@@ -697,10 +750,23 @@ const commands: Record<string, Command> = {
 
   doctor: {
     spec: DOCTOR_SPEC,
+    // It opens the board itself: a board it can't open, such as a URL with no token, is a problem it reports.
+    board: false,
     async run(run, parsed) {
-      const report = await doctor({ team: run.team, flags: parsed.flags, env: run.io.env, service: (module) => (module ? serviceOf(module) : guardOf(parsed.flags, run.io.env)) })
-      print(run, report, () => doctorText(report))
-      return report.checks.every((check) => check.ok) ? 0 : 1
+      let team: Board | Failure
+      try {
+        team = openBoard(whereOf(parsed.flags, run.io.env))
+      } catch (error) {
+        if (!(error instanceof Failure)) throw error
+        team = error
+      }
+      try {
+        const report = await doctor({ team, flags: parsed.flags, env: run.io.env, service: (module) => (module ? serviceOf(module) : guardOf(parsed.flags, run.io.env)) })
+        print(run, report, () => doctorText(report))
+        return report.checks.every((check) => check.ok) ? 0 : 1
+      } finally {
+        if (!(team instanceof Failure)) team.close()
+      }
     },
   },
 
@@ -731,6 +797,45 @@ const commands: Record<string, Command> = {
           `held by     ${done.held.by}`,
         ].join('\n'),
       )
+    },
+  },
+
+  completion: {
+    spec: {},
+    board: false,
+    async run(run, parsed) {
+      const shell = parsed.positionals[0]
+      if (shell === undefined) throw misuse('missing_shell', 'Name a shell: mu completion zsh, bash or fish.')
+      if (!(SHELLS as readonly string[]).includes(shell)) {
+        const meant = SHELLS.find((known) => distance(shell.toLowerCase(), known) <= 2)
+        throw misuse('unknown_shell', `mu completion has no script for "${shell}".`, meant ? `Did you mean mu completion ${meant}?` : 'One of: zsh, bash, fish.')
+      }
+      const script = completion(shell as Shell)
+      print(run, { shell, script }, () => script)
+    },
+  },
+
+  docs: {
+    spec: { value: ['limit'] },
+    board: false,
+    async run(run, parsed) {
+      const pages = readPages()
+      const [topic, ...rest] = parsed.positionals
+      if (topic === 'search') {
+        const query = rest.join(' ')
+        if (!query.trim()) throw misuse('missing_query', 'Say what to look for: mu docs search <words>.')
+        const limit = str(parsed.flags, 'limit')
+        if (limit !== undefined && !/^[1-9][0-9]*$/.test(limit)) throw misuse('invalid_limit', '--limit takes a whole number above 0.')
+        const results = searchDocs(pages, query, limit === undefined ? 10 : Number(limit))
+        const width = Math.max(0, ...results.map((found) => found.topic.length))
+        return print(run, { results }, () => (results.length === 0 ? 'nothing found' : results.map((found) => `${found.topic.padEnd(width)}  ${found.heading}`).join('\n')))
+      }
+      if (topic === undefined) {
+        const width = Math.max(...pages.map((page) => page.topic.length))
+        return print(run, { topics: pages.map(({ topic, path, title, description }) => ({ topic, path, title, description })) }, () => pages.map((page) => `${page.topic.padEnd(width)}  ${page.title}`).join('\n'))
+      }
+      const page = findPage(pages, topic)
+      print(run, { topic: page.topic, path: page.path, title: page.title, description: page.description, markdown: page.markdown }, () => pageText(page))
     },
   },
 
@@ -844,7 +949,7 @@ const commands: Record<string, Command> = {
   },
 
   schedule: {
-    spec: { value: ['in', 'at', 'every', 'times', 'until', 'file'], bool: ['no-sync'] },
+    spec: { value: ['in', 'at', 'every', 'cron', 'tz', 'times', 'until', 'file'], bool: ['no-sync'] },
     async run(run, parsed) {
       const verb = parsed.positionals[0]
       if (verb === 'list' || verb === undefined) {
@@ -852,7 +957,7 @@ const commands: Record<string, Command> = {
         return print(run, found, () =>
           found.schedules.length === 0
             ? 'no schedules'
-            : found.schedules.map((schedule) => `${String(schedule.id).padEnd(6)}  next ${schedule.next}  ${schedule.every ? `every ${span(schedule.every * 1000)}  ` : ''}${schedule.thread ? `#${schedule.thread}` : `#${schedule.channel}`}`).join('\n'),
+            : found.schedules.map((schedule) => `${String(schedule.id).padEnd(6)}  next ${schedule.next}  ${schedule.every ? `every ${span(schedule.every * 1000)}  ` : ''}${schedule.cron ? `cron '${schedule.cron}' ${schedule.tz}  ` : ''}${schedule.thread ? `#${schedule.thread}` : `#${schedule.channel}`}`).join('\n'),
         )
       }
       if (verb === 'cancel') {
@@ -863,12 +968,15 @@ const commands: Record<string, Command> = {
       const within = flag('in')
       const at = flag('at') ?? (within !== undefined ? new Date(Date.now() + duration(within, 'in') * 1000).toISOString() : undefined)
       const every = flag('every')
-      if (at === undefined && every === undefined) throw misuse('invalid_schedule', 'Say when: --in 30m, --at <time>, or --every 30m.')
+      const cron = flag('cron')
+      if (at === undefined && every === undefined && cron === undefined) throw misuse('invalid_schedule', "Say when: --in 30m, --at <time>, --every 30m, or --cron '0 9 * * MON-FRI'.")
       const schedule = await run.team.scheduleCreate({
         ...(/^#?[1-9][0-9]*$/.test(verb) ? { thread: id(verb) } : { channel: verb }),
         text: textOf(parsed, 1, run.io),
         ...(at !== undefined ? { at } : {}),
         ...(every !== undefined ? { every: duration(every, 'every') } : {}),
+        // Read in this machine's zone unless --tz says otherwise, and kept with the schedule, wherever the board is.
+        ...(cron !== undefined ? { cron, tz: flag('tz') ?? new Intl.DateTimeFormat().resolvedOptions().timeZone } : flag('tz') !== undefined ? { tz: flag('tz')! } : {}),
         ...(flag('times') !== undefined ? { times: Number(flag('times')) } : {}),
         ...(flag('until') !== undefined ? { until: flag('until')! } : {}),
         ...(on(parsed.flags, 'no-sync') ? { noSync: true } : {}),
@@ -1154,8 +1262,13 @@ const commands: Record<string, Command> = {
       // Who a request with no token is from, when the module says so: board({ serve: { authenticate } }).
       const authenticate = run.module && !run.module.error ? ((run.team as unknown as Record<symbol, unknown>)[Symbol.for('muster.authenticate')] as Authenticate | undefined) : undefined
       if (authenticate) run.io.err('sign-in  requests with no token are named by the module\'s authenticate')
+      // The module's inbound webhooks: a secret that isn't set stops the board before it listens, as a sync's does,
+      // rather than leave a webhook that refuses every delivery and says so only in its log.
+      const inbound = run.module && !run.module.error ? (run.team.inbound ?? []) : []
+      const outgoing = run.module && !run.module.error ? (run.team.hooks ?? []).map((hook) => hook.secret) : []
+      armInbound(inbound, run.io.env, outgoing)
       try {
-        serving = await listen({ backend: run.team.backend, key, retired: retiredKeys(me.where), port, host, hosts: allowed, mcp, mcpHeaders, allowJoins, oidc, log: (line) => run.io.err(line), ...(authenticate ? { authenticate } : {}) })
+        serving = await listen({ backend: run.team.backend, key, retired: retiredKeys(me.where), port, host, hosts: allowed, mcp, mcpHeaders, allowJoins, oidc, log: (line) => run.io.err(line), ...(authenticate ? { authenticate } : {}), ...(inbound.length ? { inbound, env: run.io.env, outgoing } : {}) })
         self = serving.url
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code === 'EADDRINUSE') throw new Failure('port_in_use', `Port ${port} is taken.`, { hint: 'Pass --port, or stop what holds it.' })
@@ -1168,7 +1281,18 @@ const commands: Record<string, Command> = {
       run.io.out(`mcp    ${serving.url}/mcp`)
       if (!isLoopback(host)) run.io.out(`listen ${host}  for ${allowed.join(', ')}`)
       if (allowJoins) run.io.out(`joins  open: mu join <url> --as <name>, then mu join approve <code>`)
+      for (const hook of inbound) run.io.out(`inbound ${serving.url}/inbound/${hook.name}  ${hook.creates === 'task' ? (hook.ready ? 'a task' : 'a held task') : 'a message'} in ${hook.channel}`)
       if (oidc.length) run.io.out(`oidc   ${oidc.length === 1 ? '1 workload signs' : `${oidc.length} workloads sign`} in with mu token exchange: ${oidc.map((trust) => trust.name).join(', ')}`)
+      // What follows reads the board: its file is opened without blocking, so the server answers its health check
+      // while another process holds it.
+      let opened = false
+      try {
+        opened = await boardOpened(run.team.backend, run.io.stop)
+      } finally {
+        // Stopped, or the board can't be opened at all: the port is given back, as when it stops later.
+        if (!opened) await serving.close()
+      }
+      if (!opened) return 0
       if (on(parsed.flags, 'no-token')) {
         // A server's output usually ends up in a log: a token there is a token anyone reading the log holds.
         run.io.out('token  none printed: make one with mu token create')
@@ -1312,42 +1436,53 @@ const commands: Record<string, Command> = {
         }
         return 0
       }
+      // launchd on macOS, a systemd user unit on Linux; none elsewhere, where only install refuses.
+      const manager = managerFor(run.io.env)
+      const service = manager ? services[manager] : null
       if (verb === 'install') {
+        if (!manager) throw new Failure('no_service_manager', `mu daemon install knows launchd on macOS and systemd on Linux, not ${process.platform}.`, { hint: "Run mu daemon run under the supervisor you have, and treat exit 0 as \"don't restart\"." })
         const cliPath = fileURLToPath(new URL('./bin.ts', import.meta.url)).replace(/\/src\/cli\/bin\.ts$/, '/src/cli/bin.ts')
         // A module is recorded by its absolute path, the default one too, and run from the folder it was installed from.
         // The mu that was run, not one a module's project re-exec'd into: that one can vanish with an npm i, and the service with it.
         const program = [process.execPath, invokedAs() ?? process.argv[1] ?? cliPath, 'daemon', 'run', ...(run.module ? ['--module', run.module.path] : [])]
         const log = join(configDir(), 'logs', `daemon-${name}.log`)
-        // launchd starts it with almost no environment: it needs a PATH to find agents and mu, and which board and config.
+        // A service manager starts it with almost no environment: it needs a PATH to find agents and mu, and which board and config.
         const env: Record<string, string> = { PATH: run.io.env.PATH ?? '/usr/bin:/bin' }
         for (const key of ['MUSTER_BOARD', 'MUSTER_CONFIG']) if (run.io.env[key]) env[key] = run.io.env[key]!
         // A board named with --board is the one the service runs, and the one its restart guard is kept for.
         if (str(parsed.flags, 'board') !== undefined) env.MUSTER_BOARD = name
-        // What your sync and watchers need, by name: its value now is written into the file, which only you can read.
+        // What your sync and watchers need, by name: its value now is written into a file only you can read. The
+        // LaunchAgent holds it; a systemd unit names a file of its own beside it, so the unit holds no secret.
+        const secrets: Record<string, string> = {}
         for (const key of list(parsed.flags, 'env')) {
           if (run.io.env[key] === undefined) throw misuse('missing_env', `${key} isn't set, so there is nothing to give the daemon.`)
-          env[key] = run.io.env[key]!
+          secrets[key] = run.io.env[key]!
         }
         // Installing again is trying again: a daemon the restart guard stopped starts afresh.
         guard.reset(guardAt)
         const cwd = process.cwd()
-        const path = launchd.install({ board: name, program, ...(run.io.env.MUSTER_DIR ? { dir: run.io.env.MUSTER_DIR } : {}), env, log, home: run.io.env.HOME ?? homedir(), ...(run.module ? { cwd } : {}) })
-        return print(run, { installed: path, log, ...(run.module ? { module: run.module.path, cwd } : {}) }, () => [`installed  ${path}`, `log        ${log}`, ...(run.module ? [`module     ${run.module.path}`, `cwd        ${cwd}`] : []), 'starts at login, restarts after a crash', list(parsed.flags, 'env').length ? `carries    ${list(parsed.flags, 'env').join(' ')}` : 'pass --env NAME for each secret your sync, watchers or outgoing webhooks need'].join('\n'))
+        const home = run.io.env.HOME ?? homedir()
+        const xdg = run.io.env.XDG_CONFIG_HOME
+        const common = { board: name, program, ...(run.io.env.MUSTER_DIR ? { dir: run.io.env.MUSTER_DIR } : {}), log, ...(run.module ? { cwd } : {}) }
+        const path = manager === 'systemd' ? systemd.install({ ...common, env, secrets, home, ...(xdg ? { xdg } : {}) }) : launchd.install({ ...common, env: { ...env, ...secrets }, home })
+        const kept = manager === 'systemd' && Object.keys(secrets).length ? systemd.envPath(name, home, xdg) : null
+        return print(run, { installed: path, log, ...(kept ? { secrets: kept } : {}), ...(run.module ? { module: run.module.path, cwd } : {}) }, () => [`installed  ${path}`, `log        ${log}`, ...(kept ? [`secrets    ${kept}`] : []), ...(run.module ? [`module     ${run.module.path}`, `cwd        ${cwd}`] : []), 'starts at login, restarts after a crash', list(parsed.flags, 'env').length ? `carries    ${list(parsed.flags, 'env').join(' ')}` : 'pass --env NAME for each secret your sync, watchers or outgoing webhooks need'].join('\n'))
       }
       if (verb === 'uninstall') {
-        const removed = launchd.uninstall({ board: name, home: run.io.env.HOME ?? homedir() })
+        const home = run.io.env.HOME ?? homedir()
+        const removed = manager === 'systemd' ? systemd.uninstall({ board: name, home, ...(run.io.env.XDG_CONFIG_HOME ? { xdg: run.io.env.XDG_CONFIG_HOME } : {}) }) : manager === 'launchd' ? launchd.uninstall({ board: name, home }) : { path: '', wasLoaded: false }
         return print(run, removed, () => (removed.wasLoaded ? `removed  ${removed.path}` : 'not installed'))
       }
       if (verb === 'reset') {
         // The starts counted before the module loaded, too: a module whose install was broken.
         const launched = run.module ? guard.reset(launchGuard(run.module.path)) : null
         const parked = guard.reset(guardAt) ?? launched
-        const installed = launchd.loaded(name)
-        if (installed) launchd.start(name)
+        const installed = service?.loaded(name) ?? false
+        if (installed) service!.start(name)
         return print(run, { reset: parked !== null, started: installed }, () =>
           [
             parked ? `reset     stopped since ${parked.at}` : 'reset     it had not stopped',
-            installed ? `started   ${launchd.label(name)}` : 'not installed: start it with mu daemon run',
+            installed ? `started   ${service!.label(name)}` : 'not installed: start it with mu daemon run',
           ].join('\n'),
         )
       }
@@ -1359,24 +1494,34 @@ const commands: Record<string, Command> = {
         if (loaded) daemonWorkflows(declaredIn(run, loaded))
         // A file from before board modules, left in the config folder: run and serve refuse to start while it is there.
         const retired = leftover().map((file) => file.path)
-        const running = launchd.loaded(name)
+        const running = service?.loaded(name) ?? false
         const watching = loaded ? await moduleWatchers(run) : []
         // The module's sync, by name, and which host holds its lease. Its secrets aren't read: status runs where they aren't.
         const syncHolder = loaded && run.team.sync.length ? ((await run.team.backend.leases?.holder('sync'))?.holder ?? null) : null
-        const syncing = loaded ? run.team.sync.map((each) => ({ key: each.key, type: each.type, env: each.env, holder: syncHolder })) : []
+        // A platform the sync found down, as the board keeps it: whichever process found it.
+        const down = loaded && run.team.sync.length ? await (run.team.backend.syncOutages?.() ?? []) : []
+        const syncing = loaded
+          ? run.team.sync.map((each) => {
+              const outage = down.find((found) => found.key === each.key)
+              return { key: each.key, type: each.type, env: each.env, holder: syncHolder, outage: outage ? { times: outage.times, since: outage.since, until: outage.until } : null }
+            })
+          : []
         const sending = loaded ? await moduleHooks(run) : []
+        // Status reads what it can: a board it can't open has its own line elsewhere, and this one waits.
+        const refused = await refusedWakes(run).catch(() => null)
         const module = run.module ? { path: run.module.path, ...(run.module.error ? { error: run.module.error.toJSON() } : {}), watchers: watching, sync: syncing, ...(sending.length ? { hooks: sending } : {}) } : null
         // A module watcher nothing holds is declared and not running: the module may be fine, and nothing hosts it.
         const idle = watching.filter((watcher) => watcher.holder === null)
-        return print(run, { installed: running, parked: kept.parked ? { ...kept.parked, retry: guard.retryAt(kept.parked) } : null, starts: recent, module, ...(retired.length ? { retired } : {}) }, () =>
+        return print(run, { installed: running, parked: kept.parked ? { ...kept.parked, retry: guard.retryAt(kept.parked) } : null, starts: recent, module, ...(refused ? { hops: refused } : {}), ...(retired.length ? { retired } : {}) }, () =>
           [
             `service   ${running ? 'loaded' : 'not installed'}`,
             kept.parked ? `stopped   since ${kept.parked.at}: ${kept.parked.why} It tries again at ${guard.retryAt(kept.parked)}, or now with mu daemon reset.` : `restarts  ${recent} quick starts in ${guard.RESTART_WINDOW / 60_000} minutes; it stops at ${guard.RESTART_LIMIT}`,
             run.module ? `module    ${run.module.path}${run.module.error ? `  not loaded: ${run.module.error.message}` : ''}` : `module    none: watchers, sync and outgoing webhooks are declared in one, ${defaultModule()} or --module`,
             ...watching.map((watcher) => `watch     ${watcher.name}  ${tailText(watcher.tail)}${watcher.as ? `  as ${watcher.as}` : ''}  ${watcher.holder ? `held by ${watcher.holder}` : 'not running'}  ${watcher.lag === null ? 'not started' : `lag ${watcher.lag}${watcher.lag >= LAG_PAGE ? '+' : ''}`}`),
-            ...syncing.map((each) => `sync      ${each.key}  ${each.type}${each.env.length ? `  reads ${each.env.join(' ')}` : ''}  ${each.holder ? `held by ${each.holder}` : 'not running'}`),
+            ...syncing.map((each) => `sync      ${each.key}  ${each.type}${each.env.length ? `  reads ${each.env.join(' ')}` : ''}  ${each.holder ? `held by ${each.holder}` : 'not running'}${each.outage ? `  ${outageText(each.outage)}` : ''}`),
             ...sending.map((hook) => `hook      ${hook.name}  ${new URL(hook.url).host}  ${tailText(hook.tail)}  ${hook.holder ? `held by ${hook.holder}` : 'not running'}  ${hook.lag === null ? 'not started' : `lag ${hook.lag}${hook.lag >= LAG_PAGE ? '+' : ''}`}`),
             ...(idle.length || (sending.length && !sending[0]!.holder) ? [`warning   declared but not started: ${[...idle.map((watcher) => watcher.name), ...(sending.length && !sending[0]!.holder ? sending.map((hook) => hook.name) : [])].join(' ')}. Run mu daemon run or mu serve with this module, or start() it in your own process.`] : []),
+            ...(refused && refused.count > 0 ? [`warning   ${refused.count} ${refused.count === 1 ? 'wake-up' : 'wake-ups'} refused at the hop limit in the last ${refused.looked} events, the latest at ${refused.latest}, past a limit of ${refused.limit}: a loop was stopped. mu wait --type wake.refused --after ${refused.latest! - 1} shows it.`] : []),
             ...retired.map((path) => `warning   ${path} is no longer read: mu daemon run and mu serve refuse to start until it is moved into a board module and deleted.`),
           ].join('\n'),
         )
@@ -1387,7 +1532,7 @@ const commands: Record<string, Command> = {
 
   tasks: {
     spec: {
-      value: ['state', 'limit', 'for', 'lease', 'ready', 'wait', 'result', 'kind', 'file', 'idempotency-key', 'by', 'hold', 'reason'],
+      value: ['state', 'limit', 'for', 'lease', 'ready', 'wait', 'result', 'kind', 'file', 'idempotency-key', 'by', 'hold', 'reason', 'channel'],
       many: ['label', 'needs', 'from', 'attach'],
       bool: ['claim', 'no-sync', 'round', 'pool', 'none', 'no-count', 'latest'],
     },
@@ -1395,7 +1540,7 @@ const commands: Record<string, Command> = {
   },
 }
 
-const TASK_VERBS = ['create', 'claim', 'renew', 'release', 'complete', 'fail', 'block', 'unblock', 'reopen', 'cancel', 'assign', 'needs', 'run'] as const
+const TASK_VERBS = ['create', 'claim', 'renew', 'release', 'complete', 'fail', 'block', 'unblock', 'answer', 'reopen', 'cancel', 'assign', 'needs', 'run', 'plan'] as const
 
 /**
  * The flags each verb takes. `tasks` parses the flags of all of them, so without this a flag only another
@@ -1412,11 +1557,13 @@ const TASK_FLAGS: Record<(typeof TASK_VERBS)[number] | 'list', readonly string[]
   fail: ['reason', 'no-count'],
   block: ['reason', 'kind'],
   unblock: [],
+  answer: ['channel', 'kind', 'file', 'idempotency-key'],
   reopen: ['round'],
   cancel: [],
   assign: ['for', 'pool'],
   needs: ['none'],
   run: [...CLAIM_FLAGS, 'result'],
+  plan: ['idempotency-key'],
 }
 
 function refuseOtherVerbsFlags(verb: keyof typeof TASK_FLAGS, flags: Flags) {
@@ -1626,6 +1773,33 @@ async function tasks(run: Run, parsed: Parsed): Promise<number | void> {
       const done = await run.team.taskUnblock({ id: id(target, 'a task') })
       return print(run, { task: done.task, outcome: done.changed ? 'unblocked' : 'unchanged' }, () => outcomeLine(run, done.changed ? 'unblocked' : 'unchanged', done.task, now()))
     }
+    case 'answer': {
+      // The text is the last argument, or --file, or - for stdin; every argument before it names a task.
+      const channel = str(parsed.flags, 'channel')
+      const kind = str(parsed.flags, 'kind')
+      const fromFile = str(parsed.flags, 'file') !== undefined
+      const args = parsed.positionals.slice(1)
+      const named = fromFile ? args : args.slice(0, -1)
+      if (channel !== undefined && named.length) throw misuse('invalid_args', '--channel answers every task held in it: leave out the IDs.', `Or name the tasks without --channel: mu tasks answer ${named.join(' ')} "<text>".`)
+      const usage = 'mu tasks answer <id>... "<text>", or mu tasks answer --channel <channel> "<text>".'
+      if (channel === undefined && named.length === 0) throw misuse(args.length ? 'empty_text' : 'invalid_args', args.length ? 'Give the answer after the IDs, or --file <path>.' : 'Name the tasks to answer, or --channel <channel>, and the answer.', usage)
+      const last = fromFile ? undefined : args.at(-1)
+      if (!fromFile && last === undefined) throw misuse('empty_text', 'Give the answer, or --file <path>.', usage)
+      const text = fromFile ? textOf(parsed, 0, run.io) : last === '-' ? run.io.stdin() : last!
+      const done = await run.team.taskAnswer({
+        ...(channel !== undefined ? { channel } : { ids: named.map((each) => id(each, 'a task')) }),
+        ...(kind !== undefined ? { kind } : {}),
+        text,
+        ...key(parsed.flags),
+      })
+      return print(run, done, () => {
+        const lines = [
+          ...done.answered.map((each) => outcomeLine(run, 'answered', each.task, now())),
+          ...done.skipped.map((each) => `skipped   ${run.paint.dim(`#${each.id}`)}  ${each.message}`),
+        ]
+        return lines.length ? lines.join('\n') : `no tasks blocked as ${kind ?? 'needs_input'} in ${channel}`
+      })
+    }
     case 'reopen': {
       const done = await run.team.taskReopen({ id: id(target, 'a task'), ...(on(parsed.flags, 'round') ? { round: true } : {}) })
       return print(run, { task: done.task, outcome: done.changed ? 'reopened' : 'unchanged' }, () => outcomeLine(run, done.changed ? 'reopened' : 'unchanged', done.task, now()))
@@ -1648,6 +1822,30 @@ async function tasks(run: Run, parsed: Parsed): Promise<number | void> {
     }
     case 'run':
       return runTask(run, parsed, target, me)
+    case 'plan': {
+      if (target === undefined || parsed.positionals.length > 2) throw misuse('invalid_plan', 'Give one staged plan: mu tasks plan - with its JSON on stdin, or mu tasks plan <file>.')
+      let source: string
+      try {
+        source = target === '-' ? run.io.stdin() : readFileSync(target, 'utf8')
+      } catch (error) {
+        throw misuse('invalid_plan', `Couldn't read the plan at ${target}: ${(error as NodeJS.ErrnoException).code === 'ENOENT' ? 'no such file' : (error as Error).message}.`)
+      }
+      let staged: StagedPlan
+      try {
+        staged = JSON.parse(source) as StagedPlan
+      } catch {
+        throw misuse('invalid_plan', `${target === '-' ? 'What came on stdin' : target} isn't JSON, so it isn't a staged plan.`, 'A staged plan is { "channel", "note", "stages": [[{ "title", "body", "labels", "assignee" }]] }.')
+      }
+      // A keyed plan is a list; a staged one is an object. Each has its own command.
+      if (Array.isArray(staged)) throw misuse('invalid_plan', 'That is a plan of keyed tasks, not of stages.', `Queue it with mu tasks create <channel> --file ${target === '-' ? '-' : target}, or write { "channel", "note", "stages" }.`)
+      const made = await run.team.taskPlanStages({ ...staged, ...key(parsed.flags) })
+      return print(run, made, () =>
+        [
+          ...(made.note ? [`note     ${run.paint.dim(`#${made.note.id}`)}  #${made.note.channel}`] : []),
+          ...made.stages.flatMap((stage, at) => stage.map((task) => `created  ${run.paint.dim(`#${task.id}`)}  ${run.paint.state(task.state)}${' '.repeat(Math.max(1, 9 - task.state.length))}stage ${at + 1}`)),
+        ].join('\n'),
+      )
+    }
   }
 }
 
@@ -1922,8 +2120,9 @@ async function runClaimed(run: Run, parsed: Parsed, agent: Agent, me: Holder, cw
   }
   const leaseS = (Date.parse(claimed.task.claim!.until) - Date.now()) / 1000
   const env: Record<string, string> = { MUSTER_TASK: String(task), ...(me.profile ? { MUSTER_PROFILE: me.profile } : {}), ...pairs(list(parsed.flags, 'env'), 'env') }
-  // With the board's address goes what its owner said of the network it is on, or the agent's own mu would refuse it.
-  for (const name of ['MUSTER_DIR', 'MUSTER_BOARD', 'MUSTER_URL', 'MUSTER_TOKEN', 'MUSTER_CONFIG', 'MUSTER_INSECURE_HTTP']) if (run.io.env[name]) env[name] = run.io.env[name]!
+  // With the board's address goes what its owner said of the network it is on, or the agent's own mu would refuse it,
+  // and what woke this run, so what the agent writes is one hop further from a person than what woke it.
+  for (const name of ['MUSTER_DIR', 'MUSTER_BOARD', 'MUSTER_URL', 'MUSTER_TOKEN', 'MUSTER_CONFIG', 'MUSTER_INSECURE_HTTP', 'MUSTER_CAUSE']) if (run.io.env[name]) env[name] = run.io.env[name]!
   const timeout = str(parsed.flags, 'timeout')
   // An agent that worked this task before picks its own session back up: it remembers what it read and tried.
   const before = (await run.team.readThread({ id: task })).message.labels
@@ -2358,7 +2557,7 @@ async function cloudTask(run: Run, parsed: Parsed, where: string, agent: (typeof
     agent: { ...agent, command: () => ({ bin: 'mu', args: inner }) },
     prompt: '',
     // A claim made for it here is the one it takes there: the claim's token, for this task alone.
-    env: { MUSTER_AGENT_ENV: passed.join(','), MUSTER_RUNNER: runner.name, ...(held.claimToken ? { MUSTER_CLAIM_TOKEN: held.claimToken } : {}) },
+    env: { MUSTER_AGENT_ENV: passed.join(','), MUSTER_RUNNER: runner.name, ...(held.claimToken ? { MUSTER_CLAIM_TOKEN: held.claimToken } : {}), ...(parseCause(run.io.env.MUSTER_CAUSE) ? { MUSTER_CAUSE: run.io.env.MUSTER_CAUSE! } : {}) },
     board: { url, token },
     ...(modelKey ? { model: { key: modelKey } } : {}),
     ...(repo ? { repo, install: !on(parsed.flags, 'no-install') } : {}),
@@ -2620,16 +2819,6 @@ const ALIASES: Record<string, string> = {
   send: 'post',
 }
 
-const distance = (a: string, b: string): number => {
-  let row = Array.from({ length: b.length + 1 }, (_, at) => at)
-  for (let i = 1; i <= a.length; i++) {
-    const next = [i]
-    for (let j = 1; j <= b.length; j++) next[j] = Math.min(row[j]! + 1, next[j - 1]! + 1, row[j - 1]! + (a[i - 1] === b[j - 1] ? 0 : 1))
-    row = next
-  }
-  return row[b.length]!
-}
-
 /** The command a name that isn't one was most likely meant to be: what another tool calls it, or a slip of the keys. */
 export function meantCommand(name: string, names: readonly string[]): string | undefined {
   if (Object.hasOwn(ALIASES, name)) return ALIASES[name]
@@ -2651,8 +2840,9 @@ export async function main(argv: readonly string[], given: Io): Promise<number> 
     ? { ...given, out: (text) => given.out(colour.finish(shown(text))), err: (text) => given.err(colour.strip(shown(text))), paint: colour.paint }
     : { ...given, out: (text) => given.out(shown(text)), err: (text) => given.err(shown(text)) }
   const name = argv[0]
+  // A bare `mu`, `mu --help` and `mu help` print where to start; with --all, every command.
   if (name === undefined || name === '--help') {
-    io.out(HELP)
+    io.out(own.includes('--all') ? HELP : startHelp())
     return 0
   }
   if (name === '--version' || name === 'version') {
@@ -2662,12 +2852,12 @@ export async function main(argv: readonly string[], given: Io): Promise<number> 
   // `mu help <command>` and `mu <command> --help` print the one page there is, for a command there is.
   const asked = name === 'help' ? argv[1] : name
   if (asked === undefined || (name === 'help' && (asked.startsWith('--') || asked === 'help'))) {
-    io.out(HELP)
+    io.out(own.includes('--all') ? HELP : startHelp())
     return 0
   }
   if (asked !== 'mcp' && !Object.hasOwn(commands, asked)) {
     const meant = meantCommand(asked, Object.keys(commands))
-    return fail(io, json, meant ? new Failure('unknown_command', `Unknown command "${asked}".`, { exit: 2, hint: `Did you mean mu ${meant}?`, next: ['mu help'] }) : misuse('unknown_command', `Unknown command "${asked}".`, 'mu help lists the commands.'))
+    return fail(io, json, meant ? new Failure('unknown_command', `Unknown command "${asked}".`, { exit: 2, hint: `Did you mean mu ${meant}?`, next: ['mu help --all'] }) : misuse('unknown_command', `Unknown command "${asked}".`, 'mu help --all lists the commands.'))
   }
   if (name === 'help' || own.includes('--help')) {
     // A command's own part of the help, cut from the whole; the whole when it has none.
@@ -2797,9 +2987,11 @@ async function reach(run: Run): Promise<Awaited<ReturnType<Board['whoami']>> | n
 async function dispatch(name: string, command: (typeof commands)[string], parsed: Parsed, io: Io, json: boolean): Promise<number> {
   let team: Board | null = null
   try {
-    const as = str(parsed.flags, 'as') ?? (io.env.MUSTER_PROFILE || undefined)
-    const dir = str(parsed.flags, 'dir') ?? io.env.MUSTER_DIR
-    const boardName = str(parsed.flags, 'board') ?? io.env.MUSTER_BOARD
+    // Nothing of a board's is read, so none is opened: it works where none is set up, or with a URL and no token.
+    if (command.board === false) {
+      const code = await command.run({ team: NO_BOARD, json, io, now: () => Date.now(), paint: io.paint ?? PLAIN }, parsed)
+      return typeof code === 'number' ? code : 0
+    }
     const url = str(parsed.flags, 'url') ?? io.env.MUSTER_URL
     // Asking to join a board at a URL is done with no token: that is what the asker is after.
     const joining = name === 'join' && /^https?:\/\//.test(parsed.positionals[0] ?? '')
@@ -2862,7 +3054,7 @@ async function dispatch(name: string, command: (typeof commands)[string], parsed
       // It carries the job's own token, which is for this board and nowhere else: never over plain http, whatever is set.
       team = board({ backend: http({ url, token: '', insecure: false }), as: null })
     } else {
-      team = openBoard({ url, token: io.env.MUSTER_TOKEN, insecure, dir, name: boardName, as })
+      team = openBoard(whereOf(parsed.flags, io.env))
     }
     const go = async () => {
       const code = await command.run({ team: team!, json: on(parsed.flags, 'json'), io, now: () => Date.now(), paint: io.paint ?? PLAIN, ...(module ? { module } : {}) }, parsed)

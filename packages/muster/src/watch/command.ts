@@ -100,6 +100,16 @@ export function pointer(context: WatchContext): Record<string, string> {
     MUSTER_EVENT: String(event.seq),
     MUSTER_EVENT_TYPE: event.type,
     MUSTER_ATTEMPT: String(context.attempt),
+    // The handle muster made for this run: what the command writes through mu is stamped one hop further on.
+    MUSTER_CAUSE: context.cause,
+  }
+  // A gathered run stands for more than one event: which, as seqs to read them by, never their text.
+  if (context.batch) {
+    env.MUSTER_BATCH_BY = context.batch.by
+    env.MUSTER_BATCH_KEY = context.batch.key
+    env.MUSTER_BATCH_COUNT = String(context.batch.count)
+    env.MUSTER_BATCH_FIRST = String(context.batch.first)
+    env.MUSTER_BATCH_LAST = String(context.batch.last)
   }
   if (watcher.as !== null) env.MUSTER_PROFILE = watcher.as
   // The board the handle has, whatever this process's environment says: a module may name its own.

@@ -36,7 +36,22 @@ export type WatchContext = {
   watcher: { name: string; as: string | null }
   /** Which try this is for this event: 1, then up to 5. */
   attempt: number
+  /**
+   * The cause handle for this run: what it writes with is stamped one hop further from a person than `event`.
+   * `board` writes with it already, and `command()` starts its command with it as `MUSTER_CAUSE`.
+   */
+  cause: string
+  /**
+   * With `coalesce` or `debounceMs`: the events this run stands for, as a pointer, never their text. `key` is
+   * the thread's ID or the channel's path, as `by` says; `first` and `last` are the seqs of the oldest and the
+   * newest, and `count` how many matched between them. `board.events({ after: first - 1, through: last,
+   * filter })` reads them.
+   */
+  batch?: Batch
 }
+
+/** What one gathered run stands for: how many events, the first and last of them, and what they were gathered by. */
+export type Batch = { by: 'thread' | 'channel'; key: string; count: number; first: number; last: number }
 
 /**
  * A watcher declared in code beside the board: what it listens for, and what it does. It runs where
@@ -57,10 +72,27 @@ export type Watch = {
    * of them, once, standing for the rest. For a watcher that wakes an agent who reads the thread itself.
    */
   coalesce?: Duration
+  /**
+   * Gathers events into one run once they stop coming: once no new event has matched in a thread (or a
+   * channel, with `batchBy`) for this long, the run gets the newest, with `batch` saying how many it
+   * stands for. A steady stream still wakes it at `maxWaitMs`, and a full batch at once.
+   */
+  debounceMs?: Duration
+  /** What `coalesce` and `debounceMs` gather by: each thread on its own (a task's events are on its thread), or each channel. Default `thread`. */
+  batchBy?: 'thread' | 'channel'
+  /** The most events one gathered run stands for, from 1 to 500: a batch this full wakes at once. Default 500. */
+  batchMax?: number
+  /** With `debounceMs`: the longest the oldest event in a batch waits, however steady the stream. Default ten times `debounceMs`. */
+  maxWaitMs?: Duration
+  /**
+   * How many hops from a person an event may be and still wake this watcher: the board module's `hopLimit`
+   * unless given. `Infinity` wakes it for every event, for a watcher that only tells a person or keeps a record.
+   */
+  hopLimit?: number
 }
 
 /** A watcher as `board()` checked it: its name beside it, its lengths of time in milliseconds. */
-export type Watcher = Omit<Watch, 'timeout' | 'coalesce'> & { name: string; timeout: number; coalesce?: number }
+export type Watcher = Omit<Watch, 'timeout' | 'coalesce' | 'debounceMs' | 'maxWaitMs'> & { name: string; timeout: number; coalesce?: number; debounceMs?: number; maxWaitMs?: number }
 
 export const DEFAULT_TIMEOUT = 60_000
 const DAY = 86_400_000
@@ -74,7 +106,9 @@ export function millis(value: unknown): number | null {
 }
 
 const NAME = /^[a-z0-9][a-z0-9_.-]{0,63}$/
-const WATCH_KEYS = new Set(['tail', 'run', 'as', 'timeout', 'coalesce'])
+const WATCH_KEYS = new Set(['tail', 'run', 'as', 'timeout', 'coalesce', 'debounceMs', 'batchBy', 'batchMax', 'maxWaitMs', 'hopLimit'])
+/** The most events one gathered run stands for. */
+export const MAX_BATCH = 500
 const FILTER_KEYS = new Set(['channel', 're', 'labels', 'by', 'mentions', 'text', 'types', 'kinds', 'for', 'root'])
 
 const wrong = (name: string, why: string) => new Failure('invalid_watch', `Watcher "${name}" ${why}`, { exit: 2 })
@@ -138,6 +172,31 @@ export function checkWatchers(watch: unknown): Watcher[] {
     if (timeout === null || timeout < 1 || timeout > DAY) throw wrong(name, 'has a "timeout" that isn\'t a length of time from 1ms to 24h, such as "60s".')
     const coalesce = given.coalesce === undefined ? undefined : millis(given.coalesce)
     if (coalesce === null || (coalesce !== undefined && coalesce > DAY)) throw wrong(name, 'has a "coalesce" that isn\'t a length of time up to 24h, such as "30s".')
-    return { name, tail, run: given.run as Watch['run'], timeout, ...(coalesce !== undefined ? { coalesce } : {}), ...(given.as !== undefined ? { as: given.as as string } : {}) }
+    const debounceMs = given.debounceMs === undefined ? undefined : millis(given.debounceMs)
+    if (debounceMs === null || (debounceMs !== undefined && (debounceMs < 1 || debounceMs > DAY))) throw wrong(name, 'has a "debounceMs" that isn\'t a length of time from 1ms to 24h, such as 5000 or "5s".')
+    if (coalesce !== undefined && debounceMs !== undefined) throw wrong(name, 'has both "coalesce" and "debounceMs": it gathers with "coalesce" or "debounceMs", not both.')
+    const gathers = coalesce !== undefined || debounceMs !== undefined
+    for (const key of ['batchBy', 'batchMax'] as const) if (given[key] !== undefined && !gathers) throw wrong(name, `has "${key}", which it takes only with "coalesce" or "debounceMs".`)
+    if (given.maxWaitMs !== undefined && debounceMs === undefined) throw wrong(name, 'has "maxWaitMs", which it takes only with "debounceMs".')
+    const batchBy = given.batchBy
+    if (batchBy !== undefined && batchBy !== 'thread' && batchBy !== 'channel') throw wrong(name, 'has a "batchBy" that isn\'t "thread" or "channel".')
+    const batchMax = given.batchMax
+    if (batchMax !== undefined && !(typeof batchMax === 'number' && Number.isSafeInteger(batchMax) && batchMax >= 1 && batchMax <= MAX_BATCH)) throw wrong(name, `has a "batchMax" that isn't a whole number from 1 to ${MAX_BATCH}.`)
+    const maxWaitMs = debounceMs === undefined ? undefined : given.maxWaitMs === undefined ? Math.min(DAY, debounceMs * 10) : millis(given.maxWaitMs)
+    if (maxWaitMs === null || (maxWaitMs !== undefined && debounceMs !== undefined && (maxWaitMs < debounceMs || maxWaitMs > DAY))) throw wrong(name, 'has a "maxWaitMs" that isn\'t a length of time from its "debounceMs" to 24h.')
+    const hopLimit = given.hopLimit
+    if (hopLimit !== undefined && !(hopLimit === Infinity || (typeof hopLimit === 'number' && Number.isSafeInteger(hopLimit) && hopLimit >= 0))) throw wrong(name, 'has a "hopLimit" that isn\'t a whole number of 0 or more, or Infinity.')
+    return {
+      name,
+      tail,
+      run: given.run as Watch['run'],
+      timeout,
+      ...(coalesce !== undefined ? { coalesce } : {}),
+      ...(debounceMs !== undefined ? { debounceMs, maxWaitMs: maxWaitMs! } : {}),
+      ...(batchBy !== undefined ? { batchBy } : {}),
+      ...(batchMax !== undefined ? { batchMax: batchMax as number } : {}),
+      ...(given.as !== undefined ? { as: given.as as string } : {}),
+      ...(hopLimit !== undefined ? { hopLimit: hopLimit as number } : {}),
+    }
   })
 }

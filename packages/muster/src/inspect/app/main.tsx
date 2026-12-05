@@ -2,10 +2,10 @@ import { Activity, Bell, Hash, ListTodo, Menu, Paperclip, Tag, UserPlus, X } fro
 import { useEffect, useReducer, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react'
 import { createRoot } from 'react-dom/client'
 import type { FeedEvent, ThreadSummary } from '../../core/reads.ts'
-import type { TaskListing } from '../../core/tasks.ts'
-import type { By, Message } from '../../model.ts'
+import type { TaskListing, TaskState } from '../../core/tasks.ts'
+import type { Message } from '../../model.ts'
 import type { JoinRecord } from '../../serve/joins.ts'
-import { initial, openCount, reduce, TABS, tasksFor, type Tab } from './store.ts'
+import { announcements, FIRST_RUN, firstRun, GLYPH, initial, openCount, reduce, TABS, tasksFor, who, type Tab } from './store.ts'
 import { MARK_PATH } from '../mark.ts'
 import { useKeys, type Binding } from './keys.ts'
 import { notices, permission, show, type Permission } from './notify.ts'
@@ -48,10 +48,6 @@ async function call<T>(route: string, args: unknown[] = [], as: string | null = 
   return body.ok as T
 }
 
-const who = (by: By) => {
-  const person = by.principal.slice(by.principal.lastIndexOf(':') + 1)
-  return by.profile ? `${by.profile} via ${person}` : person
-}
 const ago = (at: string) => {
   const s = Math.max(0, Math.round((Date.now() - Date.parse(at)) / 1000))
   return s < 60 ? `${s}s` : s < 3600 ? `${Math.floor(s / 60)}m` : s < 86_400 ? `${Math.floor(s / 3600)}h` : `${Math.floor(s / 86_400)}d`
@@ -87,6 +83,14 @@ function Link(props: { href: string; go: (href: string) => void; on?: boolean; c
  * What makes a row something to open: a click, or Enter once the keyboard has reached it (by Tab, or by
  * J and K). `key` names the row, so the keyboard can come back to it when its thread is closed.
  */
+/** A task's state: its glyph, then its name. The glyph is for the eye; a screen reader says the name. */
+const State = (props: { state: TaskState }) => (
+  <>
+    <span className="glyph" aria-hidden="true">{GLYPH[props.state]}</span>
+    {props.state}
+  </>
+)
+
 const opens = (key: string, open: () => void) => ({
   tabIndex: 0,
   'data-row': key,
@@ -95,6 +99,90 @@ const opens = (key: string, open: () => void) => ({
     if (event.key === 'Enter' && event.target === event.currentTarget) open()
   },
 })
+
+/**
+ * Rows that stand in for a list until the board's first answer: a real row's classes, so each is a real
+ * row's height, with dim dots where its words will be. They are hidden from a screen reader, which hears
+ * the list is busy instead, and nothing moves when the real rows take their place.
+ */
+const SKELETON = [28, 40, 22]
+function Skeleton(props: { kind: 'row' | 'event' | 'thread' }) {
+  const dots = (n: number) => '·'.repeat(n)
+  return (
+    <>
+      {SKELETON.map((width) =>
+        props.kind === 'event' ? (
+          // An event says who and when on a line of its own on a narrow screen, and so does this.
+          <div key={width} className="row event skeleton" aria-hidden="true">
+            <span className="id">{dots(3)}</span>
+            <span className="state">{dots(12)}</span>
+            <span className="text">{dots(width)}</span>
+            <span className="grow" />
+            <span className="meta">{dots(16)}</span>
+          </div>
+        ) : props.kind === 'row' ? (
+          <div key={width} className="row skeleton" aria-hidden="true">
+            <span className="state">{dots(7)}</span>
+            <span className="id">{dots(3)}</span>
+            <span className="text">{dots(width)}</span>
+          </div>
+        ) : (
+          <div key={width} className="thread skeleton" aria-hidden="true">
+            <div className="by">{dots(12)}</div>
+            <div className="text">{dots(width)}</div>
+          </div>
+        ),
+      )}
+    </>
+  )
+}
+
+/**
+ * A board with no tasks yet: what to run first, each command with a button that copies it. The button
+ * keeps the width of its longer word, so saying "copied" moves nothing.
+ */
+function Welcome() {
+  return (
+    <section className="welcome" aria-label="get started">
+      <p>No tasks on this board yet. Start one below, or from a terminal:</p>
+      <ol>
+        {FIRST_RUN.map((step) => (
+          <Step key={step.command} does={step.does} command={step.command} />
+        ))}
+      </ol>
+    </section>
+  )
+}
+
+function Step(props: { does: string; command: string }) {
+  const [said, setSaid] = useState<'copy' | 'copied' | 'selected'>('copy')
+  const command = useRef<HTMLElement>(null)
+  const timer = useRef<ReturnType<typeof setTimeout>>(undefined)
+  useEffect(() => () => clearTimeout(timer.current), [])
+  const say = (word: typeof said) => {
+    setSaid(word)
+    clearTimeout(timer.current)
+    timer.current = setTimeout(() => setSaid('copy'), 2000)
+  }
+  // A browser that won't let the page write to the clipboard gets the command selected, to copy by hand.
+  const copy = () =>
+    navigator.clipboard.writeText(props.command).then(
+      () => say('copied'),
+      () => {
+        if (command.current) window.getSelection()?.selectAllChildren(command.current)
+        say('selected')
+      },
+    )
+  return (
+    <li>
+      <span className="does">{props.does}</span>
+      <code className="command" ref={command}>{props.command}</code>
+      <button className="quiet copy" aria-label={`copy ${props.command}`} onClick={() => void copy()}>
+        <span aria-live="polite">{said}</span>
+      </button>
+    </li>
+  )
+}
 
 type View = { kind: 'activity' } | { kind: 'joins' } | { kind: 'tasks'; tab: Tab } | { kind: 'channel'; path: string }
 
@@ -151,6 +239,11 @@ function App() {
     }
   }
 
+  // The feed below runs from the first render on, so it reads what is on screen now through this, not
+  // the view the page opened on: a channel you went to after is kept up to date too.
+  const refreshNow = useRef(refresh)
+  refreshNow.current = refresh
+
   // Follow the feed: read what happened since the last look, then bring what is on screen up to date.
   useEffect(() => {
     let stopped = false
@@ -162,7 +255,7 @@ function App() {
           const recent = await call<{ events: FeedEvent[]; cursor: number }>('events', [{ after: 0, limit: 1000 }])
           cursor.current = recent.cursor
           dispatch({ type: 'events', events: recent.events.slice(-100), cursor: recent.cursor })
-          await refresh()
+          await refreshNow.current()
         } else {
           const before = cursor.current
           const page = await call<{ events: FeedEvent[]; cursor: number }>('events', [{ after: before }])
@@ -174,7 +267,7 @@ function App() {
               const mine = await call<{ events: FeedEvent[] }>('events', [{ after: before, through: page.cursor, filter: { for: owner.current, types: ['message.posted'] } }])
               show(notices(mine.events, wrote.current), go)
             }
-            await refresh()
+            await refreshNow.current()
           }
         }
         dispatch({ type: 'connected', connected: true })
@@ -218,6 +311,19 @@ function App() {
     from.current = key
     openThread(id)
   }
+  /**
+   * A row of a list worked through with the keys (the tasks, Activity): an option in a listbox, selected
+   * while the keys are on it, or, when they are on nothing, if `on` says so: a task whose thread is open.
+   * Activity passes false, since one thread can have many events.
+   */
+  const [keyed, setKeyed] = useState<string | null>(null)
+  const option = (key: string, id: number, on: boolean) => ({
+    ...opens(key, openRow(key, id)),
+    role: 'option',
+    'aria-selected': keyed === null ? on : keyed === key,
+    onFocus: () => setKeyed(key),
+    onBlur: () => setKeyed((now) => (now === key ? null : now)),
+  })
   const closeHref = here(view.kind === 'tasks' ? `?state=${view.tab}` : '')
   useEffect(() => {
     if (thread !== null || !back.current) return
@@ -270,8 +376,25 @@ function App() {
   ]
   useKeys(bindings)
 
+  // What changed under the view you are in, said to a screen reader: never what came with opening it.
+  const [said, setSaid] = useState('')
+  const watching = { view: view.kind, channel: view.kind === 'channel' ? view.path : null, thread }
+  const watched = `${watching.view} ${watching.channel ?? ''} ${watching.thread ?? ''}`
+  const last = useRef<{ state: typeof state; watched: string } | null>(null)
+  useEffect(() => {
+    const before = last.current
+    last.current = { state, watched }
+    if (before?.watched !== watched) return
+    const lines = announcements(before.state, state, watching, wrote.current)
+    if (lines.length) setSaid(lines.join('. '))
+  }, [state, watched])
+
   // The task the open thread is, if it is one: the pane says who holds it.
   const task = state.open ? state.tasks.find((each) => each.id === state.open!.message.id) : undefined
+  // Until the board's first answer a list draws placeholders, unless the board refused: then the error says why.
+  const loading = !state.loaded && !state.error
+  const loadingThreads = view.kind === 'channel' && state.threads[view.path] === undefined && !state.error
+  const loadingActivity = !state.heard && !state.error
   const title = view.kind === 'tasks' ? 'tasks' : view.kind === 'activity' ? 'activity' : view.kind === 'joins' ? 'requests to join' : `#${view.path}`
 
   return (
@@ -283,7 +406,7 @@ function App() {
         </div>
         <nav>
           <Link href="/activity" go={go} on={view.kind === 'activity'}><Activity size={ICON} /> activity</Link>
-          <Link href="/" go={go} on={view.kind === 'tasks'}><ListTodo size={ICON} /> tasks <i>{openCount(state)}</i></Link>
+          <Link href="/" go={go} on={view.kind === 'tasks'}><ListTodo size={ICON} /> tasks {state.loaded && <i>{openCount(state)}</i>}</Link>
           <h6>channels</h6>
           {state.channels.map((channel) => {
             // The last part is what tells two channels apart, so it is the part that is never cut short.
@@ -347,32 +470,39 @@ function App() {
                 </Link>
               ))}
             </div>
-            <div className="rows">
-              {tasksFor(state, view.tab).map((task) => (
-                <div key={task.id} className={`row ${task.state}${thread === task.id ? ' on' : ''}`} {...opens(`task-${task.id}`, openRow(`task-${task.id}`, task.id))}>
-                  <span className="state">{task.state}</span>
-                  <span className="id">#{task.id}</span>
-                  <span className="text">{task.text.split('\n')[0]}</span>
-                  {Object.entries(task.labels).map(([key, value]) => (
-                    <code key={key} title={`${key}=${value}`}>{key}={value}</code>
+            <div className="rows" aria-busy={loading}>
+              {loading && <Skeleton kind="row" />}
+              {tasksFor(state, view.tab).length > 0 && (
+                <div role="listbox" aria-label={`${view.tab} tasks`}>
+                  {tasksFor(state, view.tab).map((task) => (
+                    <div key={task.id} className={`row ${task.state}${thread === task.id ? ' on' : ''}`} {...option(`task-${task.id}`, task.id, thread === task.id)}>
+                      <span className="state"><State state={task.state} /></span>
+                      <span className="id">#{task.id}</span>
+                      <span className="text">{task.text.split('\n')[0]}</span>
+                      {Object.entries(task.labels).map(([key, value]) => (
+                        <code key={key} title={`${key}=${value}`}>{key}={value}</code>
+                      ))}
+                      <span className="grow" />
+                      {task.claim && <span className="meta" title={who(task.claim.by)}>{task.claim.by.profile ?? who(task.claim.by)} · {left(task.claim.until)}</span>}
+                      {task.state === 'waiting' && <span className="meta">needs {task.needs.map((id) => `#${id}`).join(' ')}</span>}
+                      {task.hold && <span className="meta">{task.hold.kind}</span>}
+                      <span className="meta where">#{task.channel}</span>
+                      <span className="meta" title={when(task.at)}>{ago(task.at)}</span>
+                    </div>
                   ))}
-                  <span className="grow" />
-                  {task.claim && <span className="meta" title={who(task.claim.by)}>{task.claim.by.profile ?? who(task.claim.by)} · {left(task.claim.until)}</span>}
-                  {task.state === 'waiting' && <span className="meta">needs {task.needs.map((id) => `#${id}`).join(' ')}</span>}
-                  {task.hold && <span className="meta">{task.hold.kind}</span>}
-                  <span className="meta where">#{task.channel}</span>
-                  <span className="meta" title={when(task.at)}>{ago(task.at)}</span>
                 </div>
-              ))}
-              {tasksFor(state, view.tab).length === 0 && <p className="empty">no {view.tab === 'all' ? '' : view.tab} tasks</p>}
+              )}
+              {firstRun(state) && <Welcome />}
+              {state.loaded && !firstRun(state) && tasksFor(state, view.tab).length === 0 && <p className="empty">no {view.tab === 'all' ? '' : view.tab} tasks</p>}
             </div>
           </>
         )}
         {view.kind === 'channel' && (
-          <div className="rows">
+          <div className="rows" aria-busy={loadingThreads}>
+            {loadingThreads && <Skeleton kind="thread" />}
             {(state.threads[view.path] ?? []).map((item) => (
               <div key={item.message.id} className={thread === item.message.id ? 'thread on' : 'thread'} {...opens(`thread-${item.message.id}`, openRow(`thread-${item.message.id}`, item.message.id))}>
-                <div className="by" title={when(item.message.at)}>#{item.message.id} {who(item.message.by)} · {ago(item.message.at)} {item.task && <code>{item.task.state}</code>}</div>
+                <div className="by" title={when(item.message.at)}>#{item.message.id} {who(item.message.by)} · {ago(item.message.at)} {item.task && <code className="state"><State state={item.task.state} /></code>}</div>
                 <div className="text">{item.message.text}</div>
                 {item.replies > 0 && <div className="meta">{item.replies} {item.replies === 1 ? 'reply' : 'replies'}</div>}
               </div>
@@ -384,22 +514,28 @@ function App() {
           </div>
         )}
         {view.kind === 'activity' && (
-          <div className="rows">
-            {state.activity.map((event) => (
-              <div key={event.seq} className={event.thread && thread === event.thread ? 'row event on' : 'row event'} {...(event.thread ? opens(`event-${event.seq}`, openRow(`event-${event.seq}`, event.thread)) : {})}>
-                <span className="id">{event.seq}</span>
-                <span className="state">{event.type}</span>
-                <span className="text">{String((event.data as { text?: string; result?: string; reason?: string }).text ?? (event.data as { result?: string }).result ?? (event.data as { reason?: string }).reason ?? '').split('\n')[0]}</span>
-                <span className="grow" />
-                <span className="meta">{who(event.by)} · {clock(event.at)}</span>
+          <div className="rows" aria-busy={loadingActivity}>
+            {loadingActivity && <Skeleton kind="event" />}
+            {state.activity.length > 0 && (
+              <div role="listbox" aria-label="activity">
+                {state.activity.map((event) => (
+                  <div key={event.seq} className={event.thread && thread === event.thread ? 'row event on' : 'row event'} {...(event.thread ? option(`event-${event.seq}`, event.thread, false) : { role: 'option', 'aria-disabled': true, 'aria-selected': false })}>
+                    <span className="id">{event.seq}</span>
+                    <span className="state">{event.type}</span>
+                    <span className="text">{String((event.data as { text?: string; result?: string; reason?: string }).text ?? (event.data as { result?: string }).result ?? (event.data as { reason?: string }).reason ?? '').split('\n')[0]}</span>
+                    <span className="grow" />
+                    <span className="meta">{who(event.by)} · {clock(event.at)}</span>
+                  </div>
+                ))}
               </div>
-            ))}
-            {state.connected && state.activity.length === 0 && <p className="empty">nothing has happened on this board yet</p>}
+            )}
+            {state.heard && state.activity.length === 0 && <p className="empty">nothing has happened on this board yet</p>}
           </div>
         )}
         {view.kind === 'joins' && <Joins />}
         {view.kind !== 'activity' && view.kind !== 'joins' && (
           <Composer
+            label={view.kind === 'tasks' ? 'new task' : `message #${view.path}`}
             placeholder={view.kind === 'tasks' ? 'start a task…' : `message #${view.path}`}
             needsChannel={view.kind === 'tasks'}
             button={view.kind === 'tasks' ? 'start task' : 'send'}
@@ -435,7 +571,7 @@ function App() {
               <article key={write.key} className="pending"><div className="text">{write.text}</div></article>
             ))}
           </div>
-          <Composer placeholder="reply…" button="reply" onSend={(text) => write(`${Date.now()}`, { thread: state.open!.message.id, channel: state.open!.message.channel, text }, () => call('reply', [{ to: state.open!.message.id, text }], me))} />
+          <Composer label={`reply in #${state.open.message.id}`} placeholder="reply…" button="reply" onSend={(text) => write(`${Date.now()}`, { thread: state.open!.message.id, channel: state.open!.message.channel, text }, () => call('reply', [{ to: state.open!.message.id, text }], me))} />
         </section>
       )}
       {keys && (
@@ -457,6 +593,7 @@ function App() {
           </section>
         </>
       )}
+      <p className="sr" role="status" aria-live="polite" aria-atomic="true">{said}</p>
       <style>{STYLE}</style>
     </div>
   )
@@ -535,7 +672,7 @@ function JoinRow(props: { join: JoinRecord; onAnswered: () => void; onError: (me
   )
 }
 
-function Composer(props: { placeholder: string; button: string; needsChannel?: boolean; onSend: (text: string, channel: string) => Promise<void> }) {
+function Composer(props: { label: string; placeholder: string; button: string; needsChannel?: boolean; onSend: (text: string, channel: string) => Promise<void> }) {
   const [text, setText] = useState('')
   const [channel, setChannel] = useState('')
   const send = () => {
@@ -546,8 +683,9 @@ function Composer(props: { placeholder: string; button: string; needsChannel?: b
   }
   return (
     <div className="composer">
-      {props.needsChannel && <input value={channel} placeholder="#channel" onChange={(event) => setChannel(event.target.value)} />}
+      {props.needsChannel && <input aria-label="channel" value={channel} placeholder="#channel" onChange={(event) => setChannel(event.target.value)} />}
       <textarea
+        aria-label={props.label}
         value={text}
         placeholder={props.placeholder}
         rows={2}

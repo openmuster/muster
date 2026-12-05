@@ -3,7 +3,8 @@ import { duration } from '../cli/args.ts'
 import { OPEN_STATES, type PlanTask } from '../core/tasks.ts'
 import { Failure } from '../failure.ts'
 import type { Board } from '../handle.ts'
-import { actorId, channelScope, inScope, LIMITS, PROGRESS, WORKFLOWS_PROFILE, type BoardEvent, type By, type Message } from '../model.ts'
+import { actorId, channelScope, hopsOf, hopsText, inScope, LIMITS, PROGRESS, WORKFLOWS_PROFILE, type BoardEvent, type By, type Message } from '../model.ts'
+import { addWorker, dropWorker, hasFolder } from './worker-lock.ts'
 import { fromSync } from '../runner/outside.ts'
 import { pushes, STEP_RESULT, type Workflow } from './workflows.ts'
 
@@ -11,7 +12,12 @@ import { pushes, STEP_RESULT, type Workflow } from './workflows.ts'
  * Starts one worker process, and settles once it has started or couldn't. The daemon passes the real one;
  * tests pass one that only takes notes. A worker with no `cwd` (a Vercel or Cloudflare worker) starts where the daemon runs.
  */
-export type Spawner = (worker: { name: string; argv: string[]; cwd?: string }) => void | Promise<void>
+/**
+ * `env` is what the worker starts with beside the daemon's own environment: `MUSTER_CAUSE`, the request that
+ * started it. `lock` is the board's file and the run's channel, where a board has a file: the worker is
+ * recorded there while it runs (see worker-lock.ts), so what checks for one finds this board's alone.
+ */
+export type Spawner = (worker: { name: string; argv: string[]; cwd?: string; env?: Record<string, string>; lock?: { where: string; channel: string } }) => void | Promise<void>
 
 /**
  * What a daemon keeps between ticks: the requests it has answered whose runs aren't summed up yet, by
@@ -183,11 +189,28 @@ export { PROGRESS }
 export const spawnWorker: Spawner = (worker) =>
   new Promise<void>((resolve, reject) => {
     const bin = process.env.MUSTER_BIN
-    const options = { ...(worker.cwd !== undefined ? { cwd: worker.cwd } : {}), detached: true, stdio: 'ignore' as const }
+    const options = { ...(worker.cwd !== undefined ? { cwd: worker.cwd } : {}), ...(worker.env ? { env: { ...process.env, ...worker.env } } : {}), detached: true, stdio: 'ignore' as const }
     const child = bin ? spawn(bin, worker.argv, options) : spawn(process.execPath, [process.argv[1]!, ...worker.argv], options)
     child.once('spawn', () => {
       // Started: what it does from here is its own, and no later error of its may end the daemon.
       child.on('error', () => {})
+      const lock = worker.lock
+      if (lock && child.pid !== undefined) {
+        const pid = child.pid
+        try {
+          addWorker(lock.where, lock.channel, pid)
+          child.once('exit', () => {
+            try {
+              dropWorker(lock.where, lock.channel, pid)
+            } catch {
+              // Left behind: its process has ended, so it holds nothing, and the next look clears it.
+            }
+          })
+        } catch {
+          // Not recorded (it ended already, or the folder can't be written): the worker runs all the same, and
+          // the most it costs is a second worker an answer starts on the run.
+        }
+      }
       child.unref()
       resolve()
     })
@@ -271,7 +294,10 @@ export function runsIn(channels: string[], channel: string): boolean {
   })
 }
 
-type Request = { seq: number; at: string; channel: string; thread: number; on: number; by: By; args: Record<string, string>; private: boolean }
+/** A cause handle for what a run writes because of request `seq`, where the board can make one. */
+const causeFor = async (team: Board, seq: number): Promise<string | null> => (team.backend.deliveries ? (await team.backend.deliveries.cause({ seq })).cause : null)
+
+type Request = { seq: number; cause: string | null; at: string; channel: string; thread: number; on: number; by: By; args: Record<string, string>; private: boolean }
 
 /**
  * Reads the workflow requests made since it last looked and handles each in order: a refusal on the
@@ -295,7 +321,7 @@ export async function runWorkflows(team: Board, workflows: Workflow[], deps: Run
   const page = await team.events({ after: cursor, filter: { types: ['workflow.requested'] }, limit: BATCH })
   const owner = (await team.whoami()).principal
   const writer = team.as(WORKFLOWS_PROFILE)
-  const say = async (seq: number, thread: number, text: string, progress = false) => {
+  const say = async (writer: Board, seq: number, thread: number, text: string, progress = false) => {
     // Keyed, so a request read twice is answered once, and synced like any reply: whoever asked may be
     // on a platform. A thread that has gone since takes no answer; a board that is busy or out of reach
     // holds the request, so it is answered next tick and never passed over unanswered.
@@ -312,7 +338,13 @@ export async function runWorkflows(team: Board, workflows: Workflow[], deps: Run
     const channel = event.channel!
     const thread = event.thread!
     const workflow = workflows.find((each) => each.name === name)
-    const refusal = !workflow
+    // What the run writes is the request's consequence: one hop further from a person than the request.
+    const hops = hopsOf(event)
+    const cause = await causeFor(team, event.seq)
+    const caused = writer.causedBy(cause)
+    const refusal = hops > team.hopLimit
+      ? `${name} wasn't started: the request is ${hopsText(hops)} from a person, past the hop limit of ${team.hopLimit}`
+      : !workflow
       ? `${name} isn't registered here`
       : // A request recorded before the board said whether its caller was narrowed counts as narrowed.
         !mayStart(workflow.who, event.by, owner, { profileHeld: profileHeld === true, narrowed: narrowed !== false })
@@ -322,16 +354,17 @@ export async function runWorkflows(team: Board, workflows: Workflow[], deps: Run
           : null
     try {
       if (refusal !== null || !workflow) {
-        await say(event.seq, thread, refusal!)
+        if (hops > team.hopLimit) await team.backend.deliveries?.refuse({ waker: 'workflow', name, seq: event.seq, limit: team.hopLimit })
+        await say(caused, event.seq, thread, refusal!)
         out.refused.push(event.seq)
       } else if (workflow.mode === 'suggest') {
         // Said from the config alone, and answered like any request: the cursor moves past it, so nothing
         // starts it later, whatever the mode is by then. Asking again is a new request.
-        await say(event.seq, thread, `would start ${name}: ${workflow.steps.length} ${workflow.steps.length === 1 ? 'task' : 'tasks'}, ${workflow.workers.count} ${workflow.workers.count === 1 ? 'worker' : 'workers'}; suggest only, nothing started`)
+        await say(caused, event.seq, thread, `would start ${name}: ${workflow.steps.length} ${workflow.steps.length === 1 ? 'task' : 'tasks'}, ${workflow.workers.count} ${workflow.workers.count === 1 ? 'worker' : 'workers'}; suggest only, nothing started`)
         ;(out.suggested ??= []).push(event.seq)
       } else {
-        const result = await start(team, writer, workflow, { seq: event.seq, at: event.at, channel, thread, on: typeof asked === 'number' ? asked : thread, by: event.by, args: args ?? {}, private: inPrivate !== false }, owner, deps)
-        await say(event.seq, thread, result.text, result.failed === undefined)
+        const result = await start(team, caused, workflow, { seq: event.seq, cause, at: event.at, channel, thread, on: typeof asked === 'number' ? asked : thread, by: event.by, args: args ?? {}, private: inPrivate !== false }, owner, deps)
+        await say(caused, event.seq, thread, result.text, result.failed === undefined)
         if (result.failed === undefined) out.started.push(event.seq)
         else {
           out.refused.push(event.seq)
@@ -347,7 +380,7 @@ export async function runWorkflows(team: Board, workflows: Workflow[], deps: Run
       if (error instanceof Failure && refusal === null && !isTransient(error)) {
         // The board's own answer, such as a task text too long to post: the same next time, so said and passed over.
         try {
-          await say(event.seq, thread, failed(error.message))
+          await say(caused, event.seq, thread, failed(error.message))
           out.refused.push(event.seq)
           held = null
         } catch (unsaid) {
@@ -367,7 +400,7 @@ export async function runWorkflows(team: Board, workflows: Workflow[], deps: Run
         }
         out.why = `${name} ${event.seq}: gave up after ${MAX_TRIES} tries: ${message}`
         // Said if the board will take it; passed over either way.
-        await say(event.seq, thread, failed(`${said(held)} (gave up after ${MAX_TRIES} tries)`)).catch(() => {})
+        await say(caused, event.seq, thread, failed(`${said(held)} (gave up after ${MAX_TRIES} tries)`)).catch(() => {})
         out.refused.push(event.seq)
       }
     }
@@ -538,9 +571,10 @@ async function readRun(team: Board, workflows: Workflow[], owner: string, asked:
 }
 
 /** Sums up one request's run if it is due. Says whether it was, whether it needs nothing more, or whether it is still open. */
-async function reportOne(team: Board, writer: Board, workflows: Workflow[], owner: string, deps: RunDeps, asked: BoardEvent): Promise<'reported' | 'done' | 'open'> {
+async function reportOne(team: Board, daemon: Board, workflows: Workflow[], owner: string, deps: RunDeps, asked: BoardEvent): Promise<'reported' | 'done' | 'open'> {
   const seq = asked.seq
   if ((await team.cursorGet(reportedCursor(seq))) !== null) return 'done'
+  const writer = daemon.causedBy(await causeFor(team, seq))
   // What the summary takes in: any reopen after this is news to it, and sums the run up again. Read before
   // the run, so a reopen in between is taken in and still counted as news: at worst said twice, never lost.
   const upTo = await team.head()
@@ -710,8 +744,9 @@ async function noteReopen(team: Board, owner: string, runs: OpenRuns, event: Boa
 }
 
 /** Sums up a reopened run again if it is due. Says whether it was, whether it needs nothing more, or whether it is still going. */
-async function updateOne(team: Board, writer: Board, workflows: Workflow[], owner: string, deps: RunDeps, reopen: Reopened): Promise<'updated' | 'done' | 'open'> {
+async function updateOne(team: Board, daemon: Board, workflows: Workflow[], owner: string, deps: RunDeps, reopen: Reopened): Promise<'updated' | 'done' | 'open'> {
   const seq = reopen.asked.seq
+  const writer = daemon.causedBy(await causeFor(team, seq))
   // Read before the run, as for the first summary: a reopen that lands and settles in between is taken in
   // and still counted as news, so it may be said twice; read after, it could be lost.
   const upTo = await team.head()
@@ -953,9 +988,11 @@ async function start(team: Board, writer: Board, workflow: Workflow, on: Request
       let ended: { text: string; failed: string } | null = null
       const missing = missingSettings({ ...workflow.workers, push: pushes(workflow) }, deps.env ?? process.env)
       if (missing) ended = { text: `couldn't start workers for ${workflow.name}: ${missing}`, failed: missing }
+      const where = team.backend.where
+      const lock = team.backend.kind === 'file' && hasFolder(where) ? { where, channel: run } : null
       for (let i = 1; i <= workflow.workers.count && ended === null; i++) {
         try {
-          await deps.spawn({ name: `${workflow.workers.as}-${i}`, argv: workerArgv(workflow, run, on.seq, i, owner), ...(workflow.workers.cwd !== undefined ? { cwd: workflow.workers.cwd } : {}) })
+          await deps.spawn({ name: `${workflow.workers.as}-${i}`, argv: workerArgv(workflow, run, on.seq, i, owner), ...(workflow.workers.cwd !== undefined ? { cwd: workflow.workers.cwd } : {}), ...(on.cause ? { env: { MUSTER_CAUSE: on.cause } } : {}), ...(lock ? { lock } : {}) })
         } catch (error) {
           // The ones already started keep running: say how many, as it is.
           const reason = (error as Error).message

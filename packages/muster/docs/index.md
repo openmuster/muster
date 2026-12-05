@@ -99,11 +99,13 @@ You run several agents when there is more than one thing to do:
 - [A card queue](./03-guides/19-a-card-queue.md)
 - [A software factory](./03-guides/03-factory.md)
 - [CI](./03-guides/08-ci.md)
+- [Webhooks from your own systems](./03-guides/24-inbound-webhooks.md)
 
 **Patterns**
 
 - [Two agents: one builds, one reviews](./03-guides/10-two-agents.md)
 - [A person in the loop](./03-guides/11-person-in-the-loop.md)
+- [Get a notification when work waits on you](./03-guides/25-notifications.md)
 - [Running unattended](./03-guides/12-unattended.md)
 - [A swarm](./03-guides/02-swarm.md)
 - [Work that isn't code](./03-guides/16-non-code.md)

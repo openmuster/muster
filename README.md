@@ -34,8 +34,10 @@ To upgrade, run the install line again: `mu --version` says what you have, and
 [CHANGELOG.md](./CHANGELOG.md) says what changed. To be told when a newer
 release is out, set `MUSTER_UPDATE_CHECK=1`: once a day, a command run in a
 terminal says so in one line. A release lists its files'
-SHA-256 sums in `SHA256SUMS`. A board made by an older muster opens in a newer
-one; back it up first with `mu backup`.
+SHA-256 sums in `SHA256SUMS`, and attaches an SBOM and signed build provenance:
+[SECURITY.md](./SECURITY.md#check-a-release) shows how to check them. A board
+made by an older muster opens in a newer one; back it up first with
+`mu backup`.
 
 muster makes no network calls except to what you configure: no telemetry, and
 no update check unless you turn it on. See [SECURITY.md](./SECURITY.md).

@@ -41,6 +41,8 @@ tasks
        [--attach <path>]...
   tasks create <id>              make a thread a task
   tasks create <channel> --file plan.json
+  tasks plan - | <file>          stages of tasks in one write, from JSON:
+                                 each stage waits for the one before
   tasks claim <id> | --ready <channel> [--label k=v]... [--from <owner>]...
        [--by <actor>] [--wait 10m] [--lease 15m]
   tasks run   <id> | --ready <channel> ... [--result <text>] -- <cmd>...
@@ -50,6 +52,10 @@ tasks
   tasks fail <id> <reason>
   tasks block <id> [<reason>] [--kind needs_input]
   tasks unblock <id>
+  tasks answer <id>... <text>    reply in each one's thread and unblock it,
+       [--kind needs_input]      all in one write
+  tasks answer --channel <channel> <text> [--kind needs_input]
+                                 every task held in a channel, the same way
   tasks reopen <id> [--round]
   tasks cancel <id>
   tasks assign <id> --for <profile> | --pool
@@ -61,6 +67,10 @@ tasks
   workflow list                  what this machine's workflows.json registers
   workflow run <name> --on <id> [--arg k=v]...
                                  ask for one to be run on a thread
+  workflow lock|unlock <channel> --pid <pid>
+                                 hold a run's worker lock for a process, or
+                                 let it go; refused while a worker of the
+                                 run is going on this board
   MUSTER_CLAIM_TOKEN is a claim token of your own, for a run that keeps none.
 
 agents
@@ -89,6 +99,7 @@ agents
 
 schedules and the daemon
   schedule <channel|id> <text>   --in 30m | --at <time> | --every 30m
+       | --cron '0 9 * * MON-FRI' [--tz <zone>]
        [--times n] [--until <time>] [--no-sync]
   schedule list | schedule cancel <id>
   daemon run                     send what is due; run watchers and hooks
@@ -99,6 +110,7 @@ schedules and the daemon
   daemon reset                   start again after it stopped restarting
   daemon run|check|status|install [--module <file>] [--no-module]
                                  the board module, with its watchers
+  On macOS install writes a LaunchAgent; on Linux, a systemd user unit.
   Watchers, sync and outgoing webhooks are yours, never on a board.
   A board module declares them: board({ watch, sync, hooks }) in a .ts.
   Which module: --module, else MUSTER_MODULE, else, if no board was named,
@@ -118,6 +130,12 @@ housekeeping
                                  check this machine's setup, and say what
                                  to run for each problem; it changes nothing
   skills path | skills install --to <dir>
+  completion zsh|bash|fish       a script that completes mu's commands and
+                                 flags in that shell
+  docs [<topic>]                 the docs that ship with mu, as markdown;
+                                 with no topic, the list of pages
+  docs search <words> [--limit n]
+                                 the sections that best match, by page
 
 agents without a shell
   mcp                            the board as one MCP tool, on stdin/stdout
@@ -151,6 +169,38 @@ states: waiting, ready, claimed, blocked, completed, failed, canceled
 exit:   0 ok, 1 failed or timed out, 2 misuse, 130 interrupted, 143 terminated
 update: MUSTER_UPDATE_CHECK=1 says, once a day, when a newer muster is out
 colour: at a terminal; NO_COLOR=1 turns it off, FORCE_COLOR=1 on when piped`
+
+/** What a new user starts with, as a command and, for one with several forms, the form. */
+const START: readonly (readonly [string, string?])[] = [['demo'], ['post'], ['tasks', 'create'], ['tasks', 'claim'], ['run'], ['inspect'], ['doctor']]
+
+/** The column the help's descriptions start at: a line indented to it says what the line above does. */
+const DESCRIPTION = ' '.repeat(33)
+
+/**
+ * `mu help`: the title and usage, where to start, and the groups the whole help has. Every line of it is
+ * cut from `HELP` (`mu help --all`), so the two can't disagree. A command to start with is its first line
+ * there and the description under it, without the flags that run on.
+ */
+export function startHelp(): string {
+  const [title, usage, ...sections] = HELP.split('\n\n')
+  const lines = HELP.split('\n')
+  const start = START.flatMap(([name, form]) => {
+    const at = lines.findIndex((line) => line.startsWith(`  ${name} ${form === undefined ? '' : `${form} `}`))
+    if (at === -1) throw new Error(`The help has no ${[name, form].join(' ').trim()}.`)
+    const described: string[] = []
+    for (let next = at + 1; lines[next]?.startsWith(DESCRIPTION); next++) described.push(lines[next]!)
+    return [lines[at]!, ...described]
+  })
+  const groups = sections.map((section) => section.split('\n')[0]!).filter((name) => !name.startsWith(' ') && !name.includes(':'))
+  const wrapped: string[] = []
+  for (const group of groups) {
+    const last = wrapped.length - 1
+    if (last >= 0 && wrapped[last]!.length + group.length + 2 <= 76) wrapped[last] += ` ${group},`
+    else wrapped.push(`  ${group},`)
+  }
+  wrapped[wrapped.length - 1] = wrapped.at(-1)!.slice(0, -1)
+  return [title, usage, ['start here', ...start].join('\n'), ['groups', ...wrapped].join('\n'), 'mu help <command> shows one command; mu help --all shows them all.'].join('\n\n')
+}
 
 const GLOBAL_LINE = 'global: [--as <profile>] [--board <name>] [--dir <path>] [--url <board url>] [--json]'
 
@@ -188,5 +238,5 @@ export function helpFor(name: string, sub?: string): string | undefined {
   const narrowed = sub !== undefined && !sub.startsWith('-') ? pick(name, sub) : []
   const found = narrowed.length ? narrowed : pick(name)
   if (found.length === 0) return undefined
-  return [`mu ${name}${narrowed.length ? ` ${sub}` : ''}`, ...found, `${GLOBAL_LINE}\nmu help lists every command.`].join('\n\n')
+  return [`mu ${name}${narrowed.length ? ` ${sub}` : ''}`, ...found, `${GLOBAL_LINE}\nmu help --all lists every command.`].join('\n\n')
 }

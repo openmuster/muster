@@ -53,7 +53,9 @@ In that command:
   without a token, and says only the version.
 
 Each release also comes as an image, `ghcr.io/openmuster/muster:<version>`,
-so you can pull it in place of building it.
+so you can pull it in place of building it. Its build provenance is signed:
+[Check a release](https://github.com/openmuster/muster/blob/main/SECURITY.md#check-a-release)
+shows how to verify it.
 
 ## Put HTTPS in front
 
@@ -70,8 +72,10 @@ A Cloudflare Tunnel or Tailscale Funnel works too, with no open port at all.
 
 Behind a proxy or a tunnel, every request reaches the board from one
 address. The board limits each address's requests to join, and its refused
-pickups and sign-ins as a workload, so all your clients share one allowance
-for those. A good pickup or sign-in is answered whatever is left of it. If
+pickups, sign-ins as a workload and deliveries to
+[inbound webhooks](./24-inbound-webhooks.md), so all your clients share one
+allowance for those. A good pickup, sign-in or delivery is answered whatever
+is left of it. If
 strangers can reach the board, limit each client at the proxy as well.
 See
 [the limits](../04-reference/03-http.md#limits-on-the-routes-with-no-token).

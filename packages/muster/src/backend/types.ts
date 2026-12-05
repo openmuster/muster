@@ -24,6 +24,13 @@ export type Backend = {
   kind: 'file' | 'http'
   /** Where the board is, for people: a path or a URL. */
   where: string
+  /**
+   * Opens the board without blocking this thread, waiting out another process that holds its file: what a
+   * long-lived process (`mu serve`, the daemon, a module's host) awaits before it touches the board. Throws `busy`
+   * if the file stays held; the next call tries again. A CLI command needn't call it: its first request opens the
+   * board, waiting in its own thread. Only a backend that opens a file.
+   */
+  ready?(): Promise<void>
   /** Who a request with no token is from, on a backend that decides that itself. */
   self(profile: string | null): Promise<Caller>
   /** The board's own list of tokens, where it has one: what `mu serve` checks each request's token against. */
@@ -59,7 +66,19 @@ export type Backend = {
     begin(request: Parameters<typeof deliveries.begin>[1]): Promise<ReturnType<typeof deliveries.begin>>
     finish(request: Parameters<typeof deliveries.finish>[1]): Promise<ReturnType<typeof deliveries.finish>>
     advance(caller: Caller, request: Parameters<typeof deliveries.advance>[2]): Promise<ReturnType<typeof deliveries.advance>>
+    /** Records, once, that a watcher, hook or workflow didn't wake for an event past the hop limit. */
+    refuse(request: Parameters<typeof deliveries.refuse>[1]): Promise<ReturnType<typeof deliveries.refuse>>
+    /** A cause handle for a run woken by event `seq`: what the run writes with is stamped one hop further on. */
+    cause(request: Parameters<typeof deliveries.cause>[1]): Promise<ReturnType<typeof deliveries.cause>>
   }
+  /**
+   * Calls `listener` with the newest seq each time a write this backend made appends to the log, once it commits:
+   * what `mu serve`'s live feed wakes on. Only a backend that writes the board's file in this process; writes from
+   * other processes are found by looking at `head`.
+   */
+  onAppend?(listener: (seq: number) => void): () => void
+  /** Calls `listener` with a token's ID each time this process revokes it, by any path: what ends its open feeds at once. */
+  onRevoke?(listener: (id: string) => void): () => void
   /** The board's own requests to join, where it keeps them: what `mu serve` answers them from. */
   joinStore?: () => Joins
   /** Asking to join (no token needed), and answering: listing, approving with what the token may do, refusing. */
@@ -92,6 +111,7 @@ export type Backend = {
 
   taskCreate: Op<typeof tasks.create>
   taskPlan: Op<typeof tasks.plan>
+  taskPlanStages: Op<typeof tasks.planStages>
   taskClaim: Op<typeof tasks.claim>
   taskRenew: Op<typeof tasks.renew>
   taskRelease: Op<typeof tasks.release>
@@ -99,6 +119,7 @@ export type Backend = {
   taskFail: Op<typeof tasks.fail>
   taskBlock: Op<typeof tasks.block>
   taskUnblock: Op<typeof tasks.unblock>
+  taskAnswer: Op<typeof tasks.answer>
   taskReopen: Op<typeof tasks.reopen>
   taskCancel: Op<typeof tasks.cancel>
   taskAssign: Op<typeof tasks.assign>
@@ -131,6 +152,11 @@ export type Backend = {
   readonly syncs?: readonly string[]
   /** Throws, saying why, when the sync can't run: a secret it names with `env()` isn't set. Said to the owner only. */
   syncCheck?(): void
+  /**
+   * The platforms this board's sync last found down, by the sync's name: how many answers in a row said so, since
+   * when, and when it asks again. Read from the board, so any process sees them; reads no secret.
+   */
+  syncOutages?(): Promise<{ key: string; times: number; since: string; until: string }[]>
   /** Imports what is waiting and delivers what is owed. Whoever holds the board's `sync` lease calls it. */
   syncTick(): Promise<{ imported: number; delivered: number; failed: number; skipped?: string[] }>
 

@@ -1,10 +1,13 @@
 import { request } from 'node:http'
 import { describe, expect, it } from 'vitest'
 import { inspect } from '../src/inspect/server.ts'
-import { initial, openCount, reduce, tasksFor } from '../src/inspect/app/store.ts'
-import { notices, show } from '../src/inspect/app/notify.ts'
+import { announcements, FIRST_RUN, firstRun, GLYPH, initial, openCount, reduce, tasksFor, type State } from '../src/inspect/app/store.ts'
+import { notices, readable, show } from '../src/inspect/app/notify.ts'
 import { board as handle, file } from '../src/index.ts'
-import type { TaskListing } from '../src/core/tasks.ts'
+import { GLOBAL } from '../src/cli/args.ts'
+import { SPECS } from '../src/cli/main.ts'
+import { cli, tempDir } from './helpers.ts'
+import { TASK_STATES, type TaskListing } from '../src/core/tasks.ts'
 import type { Message } from '../src/model.ts'
 
 async function page() {
@@ -112,6 +115,63 @@ describe('the page store', () => {
     expect(openCount(state)).toBe(4)
   })
 
+  it('knows a list is empty only once the board has first answered', () => {
+    expect(initial.loaded).toBe(false)
+    expect(reduce(initial, { type: 'events', events: [{ seq: 1, type: 'message.posted' } as never], cursor: 1 }).loaded).toBe(false)
+    expect(reduce(initial, { type: 'connected', connected: true }).loaded).toBe(false)
+    expect(reduce(initial, { type: 'snapshot', channels: [], cursor: 0, tasks: [] }).loaded).toBe(true)
+    // Activity's own first answer, even an empty one from a new board.
+    expect(reduce(initial, { type: 'snapshot', channels: [], cursor: 0, tasks: [] }).heard).toBe(false)
+    expect(reduce(initial, { type: 'events', events: [], cursor: 0 }).heard).toBe(true)
+    expect(reduce(initial, { type: 'events', events: [{ seq: 1, type: 'message.posted' } as never], cursor: 1 }).heard).toBe(true)
+  })
+
+  it('welcomes you only once the board has answered that it has no task at all', () => {
+    expect(firstRun(initial)).toBe(false)
+    expect(firstRun(reduce(initial, { type: 'snapshot', channels: [], cursor: 1, tasks: [] }))).toBe(true)
+    expect(firstRun(reduce(initial, { type: 'snapshot', channels: [], cursor: 1, tasks: [task(1, 'canceled')] }))).toBe(false)
+  })
+
+  it('the commands it welcomes you with are real: each runs as written, but for the agent, whose flags are checked', async () => {
+    const dir = tempDir()
+    for (const { command } of FIRST_RUN) {
+      const words = command.match(/"[^"]*"|\S+/g)!.map((word) => word.replace(/^"|"$/g, ''))
+      expect(words[0]).toBe('mu')
+      const spec = SPECS[words[1]!]
+      expect(spec, command).toBeDefined()
+      const known = new Set([...GLOBAL.value, ...GLOBAL.bool, ...(spec!.value ?? []), ...(spec!.many ?? []), ...(spec!.bool ?? [])])
+      for (const word of words.slice(2)) if (word.startsWith('--')) expect(known.has(word.slice(2)), `${word} in ${command}`).toBe(true)
+      if (words[1] === 'run') continue
+      const ran = await cli(dir, words.slice(1))
+      expect(ran.code, `${command}: ${ran.stderr}`).toBe(0)
+    }
+  })
+
+  it('tells a screen reader what changed under the view you are in, and nothing that came with opening it or that you wrote', () => {
+    const by = (profile: string) => ({ principal: 'local:user:ada', profile }) as never
+    const tasks = (...list: [number, TaskListing['state']][]) => reduce(initial, { type: 'snapshot', channels: [], cursor: 1, tasks: list.map(([id, state]) => ({ ...task(id, state), text: `t${id}\nmore` })) })
+    const onTasks = { view: 'tasks', channel: null, thread: null } as const
+    const none = new Set<number>()
+    // The first answer is what the view opened with.
+    expect(announcements(initial, tasks([1, 'ready']), onTasks, none)).toEqual([])
+    expect(announcements(tasks([1, 'ready'], [2, 'ready']), tasks([1, 'claimed'], [2, 'ready'], [3, 'ready']), onTasks, none)).toEqual(['#1 claimed: t1', 'new task #3, ready: t3'])
+    // What you made yourself, you know about; a task changing state is still said.
+    expect(announcements(tasks([1, 'ready']), tasks([1, 'completed'], [3, 'ready']), onTasks, new Set([3]))).toEqual(['#1 completed: t1'])
+    expect(announcements(tasks([1, 'ready']), tasks([1, 'failed']), { view: 'activity', channel: null, thread: null }, none)).toEqual(['#1 failed: t1'])
+    // A channel: what is new in the one you are reading, not on the tasks you aren't looking at.
+    const thread = (id: number, text: string) => ({ message: { id, text, by: by('lead') }, replies: 0 }) as never
+    const reading = (state: State, ...items: never[]) => reduce(state, { type: 'threads', channel: 'general', threads: items })
+    const inGeneral = { view: 'channel', channel: 'general', thread: null } as const
+    expect(announcements(tasks([1, 'ready']), reading(tasks([1, 'ready'])), inGeneral, none)).toEqual([])
+    expect(announcements(reading(tasks([1, 'ready']), thread(5, 'hi')), reading(tasks([1, 'claimed']), thread(5, 'hi'), thread(7, 'ship it\nnow')), inGeneral, none)).toEqual(['lead via ada in #general: ship it'])
+    // The open thread: a new reply, not the ones it opened with.
+    const open = (...replies: number[]) => reduce(initial, { type: 'thread', message: message(5, 1, 'root'), replies: replies.map((id) => ({ id, text: `r${id}`, by: by('codex') }) as unknown as Message) })
+    const inThread = { view: 'channel', channel: 'other', thread: 5 } as const
+    expect(announcements(initial, open(6), inThread, none)).toEqual([])
+    expect(announcements(open(6), open(6, 8), inThread, none)).toEqual(['codex via ada replied in #5: r8'])
+    expect(announcements(open(6), open(6, 8), inThread, new Set([8]))).toEqual([])
+  })
+
   it('an older snapshot never replaces a newer one, and an older revision of a message never replaces a newer', () => {
     const newer = reduce(initial, { type: 'snapshot', channels: [], cursor: 10, tasks: [task(1, 'completed')] })
     const stale = reduce(newer, { type: 'snapshot', channels: [], cursor: 8, tasks: [task(1, 'ready')] })
@@ -127,6 +187,15 @@ describe('the page store', () => {
     expect(reduce(sending, { type: 'sent', key: 'a' }).pending).toEqual([])
     const refused = reduce(sending, { type: 'refused', key: 'a', error: 'No message 5.' })
     expect([refused.pending, refused.error]).toEqual([[], 'No message 5.'])
+  })
+
+  it('gives every task state a glyph of its own, one text character that no browser paints as an emoji', () => {
+    const glyphs = TASK_STATES.map((state) => GLYPH[state])
+    expect(new Set(glyphs).size).toBe(TASK_STATES.length)
+    for (const glyph of glyphs) {
+      expect([...glyph], glyph).toHaveLength(1)
+      expect(/\p{Emoji}/u.test(glyph), glyph).toBe(false)
+    }
   })
 
   it('the activity list takes each event once, newest first', () => {
@@ -162,6 +231,12 @@ describe("the inspector's notifications", () => {
     expect(shown[0]!.body.startsWith('@ada look at this x')).toBe(true)
     expect(shown[0]!.body.length).toBe(160)
     expect(shown[0]!.body.endsWith('…')).toBe(true)
+  })
+
+  it('shows a mention the board settled by its name, and anything else spelled the same way as written', () => {
+    // A message edited from Slack, say: its text can hold an `@[` muster never settled.
+    expect(readable('@[local:user:ada] look, and @[local:user:ada+claude] too', ['local:user:ada'])).toBe('@ada look, and @[local:user:ada+claude] too')
+    expect(readable('@[local:user:ada]', [])).toBe('@[local:user:ada]')
   })
 
   it('none for what this tab wrote, whichever profile it wrote as', async () => {

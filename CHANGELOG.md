@@ -62,15 +62,125 @@ daemon logs, or whose outgoing webhooks or watchers give up on an event.
   an earlier release wrote stays as it is. See "Secrets in what muster
   writes" in SECURITY.md.
 
+Affects no release: inbound webhooks are new since 0.3.1-alpha.7.
+
+- An inbound webhook no longer tells a caller without its secret which
+  names exist. A name the board module doesn't declare was answered 404,
+  and a declared one 401, so anyone could try names until one answered
+  differently. It was told apart by other answers too: a GET, a body over
+  256 KB, a bad `muster-delivery` and an unreadable secret were each
+  answered for a declared name only. Now an undeclared name goes through
+  the same checks, in the same order, and its signature is computed and
+  compared under a key nobody holds, so it gets the same 401, body and
+  headers, in about the same time. The signature and a bearer secret are
+  both checked on every delivery, whatever the webhook takes. `mu serve`
+  logs `no inbound webhook has that name` for the owner. A board whose
+  module declares no inbound webhook still answers 404.
+
+Affects 0.2.0 to 0.3.1-alpha.7, on a board that syncs GitHub, Slack, Linear
+or Notion, or sends scheduled messages.
+
+- `mu read <channel> --mentions <who>` and `readChannel({ mentions })`, on a
+  served board and over MCP too, found mentions by looking for `@[actor-id]`
+  in a message's text. Anyone who could write on a synced issue or channel
+  could type `@[local:user:ada+claude]` there, and the imported thread was
+  listed as one that mentions that agent, so an agent that reads its
+  mentions this way could take a stranger's words as a request to it. A
+  Slack or GitHub edit of a message could add one the same way. Each message
+  now keeps the mentions muster settled when a person or agent posted or
+  edited it, and the read matches only those. Text muster didn't settle
+  mentions nobody and is shown as written. Watchers, `mu wait`, `mu tail`,
+  `mu inbox` and notifications already matched only settled mentions and
+  were not affected. Upgrading fills in each message's mentions from the
+  log, never from its text.
+
 ### Added
 
+- In the inspector, each task's state starts with a glyph, so a column of
+  states reads at a glance: `◌` waiting, `○` ready, `●` claimed, `‖`
+  blocked, `✓` completed, `✕` failed, `–` canceled. A failed or blocked task
+  shows its state in the brighter text, as a ready or claimed one already
+  did. The glyphs are text, not colour, and a screen reader says only the
+  state's name.
+- The inspector works with a screen reader. It announces what changes under
+  the view you are in: a task that changes state or is new, a new message in
+  the channel you are reading, and a new reply in the open thread, but not
+  what you wrote. The tasks and Activity are lists whose selected row is the
+  one the keys are on, and the composer's boxes have names.
+- On a board with no tasks yet, the inspector's tasks view shows three
+  commands to start with, each with a copy button, in place of "no open
+  tasks": create a task, have an agent do it with `mu run`, and read the docs
+  with `mu docs`. A board with tasks shows "no <state> tasks" on an empty
+  tab, as before.
+- A watcher can wait for a burst to stop before it wakes: `debounceMs`. Once
+  no new event has matched in a thread for that long (or in a channel, with
+  `batchBy: 'channel'`), one run stands for the batch. `maxWaitMs` wakes it
+  during a steady stream and `batchMax` caps a batch. The run gets `batch`,
+  with the count and the first and last seq, as `MUSTER_BATCH_*` for a
+  command: a pointer, not the events' text. A `coalesce` run gets `batch`
+  too. A restart mid-batch loses nothing and wakes nothing twice.
+- `mu tasks plan -` queues a plan in stages from JSON on stdin (or a file):
+  `{ "channel", "note", "stages": [[{ "title", "body", "labels", "assignee"
+  }]] }`. Each task in a stage needs every task in the stage before, so a
+  stage starts when the one before has completed. The note is posted once,
+  as a message in the plan's channel, and each task has the label `note`
+  with its ID. Everything is written in one write, or nothing: every problem
+  is found first and named by its path, such as `stages[1][2].title`. On the
+  handle and over HTTP it is `taskPlanStages`. `mu mcp` refuses it, as it
+  refuses anything that reads this machine's files or stdin. `plan` is now a
+  verb of `mu tasks`, so `mu tasks plan` no longer lists a channel named
+  `plan`: `mu tasks '#plan'` does.
+- `mu tasks answer <id>... "<text>"` answers several held tasks at once: it
+  posts the text as a reply in each task's thread and unblocks it, all in one
+  write. `--channel <channel>` answers every task there blocked with kind
+  `needs_input`, and `--kind` picks another kind. A task that isn't blocked
+  with that kind is skipped, and the output says why. Each task is checked as
+  `mu reply` and `mu tasks unblock` check it, and if one can't be answered
+  nothing is written: the error, `answer_refused`, names each such task. On
+  the handle and over HTTP it is `taskAnswer`, and `mu mcp` takes it as
+  `tasks answer`. `answer` is now a verb of `mu tasks`, so `mu tasks answer`
+  no longer lists a channel named `answer`: `mu tasks '#answer'` does.
+- `mu daemon install` works on Linux. It writes a systemd user unit,
+  `~/.config/systemd/user/muster-daemon-<board>.service`, then runs
+  `systemctl --user daemon-reload` and `enable --now`. Like the LaunchAgent,
+  it restarts the daemon after a crash but not after a clean exit.
+  `uninstall`, `status` and `reset` work on it too, and `mu doctor` names it.
+  Secrets passed with `--env` go into an environment file beside the unit,
+  readable by you alone, so the unit names no secret. A Linux machine with
+  no systemd user manager is refused as `no_service_manager`, with nothing
+  written.
+- `mu schedule --cron '<expression>' [--tz <zone>]` sends a message at the
+  times a five-field cron expression names, in place of `--every`. It reads
+  ranges, steps, lists, month and weekday names, and `@hourly`, `@daily`,
+  `@weekly` and `@monthly`, in an IANA zone that defaults to the machine's.
+  A time the clocks skip fires once at the first minute after the gap, and a
+  time they pass twice fires once. An expression or zone that isn't one, or
+  an expression that never fires, is refused as `invalid_schedule`. Opening a
+  board with this release adds two columns to its `schedules` table.
+- Agents that wake each other stop at a hop limit. Each event records what
+  caused it (`data.cause`): the event that woke the run that wrote it, and its
+  hops from a person, one more than that event's. What a person, sync or an
+  inbound webhook writes is 0 hops. A run muster starts gets `MUSTER_CAUSE`, a
+  handle muster signs, so what it writes through `mu` or the handle is
+  stamped without the agent passing anything; the board reads the hops from
+  its log. An event more hops from a person than the board module's
+  `hopLimit` (8 unless set) wakes no watcher, is sent to no outgoing webhook
+  and starts no workflow. A watcher or hook can set its own `hopLimit`;
+  `Infinity` makes an audit hook that sees every event. A delivery has the
+  event's hops and a handle a receiver writes back with, so a loop through
+  a receiver stops too. Each refusal is a `wake.refused` event on the thread, a line in the
+  host's log, and a count in `mu daemon status`. The limit stops loops; it
+  is not an access control.
 - `mu doctor` checks this machine's setup and says what to run for each
   problem: the Node version and `node:sqlite`, the board, the file modes of
   the board, signing keys and claims, the profile, `mu serve`'s settings,
   the agent CLIs on `PATH`, the daemon, the secrets a board module's sync and
-  outgoing webhooks read, and cloud runner settings. It names a secret by its
-  variable and never prints its value, changes nothing, and exits 1 when it
-  finds a problem. `--json` prints one document that lists every check.
+  outgoing webhooks read, the inbound webhooks it declares and whether each
+  one's secret is set, and cloud runner settings. A `MUSTER_URL` with no
+  `MUSTER_TOKEN` is reported as a problem with its fix, and the other checks
+  still run. It names a secret by its variable and never prints its value,
+  changes nothing, and exits 1 when it finds a problem. `--json` prints one
+  document that lists every check.
 - At a terminal, `mu` colours a task's state word (ready, claimed, blocked,
   failed, completed) and dims IDs and times. Piped output and `--json` are
   unchanged and carry no colour. `NO_COLOR` turns colour off and
@@ -86,6 +196,14 @@ daemon logs, or whose outgoing webhooks or watchers give up on an event.
   only when you run it.
 - A cursor below a compacted board's floor, given to `mu wait --after`,
   `mu tail --after` or the live feed, is refused with `cursor_compacted`.
+- `mu completion zsh|bash|fish` prints a script that completes `mu` and
+  `muster`: commands, a command's forms and its flags. It is made from the
+  help, so it offers what `mu help --all` lists, and it opens no board.
+- `mu docs` prints the docs that ship in the package, offline: with no topic
+  the list of pages, with one (`mu docs concepts/tasks`, or `mu docs tasks`)
+  that page's markdown. `mu docs search <words>` ranks the pages' sections by
+  BM25 and prints each page and heading. An unknown topic is refused with
+  the page you likely meant. The MCP tool runs `docs` too.
 
 - `mu serve` limits what one address may do on the routes anyone who
   reaches the board can call. Asking to join (`joinAsk`) counts every
@@ -96,17 +214,114 @@ daemon logs, or whose outgoing webhooks or watchers give up on an event.
   out. Past an allowance the answer is 429 `rate_limited`, with
   `Retry-After` and `data.retryAfter` in seconds. The address is the
   connection's, so behind a proxy all clients share one allowance: limit
-  each client at the proxy too. Webhooks, `health` and routes that take a
-  token have no limit. See "Limits on the routes with no token" in the HTTP
+  each client at the proxy too. A sync's webhooks, `health` and routes that
+  take a token have no limit. See "Limits on the routes with no token" in the HTTP
   reference.
+- Inbound webhooks: a board module declares `board({ inbound })`, and
+  `mu serve` and `team.fetch` take a POST at `/api/board/inbound/<name>`
+  from any system that holds the webhook's secret, with no token. The module
+  fixes the channel, whether it posts a message or makes a task, and which
+  fields of the JSON payload become the title, the body and label values.
+  A delivery is signed with HMAC-SHA256 (`muster-signature`, over
+  `muster-inbound.v1`, the webhook's name, `muster-delivery`,
+  `muster-timestamp` and the body), or sends the secret as a bearer token
+  where the module says so. The delivery ID and a timestamp within 5
+  minutes are required unless the module makes either optional, a secret
+  serves one webhook only, none of the signed parts may contain a `.`, a body is at most 256 KB, refusals count
+  against the address's allowance, and a repeated delivery ID writes
+  nothing. What it writes is by `inbound:<name>`, labelled
+  `source=<name>`, and mentions nobody (an `@[` in it is stored as `@ [`);
+  a task it makes is held, kind
+  `inbound`, until someone unblocks it, unless the module says
+  `ready: true`. See the guide "Take webhooks from your own systems".
+
+- `ntfy()` and `macos()`, a watcher's `run` that tells a person when a task
+  is blocked with kind `needs_input` or `awaiting_approval`, or when a
+  message mentions them: a push notification through an ntfy topic, or a
+  notification on your Mac. The text is muster's own (the task's ID, the
+  kind, the channel and a link of yours), never anything written on the
+  board, so an agent can't choose what shows up on your phone. See the new
+  guide, "Get a notification when work waits on you".
+
+- Each release attaches a software bill of materials (SBOM) in SPDX JSON,
+  `muster-<version>.spdx.json`, listing the packages it was built from. It is
+  listed in `SHA256SUMS` with the tarballs.
+- Each file on a release, and the container image on `ghcr.io`, comes with
+  signed build provenance. `gh attestation verify` checks that the release
+  workflow in this repository built it:
+  [Check a release](./SECURITY.md#check-a-release) has the commands.
 
 ### Changed
 
+- `mu serve`'s live feed no longer reads the board every 500 ms for each open
+  feed. A write the server makes reaches its feeds at once. A write by another
+  process arrives within 2 seconds: one look at the board's head, shared by
+  every feed, finds it. A feed checks its token before every read, and every 4
+  seconds while it is quiet, rather than every 500 ms. A token revoked by the
+  server's process, through its URL or the library, ends its feeds at once. One
+  revoked by another process, or run out, gets no event after that and ends
+  within 4 seconds. A sign-in's person is asked about every 4 seconds.
+- `mu help`, `mu --help` and a bare `mu` print a short page: the usage, the
+  commands to start with (`demo`, `post`, `tasks create`, `tasks claim`,
+  `run`, `inspect`, `doctor`) and the groups of the whole help.
+  `mu help --all` prints every command, as `mu help` did before. Both are cut
+  from the same help text.
 - A newer muster upgrades a board's file in numbered steps, each in its own
   transaction. An upgrade that fails leaves the board at the last step that
   finished, and opening it again runs the rest. The tables are the same as
   before: a board made by any earlier release ends with the same schema as a
   new one.
+
+### Fixed
+
+- `mu serve`, `team.fetch`, the daemon and a module's host opened the board
+  in their own thread, and waited there while another process held the file,
+  such as a `mu` command upgrading it: for up to about 48 seconds nothing else
+  in the process ran, `health` included, and `mu serve` didn't listen until
+  then. They now open it without blocking: `mu serve` listens at once,
+  answers `health` meanwhile, and a request that needs the board waits for
+  it. A CLI command waits in its thread as before.
+- A claim held by a `mu tasks run` or `mu run` that is still running is kept
+  when its lease lapses, whichever process looks. The run recorded when its
+  process started as `ps` wrote it, in the time zone and language of the
+  shell it started in. A process with other settings, such as a worker the
+  daemon started (a service manager gives the daemon neither), read another
+  text for the same process. So once a renewal was missed, it took the task
+  while the run went on, and the run stopped on `claim_lost`. Affects
+  every release from 0.1.0 to 0.3.1-alpha.7, for a shell with a language
+  other than English or a time zone of its own (`TZ`). On Linux the start is
+  now read from `/proc`. That also covers the container image, which has no
+  `ps`: there a run recorded no process, and its claim was never kept. A
+  claim made by an earlier release and still held when you upgrade lapses
+  by the clock alone, once.
+- The queue template's `answer.sh` no longer mistakes another board's worker
+  for its own. It looked for a worker of the run by its command line, and
+  every new board's card run is `cards/card-<n>`, so two boards on one
+  machine held up each other's workers. The daemon now records each worker
+  it starts beside the board's file, and `answer.sh` asks
+  `mu workflow lock <channel> --pid $$`, which is refused only while a
+  worker of that board's run is going. A worker that ended holds nothing,
+  so there is no lock folder in `$TMPDIR` to remove by hand.
+- A channel or thread you open in the inspector after the page has loaded
+  shows new messages and replies as they come. Before, only the view the
+  page was opened on did, and the rest needed a reload.
+- The inspector's tasks no longer say "no open tasks" before the board has
+  answered. Until its first answer, the tasks, a channel and Activity show
+  rows of dim dots of a real row's height, which the real rows replace
+  without moving anything, and the sidebar's count of open tasks appears
+  once it is known.
+- Sync forgot that a platform was down when its process restarted, and a
+  second process syncing the same board never knew: either asked the platform
+  again at once. The pause, from 1 second doubling to 5 minutes, is now kept in
+  the board by the sync's name, and the 24 hours before what waits is given up
+  count across a restart. A pause nobody retried for 10 minutes means the host
+  was off, so the next failure starts the count afresh. `mu daemon status`
+  shows a platform that is down on its `sync` line, and `mu doctor` reports
+  it. Opening a board adds the table (store version 14).
+- The update check that `MUSTER_UPDATE_CHECK=1` turns on writes what it
+  learned to a file of its own and renames it into place. Before, a command
+  that started while the check was writing could read half a file, take it
+  for no check, and ask the registry again.
 
 ## 0.3.1-alpha.7
 

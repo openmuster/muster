@@ -1,6 +1,6 @@
 ---
 title: The board module and hosts
-description: A board module is one TypeScript file that declares a board's watchers, sync and outgoing webhooks. A host runs it (mu daemon run, mu serve or your own process), and a lease keeps each role on one host at a time.
+description: A board module is one TypeScript file that declares a board's watchers, sync, and outgoing and inbound webhooks. A host runs it (mu daemon run, mu serve or your own process), and a lease keeps each role on one host at a time.
 ---
 
 ## The module
@@ -11,8 +11,10 @@ A board module is a TypeScript file whose default export, or `team`, is a
 - `watch`: [watchers](./09-watchers.md), what to listen for and what to do;
 - `sync`: [GitHub, Linear, Slack and Notion](../02-sync/01-overview.md);
 - `hooks`: [outgoing webhooks](./15-outgoing-webhooks.md);
+- `inbound`: [inbound webhooks](../04-reference/03-http.md#inbound-webhooks), signed POSTs from other systems that `mu serve` turns into a message or a task in one channel;
 - `serve`: how it is served, such as [`authenticate`](./11-access.md#sign-in-through-your-own-code), who a request with no token is from;
-- `files`: [where its files are kept](./12-files-and-data.md#keep-files-somewhere-else), when not beside it.
+- `files`: [where its files are kept](./12-files-and-data.md#keep-files-somewhere-else), when not beside it;
+- `hopLimit`: how many hops from a person an event may be and still wake a watcher, be sent to an outgoing webhook or start a workflow, 8 unless given. A watcher or hook can set its own. See [Loops stop at the hop limit](./09-watchers.md#loops-stop-at-the-hop-limit).
 
 ```ts board.ts
 import { board, command, env, github } from '@openmuster/muster'
@@ -90,7 +92,7 @@ seconds of its holder stopping. A host takes only the roles it can run, so a
 board's file is: on a board at a URL, `start()` fails with `watch_remote`.
 
 `team.fetch`, a board mounted in a web app, takes webhooks for the module's
-sync and runs nothing else: start a host beside it.
+sync and its inbound webhooks, and runs nothing else: start a host beside it.
 
 ## What a host says
 
@@ -102,14 +104,17 @@ mu daemon check lead
 `mu daemon status` names the module, then each watcher with its `tail`, the
 host that holds it and how far behind it is, each sync with the variables it
 reads, and each hook. A watcher nothing holds is said to be declared but not
-started. `mu daemon check <name>` writes what a watcher listens for and
+started. When the last 5,000 events hold a `wake.refused`, it warns how many
+wake-ups were refused at the hop limit and names the latest. `mu daemon check <name>` writes what a watcher listens for and
 waits for an answer, or sends a signed ping to a hook.
 
 - **A module that fails to load** stops `mu daemon run` with exit 0, so a
   service manager leaves it stopped, and `mu serve` serves the board without
   it. Both say why, loudly.
 - **A variable a sync names that isn't set** stops both, by name:
-  `mu daemon run` exits 0, and `mu serve` exits 1 before it listens. One only
+  `mu daemon run` exits 0, and `mu serve` exits 1 before it listens. One an
+  inbound webhook names stops `mu serve` the same way; `mu daemon run`
+  serves nothing, and doesn't read it. One only
   a hook names stops `start()`: `mu daemon run` exits 0, and `mu serve` says
   so and serves the board without the module's watchers and hooks.
 - **A watcher or hook named like a workflow** in `workflows.json` is refused:

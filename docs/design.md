@@ -34,7 +34,7 @@ Each colour is for one thing:
 
 | Token | For |
 | --- | --- |
-| `fg` | What a thing says: a row's text, a message, the current tab, the live dot |
+| `fg` | What a thing says: a row's text, a message, the current tab, the live dot, a state that needs someone |
 | `dim` | What supports or places it: a state, an ID, a time, a count, a hint, a placeholder |
 | `line` | Hairlines between regions, and the outline of a label or code |
 | `panel` | Somewhere to type: an input or a select |
@@ -46,6 +46,14 @@ There is no third ink and no accent colour. Something that matters more is
 in `fg` or in the strong weight, never in a colour of its own. A write not
 yet confirmed is faded (`--faded`), and a control that can't be pressed is
 dimmed (`--disabled`).
+
+A task's state is a glyph and then its name, both in one ink: `○ ready`,
+`● claimed`, `‖ blocked` and `✕ failed` in `fg`, since each needs someone,
+and `◌ waiting`, `✓ completed` and `– canceled` in `dim`. The glyphs are
+`GLYPH` in `app/store.ts`. Each is a text character that no browser paints
+as an emoji, in a box of its own width (`--glyph-w`), so a glyph the font
+lacks moves nothing. A screen reader skips the glyph and says the name. A
+state never gets a colour or a weight of its own.
 
 Sizes are steps of one spacing unit (`--spacing`, 4px), the way Tailwind's
 scale is. Corners are small: `radius` (4px) on what you press or type in,
@@ -115,14 +123,40 @@ not push the rest.
 
 - **Something whose width depends on data reserves it.** The header's
   `live` takes the room of `reconnecting` from the first paint, and the word
-  after its dot starts in one place.
+  after its dot starts in one place. A copy button takes the room of
+  `selected`, the longest word it says, and `copied` starts where `copy` did.
 - **Something that appears over a list lies over it.** The error banner
   hangs under the header, over the top of the list, rather than being
   inserted above the tabs. A click takes it away.
+- **A list that hasn't heard from the board draws placeholder rows.** Until
+  the board's first answer, the tasks, a channel and Activity show three
+  rows of dim dots, each a real row's height, where the real rows will be.
+  They don't move, nothing presses them, and a screen reader hears the list
+  is busy (`aria-busy`). A list says it is empty only once it knows. A count
+  that isn't known yet, such as the open tasks in the sidebar, isn't drawn.
 - **A list's rows may grow downward.** Nothing in the list's region is
   under them; the composer is pinned below it.
 - **A layer slides or fades.** The thread pane, the drawer and the list of
   keys move by `transform` and `opacity`, which aren't layout shifts.
+
+## What a screen reader hears
+
+The page says in words what it shows by place, ink or glyph:
+
+- **What changes under the view you are in is announced,** politely, by one
+  live region for the board (`role="status"`) that is in the page, empty,
+  from the first paint and drawn nowhere: a task that changes state or is new in the tasks
+  and Activity, a new message in the channel you are reading, and a new
+  reply in the open thread. What came with opening a view, and what this tab
+  wrote, isn't announced. Which change says what is `announcements` in
+  `app/store.ts`.
+- **A list you work through with the keys is a listbox.** The tasks and
+  Activity are each a `listbox` of `option` rows, and the row the keys are on
+  is `aria-selected`. When they are on none, the task whose thread is open
+  is. A copy button says `copied` in its own polite region.
+- **Every box you type in has a name:** the composer's text area says what
+  it writes (`new task`, `message #<channel>`, `reply in #<id>`), and the
+  channel box is `channel`.
 
 ## Nothing a phone needs only on hover
 

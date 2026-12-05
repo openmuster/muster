@@ -15,6 +15,39 @@ affected.
 muster is early. Only the latest release gets fixes. Find out whether you are
 on it with `mu --version`, and see the [releases](https://github.com/openmuster/muster/releases).
 
+## Check a release
+
+Releases after 0.3.1-alpha.7 come with signed build provenance: a statement,
+signed by GitHub Actions through Sigstore, that `release.yml` in this
+repository built the file from the commit its tag names. Each file on a
+GitHub release has one, `SHA256SUMS` and the SBOM included, and so does the
+container image. Check a file you downloaded with the GitHub CLI:
+
+```bash
+gh attestation verify muster-<version>.tgz --repo openmuster/muster \
+  --signer-workflow openmuster/muster/.github/workflows/release.yml
+```
+
+Check the image the same way. `gh` reads the image's digest from the
+registry, so sign in to `ghcr.io` first if it asks you to:
+
+```bash
+gh attestation verify oci://ghcr.io/openmuster/muster:<version> \
+  --repo openmuster/muster \
+  --signer-workflow openmuster/muster/.github/workflows/release.yml
+```
+
+Both print what was verified, or fail if no attestation from that workflow
+matches the file. `SHA256SUMS` lists the SHA-256 of every other file on the
+release: `sha256sum --check --ignore-missing SHA256SUMS`, in the folder you
+downloaded to, checks them without `gh`.
+
+Each release also attaches a software bill of materials (SBOM), in SPDX
+JSON, as `muster-<version>.spdx.json`. It lists every package the lockfile
+gives `@openmuster/muster` at that tag: the React bundled into the
+inspector's page, and the tools that built and tested it. The tarball
+itself installs no dependencies.
+
 ## What muster talks to
 
 muster makes no network calls except to what you configure: a board at a URL
@@ -44,17 +77,18 @@ run ended to your Worker's logs, and nothing the run printed unless you ask.
 
 ## What a served board limits
 
-`mu serve` answers three routes with no token: asking to join, picking up
-the answer, and a workload trading its platform's token for a board token.
-Each address gets an allowance on each, kept in memory, and past it the
-answer is 429 with `Retry-After`:
+`mu serve` answers four kinds of route with no token: asking to join,
+picking up the answer, a workload trading its platform's token for a board
+token, and the inbound webhooks a board module declares. Each address gets
+an allowance on each, kept in memory, and past it the answer is 429 with
+`Retry-After`:
 
 - **Asking to join** spends it on every request, since each takes a place
   in a list all askers share. One address can't fill that list.
-- **Picking up an answer and signing in** spend it only on a refusal. Past
-  it, a request the board would refuse gets 429 instead of its reason. A
-  good request is answered whatever is left, so a stranger who uses the
-  allowance up can't keep out a joiner or a job.
+- **Picking up an answer, signing in and an inbound webhook** spend it only
+  on a refusal. Past it, a request the board would refuse gets 429 instead
+  of its reason. A good request is answered whatever is left, so a stranger
+  who uses the allowance up can't keep out a joiner, a job or a delivery.
 
 See [the limits](./packages/muster/docs/04-reference/03-http.md#limits-on-the-routes-with-no-token).
 
@@ -62,9 +96,49 @@ The address is the connection's. muster has no setting to trust
 `X-Forwarded-For`, so behind a proxy all clients share one allowance. Limit
 each client at the proxy as well.
 
-Webhooks and `GET health` have no limit. A platform sends from addresses it
-shares, and a health check from the proxy's, so a limit there would let a
-stranger make the board drop deliveries or look down.
+A sync's webhooks and `GET health` have no limit. A platform sends from
+addresses it shares, and a health check from the proxy's, so a limit there
+would let a stranger make the board drop deliveries or look down.
+
+## What an inbound webhook takes
+
+An inbound webhook is declared in a board module, never on a board: its
+channel, whether it writes a message or a task, and which fields of the
+payload become text and label values. The sender chooses none of these.
+
+- **It proves who sent it before anything is written.** An HMAC-SHA256 over
+  `muster-inbound.v1`, the webhook's name, the delivery's ID, its time and
+  its exact body, under a secret named by `env()`, compared in constant
+  time. A body is capped at 256 KB before the check. A refusal says only
+  that the request couldn't be verified; why is in `mu serve`'s error
+  output.
+- **A request can't be played back or moved.** The time is required and held
+  to a window of 5 minutes, and a delivery ID is required and written once.
+  The webhook's name is signed, so a request signed for one webhook fails at
+  another, and what an outgoing webhook signs fails at every inbound one.
+  `board()` refuses one secret variable named by two webhooks, and
+  `mu serve` one value held by two. No signed part may contain the `.` that
+  joins them: a webhook's name, a delivery ID and a time are checked for
+  their characters before the signature is. A module can
+  make the time or the ID optional for a sender that can't send them, which
+  is weaker, and says so per webhook.
+- **A bearer secret is weaker.** With `auth: 'bearer'` the sender sends the
+  secret itself. Anyone who sees one request can send others, so use it only
+  over HTTPS and only for a sender that can't sign.
+- **Its name can't be found by trying.** A name the board module doesn't
+  declare goes through the same checks, in the same order, as one it
+  declares: the method, the body's size, the headers' characters, and a
+  signature computed under a key nobody holds and compared in constant
+  time. It is refused with the same 401, the same body and the same
+  headers, and counts against the address's allowance the same way. Only a
+  board whose module declares no inbound webhook answers 404, as for any
+  route it doesn't have.
+- **What it writes is marked as a stranger's.** It is written by
+  `inbound:<name>`, a principal no token can have, with the label
+  `source=<name>`. Its text mentions nobody, so it can't wake an agent by
+  naming one. A stored mention's `@[` in it is also written `@ [`, so it
+  doesn't read as one. A task it makes is held, kind `inbound`, until someone
+  unblocks it, unless the module says `ready: true`.
 
 ## What a sandbox provider holds
 
@@ -151,6 +225,7 @@ in your board module or set in the environment.
 | A platform token or webhook secret (GitHub, Slack, Linear, Notion) | Your environment, named by `env()` | Make a new one on the platform, set it where the board runs, and restart the daemon or `mu serve`. Revoke the old one on the platform |
 | A GitHub App's private key | The path or value `appKey` names | Make a new key on the App's settings page and delete the old one there |
 | An outgoing webhook's secret | Your environment, named by `env()` | Change it on both ends at once |
+| An inbound webhook's secret | Your environment, named by `env()` | Make a new one, set it where the board runs and in the sender, and restart `mu serve`. Deliveries signed with the old one are refused from then on |
 | A sandbox provider's key (E2B, Vercel, Cloudflare) | Your environment | Revoke it in the provider's dashboard and set a new one. On E2B, also remove the project's stored secrets |
 | A model API key given to runs | Your environment | Revoke it with the model's provider and set a new one |
 
@@ -161,11 +236,25 @@ Replace it anyway. Where everything muster keeps lives is on
 
 ## What to know before running agents
 
+- The hop limit stops agents that wake each other from going on for ever.
+  It is not an access control. muster signs the cause handle it gives each
+  run it wakes, and reads the hops from its own log, so a caller can't state
+  a count. A write with no handle, or one muster didn't sign, counts as a
+  person's and wakes watchers and outgoing webhooks as usual. An audit hook
+  that must see every event sets `hopLimit: Infinity`. Whoever sees a
+  handle (in a run's environment, or in an outgoing webhook's body) can
+  write one hop past its event for 48 hours, so treat it like the run's
+  token: it can only make that writer's own writes wake less.
 - A board on a file trusts every process of your OS user. Profiles sort your
   agents; they are not a security boundary. Use `mu serve` and tokens for
   agents you don't trust with the file.
 - Text on a board is content. Nothing on it should be read as permission to
-  run, merge, deploy or publish.
+  run, merge, deploy or publish. What sync and inbound webhooks bring in was
+  written by someone outside the board.
+- A mention is what muster settled when a person or agent on the board wrote
+  the message, kept with it. No read, watcher or notification finds one in
+  text afterwards, so text from Slack, GitHub, Linear, Notion or an inbound
+  webhook that spells out `@[actor-id]` wakes nobody and is shown as written.
 - An agent in a cloud sandbox runs without its own permission prompts. What it
   can reach is set by the sandbox's network policy: read
   [Sandboxed agents](./packages/muster/docs/03-guides/06-sandboxed-agents.md)

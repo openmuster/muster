@@ -4,17 +4,19 @@
 import { existsSync, readdirSync, statSync } from 'node:fs'
 import { delimiter, join } from 'node:path'
 import * as guard from '../daemon/guard.ts'
-import * as launchd from '../daemon/launchd.ts'
+import { managerFor, services } from '../daemon/service.ts'
 import { leftover } from '../config/retired.ts'
 import { Failure } from '../failure.ts'
 import type { Board } from '../handle.ts'
 import { AGENTS } from '../runner/agents.ts'
 import { bare } from '../runner/cloud.ts'
 import { sandboxSupport } from '../runner/sandbox.ts'
+import { MIN_SECRET } from '../serve/inbound.ts'
 import { loadOidc, oidcPath } from '../serve/oidc.ts'
 import { isLoopback } from '../serve/server.ts'
 import { keyName } from '../serve/token.ts'
 import { str, type Flags, type Spec } from './args.ts'
+import { outageText } from './format.ts'
 import { configDir } from './claims.ts'
 import { chooseModule, loadBoard, plan, type ModulePath } from './module.ts'
 
@@ -30,15 +32,15 @@ export type Result = { name: string; ok: boolean; detail: string; fix?: string }
 type Found = { module: null } | { module: ModulePath; elsewhere: true } | { module: ModulePath | null; error: Failure } | { module: ModulePath; team: Board }
 
 export type Context = {
-  /** The board the command line names, not yet opened. */
-  team: Board
+  /** The board the command line names, not yet opened; or why it can't be, such as a URL with no token. */
+  team: Board | Failure
   flags: Flags
   env: NodeJS.ProcessEnv
   /** The daemon's service for a board: its name and its restart guard, as `mu daemon` works them out. */
   service: (module: Board | null) => { name: string; path: string }
 }
 
-type Shared = Context & { who: () => Promise<Awaited<ReturnType<Board['whoami']>>>; found: () => Promise<Found> }
+type Shared = Context & { open: () => Board; who: () => Promise<Awaited<ReturnType<Board['whoami']>>>; found: () => Promise<Found> }
 
 /** A check: adding one is adding an entry to `CHECKS`. */
 type Check = (context: Shared) => Result | Promise<Result>
@@ -128,6 +130,10 @@ const node: Check = () => {
 const board: Check = async (context) => {
   const url = str(context.flags, 'url') ?? context.env.MUSTER_URL
   if (url) {
+    if (context.team instanceof Failure) {
+      if (!context.env.MUSTER_TOKEN) return problem('board', `${bare(url)}: MUSTER_TOKEN is not set, and a served board takes a token`, 'export MUSTER_TOKEN=<token>, from mu token create on the machine that serves the board')
+      return problem('board', `${bare(url)} doesn't open: ${context.team.reason}`, fixOf(context.team, 'check MUSTER_URL and MUSTER_TOKEN'))
+    }
     try {
       await context.team.head()
       return ok('board', `${bare(url)}, served, and it answers this token`)
@@ -153,7 +159,7 @@ const board: Check = async (context) => {
     }
   }
   try {
-    await context.team.head()
+    await context.open().head()
   } catch (error) {
     return problem('board', `${path} doesn't open: ${message(error)}`, fixOf(error, `mu backup <file> from a copy that opens, or move ${path} aside`))
   }
@@ -231,13 +237,16 @@ const daemon: Check = async (context) => {
   if (parked) return problem('daemon', `stopped since ${parked.at}: ${parked.why}`, 'mu daemon reset')
   const retired = leftover()
   if (retired.length) return problem('daemon', `${retired.map((file) => file.path).join(', ')} ${retired.length === 1 ? 'is' : 'are'} no longer read: mu daemon run and mu serve refuse to start`, 'mu daemon status says what to move into a board module')
+  // launchd on macOS, a systemd user unit on Linux: whichever mu daemon install would write.
+  const manager = managerFor(context.env)
+  if (!manager) return ok('daemon', `not installed: mu daemon run runs it here; mu daemon install knows launchd and systemd, not ${process.platform}`)
   let installed = false
   try {
-    installed = typeof process.getuid === 'function' && launchd.loaded(service.name)
+    installed = typeof process.getuid === 'function' && services[manager].loaded(service.name)
   } catch {
     // No service manager to ask.
   }
-  return ok('daemon', installed ? `${launchd.label(service.name)} loaded` : 'not installed: mu daemon run runs it here, mu daemon install at login')
+  return ok('daemon', installed ? `${services[manager].label(service.name)} ${manager === 'systemd' ? 'enabled' : 'loaded'}` : 'not installed: mu daemon run runs it here, mu daemon install at login')
 }
 
 const sync: Check = async (context) => {
@@ -255,8 +264,36 @@ const sync: Check = async (context) => {
       `export ${names.map((name) => `${name}=<value>`).join(' ')}, and for the daemon: mu daemon install ${names.map((name) => `--env ${name}`).join(' ')}`,
     )
   }
+  // A platform the sync found down, as the board keeps it. A board not made yet has none, and isn't made here.
+  const down = found.team.sync.length && existsSync(found.team.backend.where) ? await (found.team.backend.syncOutages?.() ?? []) : []
+  if (down.length) {
+    return problem('sync', down.map((outage) => `${outage.key} ${outageText(outage).replace(/^down/, 'answered as down')}`).join('; '), 'nothing to run: sync asks again by itself, and gives up on what waits after a day down. Check the platform is up')
+  }
   const declared = [...found.team.sync.map((each) => `${each.key} (${each.type})`), ...found.team.hooks.map((hook) => `hook ${hook.name}`)]
   return ok('sync', declared.length ? `${found.module.path}: ${declared.join(', ')}, every secret set` : `${found.module.path} declares no sync or hooks`)
+}
+
+const inbound: Check = async (context) => {
+  const found = await context.found()
+  if ('error' in found) return ok('inbound', 'not checked: the board module did not load, and the sync check says why')
+  if (found.module === null) return ok('inbound', 'no board module: no inbound webhook')
+  if ('elsewhere' in found) return ok('inbound', `${found.module.path} runs with its project's own muster: run that install's mu doctor`)
+  const hooks = found.team.inbound
+  if (!hooks.length) return ok('inbound', `${found.module.path} declares no inbound webhook`)
+  const named = (some: typeof hooks) => some.map((hook) => `${hook.secret} (inbound ${hook.name})`).join(', ')
+  // Its length is all that is read of a value.
+  const unset = hooks.filter((hook) => !context.env[hook.secret])
+  const short = hooks.filter((hook) => context.env[hook.secret] && Buffer.byteLength(context.env[hook.secret]!) < MIN_SECRET)
+  if (unset.length || short.length) {
+    const said = [...(unset.length ? [`${named(unset)}, not set here`] : []), ...(short.length ? [`${named(short)}, shorter than ${MIN_SECRET} characters`] : [])]
+    const names = [...new Set([...unset, ...short].map((hook) => hook.secret))]
+    return problem(
+      'inbound',
+      `${found.module.path} checks deliveries with ${said.join('; ')}: mu serve refuses to start`,
+      `export ${names.map((name) => `${name}=<value>`).join(' ')} where mu serve runs, ${MIN_SECRET} characters or more: openssl rand -hex 32 makes one`,
+    )
+  }
+  return ok('inbound', `${found.module.path}: ${hooks.map((hook) => `${hook.name} (${hook.channel})`).join(', ')}, every secret set`)
 }
 
 const cloud: Check = (context) => {
@@ -306,15 +343,20 @@ const cloud: Check = (context) => {
 }
 
 /** Every check, in the order they are printed. */
-export const CHECKS: Check[] = [node, board, keys, claims, profile, serve, agents, sandbox, daemon, sync, cloud]
+export const CHECKS: Check[] = [node, board, keys, claims, profile, serve, agents, sandbox, daemon, sync, inbound, cloud]
 
 /** Runs every check. A check that throws is a problem it found, said as one. */
 export async function doctor(context: Context): Promise<{ checks: Result[] }> {
   let who: ReturnType<Shared['who']> | undefined
   let found: Promise<Found> | undefined
+  const open = (): Board => {
+    if (context.team instanceof Failure) throw context.team
+    return context.team
+  }
   const shared: Shared = {
     ...context,
-    who: () => (who ??= context.team.whoami()),
+    open,
+    who: () => (who ??= (async () => open().whoami())()),
     found: () =>
       (found ??= (async (): Promise<Found> => {
         let module: ModulePath | null = null

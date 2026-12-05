@@ -24,7 +24,7 @@ A board is used in one of two modes. `mu whoami` prints which.
 Nothing executable is stored in a board. Watchers, sync mappings and outgoing
 webhook URLs are code the person writes: a board module, a TypeScript file
 outside any board (`~/.config/muster/board.ts`, or the file `--module` or
-`MUSTER_MODULE` names), which exports `board({ watch, sync, hooks })`.
+`MUSTER_MODULE` names), which exports `board({ watch, sync, hooks, inbound })`.
 Secrets are named in it with `env()` and read from the environment when a
 host starts, never written there. A row in the database can never make a
 host run a command or call a URL: an event says what happened, and the
@@ -79,6 +79,14 @@ folder beside the file, named like it.
   `wal_autocheckpoint=100`, `journal_size_limit=8 MiB`, `foreign_keys=ON`.
   `BEGIN IMMEDIATE` and `COMMIT` are retried with jitter when busy; nothing
   inside a transaction is ever replayed.
+- **Opening waits for a busy file.** A CLI command opens its board in its own
+  thread, waiting as above: it has nothing else to do. A long-lived process
+  (`mu serve`, `team.fetch`, the daemon, a module's host) opens it without
+  blocking its thread: each try waits for no lock, the pauses between are
+  awaited, and after 60 tries the waiting request gets `busy` and the next
+  one tries again. The server answers `health` meanwhile. Once the file is
+  open, a write that finds it busy still waits in the thread, up to
+  `busy_timeout`.
 - **A corrupt file is quarantined, never recreated.** Opening runs a quick
   integrity check on first use per process when the file changed size
   unexpectedly; failure copies the file aside and refuses with `store_corrupt`.
@@ -133,8 +141,9 @@ What read old events before compaction existed now reads tables kept from
 the log, so the board shows the same afterwards: the report (`task_holds`,
 `tasks.updated_at`), the actors a caller held to channels sees
 (`actor_channels`), a schedule's token and `noSync` (`schedules.jti`,
-`schedules.no_sync`), and when the board last set a label, which sync
-compares with a platform's time (`label_times`). A step that adds such a
+`schedules.no_sync`), when the board last set a label, which sync
+compares with a platform's time (`label_times`), and who each message
+mentions, as muster settled it (`messages.mentions`). A step that adds such a
 table fills it from the log, and must ship before any board is compacted:
 from then on the log no longer has every event. A column a checkpoint lacks
 takes its default when it is restored.
@@ -191,6 +200,13 @@ A channel is a path: segments of `[a-z0-9][a-z0-9_.-]*` joined by `/`, at most
 - Mentions: `@handle` that names exactly one known actor is stored as
   `@[actor-id]` at write time. Actors with that profile name are considered
   first, then principals whose last part is that name.
+- Who a message mentions is what the policy settled when a person or agent
+  posted or edited it, kept in the event (`mentions`) and with the message.
+  Every read and match of a mention uses that list: `read --mentions`,
+  `--mentions` and `for` on the feed, watchers and notifications. None parses
+  `@[` out of text later. Text muster didn't settle (what sync imports or a
+  platform edits, what an inbound webhook posts, what a schedule sends)
+  mentions nobody, whatever it spells out, and is shown as written.
 - `labels` is a map. Key: `[a-z0-9][a-z0-9_.-]{0,63}`. Value: at most 256
   characters, no control characters. Keys under `board.` are written only by
   the board (`reserved_label`).
@@ -210,6 +226,18 @@ A channel is a path: segments of `[a-z0-9][a-z0-9_.-]*` joined by `/`, at most
   `until` are at most 366 days from when it is made. A tick sends each due
   schedule in a write of its own; one that throws is canceled
   (`why: "unsendable"`) and the tick goes on.
+- A schedule sends once, on a period (`every`), or at the times a five-field
+  cron expression names (`cron`, with `@hourly`, `@daily`, `@weekly`,
+  `@monthly`), read in an IANA zone (`tz`) settled when it is made.
+  `mu schedule` sends its own machine's zone; a request with no `tz` gets
+  the zone of the process that holds the board, the server's for a board at
+  a URL. The zone is kept by its canonical name. A cron schedule takes no `at`:
+  its first send is its next time. The expression and zone are columns of
+  `schedules`, so a checkpoint keeps them. A local time the clocks skip fires
+  once at the first minute after the gap; one they pass twice fires once, the
+  first time, for every expression, so `*/30 * * * *` doesn't fire in the
+  repeated hour. A cron slot's grace is half the gap to its next time. Zone
+  arithmetic is `Intl.DateTimeFormat`; there is no dependency.
 
 ### Conditional and repeatable writes
 - `--idempotency-key <key>` on any write: a repeat with the same key and the
@@ -230,7 +258,7 @@ A channel is a path: segments of `[a-z0-9][a-z0-9_.-]*` joined by `/`, at most
 `task.expired`, `task.blocked`, `task.unblocked`, `task.completed`,
 `task.failed`, `task.canceled`, `task.reopened`, `task.assigned`,
 `task.needs_changed`, `task.waiting`, `task.extended`, `idem.recorded`,
-`schedule.created`, `schedule.canceled`.
+`schedule.created`, `schedule.canceled`, `wake.refused`.
 
 A `labels.changed` event carries the labels as they were `before`, and a task
 event the state it came `from`, so a filter can match an event by what its
@@ -238,6 +266,33 @@ thread was before it as well as after. A claim's token hash never leaves the
 store: readers get events without it. The one exception is the archive
 `mu board compact` writes beside the board, the owner's own copy of the
 events it removed, which keeps each event as stored.
+
+**What caused an event.** An event written by a run that a watcher or a
+workflow started, or by a receiver of an outgoing webhook that writes back,
+has `cause: { seq, hops }` in its data: the event that woke the run, and how
+many hops this event is from a person, one more than that event's. An event
+without one is 0 hops: a person or an agent acting on its own wrote it, or
+sync, an inbound webhook or a schedule did. Muster mints the cause; a caller
+never states it. Each run muster wakes gets a cause handle,
+`v1.<seq>.<expires>.<mac>`: the event that woke it, a time 48 hours on, and
+an HMAC-SHA256 over both under a key derived from the board's signing key
+(a board in memory without a key makes one at random). The run passes the
+handle on (`Caller.cause`: the `MUSTER_CAUSE` variable it starts with, the
+`x-muster-cause` header, or `board.causedBy()`). The policy checks the mac
+and the time, reads that event's hops from the log, and stamps what the
+caller writes. It stamps what the board appends because of that write too (a
+task a completion readied, a hold an edit set off, a cancel a delete made),
+but not a lapsed claim the write came across. A
+handle that fails the check, or names an event compaction removed or one in
+a channel the caller can't read, stamps nothing: the write is 0 hops.
+
+The count is loop protection, not an access control. It stops loops between
+runs that pass their handle on, which every run muster starts does. A
+caller that leaves the handle out, or sends one muster didn't sign, writes
+as a person and wakes everything a person's write wakes: no value a caller
+makes up can make a write wake less. Whoever sees a real handle can write one
+hop past its event until it runs out, which only ever counts that writer's
+own writes as further from a person.
 
 ## 5. Tasks
 
@@ -258,6 +313,7 @@ States: `waiting`, `ready`, `claimed`, `blocked`, `completed`, `failed`,
 | `tasks fail` | `claimed` (holder) | `failed` |
 | `tasks block` | `ready`, `claimed` (holder), `waiting` (owner) | `blocked`, with a `kind` and a reason |
 | `tasks unblock` | `blocked` | `ready` or `waiting` |
+| `tasks answer` | `blocked` with a kind, `needs_input` by default | `ready` or `waiting`, after a reply in its thread |
 | `tasks reopen` | `failed` | `ready` or `waiting` |
 | `tasks cancel` | any open | `canceled` |
 | `tasks assign` | any open, unclaimed | same, `for` set or cleared |
@@ -282,6 +338,20 @@ States: `waiting`, `ready`, `claimed`, `blocked`, `completed`, `failed`,
   A hold is not always a question: `backlog` is the convention for work parked
   for later (`tasks create --hold backlog`). The board treats every kind
   alike; readers tell them apart with a kind filter (section 6).
+- **A plan in stages.** `tasks plan` takes `{ channel, note?, stages }`, each
+  stage a list of `{ title, body?, labels?, assignee? }`. In one write it posts
+  the note as a message, then each task as `tasks create` would, needing every
+  task of the stage before and labelled `note=<the note's ID>`. Every problem
+  is found before anything is written and named by its path
+  (`invalid_plan`, `data.errors`). A stage another follows holds at most 20
+  tasks; a plan, 100.
+- **Answering several at once.** `tasks answer` takes up to 100 tasks, by ID or
+  every task in a channel (or subtree) held with a kind, and gives each a reply
+  with the same text and an unblock, in one write. Each is checked as `reply`
+  and `unblock` check it alone. A task that isn't blocked with that kind is
+  skipped and said so (`not_blocked`, `other_kind`). Any other refusal refuses
+  the whole answer (`answer_refused`, each task's reason in `data.errors`), and
+  nothing is written.
 - **Results and reasons** are text of at most 1,000 characters and final.
 - **Second-level status** is not a state. "Awaiting approval" is `blocked` with
   kind `awaiting_approval`. "Tests failed" is `failed` with its reason, or a
@@ -315,7 +385,10 @@ States: `waiting`, `ready`, `claimed`, `blocked`, `completed`, `failed`,
   pid and that process's start time. When such a claim lapses and that exact
   process is still alive, the claim is extended by one lease instead of handed
   out, until it is one hour past its last renewal. A holder that recorded no
-  process, or one on another machine, lapses by the clock alone.
+  process, or one on another machine, lapses by the clock alone. A start time
+  reads the same from every process on the machine, whatever its time zone
+  and language: from `/proc` where there is one, from `ps` in UTC and the C
+  locale elsewhere.
 - **Attempts.** Each claim that ends without a settle (a lapse, a `tasks run`
   crash) counts. At 2 the board blocks the task with kind `failing`. A run that
   ends on a quota or auth error doesn't count.
@@ -353,6 +426,14 @@ on `claim_lost` stops the command: SIGTERM to the group, SIGKILL after a grace.
   `tail --after` or the live feed (`after`, `Last-Event-ID`), is refused with
   `cursor_ahead` and the board's head: the board was most likely restored
   from a backup, and reading on from it would skip what is written next.
+- The live feed (`GET /api/board/feed`) reads the log only when something was
+  appended past its cursor. A write the server makes wakes its feeds at once.
+  For writes by other processes, one look at the board's head every 2 s,
+  shared by every feed, wakes those behind it. A feed checks its token before
+  every read and every 4 s while quiet, and its sign-in every 4 s. A token
+  revoked by the server's own process, by any path, ends its feeds at once;
+  one revoked by another process, or run out, reads nothing more and ends
+  within 4 s. N idle feeds cost one query per 2 s and N token checks per 4 s.
 - Search (`read --text`, `mu search`) uses SQLite FTS5.
 - A reader may store its place: `--cursor <name>` keeps the last `seq` it was
   shown under that name, per profile.
@@ -382,11 +463,32 @@ Specified as they are built: see `docs/`. Their rules in brief:
   gives up once it sees the holder renew. Schedules keep a ledger of fired
   slots; after downtime, one catch-up per schedule within half its period.
   It sends schedules and starts registered workflows (`workflows.json`).
+  Each worker it starts is recorded beside the board's file while it runs,
+  in `<name>.workers/<channel>/` (owner-only), as its pid and the time that
+  process started; `mu workflow lock` takes the run's `lock` there only
+  while none is going. So what is working a run is known per board and
+  channel, never by a command line, which is the same for two boards'
+  runs of one name. A process that ended, or a pid given to another
+  since, holds nothing.
 - **Hosts**: a host is a process that calls a board module's `start()`:
   `mu daemon run`, `mu serve`, or your own. Each role it runs has a lease in
   the board's file (`watch:<name>`, `sync`, `hooks`; `tick` only for the
   daemon and `mu serve`), so any number of hosts can run one module and each
   role has one holder. Importing a module opens nothing and reads no secret.
+- **Hop limit**: an event more hops from a person than the module's
+  `hopLimit` (default 8), or a watcher's or hook's own `hopLimit`, wakes no
+  watcher, is sent to no outgoing webhook and starts no workflow. A watcher's
+  or hook's `hopLimit: Infinity` takes every event: an audit hook. Each
+  delivery has the event's hops and a cause handle for a receiver that
+  writes back, so a loop through a receiver stops too; for an event past the
+  limit, what the receiver writes with it is past the limit as well. Each
+  refusal is recorded once, as a `wake.refused` event by `board` on the
+  refused event's thread, with the refused seq, its hops, the limit and
+  the waker's name, and keyed so a host that restarts doesn't record it
+  twice. Its own cause is the refused event, so it is past the limit too, and
+  nothing wakes for a `wake.refused` at all: a refusal never leads to
+  another. The host logs it, and `mu daemon status` counts those in the last
+  5,000 events.
 - **Watchers** are declared in a board module (`board({ watch })`) and run in
   a loop each, wherever `start()` is called (`mu daemon run`, `mu serve`, or
   your own process), each under its own lease `watch:<name>`;
@@ -394,13 +496,51 @@ Specified as they are built: see `docs/`. Their rules in brief:
   had, are rows in the board's file, so a thread's events go in order, threads
   don't wait on each other, and a restart never delivers a recorded event
   twice. A watcher whose runs keep failing, across threads, slows down until
-  one works. The JSON files that held watchers, sync and outgoing webhooks
+  one works. `coalesce` and `debounceMs` gather a key's events (a thread's,
+  or a channel's with `batchBy: 'channel'`) into one run: `coalesce` once
+  the oldest is that old; `debounceMs` once none has matched for that long,
+  or the oldest is `maxWaitMs` old, or the batch holds `batchMax` events
+  (at most 500). The run is handed the newest event and a pointer, `batch:
+  { by, key, count, first, last }`, never the events' text. A batch is
+  events above the cursor until its run is recorded: its tries are counted
+  on its oldest event, and every event in it is marked delivered together,
+  so a restart mid-window gathers it again rather than losing it or waking
+  twice. The JSON files that held watchers, sync and outgoing webhooks
   before (`watchers.json`, `sync.json`, `hooks.json`) are not read: one left
   in the config folder makes `mu daemon run` and `mu serve` refuse to start.
+  `ntfy()` and `macos()` are ready-made runs that notify a person of a block
+  of a kind the module names, or of a mention of the person a watcher's tail
+  is `for`, in fixed wording built from the event's type, task ID, kind and
+  channel: nothing written on the board is sent.
 - **Outgoing webhooks** are declared in the module too (`board({ hooks })`),
   and sent under one lease, `hooks`: one signed POST per event, in order, a
   pointer unless the hook asks for the event, a cursor that moves only past a
   2xx, and no redirect followed.
+- **Inbound webhooks** are declared in the module too (`board({ inbound })`),
+  by name, and answered by `mu serve` and `team.fetch` at
+  `/api/board/inbound/<name>`. The module fixes the channel, a message or a
+  task, and paths into the payload for the title, the body and label values;
+  a payload gives text only. A delivery proves itself with an HMAC-SHA256 of
+  `muster-inbound.v1.<name>.<delivery>.<timestamp>.<body>` under a secret
+  named by `env()`, compared in constant time, or with the secret as a bearer
+  token where the module says so. The name and purpose in the string keep a
+  request signed for one webhook, or by an outgoing one, from passing at
+  another. `board()` refuses a secret variable two of them share, and
+  `mu serve` a value two share; a name, a delivery ID and a time contain no
+  `.`, so the string has one reading. The
+  delivery ID and a timestamp held to a window are required unless the
+  module opts out per webhook. A body is capped at 256 KB before
+  the check, and every refusal before it is verified reads the same. A
+  name the module doesn't declare is checked the same way, against a key
+  nobody holds, and refused with the same 401, so nobody without a secret
+  can tell which names exist. A
+  delivery ID is an idempotency key under the webhook's principal,
+  `inbound:<name>`, so a retry writes nothing. What it writes is labelled
+  `source=<name>`, mentions nobody (its `@[` is also stored as `@ [`, so it
+  doesn't read as one), and a task
+  it makes is held, kind
+  `inbound`, unless the module says `ready: true`. A secret that isn't set
+  stops `mu serve` before it listens.
 - **Serve**: tokens signed with a key that persists across restarts.
   `mu token rotate-key` signs new tokens with a new key and keeps the old one
   as retired, still accepted; `mu token drop-old-keys` deletes the retired
@@ -419,13 +559,18 @@ Specified as they are built: see `docs/`. Their rules in brief:
   `joinAsk` spends it on every request, since each takes a place in the
   shared list of 20. The other two spend it only on a refusal: past it, a
   request that would be refused gets 429 `rate_limited` with `Retry-After`,
-  and one that is good is still answered.
-  Webhooks and `health` are not limited.
+  and one that is good is still answered. Inbound webhooks spend the same
+  kind of bucket on a refusal. A sync's webhooks and `health` are not
+  limited.
 - **Sync**: platform webhooks land in an inbox before they are answered.
   An answer that says the platform is down (5xx, 429, no answer) uses none of
   an event's tries: the platform is paused, from 1 s doubling to 5 minutes,
   and what waits on it is given up only after 24 hours of failures in a row,
-  as `sync.failed` (out) or `sync.dropped` (in). A send that may have reached
+  as `sync.failed` (out) or `sync.dropped` (in). The pause is a row in the
+  board (`sync_outages`, bookkeeping outside the log) per sync name, so a
+  restart or another process on the board honours it; a platform's next
+  answer deletes it. A row nobody retried for 10 minutes means the host was
+  off, and the next failure starts a new count. A send that may have reached
   the platform carries a marker and is looked for, among posts by the sync's
   own bot, before it is sent again; where there is no way to look, it is
   recorded as `unconfirmed` and never sent twice.
@@ -484,9 +629,11 @@ Built and covered by tests, some of it only against stand-ins (listed further
 down): sections 3 to 7, typed blocks and schemas, files, private
 channels, budgets a board keeps, compaction (`mu board compact`), `mu report` on how tasks went and an
 estimate before a worker starts, backups; `mu doctor`, which checks a machine's setup, says whether it can sandbox an agent, and changes nothing;
+`mu completion` for zsh, bash and fish, made from the help; `mu docs`, the
+shipped docs offline with a BM25 search, also on the MCP tool;
 `mu inbox` and the `for` filter;
-the daemon and board modules (schedules, watchers, sync and outgoing webhooks declared in code, registered workflows and a
-suggest-only mode for them, a sleep grace for leases, the LaunchAgent, a restart-storm guard and a slower
+the daemon and board modules (schedules, watchers, sync, and outgoing and inbound webhooks declared in code, registered workflows and a
+suggest-only mode for them, a sleep grace for leases, the LaunchAgent and the systemd user unit, a restart-storm guard and a slower
 pace for a watcher whose runs keep failing); serve mode with tokens, `mu join`,
 `mu token exchange` for a CI job's OIDC token, MCP over HTTP, a live feed,
 and the `http()` backend, which passes the same suite as `file()`; `mu mcp`,
@@ -575,6 +722,12 @@ since the probe in the 20 Nov run.
 The restart-storm guard (5 starts in 10 minutes, none up 2 minutes, then the
 daemon stops itself for an hour or until `mu daemon reset`) is covered by
 tests only, with `launchctl` faked. It has not been run under real launchd.
+
+`mu daemon install` on Linux (a systemd user unit, its secrets in an
+owner-only environment file beside it, `daemon-reload` and `enable --now`)
+is covered by tests only, with `systemctl` faked: they check the unit's
+fields and the calls, not that systemd accepts the unit. It has not been run
+under a real systemd.
 
 Different from the plan:
 

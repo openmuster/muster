@@ -6,8 +6,9 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { board, env, Failure, file, github, linear, slack, type Board } from '../src/index.ts'
 import { runDaemon } from '../src/daemon/daemon.ts'
+import type { Leases } from '../src/daemon/lease.ts'
 import { syncLoop } from '../src/sync/host.ts'
-import { cli, cliStart, tempDir } from './helpers.ts'
+import { clock, cli, cliStart, tempDir } from './helpers.ts'
 
 const sign = (secret: string, body: string) => createHmac('sha256', secret).update(body).digest('hex')
 const GH = 'MUSTER_TEST_GH_SECRET'
@@ -232,23 +233,36 @@ describe('sync in a board module', () => {
 
   it('a second host stands by while the first holds the sync lease, and takes over when it stops', async () => {
     const dir = tempDir()
-    const leases = file({ dir }).leases!
+    // The board's clock, held still: the first host's lease ends only when it lets go, however late a busy
+    // machine runs its renewals. On the wall clock a renewal starved past the lease's 400 ms let the second in.
+    const leases = file({ dir, now: clock().now }).leases!
     const ticks = { a: 0, b: 0 }
     const host = (name: 'a' | 'b') => ({ backend: { syncTick: async () => (ticks[name]++, { imported: 0, delivered: 0, failed: 0 }) } }) as unknown as Board
     const lease = { lease: { ttl: 400, every: 100, wait: 50 } }
+    // Each time the second host looks at the lease and finds it held, counted.
+    let refused = 0
+    const counted: Leases = {
+      ...leases,
+      async take(request) {
+        const taken = await leases.take(request)
+        if (!taken.held) refused++
+        return taken
+      },
+    }
     const stopA = new AbortController()
     const stopB = new AbortController()
     const a = syncLoop(host('a'), leases, stopA.signal, lease, () => {})
     await until(() => ticks.a > 0)
-    const b = syncLoop(host('b'), leases, stopB.signal, lease, () => {})
-    await sleep(1500)
+    const b = syncLoop(host('b'), counted, stopB.signal, lease, () => {})
+    // Two whole stand-bys: each is ttl / wait + 3 looks, then a pause before the next.
+    await until(() => refused > 2 * (400 / 50 + 3), 10_000)
     expect(ticks.b).toBe(0)
     stopA.abort()
     await a
-    await until(() => ticks.b > 0, 5000)
+    await until(() => ticks.b > 0, 10_000)
     stopB.abort()
     await b
-  }, 20_000)
+  }, 30_000)
 
   it('a sync takes a filter command, filesPerDayMB, and literal secrets', () => {
     const made = slack({ secret: 'literal', channels: { C1: 'general' }, filter: ['tr', 'a-z', 'A-Z'], filesPerDayMB: 1 })
@@ -349,8 +363,8 @@ describe('mu with a module that declares sync', () => {
     expect(shown.code).toBe(0)
     const status = JSON.parse(shown.stdout) as { module: { sync: unknown[] } }
     expect(status.module.sync).toEqual([
-      { key: 'gh', type: 'github', env: [GH], holder: null },
-      { key: 'lin', type: 'linear', env: [LIN], holder: null },
+      { key: 'gh', type: 'github', env: [GH], holder: null, outage: null },
+      { key: 'lin', type: 'linear', env: [LIN], holder: null, outage: null },
     ])
     expect((await cli(dir, ['daemon', 'status', '--module', path])).stdout).toContain(`sync      gh  github  reads ${GH}  not running`)
   })
