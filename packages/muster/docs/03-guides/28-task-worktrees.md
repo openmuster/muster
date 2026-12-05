@@ -117,6 +117,14 @@ It never deletes a branch. Delete one yourself once it is merged:
   what it reads, nor the repository's config, hooks, `info` or
   `packed-refs`. A task's agent can add objects to the repository, but can't
   move or delete any other branch, another task's included.
+- With Claude Code in a sandbox (`mu run --sandbox`, or a
+  `--bypass-permissions` run that
+  [outside text](./05-running-agents.md#text-from-outside) sandboxes), that
+  last promise doesn't hold. Claude Code's own sandbox lets an agent in a
+  linked worktree write the repository's git folder. muster still locks the
+  config, hooks and `info` there, but the agent can move or delete any
+  branch and write the objects. Check the repository's branches after the
+  run, as for any sandboxed run in a worktree.
 - muster's own git calls on a task worktree name its git folder outright,
   found from the repository's side, so a `.git` file the agent rewrote is
   never read. They read no config but the repository's own, and run no
