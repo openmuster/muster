@@ -214,4 +214,5 @@ machine.
 The daemon is a plain foreground command, `mu daemon run`. Where
 `mu daemon install` doesn't fit, such as a system-wide systemd unit or
 another supervisor, run that, restart it on failure, and treat exit 0 as
-"don't restart".
+"don't restart". On Windows, `mu daemon install` has no service manager to
+write for, so the daemon runs this way there.

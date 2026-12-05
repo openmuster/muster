@@ -293,6 +293,41 @@ result also has the heading's `anchor` and its `score`. A topic that is no
 page is refused with `unknown_topic`, and the hint names the page you likely
 meant; a word two pages end in, such as `overview`, is `ambiguous_topic`.
 
+## On Windows
+
+`mu` runs on Windows on the same Node versions, and the test suite runs
+there on every change, all but the tests of what the list below says
+Windows lacks. A board on a file, every command that reads and
+writes it, `mu serve` and its HTTP API, the inspector, MCP, sync, inbound
+and outgoing webhooks, schedules, `mu daemon run` and a board module's
+watchers work as they do on macOS and Linux. What differs:
+
+- **A stop from another process is immediate.** Windows has no signal one
+  process sends another, so `taskkill`, Task Manager or a supervisor ends
+  `mu` at once. It can't give back a claim or a lease first, or exit 130 or
+  143: a lease is free again once it runs out. Ctrl-C in the terminal `mu`
+  runs in reaches it as on other systems.
+- **`mu daemon install` isn't there.** It writes for launchd and systemd
+  only. Run `mu daemon run` under a supervisor you have, as
+  [the daemon guide](../03-guides/09-daemon.md#run-the-daemon-under-systemd-or-another-supervisor)
+  says.
+- **Files aren't made owner-only.** muster sets Unix file modes, which
+  Windows doesn't have: a board, its keys and its logs are as private as the
+  folder they are in, and `mu doctor` doesn't check modes. Keep `~/.muster`
+  and the config folder under your user profile.
+- **A process is known by its pid alone.** A claim held by `mu tasks run` and
+  a run's worker lock name their process by pid and start time elsewhere.
+  Windows gives neither `/proc` nor `ps`, so a pid that Windows has handed to
+  a new process counts as the old holder until its lease runs out.
+- **Commands start without a shell.** A watcher's `command()` and `mu run`
+  start a program by its words, so they need an `.exe` on `PATH`, or `node`
+  and a script. A `#!/bin/sh` script or an npm `.cmd` file isn't started.
+  A command stopped at its timeout is killed alone: what it started lives
+  on, as Windows has no process groups.
+- **The shell templates need a POSIX shell.** The queue template's
+  `start.sh` and `answer.sh`, and any `.sh` a guide shows, run under WSL or
+  Git Bash, not in PowerShell. `macos()` notifications are for macOS.
+
 ## Output
 
 One line per fact, in columns. `--json` prints one JSON document; `tail --json` prints one per event. An error is `error: <what failed>` on stderr, then at most two ways out, and with `--json` one document with a `reason` to branch on.

@@ -230,6 +230,13 @@ or Notion, or sends scheduled messages.
   Claude API, with known secrets cut out, as data the model is told not to
   obey, and it can still be argued with. The loop template turns it on for
   new reports with `LOOP_TRIAGE=1`. See "Triage wakes with a model".
+- muster is tested on Windows: CI runs the test suite there on every
+  change, all but the tests of what Windows doesn't have. A board on a file, the CLI, `mu serve`, the inspector, MCP, sync,
+  webhooks, schedules and `mu daemon run` work as on macOS and Linux. What
+  differs is listed under "On Windows" in the CLI reference: a stop sent from
+  another process ends `mu` at once, `mu daemon install` writes for launchd
+  and systemd only, files aren't made owner-only, a process is known by its
+  pid alone, and commands start without a shell, so they need an `.exe`.
 - The inspector has a palette: press `/`, or **jump to or search** in the
   sidebar, to jump to a task by its ID, or to
   a channel, task or thread by a few of its letters, to search every message
@@ -464,6 +471,15 @@ or Notion, or sends scheduled messages.
   meanwhile, under a key of its own, so a write sent again is counted once.
   A run that could not resume a remembered session is counted too. A runner
   killed before it wrote its labels still adds nothing for that run.
+- On Windows: `mu serve` and `mu daemon run` on a project with its own
+  muster no longer crash, as Node's `process.execve` throws there, and a
+  child stands in. A watcher's command and a local agent get `SystemRoot`,
+  `TEMP`, `PATHEXT` and the user's folders, without which programs there
+  don't start, and a command past its timeout is killed. `mu doctor` no
+  longer skips the cursors check by reading every board file as open to
+  others. A claim's or a worker lock's process is found by its pid, where
+  before none was ever found. A module that imports its own file without
+  `.ts` gets the hint that says so. The docs site builds there too.
 - `mu serve`, `team.fetch`, the daemon and a module's host opened the board
   in their own thread, and waited there while another process held the file,
   such as a `mu` command upgrading it: for up to about 48 seconds nothing else
