@@ -34,7 +34,8 @@ export function notices(events: FeedEvent[], wrote: ReadonlySet<number>): Notice
     if (event.for !== 'mention' || event.type !== 'message.posted' || wrote.has(event.seq) || event.channel === null) continue
     const data = event.data as { text?: unknown; mentions?: unknown }
     const settled = Array.isArray(data.mentions) ? data.mentions.filter((id): id is string => typeof id === 'string') : []
-    const text = readable(event.message?.text ?? (typeof data.text === 'string' ? data.text : ''), settled)
+    // The words as posted, with the mentions settled then: a later edit settles its own, and is not this notice.
+    const text = readable(typeof data.text === 'string' ? data.text : (event.message?.text ?? ''), settled)
     const by = event.by.profile ?? event.by.principal.slice(event.by.principal.lastIndexOf(':') + 1)
     const thread = event.thread ?? event.seq
     out.push({
