@@ -869,10 +869,12 @@ describe('mu run --sandbox --task-worktree', () => {
     await cli(dir, ['tasks', 'create', 'work', 't'])
     // The working folder is the repository, which --sandbox checks before the claim: only the worktree, opened after it, is in ~/.ssh.
     const run = await cli(dir, ['run', '1', '--agent', 'claude', '--sandbox', '--task-worktree', '--cwd', at, '--worktree-root', join(dir, '.ssh', 'trees'), '--json'], { env })
-    expect([run.code, JSON.parse(run.stderr).error.reason]).toEqual([2, 'sandbox_cwd_has_secrets'])
-    expect(JSON.parse(run.stderr).error.hint).toContain('--worktree-root')
-    expect(await states(dir)).toEqual(['ready'])
     expect(existsSync(join(dir, 'called'))).toBe(false)
+    expect(run.code, run.stderr).toBe(2)
+    const { error } = JSON.parse(run.stderr)
+    expect(error.reason).toBe('sandbox_cwd_has_secrets')
+    expect(error.hint).toContain('--worktree-root')
+    expect(await states(dir)).toEqual(['ready'])
   }, 30_000)
 })
 
