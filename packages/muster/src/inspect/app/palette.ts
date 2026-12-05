@@ -1,7 +1,7 @@
 import type { ThreadSummary } from '../../core/reads.ts'
 import type { TaskListing } from '../../core/tasks.ts'
 import type { Message } from '../../model.ts'
-import { readable } from './mentions.tsx'
+import { readable, type Names } from './mentions.tsx'
 import { ACTIONS, type TaskAction } from './store.ts'
 
 /**
@@ -48,8 +48,9 @@ export function fuzzy(query: string, text: string): number | null {
 }
 
 /** What a message or a task says, with its mentions as people read them: what is shown is what is matched. */
-const words = ({ text, mentions }: { text: string; mentions?: readonly string[] }) => readable(text, mentions)
-const firstLine = (item: { text: string; mentions?: readonly string[] }) => words(item).split('\n')[0]!.slice(0, 140)
+type Said = { text: string; mentions?: readonly string[] }
+const words = ({ text, mentions }: Said, known: Names = new Map()) => readable(text, mentions, known)
+const firstLine = (item: Said, known?: Names) => words(item, known).split('\n')[0]!.slice(0, 140)
 
 const best = <T>(items: { item: T; score: number | null }[]) =>
   items
@@ -62,7 +63,7 @@ const best = <T>(items: { item: T; score: number | null }[]) =>
  * What the palette lists for `query`, before the board's search answers: the open task's actions, a task
  * by its ID, then tasks, channels and the threads the page has read, each by how well it matches.
  */
-export function paletteItems(query: string, known: { tasks: readonly TaskListing[]; channels: readonly { path: string }[]; threads: Record<string, ThreadSummary[]>; open: TaskListing | undefined; actions: readonly TaskAction[] }): Item[] {
+export function paletteItems(query: string, known: { tasks: readonly TaskListing[]; channels: readonly { path: string }[]; threads: Record<string, ThreadSummary[]>; open: TaskListing | undefined; actions: readonly TaskAction[]; names?: Names }): Item[] {
   const typed = query.trim()
   const out: Item[] = []
   if (known.open) {
@@ -79,12 +80,12 @@ export function paletteItems(query: string, known: { tasks: readonly TaskListing
   // `#12` or `12`: that task, or that thread, straight away.
   const number = /^#?(\d+)$/.exec(typed)?.[1]
   const exact = number === undefined ? undefined : known.tasks.find((task) => task.id === Number(number))
-  if (exact) out.push({ kind: 'task', key: `task-${exact.id}`, id: exact.id, label: `#${exact.id} ${firstLine(exact)}`, hint: exact.state })
+  if (exact) out.push({ kind: 'task', key: `task-${exact.id}`, id: exact.id, label: `#${exact.id} ${firstLine(exact, known.names)}`, hint: exact.state })
   out.push(
     ...best(
       known.tasks
         .filter((task) => task !== exact)
-        .map((task) => ({ item: { kind: 'task', key: `task-${task.id}`, id: task.id, label: `#${task.id} ${firstLine(task)}`, hint: task.state } as Item, score: typed ? fuzzy(typed, `#${task.id} ${words(task)}`) : null })),
+        .map((task) => ({ item: { kind: 'task', key: `task-${task.id}`, id: task.id, label: `#${task.id} ${firstLine(task, known.names)}`, hint: task.state } as Item, score: typed ? fuzzy(typed, `#${task.id} ${words(task, known.names)}`) : null })),
     ),
   )
   out.push(...best(known.channels.map((channel) => ({ item: { kind: 'channel', key: `channel-${channel.path}`, path: channel.path, label: `#${channel.path}`, hint: 'channel' } as Item, score: fuzzy(typed, channel.path) }))))
@@ -95,8 +96,8 @@ export function paletteItems(query: string, known: { tasks: readonly TaskListing
   out.push(
     ...best(
       threads.map((summary) => ({
-        item: { kind: 'thread', key: `thread-${summary.message.id}`, id: summary.message.id, channel: summary.message.channel, label: `#${summary.message.id} ${firstLine(summary.message)}`, hint: `#${summary.message.channel}` } as Item,
-        score: typed ? fuzzy(typed, words(summary.message)) : null,
+        item: { kind: 'thread', key: `thread-${summary.message.id}`, id: summary.message.id, channel: summary.message.channel, label: `#${summary.message.id} ${firstLine(summary.message, known.names)}`, hint: `#${summary.message.channel}` } as Item,
+        score: typed ? fuzzy(typed, words(summary.message, known.names)) : null,
       })),
     ),
   )
@@ -104,14 +105,14 @@ export function paletteItems(query: string, known: { tasks: readonly TaskListing
 }
 
 /** The board's search results, as palette items: each message once, and none the palette already lists by its thread. */
-export function searchItems(messages: readonly Message[], listed: readonly Item[]): Item[] {
+export function searchItems(messages: readonly Message[], listed: readonly Item[], known?: Names): Item[] {
   // A task or a thread is listed by its first message's ID: that message found again is the same place.
   const seen = new Set(listed.flatMap((item) => (item.kind === 'task' || item.kind === 'thread' ? [item.id] : [])))
   const out: Item[] = []
   for (const message of messages) {
     if (seen.has(message.id)) continue
     seen.add(message.id)
-    out.push({ kind: 'message', key: `message-${message.id}`, id: message.id, thread: message.thread, channel: message.channel, label: firstLine(message), hint: `#${message.channel}` })
+    out.push({ kind: 'message', key: `message-${message.id}`, id: message.id, thread: message.thread, channel: message.channel, label: firstLine(message, known), hint: `#${message.channel}` })
   }
   return out
 }

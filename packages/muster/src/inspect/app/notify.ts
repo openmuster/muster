@@ -1,5 +1,5 @@
 import type { FeedEvent } from '../../core/reads.ts'
-import { readable } from './mentions.tsx'
+import { readable, type Names } from './mentions.tsx'
 
 /**
  * Browser notifications for the page's owner: a new message that mentions them. Which messages those are
@@ -22,14 +22,14 @@ const BODY = 160
  * What to show for a page of events read `for` the owner: each mention, but none of what this tab wrote.
  * The page can write as a profile, and the board only knows the owner wrote it under their own name.
  */
-export function notices(events: FeedEvent[], wrote: ReadonlySet<number>): Notice[] {
+export function notices(events: FeedEvent[], wrote: ReadonlySet<number>, known: Names = new Map()): Notice[] {
   const out: Notice[] = []
   for (const event of events) {
     if (event.for !== 'mention' || event.type !== 'message.posted' || wrote.has(event.seq) || event.channel === null) continue
     const data = event.data as { text?: unknown; mentions?: unknown }
     const settled = Array.isArray(data.mentions) ? data.mentions.filter((id): id is string => typeof id === 'string') : []
     // The words as posted, with the mentions settled then: a later edit settles its own, and is not this notice.
-    const text = readable(typeof data.text === 'string' ? data.text : (event.message?.text ?? ''), settled)
+    const text = readable(typeof data.text === 'string' ? data.text : (event.message?.text ?? ''), settled, known)
     const by = event.by.profile ?? event.by.principal.slice(event.by.principal.lastIndexOf(':') + 1)
     const thread = event.thread ?? event.seq
     out.push({
