@@ -719,7 +719,9 @@ describe('the inspector, in a browser', () => {
     await page.locator('label.as input').fill('reviewer')
     await page.locator('main textarea').fill('@ada written from this page')
     await page.locator('main button', { hasText: 'send' }).click()
-    await expect.poll(() => page.locator('.rows .thread .text').allTextContents()).toContain('@ada written from this page')
+    // Wait for the post as the board has it, not as it was being sent: the board settles "@ada" to the actor it names,
+    // so the row's words change once the channel is read again, and only a pending row reads "@ada written…".
+    await page.locator('.rows .thread:not(.pending) .text', { hasText: 'written from this page' }).waitFor()
     const asked = await team.as('claude').post({ channel: 'general', text: '@ada can you look at the redirect?' })
     await expect.poll(() => made(page), { timeout: 5000 }).toEqual([{ title: 'claude mentioned you in #general', body: '@ada can you look at the redirect?', tag: `muster-${asked.id}` }])
     // Nothing else came after it.
