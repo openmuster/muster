@@ -315,18 +315,27 @@ watchers work as they do on macOS and Linux. What differs:
   Windows doesn't have: a board, its keys and its logs are as private as the
   folder they are in, and `mu doctor` doesn't check modes. Keep `~/.muster`
   and the config folder under your user profile.
-- **A process is known by its pid alone.** A claim held by `mu tasks run` and
-  a run's worker lock name their process by pid and start time elsewhere.
-  Windows gives neither `/proc` nor `ps`, so a pid that Windows has handed to
-  a new process counts as the old holder until its lease runs out.
+- **A process is known by its pid alone.** A claim taken by `mu run` or
+  `mu tasks run`, and a lock taken by `mu workflow lock`, name their process
+  by its pid and the time it started. Windows gives neither `/proc` nor `ps`,
+  so muster sees only whether that pid is running. When `mu` ends without
+  giving these back and Windows hands its pid to a new process, the claim
+  outlives its lease while that process runs, for up to an hour after its
+  last renewal, and the lock stays held until that process ends.
+  `mu workflow unlock <channel> --pid <pid>` frees the lock by hand.
 - **Commands start without a shell.** A watcher's `command()` and `mu run`
   start a program by its words, so they need an `.exe` on `PATH`, or `node`
   and a script. A `#!/bin/sh` script or an npm `.cmd` file isn't started.
+  `mu run --agent` starts the agent's CLI the same way, so it needs the
+  agent installed as an `.exe`; the test suite doesn't start a real agent
+  CLI on Windows.
   A command stopped at its timeout is killed alone: what it started lives
   on, as Windows has no process groups.
 - **The shell templates need a POSIX shell.** The queue template's
   `start.sh` and `answer.sh`, and any `.sh` a guide shows, run under WSL or
-  Git Bash, not in PowerShell. `macos()` notifications are for macOS.
+  Git Bash, not in PowerShell. A task's check (`--verify`) runs in the `sh`
+  on `PATH`, such as Git's, and fails to start without one. `macos()`
+  notifications are for macOS.
 
 ## Output
 

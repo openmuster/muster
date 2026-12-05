@@ -81,7 +81,8 @@ describe("a run's worker lock", () => {
     }
   })
 
-  it('takes over a lock whose pid the system has given to another process since', async () => {
+  // Windows: a pid alone names a process there, so a pid given to another process since isn't told apart.
+  it.skipIf(WINDOWS)('takes over a lock whose pid the system has given to another process since', async () => {
     const next = holder()
     await next.started
     try {

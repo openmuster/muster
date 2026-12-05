@@ -238,7 +238,8 @@ describe('GitHub in a sandbox', () => {
     })
   })
 
-  // The bundle script runs in a Linux sandbox; on Windows, git hooks as #!/bin/sh scripts and CRLF checkouts make it another test.
+  // Windows: a fresh clone there reads as changed to the bundle script (`bundle`, not `unchanged`). The script runs in a
+  // Linux sandbox, so that isn't worked out here.
   it.skipIf(WINDOWS)('reads the agent\'s changes out as a bundle without running the hooks or config it left, and the bundle pushes from here', async () => {
     const git = (cwd: string, ...args: string[]) => execFileSync('git', ['-C', cwd, '-c', 'user.name=t', '-c', 'user.email=t@e', ...args], { encoding: 'utf8' }).trim()
     const origin = tempDir()

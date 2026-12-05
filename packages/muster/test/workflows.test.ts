@@ -1053,7 +1053,8 @@ describe('the daemon starts a requested workflow', () => {
     expect(rec.spawned).toHaveLength(2)
   })
 
-  // Windows: each mu serve here is ended at once, so the next waits out its lease, longer than this test waits.
+  // Windows: the second mu serve here doesn't say so within the test's 15 s. The first is ended at once, without giving
+  // back its tick lease, which is the likely cause.
   it.skipIf(WINDOWS)('under mu serve, a workflows file that is wrong holds requests until it is fixed, and says so', async () => {
     const dir = tempDir()
     mkdirSync(join(dir, 'config'), { recursive: true })
