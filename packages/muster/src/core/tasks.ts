@@ -1,6 +1,6 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
 import { Failure, misuse } from '../failure.ts'
-import { actorId, channelPath, channelScope, inScope, KIND, labelFilter, labelKey, labelValue, LIMITS, matchesLabels, messageText, profileName, type By, type Caller, type Message } from '../model.ts'
+import { actorId, channelPath, channelScope, inScope, KIND, labelFilter, labelKey, labelValue, LIMITS, matchesLabels, messageText, MODEL_USED, modelUsage, profileName, type By, type Caller, type Message, type ModelUsage } from '../model.ts'
 import { append, type Draft } from '../store/log.ts'
 import { allowed, appendAs, authorize, byOf, findMessage, fingerprintBy, limitOf, messageFor, once, type Context, type IdempotencyMatch } from './context.ts'
 import { hooks, post, reply, type PostRequest } from './messages.ts'
@@ -938,6 +938,8 @@ export type VerdictRequest = Held & {
   reason?: string
   /** The secret the runner claimed with, when it claimed with one. */
   verifier?: string
+  /** What the judge's model call used, when the judge said: recorded beside the verdict as a `model.used` event. */
+  usage?: ModelUsage
 }
 
 /**
@@ -948,6 +950,8 @@ export type VerdictRequest = Held & {
 export function verdict(ctx: Context, caller: Caller, request: VerdictRequest): { task: Task; readied: number[] } {
   const reason = outcome(request.reason, 'reason')
   if (typeof request.pass !== 'boolean') throw misuse('invalid_verdict', 'A verdict passes or fails: give "pass" as true or false.')
+  const usage = request.usage === undefined ? null : modelUsage(request.usage)
+  if (request.usage !== undefined && usage === null) throw misuse('invalid_verdict', 'A verdict\'s "usage" is { model, input, output } with whole token counts, and "cost" in dollars if known.')
   return write(ctx, caller, (emit) => {
     const { row, root } = taskFor(ctx, caller, request.id)
     fence(ctx, caller, row, request.token)
@@ -959,6 +963,7 @@ export function verdict(ctx: Context, caller: Caller, request: VerdictRequest): 
     const by = byOf(caller)
     const attempt = row.check_failed + 1
     emit({ type: 'task.verified', by, channel: root.channel, thread: root.id, data: { id: row.id, epoch: row.epoch, pass: request.pass, reason, attempt } })
+    if (usage) emit({ type: MODEL_USED, by, channel: root.channel, thread: root.id, data: { for: 'judge', id: row.id, attempt, ...usage } })
     if (request.pass) {
       emit({ type: 'task.completed', by, channel: root.channel, thread: root.id, data: { id: row.id, epoch: row.epoch, result: row.pending_result, from: 'claimed' } })
       const before = new Set((ctx.db.raw.prepare("select id from tasks where state = 'ready'").all() as { id: number }[]).map((task) => task.id))

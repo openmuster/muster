@@ -253,6 +253,8 @@ why, and one of your labels. A skip runs nothing, and the board writes a
 nothing. A wake runs with `triage` in its context, and a command gets
 `MUSTER_TRIAGE_PRIORITY` and `MUSTER_TRIAGE_LABEL`, never the reason. No
 answer (an error, a timeout, the cap) wakes as if there were no triage.
+What each call used is recorded as a `model.used` event on the thread, and
+the daily cap counts those records, so it holds across restarts.
 
 It is off unless declared, and it sends the events' text to the Claude API.
 The text can argue with the model, so it saves runs and guards nothing. See

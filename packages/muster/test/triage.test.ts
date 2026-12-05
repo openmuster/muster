@@ -204,6 +204,55 @@ describe('a watcher with triage', () => {
     expect(api.seen).toHaveLength(3)
   })
 
+  it('records what each call used as a model.used event on the triaged thread, skip, wake or no answer alike, and the record wakes nothing', async () => {
+    const api = await fakeApi(answer({ wake: true, priority: 'high', reason: 'an outage' }), answer({ wake: false, priority: 'low', reason: 'a thank-you' }), answer('not json', { input_tokens: 250, output_tokens: 5 }))
+    vi.stubEnv('ANTHROPIC_BASE_URL', api.url)
+    // The whole channel, every type: the records are in it, and must not wake it or be triaged.
+    const { team, woke } = watched({ instructions: 'Wake for outages.' }, { tail: { channel: 'inbox/' } })
+    await team.deliver()
+    const roots = [await team.post({ channel: 'inbox/support', text: 'Checkout is down.' }), await team.post({ channel: 'inbox/sales', text: 'Thanks!' }), await team.post({ channel: 'inbox/support', text: 'Is it back?' })]
+    expect(await team.deliver()).toEqual({ delivered: 2, failed: 0, held: [], skipped: 1 })
+    const used = (await team.events({ after: 0, filter: { types: ['model.used'] } })).events
+    expect(used.map(({ type, by, channel, thread, data }) => ({ type, by, channel, thread, data: { ...data, cause: undefined } }))).toEqual(
+      roots.map((root, at) => ({
+        type: 'model.used',
+        by: { principal: 'board', profile: null },
+        channel: root.channel,
+        thread: root.id,
+        data: { for: 'triage', watcher: 'lead', seq: root.id, model: 'claude-haiku-5-5', input: at === 2 ? 250 : 300, output: at === 2 ? 5 : 20, cause: undefined },
+      })),
+    )
+    // Passes later find only the records and the skip: no wake, and no more calls.
+    expect(await team.deliver()).toEqual({ delivered: 0, failed: 0, held: [] })
+    expect(woke.map((wake) => wake.seq)).toEqual([roots[0]!.id, roots[2]!.id])
+    expect(api.seen).toHaveLength(3)
+  })
+
+  it('counts its daily cap from the board\'s records, so a host that restarts keeps to it', async () => {
+    const api = await fakeApi(answer({ wake: false, priority: 'low', reason: 'noise' }, { input_tokens: 400, output_tokens: 100 }))
+    vi.stubEnv('ANTHROPIC_BASE_URL', api.url)
+    const time = clock()
+    const backend = file({ memory: true, principal: 'local:user:ada', now: time.now })
+    const woke: number[] = []
+    const watch = (): Watch => ({ tail: { channel: 'inbox/', types: ['message.posted'] }, as: 'lead', run: ({ event }) => void woke.push(event.seq), triage: { instructions: 'Skip noise.', dailyTokens: 900 } })
+    const first = board({ backend, watch: { lead: watch() } })
+    await first.deliver()
+    for (let i = 0; i < 2; i++) await first.post({ channel: 'inbox/support', text: `noise ${i}` })
+    expect((await first.deliver()).skipped).toBe(2)
+    expect(api.seen).toHaveLength(2)
+    // A new host on the same board: what it used today is on the board, 1000 of 900, so it asks nothing.
+    const again = board({ backend, watch: { lead: watch() } })
+    const late = await again.post({ channel: 'inbox/support', text: 'noise 2' })
+    expect(await again.deliver()).toEqual({ delivered: 1, failed: 0, held: [] })
+    expect(api.seen).toHaveLength(2)
+    expect(woke).toEqual([late.id])
+    // Tomorrow, on the board's clock, it asks again.
+    time.advance(24 * 3_600_000)
+    await again.post({ channel: 'inbox/support', text: 'noise 3' })
+    expect((await again.deliver()).skipped).toBe(1)
+    expect(api.seen).toHaveLength(3)
+  })
+
   it('sends nothing for an event too large for maxInputTokens, and wakes', async () => {
     const api = await fakeApi(answer({ wake: false, priority: 'low', reason: 'noise' }))
     vi.stubEnv('ANTHROPIC_BASE_URL', api.url)
