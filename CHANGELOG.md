@@ -43,6 +43,15 @@ or Notion, or sends scheduled messages.
 
 ### Added
 
+- `mu daemon install` works on Linux. It writes a systemd user unit,
+  `~/.config/systemd/user/muster-daemon-<board>.service`, then runs
+  `systemctl --user daemon-reload` and `enable --now`. Like the LaunchAgent,
+  it restarts the daemon after a crash but not after a clean exit.
+  `uninstall`, `status` and `reset` work on it too, and `mu doctor` names it.
+  Secrets passed with `--env` go into an environment file beside the unit,
+  readable by you alone, so the unit names no secret. A Linux machine with
+  no systemd user manager is refused as `no_service_manager`, with nothing
+  written.
 - `mu schedule --cron '<expression>' [--tz <zone>]` sends a message at the
   times a five-field cron expression names, in place of `--every`. It reads
   ranges, steps, lists, month and weekday names, and `@hourly`, `@daily`,

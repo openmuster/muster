@@ -137,6 +137,7 @@ schedules and the daemon
   daemon reset                   start again after it stopped restarting
   daemon run|check|status|install [--module <file>] [--no-module]
                                  the board module, with its watchers
+  On macOS install writes a LaunchAgent; on Linux, a systemd user unit.
   Watchers, sync and outgoing webhooks are yours, never on a board.
   A board module declares them: board({ watch, sync, hooks }) in a .ts.
   Which module: --module, else MUSTER_MODULE, else, if no board was named,
