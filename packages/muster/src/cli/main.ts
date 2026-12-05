@@ -36,6 +36,7 @@ import { SHELLS, completion, type Shell } from './completion.ts'
 import { PLAIN, painter, type Paint } from './colour.ts'
 import { DOCTOR_SPEC, doctor, doctorText } from './doctor.ts'
 import { JUDGE_SPEC, judgeCommand } from './judge.ts'
+import { addSpend, type Spend } from './spend.ts'
 import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { conformance } from '../conformance.ts'
@@ -2308,19 +2309,24 @@ async function runAgent(run: Run, parsed: Parsed, onKind?: (kind: string) => voi
     },
     Math.max(10_000, (leaseS * 1000) / 3),
   )
+  // What the agent's runs before the last one spent: the last run's is added once the run is over.
+  let costBefore = 0
+  let tokensBefore = 0
   let result = await started.done
   // A session remembered from a label may live only where the agent last ran, such as a cloud sandbox that is
   // gone: it is forgotten, and the agent starts again fresh under the same claim, so the task loses no attempt.
   // A session asked for by --resume is not second-guessed: that run fails, and says why.
   if (result.kind === 'bad_resume' && asked === undefined && remembered !== undefined && !run.io.stop.aborted) {
     await run.team.label({ id: task, unset: ['session', 'agent'] }).catch(() => {})
-    if (result.parsed.costUsd !== undefined) onCost?.(result.parsed.costUsd)
+    if (result.parsed.costUsd !== undefined) {
+      costBefore += result.parsed.costUsd
+      onCost?.(result.parsed.costUsd)
+    }
+    if (result.parsed.usage) tokensBefore += result.parsed.usage.input + result.parsed.usage.output
     result = await start(undefined).done
   }
   if (await refsMoved()) clearInterval(renewing)
   // A task with a check is verifying once the agent says done: the check runs here, under this claim, and a fail sends the agent back.
-  let costBefore = 0
-  let tokensBefore = 0
   const checked = await verifyUntilDone({
     guard: async () => !(await refsMoved()),
     team: run.team, task, token, verifier, epoch: claimed.task.claim!.epoch, cwd: at, env: agentEnv(agent, { env, envAllow: (run.io.env.MUSTER_AGENT_ENV ?? '').split(',').filter((name) => /^[A-Z][A-Z0-9_]*$/.test(name)) }),
@@ -2371,8 +2377,12 @@ async function runAgent(run: Run, parsed: Parsed, onKind?: (kind: string) => voi
   }
   dropClaim(me, task)
   const labels: Record<string, string> = {}
-  if (result.parsed.costUsd !== undefined || costBefore > 0 || judged.cost !== undefined) labels.cost = (costBefore + (result.parsed.costUsd ?? 0) + (judged.cost ?? 0)).toFixed(4)
-  if (result.parsed.usage || tokensBefore > 0 || judged.tokens > 0) labels.tokens = String(tokensBefore + (result.parsed.usage ? result.parsed.usage.input + result.parsed.usage.output : 0) + judged.tokens)
+  // What this run spent is added to what the task's earlier runs spent, so a task run again after a hold keeps both.
+  const spend: Spend = {
+    ...(result.parsed.costUsd !== undefined || costBefore > 0 || judged.cost !== undefined ? { cost: costBefore + (result.parsed.costUsd ?? 0) + (judged.cost ?? 0) } : {}),
+    ...(result.parsed.usage || tokensBefore > 0 || judged.tokens > 0 ? { tokens: tokensBefore + (result.parsed.usage ? result.parsed.usage.input + result.parsed.usage.output : 0) + judged.tokens } : {}),
+  }
+  await addSpend(run.team, task, spend).catch((error: Error) => run.io.err(`warning  #${task}  what this run spent wasn't added to its labels: ${redact(error.message)}`))
   // A run that couldn't resume names the session it couldn't find: that one is not remembered again.
   if (result.parsed.sessionId && result.kind !== 'bad_resume') {
     labels.session = result.parsed.sessionId
@@ -2382,7 +2392,7 @@ async function runAgent(run: Run, parsed: Parsed, onKind?: (kind: string) => voi
   if (result.kind === 'bad_resume') await run.team.label({ id: task, unset: ['session', 'agent'] }).catch(() => {})
   if (Object.keys(labels).length) await run.team.label({ id: task, set: labels }).catch(() => {})
   const document = { task, outcome, kind: result.kind, code: result.code, ...(result.parsed.sessionId ? { session: result.parsed.sessionId } : {}), ...(result.parsed.costUsd !== undefined ? { cost: result.parsed.costUsd } : {}), ...(result.parsed.usage ? { tokens: result.parsed.usage } : {}), ...(checked.used.length ? { judge: checked.used } : {}), log: result.stdoutPath, ...(lost ? { lost: true } : {}) }
-  print(run, document, () => [`${outcome}  #${task}  ${agent.name} ${result.kind}`, ...(labels.cost ? [`cost   $${labels.cost}`] : []), `log    ${result.stdoutPath}`].join('\n'))
+  print(run, document, () => [`${outcome}  #${task}  ${agent.name} ${result.kind}`, ...(spend.cost !== undefined ? [`cost   $${spend.cost.toFixed(4)}`] : []), `log    ${result.stdoutPath}`].join('\n'))
   if (result.kind === 'stopped') return stopCode(run.io.stop)
   return outcome === 'completed' ? 0 : 1
 }

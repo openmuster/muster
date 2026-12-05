@@ -16,7 +16,7 @@ mu run 12 --cwd ~/code/web -- ./my-agent --fast
 `mu run` [claims](../01-concepts/08-tasks.md#claims) the task and starts the
 agent in its own process group. It renews the claim while the agent works.
 It records what the agent reported on the task: `cost`, `tokens`, `session`,
-`agent`.
+`agent`. It adds `cost` and `tokens` to what earlier runs of the task spent.
 
 ## Work through a queue
 

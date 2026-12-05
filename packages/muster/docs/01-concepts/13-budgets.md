@@ -18,9 +18,12 @@ set one before agents work through a queue overnight, see
 
 ## What it counts, and what it stops
 
-A task's cost is its `cost` label, in dollars. `mu run` writes it from what
-the agent reported, along with `tokens`. Anything else that runs agents can
-write the same label.
+A task's cost is its `cost` label, in dollars. `mu run` adds what the agent
+reported to it, and to `tokens`, so both hold what every run of the task
+spent: a task held and then run again counts both runs. A run that reports
+no dollar figure leaves `cost` as it was. A runner killed before its agent
+finished adds nothing for that run. Anything else that runs agents can write
+the same label.
 
 A task's [judge](../03-guides/26-verify-until-done.md#use-a-judge) that
 reports what its model call used adds its tokens to `tokens`, and its cost
@@ -96,8 +99,8 @@ What it can't say:
 
 - **No model.** `mu run` records the agent, not the model it ran, so the
   report has no model column.
-- **The last run's cost.** Each run of a task writes its `cost` label
-  again, so a task sent back shows what its latest round cost.
+- **The cost of each round.** A task's `cost` label is what all its runs
+  spent, so a task sent back shows its total, not what each round cost.
 - **No agent, no row of its own.** `mu run` writes `agent` only when it
   read a session from the agent. Tasks without it are `(none)`.
 
