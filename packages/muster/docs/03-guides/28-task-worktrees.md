@@ -120,11 +120,14 @@ It never deletes a branch. Delete one yourself once it is merged:
 - With Claude Code in a sandbox (`mu run --sandbox`, or a
   `--bypass-permissions` run that
   [outside text](./05-running-agents.md#text-from-outside) sandboxes), that
-  last promise doesn't hold. Claude Code's own sandbox lets an agent in a
-  linked worktree write the repository's git folder. muster still locks the
-  config, hooks and `info` there, but the agent can move or delete any
-  branch and write the objects. Check the repository's branches after the
-  run, as for any sandboxed run in a worktree.
+  last promise doesn't hold. Seen on macOS with Claude Code 2.1.337: Claude
+  Code's own sandbox lets an agent in a linked worktree write the
+  repository's git folder, apart from what muster locks there (its config,
+  hooks and `info`). So the agent can move or delete any branch, and write
+  objects and `packed-refs`. Inferred, not tested: it can also change
+  another worktree's admin files, and so what a person's git does in that
+  worktree. Read what the agent changed in the repository's git folder
+  before you run git in another worktree.
 - Keep the task worktrees out of the board's folder. A confined agent may
   write that folder, so with a board kept in the repository
   (`--dir ./.muster`), one task's agent could change another's worktree. A

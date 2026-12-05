@@ -244,8 +244,10 @@ with:
 - **No file locks:** muster can't lock files in its folder, so Codex can
   rewrite `AGENTS.md`, `CLAUDE.md` and git's hooks and config there.
 - **The model key:** muster doesn't hide it from the commands Codex runs.
-- **Worktrees:** it can't write a worktree's shared git folder, so it can't
-  commit in a worktree.
+- **Worktrees:** with `--worktree`, it can't write the worktree's shared
+  git folder, so it can't commit there. With `--task-worktree`, muster
+  gives it what a commit on its own branch writes: see
+  [Give each task a worktree of its own](./28-task-worktrees.md#know-the-limits).
 
 Where those limits matter, use Claude Code.
 
