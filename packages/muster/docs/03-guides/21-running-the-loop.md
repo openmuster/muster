@@ -169,7 +169,11 @@ mu tasks unblock 31
 ```
 
 A worker takes it again: the run's own, if it is still waiting for work, or
-one the loop starts for that run.
+one the loop starts for that run. The loop starts one only while no worker
+of that run is going on this board. It asks with `mu workflow lock`, which
+checks the workers `mu serve` recorded beside the board's file, and the
+worker it starts holds the run's lock while it runs. Another board on this
+machine with a run of the same name, such as `cards/card-5`, doesn't count.
 
 ## Start another round from a reply
 

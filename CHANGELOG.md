@@ -243,6 +243,13 @@ or Notion, or sends scheduled messages.
   then. They now open it without blocking: `mu serve` listens at once,
   answers `health` meanwhile, and a request that needs the board waits for
   it. A CLI command waits in its thread as before.
+- The loop template no longer mistakes another board's worker for its own.
+  Before it started a worker for an answered task or a new round, it searched
+  the process list for `run --ready <channel> --loop`, and every new board's
+  card run is `cards/card-<n>`, so a worker of another board on the machine
+  kept it from starting one. It now asks `mu workflow lock`, as the queue
+  template's `answer.sh` does, and the worker it starts holds the run's lock
+  while it runs, so an answer to the same run starts no second one.
 - A claim held by a `mu tasks run` or `mu run` that is still running is kept
   when its lease lapses, whichever process looks. The run recorded when its
   process started as `ps` wrote it, in the time zone and language of the
