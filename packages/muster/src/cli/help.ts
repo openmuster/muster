@@ -47,7 +47,8 @@ tasks
                                  each stage waits for the one before
   tasks claim <id> | --ready <channel> [--label k=v]... [--from <owner>]...
        [--by <actor>] [--wait 10m] [--lease 15m]
-  tasks run   <id> | --ready <channel> ... [--result <text>] -- <cmd>...
+  tasks run   <id> | --ready <channel> ... [--result <text>]
+       [--trust-check] -- <cmd>...
   tasks renew <id> [--lease 15m]
   tasks release <id>
   tasks complete <id> [<result>]
@@ -85,6 +86,7 @@ agents
        --agent claude|codex  (or a command after --)  [--cwd <dir>]
        [--worktree <repo> --branch <name>] [--model <m>] [--timeout 30m]
        [--env K=V]... [--bypass-permissions] [--loop] [--budget <usd>]
+       [--trust-check]           run a task's check after a confined agent
        [--estimate]              say what the ready tasks may cost; start none
   An agent that worked the task before resumes its session; --fresh won't.
   To pick one up by its ID: --resume <session>.

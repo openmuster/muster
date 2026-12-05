@@ -105,6 +105,25 @@ export type Board = { [K in keyof Methods]: Bound<Methods[K]> } & {
   close(): void
 }
 
+const isObject = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value)
+
+/**
+ * Marks a check set from inside a run as the run's: `mu run` and `mu tasks run` start what they run with
+ * `MUSTER_TASK`. A runner runs such a check only when its operator says to (`--trust-check`), as it is the
+ * agent's code. A process that drops the variable isn't marked: on a board it can write directly, nothing
+ * the board keeps can tell, so a runner whose agent was confined asks for `--trust-check` for every check.
+ */
+function fromRun(name: string, args: unknown[]): unknown[] {
+  if (!process.env.MUSTER_TASK) return args
+  const [request, ...rest] = args
+  if (!isObject(request)) return args
+  const mark = (task: unknown) => (isObject(task) && isObject(task.check) ? { ...task, check: { ...task.check, fromRun: true } } : task)
+  if (name === 'taskCreate') return [mark(request), ...rest]
+  if (name === 'taskPlan' && Array.isArray(request.tasks)) return [{ ...request, tasks: request.tasks.map(mark) }, ...rest]
+  if (name === 'taskPlanStages' && Array.isArray(request.stages)) return [{ ...request, stages: request.stages.map((stage: unknown) => (Array.isArray(stage) ? stage.map(mark) : stage)) }, ...rest]
+  return args
+}
+
 const METHODS = [
   'post', 'reply', 'edit', 'remove', 'label', 'react', 'createChannel', 'workflowRequest',
   'readChannel', 'readThread', 'events', 'channels', 'search', 'actors', 'head', 'cursorGet', 'cursorSet',
@@ -178,7 +197,7 @@ export function board(options: BoardOptions = {}): Board {
       [ROOT]: () => root,
     } as Record<string | symbol, unknown>
     for (const name of METHODS) {
-      handle[name] = async (...args: unknown[]) => (backend[name] as (caller: Caller, ...rest: unknown[]) => unknown)(await who(), ...args)
+      handle[name] = async (...args: unknown[]) => (backend[name] as (caller: Caller, ...rest: unknown[]) => unknown)(await who(), ...fromRun(name, args))
     }
     return handle as unknown as Board
   }
