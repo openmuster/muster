@@ -150,6 +150,37 @@ const valuesOf = (out: Buffer): string[] =>
   })
 
 /**
+ * The task clones muster made from the repository `repo`, wherever their root was: each is recorded as `branch.<branch>.musterClone`
+ * in the repository's own config, which a confined agent can't write. A clone is no worktree git lists. None when git can't say.
+ */
+export function clonesOf(repo: string): string[] {
+  const listed = spawnSync('git', ['-C', repo, 'config', '--local', '-z', '--get-regexp', '^branch\\..*\\.musterclone$'], { env: cleanEnv(), stdio: ['ignore', 'pipe', 'ignore'], timeout: 10_000 })
+  return listed.status === 0 ? valuesOf(listed.stdout).filter(isAbsolute) : []
+}
+
+/**
+ * The git folder of the repository the task clone `top` was made from, when `top` is one: the folder of the objects it borrows, taken
+ * only once that repository's own config records a clone at `top`. What the clone names is in a file its agent can rewrite, so its
+ * word alone is never taken. None for anything else, or when git can't say in time (the agent could make that file a FIFO).
+ */
+export function originOf(top: string): string[] {
+  const own = forms(resolve(top))
+  const counted = spawnSync('git', ['-C', top, 'count-objects', '-v'], { env: cleanEnv(), stdio: ['ignore', 'pipe', 'ignore'], timeout: 10_000 })
+  const lines = counted.status === 0 ? counted.stdout.toString().split('\n') : []
+  const named = lines.flatMap((line) => (line.startsWith('alternate: ') ? [line.slice('alternate: '.length)] : []))
+  return named.filter((objects) => isAbsolute(objects) && clonesOf(dirname(objects)).some((clone) => forms(clone).some((one) => own.includes(one)))).map(dirname)
+}
+
+/**
+ * The objects folder of the repository `repo`, which its task clones borrow, and a sandboxed git in one must read. Asked of the
+ * repository, never read from a clone's `objects/info/alternates`: its agent can rewrite that, and a later run reuses the clone.
+ */
+export function objectsOf(repo: string): string[] {
+  const common = gitOut(['-C', repo, 'rev-parse', '--path-format=absolute', '--git-common-dir'], cleanEnv())?.[0]
+  return common ? [join(common, 'objects')] : []
+}
+
+/**
  * Every config file git reads in `cwd`, as git's own `--includes` finds them, and every file an include in any of them names, read
  * now or not (a conditional include for another branch), followed to what those name in turn. Relative origins are resolved against
  * `base`, the folder git ran in. Nothing when git can't start or `cwd` isn't there; a failure when git can't list the config or
@@ -274,9 +305,10 @@ export function isThisMachine(host: string): boolean {
 
 /**
  * Everything a sandboxed run is allowed and denied, worked out once from where it runs. `treeRoots` are the folders task worktrees go in,
- * which are locked whole where the agent writes, unless it works inside one.
+ * and the task clones made from the repository, which are locked whole where the agent writes, unless it works inside one. `readable`
+ * is what the agent may read and not write beyond its own folders: the objects its task's clone borrows from the repository.
  */
-export function sandboxPlan(options: { cwd: string; home: string; path: string; config: string; writable: string[]; cache: string; hosts?: string[]; hiddenEnv?: string[]; outside?: boolean; treeRoots?: string[] }): SandboxPlan {
+export function sandboxPlan(options: { cwd: string; home: string; path: string; config: string; writable: string[]; cache: string; hosts?: string[]; hiddenEnv?: string[]; outside?: boolean; treeRoots?: string[]; readable?: string[] }): SandboxPlan {
   // Resolved first: containment is checked by segment, and `/home/ada/.`, `x/../.ssh` and `//.cargo` would slip past it.
   const home = resolve(options.home)
   const cwd = resolve(options.cwd)
@@ -380,7 +412,7 @@ export function sandboxPlan(options: { cwd: string; home: string; path: string; 
     writable: clear(writable, secrets),
     // allowRead beats denyRead, so nothing that is or holds a secret, or sits inside one, may be listed.
     // mu's own package too, so the agent runs the same `mu`: a global install under home sits in a folder nothing else here opens.
-    readable: clear([cwd, ...writable, ...(commonDir ? [commonDir] : []), ...(gitDir ? [gitDir] : []), ...git, ...tools, ...(PACKAGE_ROOT ? [PACKAGE_ROOT] : [])], secrets),
+    readable: clear([cwd, ...writable, ...(commonDir ? [commonDir] : []), ...(gitDir ? [gitDir] : []), ...(options.readable ?? []).map((path) => resolve(path)), ...git, ...tools, ...(PACKAGE_ROOT ? [PACKAGE_ROOT] : [])], secrets),
     locked: [...new Set(locked.flatMap(forms))],
     // After `clear`: the install folder that holds one stays readable.
     secrets: [...new Set([...secrets, ...npmrcs])],

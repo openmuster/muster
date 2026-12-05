@@ -49,7 +49,7 @@ import { inspect } from '../inspect/server.ts'
 import { spawn as spawnProcess } from 'node:child_process'
 import { AGENTS, generic, isSessionId, type Agent, type Unsandboxed } from '../runner/agents.ts'
 import { KEEP_LOGS_MS, agentEnv, ensureWorktree, runLocal } from '../runner/local.ts'
-import { boardHost, isThisMachine, liesIn, sandboxPlan, secretIn, type SandboxPlan } from '../runner/sandbox.ts'
+import { boardHost, clonesOf, isThisMachine, liesIn, objectsOf, originOf, sandboxPlan, secretIn, type SandboxPlan } from '../runner/sandbox.ts'
 import { outsideAuthors } from '../runner/outside.ts'
 import { verifyUntilDone } from '../runner/verify.ts'
 import { failIdle, idleTimeout } from '../runner/idle.ts'
@@ -2214,8 +2214,8 @@ async function runAgent(run: Run, parsed: Parsed, onKind?: (kind: string) => voi
   }
   // Before the claim: a confined agent may write the folders above, and task worktrees in one would be every task's agent's to change. Bypassed, it may write anything.
   if (planned && !on(parsed.flags, 'bypass-permissions')) refuseWritableRoot(planned, writable)
-  // Where task worktrees go in this repository, which a sandbox locks where its agent may write: the default folder, and this run's.
-  // Only a sandbox needs them: --sandbox, or a bypassed run outside text sandboxes.
+  // Where task worktrees go in this repository, which a sandbox locks where its agent may write: the default folders, this run's,
+  // and every task clone made from it. Only a sandbox needs them: --sandbox, or a bypassed run outside text sandboxes.
   const roots = sandboxed || on(parsed.flags, 'bypass-permissions') ? treeRoots(cwd, treeRootFlag) : []
   // The cache folders a sandboxed run makes: before the claim for --sandbox, or after it when outside text sandboxes a bypassed run. Removed however the run ends.
   const caches: string[] = []
@@ -2245,12 +2245,14 @@ function exposedRoot(planned: TreePlan | null, me: Holder, writable: string[] | 
 
 /**
  * The folders task worktrees go in for the repository `cwd` is in: both defaults, as which one a run takes depends on where its board
- * is, and `root` when it is named. None outside a repository but an absolute `root`.
+ * is, and `root` when it is named; and each task clone made from the repository, wherever it went, as an earlier run may have named
+ * another root. In a task's clone, those of the repository it was made from too. None outside a repository but an absolute `root`.
  */
 function treeRoots(cwd: string, root: string | undefined): string[] {
   try {
-    const repo = repoOf(cwd)
-    return [...new Set([DEFAULT_ROOT, SIBLING_ROOT, ...(root ? [root] : [])].map((one) => workspaceRoot({ repo, boardDir: null, root: one })))]
+    const here = repoOf(cwd)
+    const repos = [here, ...originOf(here).map(repoOf)]
+    return [...new Set(repos.flatMap((repo) => [...[DEFAULT_ROOT, SIBLING_ROOT, ...(root ? [root] : [])].map((one) => workspaceRoot({ repo, boardDir: null, root: one })), ...clonesOf(repo)]))]
   } catch {
     return root && isAbsolute(root) ? [root] : []
   }
@@ -2261,9 +2263,10 @@ type Unsandboxable = { secret: string } | Unsandboxed
 
 /**
  * Makes a run's sandbox plan, once the folder the agent works in is known: with outside text in the thread, the folder `at` (a task
- * worktree opened after the claim, or the working folder), and what that folder grants beyond the run's own writable folders.
+ * worktree opened after the claim, or the working folder), what that folder grants beyond the run's own writable folders, and what
+ * it reads and doesn't write (the objects a task's clone borrows from the repository).
  */
-type MakePlan = (outside: boolean, at: string, granted: string[]) => SandboxPlan
+type MakePlan = (outside: boolean, at: string, granted: string[], borrowed: string[]) => SandboxPlan
 
 /**
  * Makes a sandboxed run ready on this machine: for --sandbox before the claim, or after it for a bypassed run outside text sandboxes.
@@ -2285,7 +2288,7 @@ function sandboxFor(run: Run, agent: Agent, cwd: string, writable: string[] | un
   const cache = mkdtempSync(join(tmpdir(), 'muster-cache-'))
   caches.push(cache)
   // With outside text in the thread, the instruction files at the folder's root are locked too.
-  return { plan: (outside, at, granted) => sandboxPlan({ cwd: at, home: homedir(), path: env.PATH ?? '', config: configDir(), writable: [...(writable ?? []), ...granted], cache, hosts, hiddenEnv: agent.model ? [agent.model.keyEnv] : [], outside, treeRoots: roots }) }
+  return { plan: (outside, at, granted, borrowed) => sandboxPlan({ cwd: at, home: homedir(), path: env.PATH ?? '', config: configDir(), writable: [...(writable ?? []), ...granted], cache, hosts, hiddenEnv: agent.model ? [agent.model.keyEnv] : [], outside, treeRoots: roots, readable: borrowed }) }
 }
 
 /**
@@ -2389,7 +2392,7 @@ async function runClaimed(run: Run, parsed: Parsed, agent: Agent, me: Holder, cw
   // A plan that can't be made (git can't expand an include in the folder's config) stops the run before the agent starts.
   let sandbox: SandboxPlan | undefined
   try {
-    sandbox = plan?.(authors.length > 0, at, tree ? tree.writable : [])
+    sandbox = plan?.(authors.length > 0, at, tree ? tree.writable : [], tree && planned ? objectsOf(planned.repo) : [])
   } catch (error) {
     return giveBack(error)
   }

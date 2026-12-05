@@ -830,12 +830,16 @@ const deniedWrite = (dir: string): string[] => {
   const args = readFileSync(join(dir, 'claude.args'), 'utf8').split('\n')
   return JSON.parse(args[args.indexOf('--settings') + 1]!).sandbox.filesystem.denyWrite
 }
+/** The repository's own git folder in `dir`, as named and as it really is (on macOS, /var is /private/var). */
+const repoGit = (dir: string) => [join(dir, 'web', '.git'), join(realpathSync(dir), 'web', '.git')]
+/** The paths of a list (Claude Code's `//path` or a plain one) that are one of `folders` or lie inside one. */
+const inside = (paths: string[], folders: string[]) => paths.filter((path) => folders.some((folder) => path.replace(/^\/\//, '/') === folder || path.replace(/^\/\//, '/').startsWith(`${folder}/`)))
 
 describe('mu run --sandbox --task-worktree', () => {
   it('runs Claude Code in the task worktree, with its sandbox made for that folder and the task branch granted', async () => {
     const dir = tempDir()
     const at = gitRepo(dir)
-    const { mark, m } = await markOf(dir)
+    const { mark } = await markOf(dir)
     const env = sandboxFakes(dir, [`printf '%s\\n' "$@" > ${dir}/claude.args`, `pwd -P > ${dir}/where`, 'cat >/dev/null', complete, ...done])
     await cli(dir, ['tasks', 'create', 'work', 't'])
     const run = await cli(dir, ['run', '1', '--agent', 'claude', '--sandbox', '--task-worktree', '--cwd', at, '--json'], { env })
@@ -845,18 +849,22 @@ describe('mu run --sandbox --task-worktree', () => {
     expect(readFileSync(join(dir, 'where'), 'utf8').trim()).toBe(tree)
     const args = readFileSync(join(dir, 'claude.args'), 'utf8').split('\n')
     const { filesystem } = JSON.parse(args[args.indexOf('--settings') + 1]!).sandbox
-    // Made for the task worktree, not the folder mu run was given: it reads that folder, and its Claude Code files and git pointer are locked.
+    // Made for the task's clone, not the folder mu run was given: it reads that folder, and its Claude Code files and the hooks and
+    // config of its own git folder are locked.
     expect(filesystem.allowRead).toContain(`/${tree}`)
-    expect(filesystem.denyWrite).toEqual(expect.arrayContaining([`/${join(tree, '.claude')}`, `/${join(tree, '.mcp.json')}`, `/${join(tree, '.git')}`]))
-    // What the worktree grants: a commit there moves the task's own branch.
-    expect(filesystem.allowWrite).toContain(`/${join(at, '.git', 'refs', 'heads', 'muster', m, '1')}`)
+    expect(filesystem.denyWrite).toEqual(expect.arrayContaining([`/${join(tree, '.claude')}`, `/${join(tree, '.mcp.json')}`, `/${join(tree, '.git', 'hooks')}`, `/${join(tree, '.git', 'config')}`]))
+    // What the clone grants: a commit there moves the task's branch in the clone's own git folder, and reads the objects the clone
+    // borrows from the repository. Nothing of the repository's git folder is written.
+    expect(filesystem.allowWrite).toEqual(expect.arrayContaining([`/${tree}`, `/${join(tree, '.git')}`]))
+    expect(filesystem.allowRead).toContain(`/${join(at, '.git', 'objects')}`)
+    expect(inside(filesystem.allowWrite, repoGit(dir))).toEqual([])
     expect(await task(dir)).toMatchObject({ state: 'completed' })
   }, 30_000)
 
   it('codex --sandbox in a task worktree may write what a commit there needs, and its own claim', async () => {
     const dir = tempDir()
     const at = gitRepo(dir)
-    const { mark, m } = await markOf(dir)
+    const { mark } = await markOf(dir)
     // The fake agent notes where muster kept its claim before it settles the task, which drops it.
     const env = fakes(dir, { codex: ['cat >/dev/null', `printf '%s\\n' "$@" > ${dir}/codex.args`, `pwd -P > ${dir}/where`, `find ${dir}/config/claims -name '1-*.json' > ${dir}/claim.path`, complete, `echo '{"type":"turn.completed","usage":{}}'`].join('\n'), bwrap: 'exit 0', socat: 'exit 0' })
     await cli(dir, ['tasks', 'create', 'work', 't'])
@@ -865,10 +873,12 @@ describe('mu run --sandbox --task-worktree', () => {
     expect(readFileSync(join(dir, 'where'), 'utf8').trim()).toBe(treeFolder(at, mark, 1))
     const args = readFileSync(join(dir, 'codex.args'), 'utf8').trim().split('\n')
     expect(args).toContain('workspace-write')
-    const dirs = args.flatMap((arg, i) => (arg === '--add-dir' ? [args[i + 1]] : []))
+    const dirs = args.flatMap((arg, i) => (arg === '--add-dir' ? [args[i + 1]!] : []))
     const own = dirname(readFileSync(join(dir, 'claim.path'), 'utf8').trim())
-    const common = join(at, '.git')
-    expect(dirs).toEqual(expect.arrayContaining([own, join(common, 'worktrees', '1', 'index'), join(common, 'refs', 'heads', 'muster', m, '1')]))
+    // A commit there writes the clone and its own git folder: nothing of the repository's.
+    const clone = treeFolder(at, mark, 1)
+    expect(dirs).toEqual(expect.arrayContaining([own, clone, join(clone, '.git')]))
+    expect(inside(dirs, repoGit(dir))).toEqual([])
     expect(await task(dir)).toMatchObject({ state: 'completed' })
   }, 30_000)
 
@@ -898,11 +908,13 @@ describe('mu run --sandbox --task-worktree', () => {
     const at = gitRepo(dir)
     const board = { MUSTER_DIR: join(dir, 'web', '.muster') }
     const { mark } = await markOf(dir, board)
-    // Two bypassed runs leave their worktrees in the board's folder, with work in them.
+    // Two bypassed runs leave their worktrees in the board's folder, with work in them. Left to the default, they would go beside it,
+    // in .muster-worktrees: the root is named, as a bypassed run may.
+    const inBoard = join('.muster', 'worktrees')
     const ids = [await newTask(dir, board), await newTask(dir, board)]
-    for (const id of ids) expect((await cli(dir, ['run', String(id), '--agent', 'claude', '--bypass-permissions', '--task-worktree', '--cwd', at], { env: { ...leavesWork(dir), ...board } })).code).toBe(0)
-    const [one, two] = ids.map((id) => treeFolder(at, mark, id)) as [string, string]
-    expect([existsSync(one), existsSync(two)]).toEqual([true, true])
+    for (const id of ids) expect((await cli(dir, ['run', String(id), '--agent', 'claude', '--bypass-permissions', '--task-worktree', '--cwd', at, '--worktree-root', inBoard], { env: { ...leavesWork(dir), ...board } })).code).toBe(0)
+    const [one, two] = ids.map((id) => treeFolder(at, mark, id, inBoard)) as [string, string]
+    expect([one, two].map((tree) => tree.startsWith(join(at, '.muster') + '/') && existsSync(tree))).toEqual([true, true])
     // No task worktree of its own: the board's folder is granted, and the worktrees in it are locked.
     const run = await cli(dir, ['run', String(await newTask(dir, board)), '--agent', 'claude', '--sandbox', '--cwd', at], { env: { ...notesArgs(dir), ...board } })
     expect(run.code, run.stderr).toBe(0)
@@ -971,25 +983,29 @@ describe('mu run --sandbox --task-worktree', () => {
     const board = { MUSTER_DIR: join(dir, 'web', '.muster') }
     const env = { ...sandboxFakes(dir, [`printf '%s\\n' "$@" >> ${dir}/claude.args`, 'cat >/dev/null', complete, ...done]), ...board }
     const made = async () => JSON.parse((await cli(dir, ['tasks', 'create', 'work', 't', '--json'], { env: board })).stdout).task.id as number
+    // Left to the default they would go beside the board's folder: the root names a folder in it.
+    const inBoard = ['--worktree-root', join('.muster', 'worktrees')]
     const first = await made()
-    const run = await cli(dir, ['run', String(first), '--agent', 'claude', '--sandbox', '--task-worktree', '--cwd', at, '--json'], { env })
+    const run = await cli(dir, ['run', String(first), '--agent', 'claude', '--sandbox', '--task-worktree', '--cwd', at, ...inBoard, '--json'], { env })
     expect(existsSync(join(dir, 'claude.args'))).toBe(false)
     expect(run.code, run.stderr).toBe(2)
     const { error } = JSON.parse(run.stderr)
     expect(error.reason).toBe('worktree_root_writable')
-    expect(error.message).toBe(`The task worktrees would go in ${join(at, '.muster', 'worktrees')}, inside the board's folder, which a confined agent may write: one task's agent could change another's worktree.`)
-    expect(error.hint).toBe('Put them elsewhere with --worktree-root <dir>, or keep the board outside the repository.')
+    expect(error.message).toBe(`Task worktrees would go in ${join(at, '.muster', 'worktrees')}, inside ${join(dir, 'web', '.muster')}, which the agent may write: one task's agent could change another task's worktree.`)
+    expect(error.hint).toBe("Pass --worktree-root <dir> (or set MUSTER_WORKTREE_ROOT) outside the board's folder.")
     expect(await states(dir, board)).toEqual(['ready'])
     expect(existsSync(join(at, '.muster', 'worktrees'))).toBe(false)
-    // Elsewhere, it goes ahead.
+    // Elsewhere, it goes ahead: in a folder named, or left to the default beside the board's folder.
     const elsewhere = await cli(dir, ['run', String(first), '--agent', 'claude', '--sandbox', '--task-worktree', '--cwd', at, '--worktree-root', join(dir, 'trees')], { env })
     expect(elsewhere.code, elsewhere.stderr).toBe(0)
+    const beside = await cli(dir, ['run', String(await made()), '--agent', 'claude', '--sandbox', '--task-worktree', '--cwd', at], { env })
+    expect(beside.code, beside.stderr).toBe(0)
     // An agent that isn't confined could write the folder anyway: bypass goes ahead in the board's folder.
-    const second = await made()
-    const bypassed = await cli(dir, ['run', String(second), '--agent', 'claude', '--bypass-permissions', '--task-worktree', '--cwd', at], { env })
+    const third = await made()
+    const bypassed = await cli(dir, ['run', String(third), '--agent', 'claude', '--bypass-permissions', '--task-worktree', '--cwd', at, ...inBoard], { env })
     expect(bypassed.code, bypassed.stderr).toBe(0)
     expect(readFileSync(join(dir, 'claude.args'), 'utf8').split('\n')).toContain('--dangerously-skip-permissions')
-    expect(await states(dir, board)).toEqual(['completed', 'completed'])
+    expect(await states(dir, board)).toEqual(['completed', 'completed', 'completed'])
   }, 30_000)
 })
 
@@ -1216,10 +1232,12 @@ describe('mu run with outside text', () => {
       expect(run.stderr).toContain(`sandboxed #${made.id}  its thread has text from gh:user:nico;`)
       const tree = treeFolder(at, mark, made.id)
       expect(readFileSync(join(dir, 'where'), 'utf8').trim()).toBe(tree)
-      // Made for the task worktree, with the synced text's locks on its instruction files.
+      // Made for the task's clone, with the synced text's locks on its instruction files, and its git folder's hooks and config locked.
+      // It may read the objects the clone borrows, and write nothing of the repository's git folder.
       const { filesystem } = settingsOf(dir).sandbox
-      expect(filesystem.allowRead).toContain(`/${tree}`)
-      expect(filesystem.denyWrite).toEqual(expect.arrayContaining([`/${join(tree, 'CLAUDE.md')}`, `/${join(tree, '.claude')}`, `/${join(tree, '.git')}`]))
+      expect(filesystem.allowRead).toEqual(expect.arrayContaining([`/${tree}`, `/${join(at, '.git', 'objects')}`]))
+      expect(filesystem.denyWrite).toEqual(expect.arrayContaining([`/${join(tree, 'CLAUDE.md')}`, `/${join(tree, '.claude')}`, `/${join(tree, '.git', 'hooks')}`, `/${join(tree, '.git', 'config')}`]))
+      expect(inside(filesystem.allowWrite, repoGit(dir))).toEqual([])
       expect((await one(dir, made.id)).state).toBe('completed')
       // Its worktree in ~/.ssh, under a repository that holds no secret: the switch checks the folder the agent would work in.
       const hidden = await board.task('and the logout')
