@@ -62,13 +62,14 @@ Each carries the task's `id` and, where it moved, the state it came `from`.
 | --- | --- | --- |
 | `task.created` | `state`, `needs`, `for`; `check` when it has one | A thread became a task |
 | `task.ready`, `task.waiting` | | It moved to that state |
-| `task.claimed` | `epoch`, `until` | Someone holds it |
+| `task.claimed` | `epoch`, `until`, `workspace?` | Someone holds it; `workspace: true` for a task worktree, whose branch must come in before it completes |
 | `task.renewed` | `until` | Its holder extended the lease |
 | `task.extended` | `until` | The board extended it: its process is alive, or the machine slept |
 | `task.released` | | Its holder gave it back |
 | `task.expired` | | Its lease ran out |
 | `task.blocked` | `kind`, `reason` | Held for a person, or by the board |
-| `task.verifying` | `epoch`, `result`, `attempt` | Its holder said done, and its check is to run: still claimed |
+| `task.workspace_dropped` | `from` | A person dropped its workspace mark: it may complete without its task worktree's branch |
+| `task.verifying` | `epoch`, `result`, `attempt`, `import?` | Its holder said done, and its check is to run, or with `import: true` its branch is to come in first: still claimed |
 | `task.verified` | `epoch`, `pass`, `reason`, `attempt` | Its check answered. A pass is followed by `task.completed`, a fail sends it back to its holder |
 | `task.completed` | `result` | Done |
 | `task.failed` | `reason`, `counts`; `kind` when it was given one | Given up on. `verify_failed`, by the board, once its check failed as many times as it allows; `idle_timeout`, by `mu run`, once its agent printed nothing for its idle timeout |
@@ -93,6 +94,8 @@ A claim's token and its verifier never appear in an event a reader gets.
 | `budget.set` | `channel`, `usd` |
 | `cursor.dropped` | `name`, `owner`, `seq`: `mu board drop-cursor` forgot the cursor `name`, kept by the actor `owner` (null for sync's own), which stood at `seq`. `by` is who dropped it. It is in no channel, so no read, feed or watcher shows it |
 | `wake.refused` | `seq`, `hops`, `limit`, and `watcher`, `hook` or `workflow` with its name: that one didn't wake for event `seq`, which was `hops` from a person, past `limit`. By `board`, on the refused event's thread. It wakes nothing itself |
+| `wake.skipped` | `watcher`, `seq`, `count`, `last` and `triage`: `{ priority, reason, label, model, tokens: { input, output } }`. That watcher's triage said not to wake for event `seq` (and the `count` events up to `last` the run would have stood for). By `board`, on that event's thread. It wakes nothing itself |
+| `model.used` | `for`, `model`, `input`, `output`, and `cost` in dollars when it was given. What one model call used, in tokens. `for: "judge"`, with `id` and `attempt`: a task's judge, by its runner, on the task's thread beside `task.verified`. `for: "triage"`, with `watcher` and `seq`: a watcher's triage of event `seq`, by `board`, on that event's thread, a skip, a wake or no answer alike. It wakes nothing itself |
 
 ## Filtering by type
 

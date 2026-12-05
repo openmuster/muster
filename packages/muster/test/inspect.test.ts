@@ -1,11 +1,12 @@
 import { request } from 'node:http'
 import { describe, expect, it } from 'vitest'
 import { inspect } from '../src/inspect/server.ts'
-import { ACTIONS, actionsFor, announcements, may, staleClaims, FIRST_RUN, firstRun, GLYPH, heldHere, initial, link, openCount, reduce, refusal, requestFor, tasksFor, unchanged, type Kept, type State, type TaskAction, type Viewer } from '../src/inspect/app/store.ts'
+import { ACTIONS, actionsFor, announcements, may, staleClaims, FIRST_RUN, firstRun, GLYPH, heldHere, initial, isProfile, link, openCount, reduce, refusal, requestFor, tasksFor, unchanged, type Kept, type State, type TaskAction, type Viewer } from '../src/inspect/app/store.ts'
 import { notices, readable, show } from '../src/inspect/app/notify.ts'
 import { board as handle, file, http, listen, mint } from '../src/index.ts'
 import { randomBytes } from 'node:crypto'
 import { GLOBAL } from '../src/cli/args.ts'
+import { profileName } from '../src/model.ts'
 import { SPECS } from '../src/cli/main.ts'
 import { cli, tempDir } from './helpers.ts'
 import { TASK_STATES, type TaskListing } from '../src/core/tasks.ts'
@@ -338,6 +339,18 @@ describe("the actions in a task's thread", () => {
   const SETUPS: Setup[] = [
     { state: 'ready', make: async (backend) => ({ id: await create(backend) }) },
     { state: 'ready, for another profile', make: async (backend) => ({ id: await create(backend, { for: 'reviewer' }) }) },
+    // A runner claims it, with a verifier the page doesn't have.
+    { state: 'ready, with a check', make: async (backend) => ({ id: await create(backend, { check: { command: 'true' } }) }) },
+    // Its runner let go of it with its branch still to bring in: a runner claims it again, with a verifier.
+    {
+      state: 'ready, last run in a task workspace',
+      make: async (backend) => {
+        const id = await create(backend)
+        const { token } = await backend.taskClaim(claude, { id, verifier: 'inspect-test-verifier-abcdefghijklmnop', workspace: true })
+        await backend.taskRelease(claude, { id, token })
+        return { id }
+      },
+    },
     { state: 'waiting', make: async (backend) => ({ id: await create(backend, { needs: [await create(backend)] }) }) },
     {
       state: 'claimed here',
@@ -351,7 +364,8 @@ describe("the actions in a task's thread", () => {
       state: 'verifying here',
       make: async (backend, viewer) => {
         const id = await create(backend, { check: { command: 'true' } })
-        const claimed = await backend.taskClaim(viewer, { id }).catch(() => null)
+        // As a runner claims it: a task with a check is claimed only with a verifier.
+        const claimed = await backend.taskClaim(viewer, { id, verifier: 'inspect-test-verifier-abcdefghijklmnop' }).catch(() => null)
         if (!claimed) return null
         await backend.taskComplete(viewer, { id, token: claimed.token })
         return { id, kept: { token: claimed.token, epoch: claimed.task.claim!.epoch } }
@@ -496,5 +510,18 @@ describe("the actions in a task's thread", () => {
     expect(announcements(at('ready'), at('claimed'), { view: 'tasks', channel: null, thread: 4 }, new Set())).toEqual(['#4 claimed: the work'])
     expect(announcements(at('ready'), at('claimed'), { view: 'channel', channel: 'work/api', thread: null }, new Set())).toEqual([])
     expect(announcements(initial, at('claimed'), { view: 'channel', channel: 'work/api', thread: 4 }, new Set())).toEqual([])
+  })
+})
+
+describe('the "as" box', () => {
+  it('takes a name as a profile exactly when the board would', () => {
+    const board = (name: string) => {
+      try {
+        return profileName(name) === name
+      } catch {
+        return false
+      }
+    }
+    for (const name of ['reviewer', 'j', 'jk', 'jk?', 'Ada', 'worker-2', 'a.b_c', '-lead', '.x', '', 'a b', 'x'.repeat(64), 'x'.repeat(65), 'café', 'ada+1', 'local:user:ada']) expect(isProfile(name), name).toBe(board(name))
   })
 })

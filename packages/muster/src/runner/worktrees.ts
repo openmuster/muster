@@ -1,28 +1,35 @@
 import { execFileSync } from 'node:child_process'
-import { createHash } from 'node:crypto'
-import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
-import { dirname, isAbsolute, join, resolve } from 'node:path'
+import { createHash, randomBytes } from 'node:crypto'
+import { appendFileSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import { Failure, misuse } from '../failure.ts'
 
 /**
- * The branch a task's worktree is on: `muster/<board>/<task>`, the board by the first 8 characters of its
- * mark. Task IDs are a board's own, so two boards' task 1 are two branches.
+ * The branch a task works on: `muster/<board>/<task>`, the board by the first 8 characters of its mark.
+ * Task IDs are a board's own, so two boards' task 1 are two branches.
  */
 export const branchOf = (board: string, task: number) => `muster/${short(board)}/${task}`
 const short = (board: string) => board.slice(0, 8)
 
 /** Where task worktrees go in a repository, unless the run names another folder. */
 export const DEFAULT_ROOT = join('.muster', 'worktrees')
+/** Where they go instead when the board's own folder would hold `DEFAULT_ROOT`, as with `--dir ./.muster`. */
+export const SIBLING_ROOT = '.muster-worktrees'
 
 /**
- * Git as muster runs it. An agent can write its worktree, and with Codex, what a commit needs in the git
- * folder, so nothing it could have set runs code here: hooks, fsmonitor, an ssh command, an external diff
- * and a pager are turned off for each call, the machine-wide config and attributes aren't read, and no
- * `GIT_*` variable of this process's own reaches git. On a task's worktree, `treeGit` goes further.
+ * Git as muster runs it. A task's agent writes all of its clone, `.git` included, so nothing it could have
+ * set runs code here: hooks, fsmonitor, an ssh command, an external diff and a pager are turned off for each
+ * call, no config but the repository's own is read (not the machine's, not the user's global one), no
+ * replace ref is honoured, nothing is fetched lazily, and no `GIT_*` variable of this process's own reaches
+ * git. muster never runs git with a clone's own `.git` as its git folder: see `withView`.
  */
 const SAFE = ['-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false', '-c', 'core.sshCommand=', '-c', 'diff.external=', '-c', 'core.pager=cat', '-c', 'core.askPass=', '-c', 'credential.helper=']
 const gitEnv = (extra: Record<string, string> = {}) => ({
   ...Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith('GIT_'))),
+  // A replace ref would swap one object for another in what muster reads.
+  GIT_NO_REPLACE_OBJECTS: '1',
+  GIT_NO_LAZY_FETCH: '1',
+  GIT_CONFIG_GLOBAL: '/dev/null',
   GIT_CONFIG_NOSYSTEM: '1',
   GIT_ATTR_NOSYSTEM: '1',
   GIT_TERMINAL_PROMPT: '0',
@@ -38,64 +45,8 @@ const tryGit = (cwd: string, args: string[]): string | null => {
   }
 }
 
-/**
- * A task worktree as muster finds it from the repository's side: its folder, its admin folder in the
- * repository's `worktrees/`, and the repository's git folder. Found by the admin folder whose `gitdir`
- * names this worktree, never through the worktree's own `.git` file, which the agent can rewrite.
- */
-type Admin = { path: string; admin: string; common: string }
-
+/** The repository's git folder: `.git`, or a bare repository's own folder. */
 const commonOf = (repo: string) => real(git(repo, ['rev-parse', '--path-format=absolute', '--git-common-dir']))
-
-/**
- * The admin folder of a worktree of this repository, null when git keeps none for that folder, or why it
- * isn't as muster made it: its `commondir` points elsewhere, or it has a `config.worktree`, which would
- * give it config of its own. Such a worktree is left alone.
- */
-function adminOf(repo: string, path: string): Admin | { changed: string } | null {
-  const common = commonOf(repo)
-  const folder = join(common, 'worktrees')
-  let names: string[] = []
-  try {
-    names = readdirSync(folder)
-  } catch {
-    return null
-  }
-  const want = real(path)
-  for (const name of names) {
-    const admin = join(folder, name)
-    let gitdir = ''
-    try {
-      gitdir = readFileSync(join(admin, 'gitdir'), 'utf8').trim()
-    } catch {
-      continue
-    }
-    if (real(dirname(resolve(admin, gitdir))) !== want) continue
-    let commondir = ''
-    try {
-      commondir = readFileSync(join(admin, 'commondir'), 'utf8').trim()
-    } catch {
-      return { changed: "its git folder isn't as muster made it" }
-    }
-    if (real(resolve(admin, commondir)) !== common || existsSync(join(admin, 'config.worktree'))) return { changed: "its git folder isn't as muster made it" }
-    return { path: want, admin, common }
-  }
-  return null
-}
-
-/**
- * Git on a task's worktree, which an agent has worked in: its git folder, work tree and repository given
- * outright, as muster found them, so a `.git` file the agent rewrote is never read; no config but the
- * repository's own, which the agent can't write; and the calls above's limits.
- */
-const treeGit = (tree: Admin, args: string[]) => run(args, tree.path, gitEnv({ GIT_DIR: tree.admin, GIT_WORK_TREE: tree.path, GIT_COMMON_DIR: tree.common, GIT_CONFIG_GLOBAL: '/dev/null' }))
-const tryTreeGit = (tree: Admin, args: string[]): string | null => {
-  try {
-    return treeGit(tree, args)
-  } catch {
-    return null
-  }
-}
 
 /**
  * The repository a folder is in, whichever of its worktrees the folder is in: its main checkout's top
@@ -113,17 +64,17 @@ const bare = (repo: string) => tryGit(repo, ['rev-parse', '--is-bare-repository'
 /** Where a relative root is taken from: the main checkout, or beside a bare repository's folder, as it has none. */
 const home = (repo: string) => (bare(repo) ? dirname(repo) : repo)
 
-/** The folder a task's worktree is in: `<root>/<task>`, the root relative to the repository unless absolute. */
+/** The folder a task works in: `<root>/<board>/<task>`, the root relative to the repository unless absolute. */
 export function treeFolder(repo: string, board: string, task: number, root = DEFAULT_ROOT): string {
-  return join(isAbsolute(root) ? root : resolve(home(repo), root), short(board), String(task))
+  return join(workspaceRoot({ repo, boardDir: null, root }), short(board), String(task))
 }
 
-/** Keeps the worktrees' folder out of the repository's status, in its own exclude file: no tracked file changes. */
+/** Keeps the task folders out of the repository's status, in its own exclude file: no tracked file changes. */
 function exclude(repo: string, root: string) {
   const inside = resolve(repo, root)
   if (bare(repo) || !inside.startsWith(repo + '/')) return
   const pattern = `/${inside.slice(repo.length + 1)}/`
-  const file = join(git(repo, ['rev-parse', '--path-format=absolute', '--git-common-dir']), 'info', 'exclude')
+  const file = join(commonOf(repo), 'info', 'exclude')
   const kept = existsSync(file) ? readFileSync(file, 'utf8') : ''
   if (kept.split('\n').includes(pattern)) return
   mkdirSync(dirname(file), { recursive: true })
@@ -131,63 +82,268 @@ function exclude(repo: string, root: string) {
 }
 
 /**
- * Which board a worktree was made for: a hash of where the board is (its file, or its address), so the
- * marker says nothing of either. Two boards can each have a task 12 in one repository.
+ * Which board a task's clone was made for: a hash of where the board is (its file, or its address), so the
+ * mark says nothing of either. Two boards can each have a task 12 in one repository.
  */
 export const boardMark = (where: string) => createHash('sha256').update(where).digest('hex').slice(0, 16)
 
-/** The board a worktree was made for, kept in its admin folder: never in the work tree, nor where an agent may write. */
-const markOf = (tree: Admin): string | null => {
-  try {
-    return readFileSync(join(tree.admin, 'muster-board'), 'utf8').trim() || null
-  } catch {
-    return null
-  }
-}
-
 /**
- * A task's worktree. `writable` is what a commit there writes, for an agent whose own sandbox has to be
- * told: the repository's objects, this task's branch and its reflog, and in the worktree's admin folder
- * only its index, HEAD, ORIG_HEAD, the commit message and its reflog, with their lock files. Never the
- * admin folder itself (its `gitdir`, `commondir` and `config.worktree` say where git looks and what it
- * reads), nor the repository's config, hooks, `info` or `packed-refs`, where what is written runs code.
+ * A task's clone, and what its agent may write: the clone's own folder, `.git` included, and nothing of the
+ * repository's. The clone borrows the repository's objects read-only (`objects/info/alternates`), and has
+ * refs, config, hooks and objects of its own.
  */
 export type Tree = { path: string; branch: string; base: string; writable: string[]; made: boolean }
 
 /**
- * The worktree a task works in, made when it isn't there: on branch `muster/<task>`, made from `base` the
- * first time and taken as it is after that, so a round or a retry goes on from the work before it. A folder
- * already there is used only when it is that branch's worktree of this repository, made for this board.
- * The main checkout is never changed.
+ * What muster records of a task's branch, in the repository's config, which no agent is given: the board it
+ * is for, the commit it started from, the clone it is worked in, and the commit muster last set it to.
+ */
+const record = (repo: string, branch: string, key: 'musterBoard' | 'musterBase' | 'musterClone' | 'musterTip') => tryGit(repo, ['config', '--local', '--get', `branch.${branch}.${key}`])
+
+/** Why a folder on the way to a clone is refused: fixed, as it can reach a hold's reason. */
+const LINKED = "is a link, or isn't a folder of this user's, so muster won't make or read a task worktree through it"
+
+/**
+ * Checks each folder from the root down to a task's clone, without following a link: each must be a real
+ * folder this user owns. With `make`, one that is missing is made (0700), one at a time, never through a
+ * link. The root's own parents are the repository's, or the run's choice, and are made as they are.
+ */
+function walk(root: string, rest: string[], make: boolean): string | { refused: string } {
+  let here = root
+  const steps = [root, ...rest]
+  for (const [at, name] of steps.entries()) {
+    here = at === 0 ? root : join(here, name)
+    let found = lstatOf(here)
+    if (found === null && make && at < steps.length - 1) {
+      if (at === 0) mkdirSync(dirname(here), { recursive: true })
+      try {
+        mkdirSync(here, { mode: 0o700 })
+      } catch (error) {
+        if ((error as { code?: string }).code !== 'EEXIST') throw error
+      }
+      found = lstatOf(here)
+    }
+    if (found === null) return here
+    if (found.isSymbolicLink() || !found.isDirectory() || !ours(found.uid)) return { refused: `${here} ${LINKED}` }
+  }
+  return here
+}
+const lstatOf = (path: string) => {
+  try {
+    return lstatSync(path)
+  } catch {
+    return null
+  }
+}
+const ours = (uid: number) => process.getuid === undefined || uid === process.getuid()
+
+/** The clone's git folder, when it is still a real folder in it: an agent could put a link or a file there. */
+function gitDirOf(path: string): string | null {
+  const dir = join(path, '.git')
+  const found = lstatOf(dir)
+  return found !== null && found.isDirectory() && !found.isSymbolicLink() ? dir : null
+}
+
+/** A file in the clone's git folder, read only when it is a plain file there, not a link out of it. */
+function readIn(gitDir: string, name: string): string | null {
+  const file = join(gitDir, name)
+  try {
+    if (!lstatSync(file).isFile() || realpathSync(file) !== join(realpathSync(gitDir), name)) return null
+    return readFileSync(file, 'utf8')
+  } catch {
+    return null
+  }
+}
+const ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/
+
+/** A branch's commit in the clone, read from its files by muster, never by git there: loose, then packed. */
+function idIn(gitDir: string, ref: string): string | null {
+  const loose = readIn(gitDir, ref)?.trim()
+  if (loose !== undefined) return ID.test(loose) ? loose : null
+  for (const line of (readIn(gitDir, 'packed-refs') ?? '').split('\n')) {
+    const [id, name] = line.split(' ')
+    if (name === ref && id && ID.test(id)) return id
+  }
+  return null
+}
+
+/** What the clone has out: a branch and its commit, or a commit alone. Null when it can't be read. */
+function headOf(gitDir: string): { branch: string | null; id: string | null } | null {
+  const head = readIn(gitDir, 'HEAD')?.trim()
+  if (head === undefined) return null
+  if (ID.test(head)) return { branch: null, id: head }
+  const match = /^ref: (refs\/heads\/\S+)$/.exec(head)
+  if (!match) return null
+  return { branch: match[1]!.slice('refs/heads/'.length), id: idIn(gitDir, match[1]!) }
+}
+
+/**
+ * Runs git on a clone's work without reading anything the agent could have set: the git folder is one muster
+ * makes for the call, in the repository's git folder (which no agent is given), with muster's config and
+ * refs, the clone's objects and the repository's as alternates, the clone's work tree and index. Removed after.
+ */
+function withView<T>(repo: string, gitDir: string, refs: Record<string, string>, head: string, call: (env: Record<string, string>, view: string) => T): T {
+  const common = commonOf(repo)
+  const views = join(common, 'muster')
+  mkdirSync(views, { recursive: true, mode: 0o700 })
+  const view = mkdtempSync(join(views, 'view-'))
+  try {
+    mkdirSync(join(view, 'objects', 'info'), { recursive: true })
+    mkdirSync(join(view, 'refs', 'heads'), { recursive: true })
+    for (const [name, id] of Object.entries(refs)) {
+      mkdirSync(dirname(join(view, name)), { recursive: true })
+      writeFileSync(join(view, name), `${id}\n`)
+    }
+    writeFileSync(join(view, 'HEAD'), `${head}\n`)
+    const sha256 = tryGit(repo, ['rev-parse', '--show-object-format']) === 'sha256'
+    writeFileSync(join(view, 'config'), `[core]\n\trepositoryformatversion = ${sha256 ? 1 : 0}\n\tbare = true\n\tcommitGraph = false\n\tmultiPackIndex = false\n${sha256 ? '[extensions]\n\tobjectFormat = sha256\n' : ''}`)
+    writeFileSync(join(view, 'objects', 'info', 'alternates'), `${join(gitDir, 'objects')}\n${join(common, 'objects')}\n`)
+    return call(gitEnv({ GIT_DIR: view, GIT_OPTIONAL_LOCKS: '0' }), view)
+  } finally {
+    rmSync(view, { recursive: true, force: true })
+  }
+}
+
+/**
+ * Holds the repository's muster lock while `body` runs: every ref muster writes in the repository, and every
+ * look at the refs a run compares, happen under it, so one run's import is never taken for another's agent.
+ * A lock whose process is gone is taken over.
+ */
+function locked<T>(repo: string, body: () => T): T {
+  const dir = join(commonOf(repo), 'muster')
+  mkdirSync(dir, { recursive: true, mode: 0o700 })
+  const file = join(dir, 'lock')
+  // Written whole first, then linked into place, so a lock is never seen without its holder in it.
+  const mine = `${process.pid} ${randomBytes(8).toString('hex')}`
+  const draft = join(dir, `lock-${process.pid}-${mine.slice(-16)}`)
+  writeFileSync(draft, mine)
+  const until = Date.now() + 120_000
+  const pause = new Int32Array(new SharedArrayBuffer(4))
+  try {
+    for (;;) {
+      try {
+        linkSync(draft, file)
+        break
+      } catch (error) {
+        if ((error as { code?: string }).code !== 'EEXIST') throw error
+        const holder = readHolder(file)
+        if (holder === null) continue
+        if (!alive(Number(holder.split(' ')[0]))) {
+          // Taken over only if it is still the dead holder's lock.
+          if (readHolder(file) === holder) rmSync(file, { force: true })
+          continue
+        }
+        if (Date.now() > until) throw new Error(`muster's lock in the repository's git folder is held by process ${holder.split(' ')[0]}`)
+        Atomics.wait(pause, 0, 0, 25)
+      }
+    }
+  } finally {
+    rmSync(draft, { force: true })
+  }
+  try {
+    return body()
+  } finally {
+    if (readHolder(file) === mine) rmSync(file, { force: true })
+  }
+}
+const readHolder = (file: string) => {
+  try {
+    return readFileSync(file, 'utf8').trim()
+  } catch {
+    return null
+  }
+}
+const alive = (pid: number) => {
+  if (!Number.isInteger(pid) || pid <= 0) return false
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (error) {
+    return (error as { code?: string }).code === 'EPERM'
+  }
+}
+
+/** Sets a task's branch in the repository and records what muster set it to: the refs check reads that. */
+function recordTip(repo: string, branch: string, id: string) {
+  git(repo, ['config', '--local', `branch.${branch}.musterTip`, id])
+}
+
+/**
+ * The clone a task works in, made when it isn't there: on branch `muster/<board>/<task>`, made from `base`
+ * the first time and taken as it is after that, so a round or a retry goes on from the work before it. The
+ * branch is made in the repository too, at the base, so the commits the clone borrows stay reachable there
+ * (`git gc` keeps them) and so muster knows whose it is. A folder already there is used only when muster made
+ * it as this task's clone of this repository, for this board. Your own checkout is never changed.
  */
 export function openTree(options: { repo: string; task: number; board: string; base?: string; root?: string; explicit?: boolean }): Tree {
   const { repo, task, board } = options
   const branch = branchOf(board, task)
+  const root = workspaceRoot({ repo, boardDir: null, root: options.root ?? DEFAULT_ROOT })
   const path = treeFolder(repo, board, task, options.root)
   const base = options.base ?? 'HEAD'
   if (tryGit(repo, ['rev-parse', '--verify', '--quiet', `${base}^{commit}`]) === null) throw new Failure('unknown_base', `There is no "${base}" in ${repo} to start the task's branch from.`, { hint: 'Name a branch, tag or commit: --base main.' })
-  if (existsSync(path)) {
-    const tree = adminOf(repo, path)
-    if (tree !== null && 'changed' in tree) throw new Failure('worktree_taken', `${path} is ${branch}'s worktree, but ${tree.changed}, so muster leaves it alone.`, { hint: 'Look at what is in it, then move it away.' })
-    if (tree === null || tryTreeGit(tree, ['symbolic-ref', '--short', 'HEAD']) !== branch) throw new Failure('worktree_taken', `${path} is there already, and isn't ${branch}'s worktree of this repository.`, { hint: 'Move it away, or run mu worktrees to see what is there.' })
-    if (markOf(tree) !== board) throw new Failure('worktree_taken', `${path} was made for task ${task} of another board.`, { hint: 'Give this board its own folder: --worktree-root <dir>.' })
-    return { path, branch, base, writable: writable(tree, branch), made: false }
+  const walked = walk(root, [short(board), String(task)], true)
+  if (typeof walked !== 'string') throw new Failure('worktree_taken', walked.refused, { hint: 'Move it away, then run again.' })
+  if (lstatOf(path) !== null) {
+    const gitDir = gitDirOf(path)
+    if (record(repo, branch, 'musterClone') !== real(path) || gitDir === null) throw new Failure('worktree_taken', `${path} is there already, and isn't a task worktree muster made for ${branch} in this repository.`, { hint: 'Move it away, or run mu worktrees to see what is there.' })
+    if (record(repo, branch, 'musterBoard') !== board) throw new Failure('worktree_taken', `${path} was made for task ${task} of another board.`, { hint: 'Give this board its own folder: --worktree-root <dir>.' })
+    if (headOf(gitDir)?.branch !== branch) throw new Failure('worktree_taken', `${path} is ${branch}'s worktree, but it isn't on that branch any more, so muster leaves it alone.`, { hint: 'Look at what is in it, then move it away.' })
+    return { path, branch, base, writable: writable(path), made: false }
   }
   if (options.root === undefined || !isAbsolute(options.root)) exclude(repo, options.root ?? DEFAULT_ROOT)
-  mkdirSync(dirname(path), { recursive: true })
-  const exists = tryGit(repo, ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`]) !== null
-  if (exists) claimedBranch(repo, branch, board, options.explicit ? base : null)
-  git(repo, ['worktree', 'add', ...(exists ? [path, branch] : ['-b', branch, path, base])])
-  if (!exists) {
+  const tip = locked(repo, () => {
+    const had = tryGit(repo, ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}^{commit}`])
+    if (had !== null) {
+      claimedBranch(repo, branch, board, options.explicit ? base : null)
+      // The new clone starts from the branch as it is: that is what muster brings its work in on top of.
+      recordTip(repo, branch, had)
+      return had
+    }
+    const id = git(repo, ['rev-parse', `${base}^{commit}`])
+    // Made only when no branch of that name is there: never one moved under it.
+    git(repo, ['update-ref', `refs/heads/${branch}`, id, ''])
     // Who the branch is for and where it started, in the repository's config, which an agent can't write.
-    git(repo, ['config', `branch.${branch}.musterBoard`, board])
-    git(repo, ['config', `branch.${branch}.musterBase`, git(repo, ['rev-parse', `${base}^{commit}`])])
+    git(repo, ['config', '--local', `branch.${branch}.musterBoard`, board])
+    git(repo, ['config', '--local', `branch.${branch}.musterBase`, id])
+    recordTip(repo, branch, id)
+    return id
+  })
+  mkdirSync(path, { mode: 0o700 })
+  try {
+    makeClone(repo, path, branch, tip)
+  } catch (error) {
+    // A clone half made is muster's own trouble, never the task's: it goes, and the claim is given back.
+    rmSync(path, { recursive: true, force: true })
+    throw error
   }
-  const tree = adminOf(repo, path)
-  // muster's own trouble, not the task's: a plain error, so a run gives the task back rather than holding it.
-  if (tree === null || 'changed' in tree) throw new Error(`git made ${path}, but muster can't find its admin folder.`)
-  writeFileSync(join(tree.admin, 'muster-board'), `${board}\n`)
-  return { path, branch, base, writable: writable(tree, branch), made: true }
+  locked(repo, () => git(repo, ['config', '--local', `branch.${branch}.musterClone`, real(path)]))
+  return { path, branch, base, writable: writable(path), made: true }
+}
+
+/**
+ * Makes a task's clone in the empty folder `path`, with its branch at `tip` checked out. It is `git clone
+ * --shared --no-checkout` without the repository's refs or a remote: a repository of its own whose
+ * `objects/info/alternates` names the repository's objects, read-only, so nothing is copied. No template, so
+ * no hooks; its hooks path is an empty folder of its own and fsmonitor is off, so a hook or monitor in your
+ * global config doesn't run in the agent's git either; and what it fetches is checked.
+ */
+function makeClone(repo: string, path: string, branch: string, tip: string) {
+  const format = tryGit(repo, ['rev-parse', '--show-object-format']) ?? 'sha1'
+  git(path, ['init', '-q', '--template=', `--object-format=${format}`, path])
+  const gitDir = join(path, '.git')
+  writeFileSync(join(gitDir, 'objects', 'info', 'alternates'), `${join(commonOf(repo), 'objects')}\n`)
+  mkdirSync(join(gitDir, 'hooks'), { recursive: true })
+  const at = ['--git-dir', gitDir]
+  for (const [key, value] of [['core.hooksPath', join(real(gitDir), 'hooks')], ['core.fsmonitor', 'false'], ['transfer.fsckObjects', 'true']]) git(path, [...at, 'config', key!, value!])
+  // Who commits, as your repository says: its own config isn't the clone's.
+  for (const key of ['user.name', 'user.email', 'commit.gpgsign']) {
+    const value = tryGit(repo, ['config', '--local', '--get', key])
+    if (value !== null) git(path, [...at, 'config', key, value])
+  }
+  git(path, [...at, 'update-ref', `refs/heads/${branch}`, tip])
+  git(path, [...at, 'symbolic-ref', 'HEAD', `refs/heads/${branch}`])
+  git(path, [...at, '--work-tree', path, 'reset', '-q', '--hard'])
 }
 
 /**
@@ -196,31 +352,40 @@ export function openTree(options: { repo: string; task: number; board: string; b
  * else (a branch someone made by hand, another board's, or one whose history was rewritten) is refused.
  */
 function claimedBranch(repo: string, branch: string, board: string, base: string | null) {
-  const owner = tryGit(repo, ['config', '--get', `branch.${branch}.musterBoard`])
-  const from = base ?? tryGit(repo, ['config', '--get', `branch.${branch}.musterBase`])
+  const owner = record(repo, branch, 'musterBoard')
+  const from = base ?? record(repo, branch, 'musterBase')
   const descends = from !== null && tryGit(repo, ['merge-base', '--is-ancestor', from, `refs/heads/${branch}`]) !== null
   if (owner !== board || !descends) {
     throw new Failure('worktree_taken', `There is a branch ${branch} already that muster didn't make for this board's task, or that doesn't start from ${base ?? 'where it was made'}, so muster won't work on it.`, { hint: 'Rename or delete that branch, or name the --base it starts from.' })
   }
 }
 
-const ADMIN_FILES = ['index', 'index.lock', 'HEAD', 'HEAD.lock', 'ORIG_HEAD', 'ORIG_HEAD.lock', 'AUTO_MERGE', 'AUTO_MERGE.lock', 'MERGE_RR', 'MERGE_RR.lock', 'COMMIT_EDITMSG', 'logs']
-/**
- * Only this task's branch and its reflog, never the folder they are in: one task's agent can't move or
- * delete another's branch. The objects folder is the one shared grant: a commit adds to it, and an object
- * changes no branch. The reflog's folder is made here, as it isn't granted.
- */
-function writable(tree: Admin, branch: string): string[] {
-  const reflog = join(tree.common, 'logs', 'refs', 'heads', branch)
-  mkdirSync(dirname(reflog), { recursive: true })
-  const ref = join(tree.common, 'refs', 'heads', branch)
-  return [join(tree.common, 'objects'), ref, `${ref}.lock`, reflog, ...ADMIN_FILES.map((name) => join(tree.admin, name))]
+/** All the agent is given: its clone, and the clone's own git folder, named too for a sandbox that guards a `.git` inside what it grants. */
+const writable = (path: string) => [path, join(path, '.git')]
+
+/** What a clone holds that is in no commit: changes and new files, read through a view. Null when they can't be read. */
+function uncommitted(gitDir: string, repo: string, path: string): string[] | null {
+  const head = headOf(gitDir)
+  if (!head || head.id === null) return null
+  try {
+    const status = withView(repo, gitDir, {}, head.id, (env) => run(['status', '--porcelain', '--untracked-files=all', '--ignore-submodules=all', '--no-renames'], path, { ...env, GIT_WORK_TREE: path, GIT_INDEX_FILE: join(gitDir, 'index') }))
+    return status.split('\n').filter(Boolean)
+  } catch {
+    return null
+  }
 }
 
-/** What a worktree holds that is nowhere else: changes not committed, including new files. Submodules aren't entered. */
-function uncommitted(tree: Admin): string[] {
-  const status = tryTreeGit(tree, ['status', '--porcelain', '--untracked-files=all', '--ignore-submodules=all', '--no-renames'])
-  return status === null ? [] : status.split('\n').filter(Boolean)
+/** Commits on the clone's branch that the repository's branch doesn't have yet: what removing the clone would lose. */
+function unimported(gitDir: string, repo: string, branch: string): number | null {
+  const tip = idIn(gitDir, `refs/heads/${branch}`)
+  if (tip === null) return null
+  const ours = tryGit(repo, ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`])
+  if (tip === ours) return 0
+  try {
+    return Number(withView(repo, gitDir, {}, tip, (env, view) => run(['rev-list', '--count', tip, ...(ours ? ['--not', ours] : [])], view, env)))
+  } catch {
+    return null
+  }
 }
 
 /** Commits only this branch has, on no remote and no other branch: what deleting it would lose. */
@@ -229,34 +394,86 @@ export function unpushed(repo: string, branch: string): number {
   return out === null ? 0 : Number(out)
 }
 
-/** `git diff --stat` of the branch against the commit it started from. */
+/** `git diff --stat` of the branch against the commit it started from, in the repository, never the clone. */
 export function diffStat(repo: string, branch: string, base: string): string {
   return tryGit(repo, ['diff', '--no-ext-diff', '--no-textconv', '--stat', `${base}...${branch}`]) ?? ''
 }
 
-/**
- * Removes a worktree. Its branch stays. One with uncommitted changes is removed only with `force`. What git
- * refuses (a locked worktree, one with submodules) is kept: never thrown, as a run that has settled its task
- * still has its labels to write. `why` is a fixed phrase, fit for a thread; what git said, which can name
- * folders on this machine, is only in `detail`, for this machine's own output.
- */
-export function removeTree(repo: string, path: string, force = false): { removed: boolean; why?: string; dirty?: true; detail?: string } {
-  const tree = adminOf(repo, path)
-  if (tree === null) return { removed: false, why: "git doesn't know it as a worktree of this repository" }
-  if ('changed' in tree) return { removed: false, why: tree.changed }
-  const changes = uncommitted(tree)
-  if (changes.length && !force) return { removed: false, why: `${changes.length} uncommitted ${changes.length === 1 ? 'change' : 'changes'}`, dirty: true }
-  try {
-    git(repo, ['worktree', 'remove', ...(force ? ['--force'] : []), path])
-    return { removed: true }
-  } catch (error) {
-    const detail = String((error as { stderr?: unknown }).stderr ?? '').trim()
-    const why = /locked/.test(detail) ? 'it is locked' : /does not point back/.test(detail) ? "its .git file doesn't point back to this repository" : /submodule/.test(detail) ? 'it has submodules' : /modified or untracked/.test(detail) ? 'it has changes git wouldn\'t throw away' : "git wouldn't remove it"
-    return { removed: false, why, ...(detail ? { detail } : {}) }
-  }
+/** The parts of a task's clone muster checks before it reads or removes it, or why it won't. */
+function cloneOf(repo: string, path: string): { gitDir: string; branch: string } | { why: string; unregistered?: true } {
+  const task = basename(path)
+  const mark = basename(dirname(path))
+  const walked = walk(dirname(dirname(path)), [mark, task], false)
+  if (typeof walked !== 'string') return { why: `it ${LINKED}` }
+  const branch = `muster/${mark}/${task}`
+  if (record(repo, branch, 'musterClone') !== real(path)) return { why: "muster has no record of making it in this repository", unregistered: true }
+  const gitDir = gitDirOf(path)
+  if (gitDir === null) return { why: "its git folder isn't as muster made it" }
+  return { gitDir, branch }
 }
 
-export type TreeRow = { task: number; path: string; branch: string | null; changes: number; unpushed: number; registered: boolean; board: string | null; changed?: string }
+/**
+ * Brings a task's branch from its clone into the repository: `git fetch` of that one ref, with every object
+ * checked (`transfer.fsckObjects`), so an object the agent changed or swapped fails and nothing is taken in.
+ * It fetches from a view muster makes (`withView`), never from the clone's own git folder, whose config the
+ * agent wrote. Refused, with a fixed reason fit for a thread, when the clone has no such branch, or the
+ * repository's branch was moved since muster last set it; `detail` is what git said, for this machine only.
+ */
+export function importBranch(repo: string, tree: { path: string; branch: string }): { imported: boolean; why?: string; detail?: string } {
+  const clone = cloneOf(repo, tree.path)
+  if ('why' in clone) return { imported: false, why: clone.why }
+  const tip = idIn(clone.gitDir, `refs/heads/${tree.branch}`)
+  if (tip === null) return { imported: false, why: `its clone has no branch ${tree.branch} muster can read` }
+  return locked(repo, () => {
+    const now = tryGit(repo, ['rev-parse', '--verify', '--quiet', `refs/heads/${tree.branch}`])
+    if (now !== record(repo, tree.branch, 'musterTip')) return { imported: false, why: `${tree.branch} in the repository was changed since muster last set it` }
+    if (now === tip) return { imported: true }
+    const ref = `refs/heads/${tree.branch}`
+    // A branch checked out in one of your worktrees is never moved under it: its files would no longer match.
+    if ((tryGit(repo, ['worktree', 'list', '--porcelain']) ?? '').split('\n').includes(`branch ${ref}`)) return { imported: false, why: `${tree.branch} is checked out in a worktree of the repository` }
+    try {
+      withView(repo, clone.gitDir, { [ref]: tip }, `ref: ${ref}`, (_, view) =>
+        git(repo, ['-c', 'transfer.fsckObjects=true', '-c', 'fetch.fsckObjects=true', 'fetch', '--quiet', '--no-tags', '--no-prune', '--no-write-fetch-head', '--no-recurse-submodules', '--no-auto-maintenance', view, `+${ref}:${ref}`]),
+      )
+    } catch (error) {
+      const detail = String((error as { stderr?: unknown }).stderr ?? error).trim()
+      const failedChecks = /expected object|index-pack|fsck|did not send all necessary objects|bad object|corrupt|hash mismatch|error in (commit|tree|blob|tag)|missing (commit|tree|blob|tag)/i.test(detail)
+      return { imported: false, why: failedChecks ? "its commits didn't pass git's checks, so none were taken into the repository" : "git couldn't bring it in", detail }
+    }
+    if (tryGit(repo, ['rev-parse', '--verify', '--quiet', ref]) !== tip) return { imported: false, why: `git didn't set ${tree.branch} to the clone's commit` }
+    recordTip(repo, tree.branch, tip)
+    return { imported: true }
+  })
+}
+
+/**
+ * Removes a task's clone. Its branch in the repository stays. One with uncommitted changes, commits the
+ * repository doesn't have yet, or not on its branch, is removed only with `force`; one muster has no record
+ * of, or reached through a link, never. `why` is a fixed phrase, fit for a thread; `detail` is for this machine.
+ */
+export function removeTree(repo: string, path: string, force = false): { removed: boolean; why?: string; dirty?: true; detail?: string } {
+  const clone = cloneOf(repo, path)
+  if ('why' in clone) return { removed: false, why: clone.why }
+  const changes = uncommitted(clone.gitDir, repo, path)
+  const behind = unimported(clone.gitDir, repo, clone.branch)
+  if (!force) {
+    if (changes === null) return { removed: false, why: "its changes couldn't be read" }
+    if (changes.length) return { removed: false, why: `${changes.length} uncommitted ${changes.length === 1 ? 'change' : 'changes'}`, dirty: true }
+    if (headOf(clone.gitDir)?.branch !== clone.branch) return { removed: false, why: `it isn't on ${clone.branch}, so its commits would be lost` }
+    if (behind === null) return { removed: false, why: "its branch couldn't be read" }
+    if (behind) return { removed: false, why: `${behind} ${behind === 1 ? 'commit is' : 'commits are'} in it and not in the repository` }
+  }
+  try {
+    // Never follows a link inside: one is removed as a link.
+    rmSync(path, { recursive: true, force: true })
+  } catch (error) {
+    return { removed: false, why: "some of its files couldn't be removed", detail: String((error as { message?: unknown }).message ?? error) }
+  }
+  locked(repo, () => tryGit(repo, ['config', '--local', '--unset', `branch.${clone.branch}.musterClone`]))
+  return { removed: true }
+}
+
+export type TreeRow = { task: number; path: string; branch: string | null; changes: number; unpushed: number; unimported: number; registered: boolean; board: string | null; changed?: string }
 
 const real = (path: string) => {
   try {
@@ -266,44 +483,41 @@ const real = (path: string) => {
   }
 }
 
-/** The task worktrees under a repository's root, by task: what `mu worktrees` lists and prunes. */
+/** The task clones under a repository's root, by task: what `mu worktrees` lists and prunes. No link is followed. */
 export function listTrees(repo: string, root = DEFAULT_ROOT): TreeRow[] {
-  const folder = isAbsolute(root) ? root : resolve(home(repo), root)
-  let names: string[] = []
-  try {
-    names = readdirSync(folder)
-  } catch {
-    return []
+  const folder = workspaceRoot({ repo, boardDir: null, root })
+  const entries = (dir: string, pattern: RegExp) => {
+    const found = lstatOf(dir)
+    if (found === null || found.isSymbolicLink() || !found.isDirectory()) return []
+    try {
+      return readdirSync(dir).filter((name) => pattern.test(name))
+    } catch {
+      return []
+    }
   }
   // `<root>/<board>/<task>`: every board's, so `mu worktrees` shows what isn't this board's too.
-  const found = names
-    .filter((name) => /^[0-9a-f]{8}$/.test(name))
-    .flatMap((mark) => {
-      try {
-        return readdirSync(join(folder, mark))
-          .filter((name) => /^[1-9][0-9]*$/.test(name))
-          .map((name) => ({ task: Number(name), path: join(folder, mark, name) }))
-      } catch {
-        return []
-      }
-    })
+  const found = entries(folder, /^[0-9a-f]{8}$/).flatMap((mark) => entries(join(folder, mark), /^[1-9][0-9]*$/).map((name) => ({ task: Number(name), path: join(folder, mark, name) })))
   return found
     .sort((a, b) => a.task - b.task || a.path.localeCompare(b.path))
     .map(({ task, path }) => {
-      // A folder git doesn't know as a worktree is only listed: git run in it would answer for the checkout around it.
-      const tree = adminOf(repo, path)
-      if (tree === null) return { task, path, branch: null, changes: 0, unpushed: 0, registered: false, board: null }
-      if ('changed' in tree) return { task, path, branch: null, changes: 0, unpushed: 0, registered: true, board: null, changed: tree.changed }
-      const branch = tryTreeGit(tree, ['symbolic-ref', '--short', 'HEAD'])
-      return { task, path, branch, changes: uncommitted(tree).length, unpushed: branch ? unpushed(repo, branch) : 0, registered: true, board: markOf(tree) }
+      const blank = { task, path, branch: null, changes: 0, unpushed: 0, unimported: 0, board: null }
+      const clone = cloneOf(repo, path)
+      if ('why' in clone) return clone.unregistered ? { ...blank, registered: false } : { ...blank, registered: true, changed: clone.why }
+      const board = record(repo, clone.branch, 'musterBoard')
+      const changes = uncommitted(clone.gitDir, repo, path)
+      const behind = unimported(clone.gitDir, repo, clone.branch)
+      const row = { ...blank, registered: true, board, branch: headOf(clone.gitDir)?.branch ?? null, changes: changes?.length ?? 0, unimported: behind ?? 0, unpushed: unpushed(repo, clone.branch) }
+      if (changes === null) return { ...row, changed: "its changes couldn't be read" }
+      if (behind === null) return { ...row, changed: "its branch couldn't be read" }
+      return row
     })
 }
 
 /**
- * What happens to a task's worktree once its run has ended, and what its thread is told. Completed, the
- * branch is kept and the worktree removed, unless it holds uncommitted changes, which are never thrown
- * away. Otherwise it is kept as it is, for a person to look at. Nothing here names a path on this machine:
- * the thread is read by everyone on it, and may be synced elsewhere.
+ * What happens to a task's clone once its run has ended, and what its thread is told. Completed, the branch
+ * (already brought into the repository) is kept and the clone removed, unless it holds uncommitted changes or
+ * commits the repository doesn't have, which are never thrown away. Otherwise it is kept as it is, for a
+ * person to look at. Nothing here names a path on this machine: the thread is read by everyone on it.
  */
 export function closeTree(repo: string, tree: { path: string; branch: string; base: string }, completed: boolean): { text: string; detail?: string } {
   if (!completed) return { text: `The worktree of ${tree.branch} is kept on the runner's machine for a look: mu worktrees lists it, and mu worktrees prune removes it once the task is settled.` }
@@ -315,15 +529,81 @@ export function closeTree(repo: string, tree: { path: string; branch: string; ba
   return { text: `${head}\n\nIts worktree is kept on the runner's machine: ${removed.dirty ? `it has ${removed.why}, which aren't on the branch` : removed.why}.`, ...(removed.detail ? { detail: removed.detail } : {}) }
 }
 
+/** A path with its links resolved, in its on-disk case, as far as it exists, and the rest as given. */
+function realish(path: string): string {
+  const parent = dirname(path)
+  if (existsSync(path) || parent === path) return realpathSync.native(path)
+  return join(realish(parent), basename(path))
+}
+
+/**
+ * Whether `path`, or the folder it would be made in, is `folder` or inside it, failing closed. Both are
+ * resolved through their links first, then compared by name and, from `path` up through each folder above it
+ * that exists, by device and inode: a name in another case on a case-insensitive disk, or a link, is the same
+ * folder. A `folder` with no inode to compare (not made yet) counts as holding it, unless `missing` is false.
+ */
+function within(path: string, folder: string, missing = true): boolean {
+  const [at, around] = [realish(resolve(path)), realish(resolve(folder))]
+  if (at === around || at.startsWith(around.endsWith('/') ? around : `${around}/`)) return true
+  const target = statOf(around)
+  if (target === null) return missing
+  for (let here = at; ; here = dirname(here)) {
+    const found = statOf(here)
+    if (found !== null && found.dev === target.dev && found.ino === target.ino) return true
+    if (dirname(here) === here) return false
+  }
+}
+const statOf = (path: string) => {
+  try {
+    return statSync(path)
+  } catch {
+    return null
+  }
+}
+
+/**
+ * The folder task worktrees go in when the run names none: `.muster/worktrees`, or `.muster-worktrees` beside
+ * it when the board's own folder (`boardDir`, for a board in a file) would hold that one. An agent may write
+ * its board's folder, and one task's agent must not reach another task's clone.
+ */
+export function defaultRoot(repo: string, boardDir: string | null): string {
+  // Where they go must not change once the board's folder is made: one not made yet is compared by name.
+  return boardDir !== null && within(resolve(home(repo), DEFAULT_ROOT), boardDir, false) ? SIBLING_ROOT : DEFAULT_ROOT
+}
+
+/**
+ * The folder a run's task worktrees go in, as an absolute path: `root` (from `--worktree-root` or
+ * `MUSTER_WORKTREE_ROOT`) relative to the repository unless absolute, else `defaultRoot`. What `mu run` and
+ * `mu worktrees` use, for a sandbox that has to know it too.
+ */
+export function workspaceRoot(options: { repo: string; boardDir: string | null; root?: string | undefined }): string {
+  const root = options.root ?? defaultRoot(options.repo, options.boardDir)
+  return isAbsolute(root) ? root : resolve(home(options.repo), root)
+}
+
+/**
+ * Refuses, before anything is claimed, a run whose agent could write the folder task worktrees go in: one of
+ * the folders it is granted (the board's, the claims') holds it. There, one task's agent could put
+ * instructions, settings or a link in another task's clone.
+ */
+export function refuseWritableRoot(plan: { repo: string; root: string }, granted: readonly string[]): void {
+  // Made first, as muster would make them, so each has an inode to compare.
+  for (const folder of granted) mkdirSync(folder, { recursive: true, mode: 0o700 })
+  const root = workspaceRoot({ repo: plan.repo, boardDir: null, root: plan.root })
+  const holder = granted.find((folder) => within(root, folder))
+  if (holder === undefined) return
+  throw new Failure('worktree_root_writable', `Task worktrees would go in ${root}, inside ${holder}, which the agent may write: one task's agent could change another task's worktree.`, { hint: "Pass --worktree-root <dir> (or set MUSTER_WORKTREE_ROOT) outside the board's folder.", exit: 2 })
+}
+
 /** What a run asked of a task worktree, checked before anything is claimed. */
-export type TreePlan = { repo: string; base: string; explicit: boolean; root?: string }
+export type TreePlan = { repo: string; base: string; explicit: boolean; root: string }
 
 /**
  * Checks `--task-worktree` before the claim: a run on this machine, not with `--worktree`, in a folder of a
  * repository that has `base`. Null when it wasn't asked for. With no `base`, it is the commit checked out
  * in that folder (which may be a worktree of its own), by its short hash, so the thread can say which.
  */
-export function planTree(options: { on: boolean; cwd: string; where: string; worktree?: string | undefined; base?: string | undefined; root?: string | undefined }): TreePlan | null {
+export function planTree(options: { on: boolean; cwd: string; where: string; worktree?: string | undefined; base?: string | undefined; root?: string | undefined; boardDir?: string | null }): TreePlan | null {
   if (!options.on) {
     if (options.base !== undefined) throw misuse('invalid_args', '--base is where a task worktree starts: give --task-worktree with it.')
     return null
@@ -333,21 +613,68 @@ export function planTree(options: { on: boolean; cwd: string; where: string; wor
   const repo = repoOf(options.cwd)
   const base = options.base ?? tryGit(options.cwd, ['rev-parse', '--short', 'HEAD']) ?? 'HEAD'
   if (tryGit(repo, ['rev-parse', '--verify', '--quiet', `${base}^{commit}`]) === null) throw new Failure('unknown_base', `There is no "${base}" in ${repo} to start a task's branch from.`, { hint: 'Name a branch, tag or commit: --base main.', exit: 2 })
-  return { repo, base, explicit: options.base !== undefined, ...(options.root !== undefined ? { root: options.root } : {}) }
+  return { repo, base, explicit: options.base !== undefined, root: options.root ?? defaultRoot(repo, options.boardDir ?? null) }
+}
+
+/**
+ * The repository's refs, every one (branches, tags, remotes, notes, replace refs, stash), and what its own
+ * checkout has out: what a task's run must leave as it was. Read by name and ID alone, under muster's lock.
+ */
+export function refsOf(repo: string): Map<string, string> {
+  return locked(repo, () => readRefs(repo))
+}
+function readRefs(repo: string): Map<string, string> {
+  const refs = new Map<string, string>()
+  for (const line of (tryGit(repo, ['for-each-ref', '--format=%(refname) %(objectname)']) ?? '').split('\n')) {
+    const [name, id] = line.split(' ')
+    if (name && id) refs.set(name, id)
+  }
+  refs.set('HEAD', tryGit(repo, ['symbolic-ref', '--quiet', 'HEAD']) ?? tryGit(repo, ['rev-parse', '--verify', '--quiet', 'HEAD']) ?? '')
+  return refs
+}
+
+/**
+ * The refs made, moved or deleted since `before`, by name, the task's own branch included: no agent may write
+ * any ref of the repository. The one writer is muster (a task branch made, or brought in from its clone), and
+ * a branch that now is just what muster last set it to is muster's doing, whichever run did it.
+ */
+export function movedRefs(repo: string, before: Map<string, string>): string[] {
+  return locked(repo, () => {
+    const after = readRefs(repo)
+    const set = new Map<string, string>()
+    for (const line of (tryGit(repo, ['config', '--local', '--get-regexp', '^branch\\..*\\.mustertip$']) ?? '').split('\n')) {
+      const match = /^branch\.(.+)\.mustertip (\S+)$/.exec(line)
+      if (match) set.set(`refs/heads/${match[1]}`, match[2]!)
+    }
+    return [...new Set([...before.keys(), ...after.keys()])].filter((name) => before.get(name) !== after.get(name) && !(after.has(name) && set.get(name) === after.get(name))).sort()
+  })
+}
+
+/** What a task's run moved, for its hold or its thread: the refs' names only, never a folder on this machine. */
+export function movedReason(moved: readonly string[], held: boolean): string {
+  const shown = moved.slice(0, 10).join(', ') + (moved.length > 10 ? `, and ${moved.length - 10} more` : '')
+  const said = `run changed refs in the repository: ${shown}. muster changed nothing back`
+  return (held ? `its ${said}: look at them, then unblock it` : `This task's ${said}: look at them.`).slice(0, 900)
+}
+
+/** Why a task's branch wasn't brought in from its clone, for its hold or its thread: a fixed phrase, no folder. */
+export function importReason(why: string, held: boolean): string {
+  const said = `branch wasn't brought into the repository: ${why}. Its worktree is kept on the runner's machine`
+  return (held ? `its ${said}: look at it, then unblock it` : `This task's ${said}: look at it.`).slice(0, 900)
 }
 
 /** Why a task is held when its worktree or branch is taken: fixed, as the thread mustn't name folders on this machine. */
 export const TAKEN = "its worktree or branch on the runner's machine is taken, so muster won't work on it there: mu worktrees on that machine shows what is in the way"
 
 /**
- * Opens the task's worktree. One that is taken (`worktree_taken`) is the task's own trouble, which the next
+ * Opens the task's clone. One that is taken (`worktree_taken`) is the task's own trouble, which the next
  * run would meet too: the task is held (`hold`, with git's side of it, which names folders, for this machine
  * alone) and this gives false, so a worker goes on to the next task.
  * Anything else gives the claim back (`release`) and throws: a run that can't make its folder does no work.
  */
 export async function openTreeOr(plan: TreePlan, task: number, board: string, on: { hold: (reason: string, detail: string) => Promise<unknown>; release: () => Promise<unknown> }) {
   try {
-    return openTree({ repo: plan.repo, task, board: boardMark(board), base: plan.base, explicit: plan.explicit, ...(plan.root !== undefined ? { root: plan.root } : {}) })
+    return openTree({ repo: plan.repo, task, board: boardMark(board), base: plan.base, explicit: plan.explicit, root: plan.root })
   } catch (error) {
     if (error instanceof Failure && error.reason === 'worktree_taken') {
       await on.hold(TAKEN, error.message).catch(() => {})
@@ -358,24 +685,26 @@ export async function openTreeOr(plan: TreePlan, task: number, board: string, on
   }
 }
 
-/** What `mu worktrees prune` did with one task's worktree. */
+/** What `mu worktrees prune` did with one task's clone. */
 export type Pruned = TreeRow & { state: string; removed: boolean; why?: string; detail?: string }
 
 /**
- * Removes the worktrees of this board's tasks that are over: completed, failed or canceled, and with
- * `gone`, those of tasks this board doesn't have. It fails closed:
- * - a worktree made for another board, or with no marker, is never touched, `force` or not
- * - a task whose state couldn't be read (`unknown`) or that is still open keeps its worktree, `force` or
- *   not: an agent may be in it
- * - without `force`, one with uncommitted changes, commits on its branch alone, or no branch, is kept
- * - a folder git doesn't know as a worktree of this repository is never touched, and no branch is deleted
+ * Removes the clones of this board's tasks that are over: completed, failed or canceled, and with `gone`,
+ * those of tasks this board doesn't have. It fails closed:
+ * - a clone made for another board, or with no record, is never touched, `force` or not
+ * - a task whose state couldn't be read (`unknown`) or that is still open keeps its clone, `force` or not:
+ *   an agent may be in it
+ * - a clone reached through a link, or whose git folder isn't as muster made it, is never touched
+ * - without `force`, one with uncommitted changes, commits the repository doesn't have, commits on its branch
+ *   alone, or no branch, is kept
+ * - no branch is deleted
  */
 export function pruneTrees(repo: string, rows: Array<TreeRow & { state: string }>, options: { board: string; force?: boolean; gone?: boolean }): Pruned[] {
   const mark = boardMark(options.board)
   const force = options.force === true
   const kept = (row: TreeRow & { state: string }, why: string): Pruned => ({ ...row, removed: false, why })
   return rows.map((row) => {
-    if (!row.registered) return kept(row, "git doesn't know it as a worktree of this repository")
+    if (!row.registered) return kept(row, 'muster has no record of making it in this repository')
     if (row.changed) return kept(row, `${row.changed}, so muster leaves it alone`)
     if (row.board !== mark) return kept(row, row.board === null ? 'it has no board marker, so it may not be a task worktree of this board' : 'it was made for another board')
     if (row.state === 'unknown') return kept(row, "the task's state couldn't be read")

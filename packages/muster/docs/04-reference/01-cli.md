@@ -92,10 +92,10 @@ tasks
   tasks renew <id> [--lease 15m]
   tasks release <id>
   tasks complete <id> [<result>]
-                                 with a check, verifying until it passes
+                                 with a check, verifying until it passes;
+                                 in a task worktree, importing until its
+                                 branch is in
   tasks fail <id> <reason> [--kind <kind>]
-  tasks verdict <id> --pass | --fail [<reason>]
-                                 answer a verifying task's check by hand
   tasks block <id> [<reason>] [--kind needs_input]
   tasks unblock <id>
   tasks answer <id>... <text>    reply in each one's thread and unblock it,
@@ -105,6 +105,8 @@ tasks
   tasks reopen <id> [--round]
   tasks cancel <id>
   tasks assign <id> --for <profile> | --pool
+  tasks drop-workspace <id>      lets it complete without its task
+                                 worktree's branch
   tasks needs <id> <id>... | --none
   budget [<channel> <usd> | <channel> --none]
                                  what a channel's tasks may cost in all
@@ -126,11 +128,16 @@ agents
        --agent claude|codex  (or a command after --)  [--cwd <dir>]
        [--worktree <repo> --branch <name>] [--model <m>] [--timeout 30m]
        [--task-worktree [--base <ref>] [--worktree-root <dir>]]
-                                 a worktree per task, on muster/<board>/<task>
+                                 a clone per task, on muster/<board>/<task>
        [--idle-timeout 30m|off]  stop an agent that prints nothing that long
        [--env K=V]... [--bypass-permissions] [--loop] [--budget <usd>]
-       [--trust-check]           run a task's check after a confined agent
+       [--trust-check]           run a task's check: on a file board, or
+                                 after a confined agent
        [--estimate]              say what the ready tasks may cost; start none
+  judge                          a model's verdict for a task's check, as its
+                                 judge: --judge 'mu judge'; needs a model key
+       [--model <m>] [--criteria <text>] [--max-tokens n]
+       [--max-input-tokens n] [--key-env <name>] [--timeout 2m]
   An agent that worked the task before resumes its session; --fresh won't.
   To pick one up by its ID: --resume <session>.
   Claude Code starts lean (a shell and files); --full loads your whole setup.

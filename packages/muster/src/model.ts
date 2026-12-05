@@ -46,6 +46,34 @@ export const hopsOf = (event: { data: Record<string, unknown> }): number => {
 /** The type of the event that records a refused wake. It wakes nothing itself, so a refusal is never refused again. */
 export const WAKE_REFUSED = 'wake.refused'
 
+/** The type of the event that records a wake a watcher's triage skipped. Like a refusal, it wakes nothing itself. */
+export const WAKE_SKIPPED = 'wake.skipped'
+
+/**
+ * The type of the event that records what one call to a model used: a judge's, on its task's thread, or a
+ * watcher's triage, on the thread of the event it triaged. Like a refusal, it wakes nothing itself, or a
+ * triage would triage its own record.
+ */
+export const MODEL_USED = 'model.used'
+
+/**
+ * What one call to a model used: the model that answered, its input and output tokens, and its cost in dollars
+ * when whoever made the call knows the price. muster keeps no price table, so its own calls give tokens only.
+ */
+export type ModelUsage = { model: string; input: number; output: number; cost?: number }
+
+const MODEL_ID = /^[A-Za-z0-9][A-Za-z0-9._:@/-]{0,127}$/
+const tokenCount = (value: unknown) => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
+
+/** A model call's usage when `value` is exactly one, or null: a model ID, whole token counts, and a cost of 0 to $10,000 if any. */
+export function modelUsage(value: unknown): ModelUsage | null {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return null
+  const { model, input, output, cost, ...rest } = value as Record<string, unknown>
+  if (Object.keys(rest).length > 0 || typeof model !== 'string' || !MODEL_ID.test(model) || !tokenCount(input) || !tokenCount(output)) return null
+  if (cost !== undefined && !(typeof cost === 'number' && Number.isFinite(cost) && cost >= 0 && cost <= 10_000)) return null
+  return { model, input: input as number, output: output as number, ...(cost !== undefined ? { cost: cost as number } : {}) }
+}
+
 /** A number of hops, as a sentence says it: `1 hop`, `4 hops`. */
 export const hopsText = (hops: number): string => `${hops} ${hops === 1 ? 'hop' : 'hops'}`
 

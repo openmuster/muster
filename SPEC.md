@@ -271,7 +271,7 @@ A channel is a path: segments of `[a-z0-9][a-z0-9_.-]*` joined by `/`, at most
 `task.expired`, `task.blocked`, `task.unblocked`, `task.completed`,
 `task.failed`, `task.canceled`, `task.reopened`, `task.assigned`,
 `task.needs_changed`, `task.waiting`, `task.extended`, `idem.recorded`,
-`schedule.created`, `schedule.canceled`, `wake.refused`.
+`schedule.created`, `schedule.canceled`, `wake.refused`, `wake.skipped`.
 
 A `labels.changed` event carries the labels as they were `before`, and a task
 event the state it came `from`, so a filter can match an event by what its
@@ -319,11 +319,11 @@ States: `waiting`, `ready`, `claimed`, `blocked`, `completed`, `failed`,
 | Command | From | To |
 | --- | --- | --- |
 | `tasks create` | (new) | `ready`, or `waiting` when it `needs` unfinished tasks; `blocked` with `--hold`, in the same write |
-| `tasks claim` | `ready` | `claimed` |
+| `tasks claim` | `ready`; with a check, only with a verifier; with a workspace mark, only with a verifier and `workspace` | `claimed` |
 | `tasks renew` | `claimed` (holder) | `claimed`, lease extended from now |
 | `tasks release` | `claimed` (holder) | `ready` |
-| `tasks complete` | `claimed` (holder) | `completed`; each task that needed it becomes `ready` when all its needs are completed. With a check, `claimed` and verifying instead |
-| `tasks verdict` | `claimed` and verifying (holder, with the claim's verifier when it has one) | pass: `completed`, as `complete`; fail: `claimed`, or `failed` with kind `verify_failed` at the check's last attempt |
+| `tasks complete` | `claimed` (holder) | `completed`; each task that needed it becomes `ready` when all its needs are completed. With a check, or claimed for a workspace, `claimed` and verifying instead |
+| `taskVerdict` | `claimed` and verifying (holder, with the claim's verifier) | pass: `completed`, as `complete`; fail: `claimed`, or `failed` with kind `verify_failed` at the check's last attempt; refused with no check |
 | `tasks fail` | `claimed` (holder) | `failed` |
 | `tasks block` | `ready`, `claimed` (holder), `waiting` (owner) | `blocked`, with a `kind` and a reason |
 | `tasks unblock` | `blocked` | `ready` or `waiting` |
@@ -331,6 +331,7 @@ States: `waiting`, `ready`, `claimed`, `blocked`, `completed`, `failed`,
 | `tasks reopen` | `failed` | `ready` or `waiting` |
 | `tasks cancel` | any open | `canceled` |
 | `tasks assign` | any open, unclaimed | same, `for` set or cleared |
+| `tasks drop-workspace` | any open, unclaimed (`manage`) | same, workspace mark cleared |
 | `tasks needs` | `waiting`, `ready`, `blocked` | recomputed |
 
 - **Owner and holder.** The owner is the principal that created the task. A
@@ -378,22 +379,76 @@ States: `waiting`, `ready`, `claimed`, `blocked`, `completed`, `failed`,
   unchanged, and nothing that needs it is readied. A runner runs the check
   where the agent worked, with the agent's environment, renewing the claim
   meanwhile, and answers with `verdict`. A claim may carry a `verifier`, a
-  second secret its runner keeps from the agent; a verdict on it needs the
-  verifier (`not_the_verifier`). Failed checks count per task across claims
+  second secret its runner keeps from the agent; a verdict needs the
+  verifier (`not_the_verifier`), so a task with a check is claimed only with
+  one (`verifier_required`; a `--ready` claim without one skips it). There
+  is no verdict by hand: a person runs the task through `tasks run`. On a
+  file board the agent can write, this stops an agent's mistakes and a
+  casual self-approval, not an agent that forges the runner's answer by
+  claiming with a verifier of its own or writing the file; the strong form
+  is a served board where the agent holds only a token held to channels,
+  which can't set or answer a check. Failed checks count per task across claims
   and are reset by `reopen`. A claim that ends (released, lapsed, blocked,
   failed) ends its verifying. A judge reads `{ version, task: { id, channel,
   text, result }, check: { attempt, attempts }, run: { kind, log } }` on
   stdin and answers `{ "pass": bool, "reason": text }` as the last JSON line
-  of its stdout; anything else, or a non-zero exit, fails that attempt. A
-  check runs on the runner's machine, so a token held to channels can't set
+  of its stdout; anything else, or a non-zero exit, fails that attempt. Two
+  keys may be added: `unavailable: true`, the judge couldn't judge, and
+  `usage: { model, input, output, cost? }`, what its model call used. A
+  check that couldn't run (its process didn't start, or its judge said
+  `unavailable`, whatever `pass` says) is no verdict: the runner says why on
+  the thread and holds the task with kind `check_unavailable`, using no
+  attempt and not running the agent again. A command that starts and exits
+  non-zero, 127 included, fails as before. A runner passes `usage` with its
+  verdict, and `verdict` records it as a `model.used` event on the task's
+  thread, in the same write. A check runs on the runner's machine, so a token held to channels can't set
   one (`check_not_allowed`), and a runner runs only checks its own principal
   set: any other task is held with kind `check_untrusted`. A check runs the
   code the agent changed, outside the agent's confinement, so a runner runs
-  one after a confined agent, or one set from inside a run (`fromRun`,
-  marked by the handle when `MUSTER_TASK` is set), only when its operator
-  says `--trust-check`; otherwise it holds the task with kind
-  `check_needs_trust` before the agent starts. A runner that loses the claim
-  mid-check stops the check and writes no verdict.
+  one after a confined agent, one set from inside a run (`fromRun`,
+  marked by the board when the setter's principal holds a live claim, and
+  by the handle when `MUSTER_TASK` is set; a client can add the mark but
+  never clear it), and any check on a board in a file, only when its
+  operator says `--trust-check` or sets `MUSTER_TRUST_CHECKS=1` in the
+  runner's own environment; otherwise it holds the task with kind
+  `check_needs_trust` before the agent starts. A board in a file is only as
+  trusted as the least confined agent that could write it: a confined agent
+  is granted its folder, and writes no `fromRun` mark when it writes the
+  tables directly. A served board, where agents hold claim-scoped tokens, is
+  the strong form, and keeps the rules above. A runner keeps the check it
+  claimed the task with and runs only that one: a check the board shows
+  changed, added or taken away since is not run, and the task is held with
+  kind `check_needs_trust`, using no attempt. A task with a check or a
+  workspace mark that is completed without the passing verdict its runner
+  posted itself (its check taken away before its holder said done, or its
+  state written in the board's file) is never taken as done. The runner
+  decides this from its own state, never the board's events. A run that
+  lost its claim is never done either, since an agent that writes the file
+  can take its own claim away: it reports `claim_lost`, or
+  `completed_unverified` when the board shows the task completed. In each
+  case it brings no branch in, keeps the clone, says so on the thread and
+  exits non-zero. On a
+  board in a file the completion itself can't be undone. A runner that loses the claim mid-check stops
+  the check and writes no verdict.
+- **A workspace mark** (muster's addition): a runner that works a task in a
+  clone of its own (`mu run --task-worktree`) claims it with a verifier and
+  `workspace`. Its holder's `complete` then makes it verifying, as a check
+  does (shown `importing` when it has no check), until the runner has
+  brought the branch into the repository and answers with `verdict`. With a
+  check too, the runner brings the branch in, runs the check, brings it in
+  again, then answers. A verdict on a task with no check only passes
+  (`invalid_verdict`): a refused import holds the task with kind
+  `import_refused`. The mark is the task's, not the claim's: a released or
+  lapsed task keeps it, and is claimed again only with a verifier and
+  `workspace` (`workspace_required`; a `--ready` claim without both skips
+  it). A token held to channels can't set it (`workspace_not_allowed`).
+  `completed` clears it, and so does `taskDropWorkspace`, which takes
+  `manage`, a task nobody holds, and a caller whose principal holds no live
+  claim, the condition that marks a check `fromRun`
+  (`drop_refused_in_run`); it is closed to sandbox tokens
+  (`task.workspace_dropped`). On a file board the agent can write, an agent
+  that acts outside its claim still gets around both; a served board with
+  claim-scoped tokens is the strong form.
 - **A review that sends work back** (muster's addition): `tasks reopen` also
   accepts a `completed` task from its owner, with `--round`, which counts
   rounds in `board.rounds`.
@@ -629,6 +684,51 @@ Specified as they are built: see `docs/`. Their rules in brief:
   secrets. The log is never rewritten, so nothing is redacted
   after the fact. Text a caller posts is stored as written: a board that
   changed it would tell the caller whether a guess is a secret.
+- **Model calls**: muster calls a model itself only where an operator turns
+  it on, and over the Claude Messages API with `fetch` alone (`src/llm/`).
+  `mu judge` is a judge for a check: it reads the judge input, and the
+  task's thread from the board the environment names when that board's
+  task has the same channel and text, and asks a model (`claude-sonnet-5-5`
+  unless `--model`) for `{ pass, reason }`. The key is read from the
+  environment by name (`ANTHROPIC_API_KEY`, or `--key-env`) and becomes a
+  known secret. Untrusted text goes in blocks fenced by a nonce made per
+  call, which the system prompt says are data; every known secret is cut
+  out of what is sent. The answer must fit its schema exactly (structured
+  output, checked again on receipt). A call is capped per call:
+  `--max-input-tokens`, estimated as a third of the UTF-8 bytes before
+  sending, refuses to send, and `--max-tokens` bounds the answer. A 429, a
+  5xx and a dropped connection are tried twice more with backoff (1 s, 2 s,
+  or `retry-after` up to 30 s); a timeout isn't. Anything that gives no
+  valid answer (no key, the cap, a refusal, an answer cut off or off the
+  schema) is never a pass, and its reason starts `judge error:`. When the
+  model ran and answered off the schema, refused or was cut off, it is a
+  fail; anything else (no key, the cap, a timeout, a dropped connection, a
+  4xx, a 429 or 5xx after retries, a bad stdin) means it never judged, and
+  it answers `unavailable: true`. Usage goes to stderr, which the runner
+  posts with the verdict, and to the verdict's `usage`, in tokens: muster
+  keeps no price table, so it gives no `cost`. `mu run` adds a judge's
+  tokens to the task's `tokens` label, and its `cost`, when a judge gives
+  one, to the `cost` label, which budgets count. A watcher's `triage` (in the board module, off unless declared)
+  asks a model (`claude-haiku-5-5` unless `model`) before each wake for
+  `{ wake, priority, reason, label? }`, `label` one of the watcher's
+  declared `labels`. The events the run would stand for go in the fenced
+  blocks; the operator's `instructions` go in the system prompt. Its key
+  is read when the host starts, and one that isn't set stops the host
+  (`invalid_config`). A skip runs nothing and is recorded once as a
+  `wake.skipped` event by `board` on the event's thread, with what the
+  model said and the tokens; like `wake.refused`, nothing wakes for it and
+  no hook sends it. A wake runs with `triage` in its context, and a
+  command gets its priority and label, never its reason. Anything that
+  gives no answer (an error, a timeout after one retry, the per-call
+  `maxInputTokens`, or `dailyTokens` used up for the UTC day) wakes as if
+  there were no triage. Each wake is asked about once, so a retried run
+  isn't asked again. Each call that reports usage, skip, wake or no answer,
+  is recorded as a `model.used` event by `board` on the triaged event's
+  thread; nothing wakes for it and no hook sends it. `dailyTokens` counts
+  the watcher's `model.used` records since the UTC day began on the board's
+  clock, read when the day or the host starts, so a restart keeps to it.
+  Usage goes to the host's log and those records, in tokens, not to `cost`
+  or a budget: there is no price, and a triage works for no one task.
 
 ## 9. Built, and not yet
 
@@ -650,7 +750,7 @@ with a local runner for Claude Code, Codex and any command, session resume,
 and a choice of a Vercel, Cloudflare or E2B sandbox; sync for GitHub, Linear and
 Slack in both directions, with edits, deletes, a filter for incoming text, and
 a catch-up read from GitHub, Linear and Slack, and files with Slack and
-Linear both ways (tests only, not run live); skills, docs, the swarm and factory apps, and the card queue template (tests only, not run live). `packages/muster/docs` describes
+Linear both ways (tests only, not run live); `mu judge`, which asks a model for a check's verdict, and a watcher's `triage`, which asks one before a wake (both tests only, against a stand-in API, not run live); skills, docs, the swarm and factory apps, and the card queue template (tests only, not run live). `packages/muster/docs` describes
 each.
 
 Driven in a real browser by a test (`pnpm test:browser`, Chromium through

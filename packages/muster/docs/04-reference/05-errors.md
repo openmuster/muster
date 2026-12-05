@@ -69,7 +69,7 @@ claimed answers `task_ready`, with the claim to run first.
 | `not_a_task` | That thread isn't a task |
 | `not_a_root` | A reply can't be a task: use its thread |
 | `already_a_task` | It is one already |
-| `nothing_ready` | Nothing is ready to claim. Not a failure of the work |
+| `nothing_ready` | Nothing is ready to claim. Not a failure of the work. A claim without a verifier skips a task with a check, and the message names one it skipped |
 | `nothing_to_claim` | No task and no `--ready` channel named |
 | `task_claimed` | Someone holds it |
 | `task_finished` | It is completed, failed or canceled |
@@ -98,11 +98,16 @@ claimed answers `task_ready`, with the claim to run first.
 | `too_many_tasks` | `tasks answer` reaches at most 100 tasks |
 | `invalid_check` | A check is `{ "command" }` or `{ "judge" }`, with `attempts` of 1 to 10 and a `timeout` of 1 to 3,600 seconds |
 | `check_not_allowed` | A token held to channels can't set a check: a check is a command a runner starts on its own machine |
-| `task_verifying` | Its holder said done already, and its check is still to answer |
+| `invalid_judge` | `mu judge` takes no arguments, a whole number for `--max-tokens` and `--max-input-tokens`, and a variable's name for `--key-env` |
+| `task_verifying` | Its holder said done already, and its check, or its task worktree's import, is still to answer |
 | `not_verifying` | A verdict answers a task whose holder said done and whose check is still to answer |
+| `workspace_not_allowed` | A token held to channels claimed with `workspace`: the mark decides who may claim the task later, so it is set only by a caller that may set a check |
+| `drop_refused_in_run` | A workspace mark is dropped while your principal holds a live claim, as a run's agent does: a person drops it outside any run |
+| `workspace_required` | The task's work is on a branch in a task worktree that hasn't come into the repository: only `mu run --task-worktree` claims it. A person who manages its channel can drop the mark with `mu tasks drop-workspace` |
+| `verifier_required` | A task with a check, or one whose task worktree's branch is still to come in, is claimed only with a verifier, as `mu run` and `mu tasks run` claim it. Run it through one of them |
 | `not_the_verifier` | The task's check is answered by the runner that claimed it, with its verifier |
 | `invalid_verifier` | A verifier is 32 to 200 characters of base64url |
-| `invalid_verdict` | A verdict passes or fails: `--pass` or `--fail` |
+| `invalid_verdict` | A verdict passes or fails: give `pass` as true or false. Its `usage`, when given, is `{ model, input, output }` with whole token counts, and `cost` in dollars from 0 to 10,000. A task with no check, waiting only on its import, is never failed: hold it |
 
 ## Files, data, schedules
 
@@ -192,7 +197,9 @@ claimed answers `task_ready`, with the claim to run first.
 | `unknown_runner` | No runner by that name |
 | `not_a_repo` | `mu run --task-worktree` or `mu worktrees` in a folder that isn't in a git repository |
 | `unknown_base` | `--base` names no branch, tag or commit in the repository |
-| `worktree_taken` | A task's worktree folder is there already and isn't its worktree, its admin folder was changed, or the branch `muster/<board>/<task>` is there and muster didn't make it for this board's task, or it doesn't start from `--base` |
+| `worktree_taken` | A task's worktree folder is there already and isn't the clone muster made for it, a folder on the way to it is a link or isn't yours, or the branch `muster/<board>/<task>` is there and muster didn't make it for this board's task, or it doesn't start from `--base` |
+| `worktree_root_writable` | `mu run --task-worktree` without `--bypass-permissions`, when the folder task worktrees go in is inside one the agent is given, such as the board's. Pass `--worktree-root` outside it |
+| `board_folder_unsafe` | `mu run` without `--bypass-permissions` on a board in a file, when the board's folder holds muster's config folder, the home folder, or the module `MUSTER_MODULE` names. The agent may write the board's folder, and muster runs or trusts those outside the agent. No task was claimed. Keep the board in a folder of its own: `--dir <dir>` or `MUSTER_DIR` |
 | `runner_not_installed` | The runner's package isn't installed |
 | `agent_token_missing` | A cloud run was started with no name for the agent and no token made for it |
 | `agent_token_too_wide` | The agent's token isn't held to a profile and to named channels |

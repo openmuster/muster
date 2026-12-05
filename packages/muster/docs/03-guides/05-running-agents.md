@@ -16,7 +16,7 @@ mu run 12 --cwd ~/code/web -- ./my-agent --fast
 `mu run` [claims](../01-concepts/08-tasks.md#claims) the task and starts the
 agent in its own process group. It renews the claim while the agent works.
 It records what the agent reported on the task: `cost`, `tokens`, `session`,
-`agent`.
+`agent`. It adds `cost` and `tokens` to what earlier runs of the task spent.
 
 ## Work through a queue
 
@@ -64,7 +64,8 @@ Each agent `mu run` starts gets:
 - **Codex gets a writable sandbox.** It covers its working folder and the
   board's.
 - **A worktree of its own, if you ask:** `--task-worktree` runs each task in
-  a git worktree on `muster/<board>/<task>`, and keeps the branch when it ends (see
+  a clone of its own on `muster/<board>/<task>`, and brings the branch into
+  your repository, its objects checked (see
   [Give each task a worktree of its own](./28-task-worktrees.md)).
   `--worktree <repo> --branch <name>` only makes `--cwd` a git worktree on a
   new branch.

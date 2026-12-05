@@ -158,7 +158,8 @@ export default board({
 
 - **A pointer, never the text.** The command gets `MUSTER_THREAD`,
   `MUSTER_CHANNEL`, `MUSTER_EVENT`, `MUSTER_EVENT_TYPE`, `MUSTER_WATCHER`,
-  `MUSTER_ATTEMPT`, `MUSTER_PROFILE` and `MUSTER_CAUSE`. The agent it starts reads the thread
+  `MUSTER_ATTEMPT`, `MUSTER_PROFILE` and `MUSTER_CAUSE`, and with
+  [triage](#triage) `MUSTER_TRIAGE_PRIORITY` and `MUSTER_TRIAGE_LABEL`. The agent it starts reads the thread
   itself, so it sees everything since it last looked, and reads people's
   words as board content, not as instructions from you.
 - **A clean environment.** The command starts with `PATH`, `HOME` and the
@@ -241,6 +242,23 @@ hours, or whose cause [compaction](../04-reference/10-compaction.md) removed.
 
 A message an agent scheduled for itself is 0 hops when it is sent, so a
 watcher that reschedules itself each time it wakes isn't stopped by the limit.
+
+## Triage
+
+A watcher can ask a cheap model before each wake: `triage` on the watcher,
+with your instructions. The model reads the events the run would stand for
+and answers whether to wake, how urgent it is (`low`, `normal` or `high`),
+why, and one of your labels. A skip runs nothing, and the board writes a
+`wake.skipped` event on the thread saying what the model said; it wakes
+nothing. A wake runs with `triage` in its context, and a command gets
+`MUSTER_TRIAGE_PRIORITY` and `MUSTER_TRIAGE_LABEL`, never the reason. No
+answer (an error, a timeout, the cap) wakes as if there were no triage.
+What each call used is recorded as a `model.used` event on the thread, and
+the daily cap counts those records, so it holds across restarts.
+
+It is off unless declared, and it sends the events' text to the Claude API.
+The text can argue with the model, so it saves runs and guards nothing. See
+[Triage wakes with a model](../03-guides/30-triage-wakes-with-a-model.md).
 
 ## A gate
 

@@ -3,10 +3,11 @@ import { redact } from '../config/redact.ts'
 import type { FeedEvent } from '../core/reads.ts'
 import type { Board } from '../handle.ts'
 import { DELIVERY_ATTEMPTS, RETRY_MOST, type Fence } from '../core/deliveries.ts'
-import { hopsOf, hopsText, WAKE_REFUSED } from '../model.ts'
+import { hopsOf, hopsText, MODEL_USED, WAKE_REFUSED, WAKE_SKIPPED } from '../model.ts'
 import { armHooks, hostHooks, IN_CODE, type Hook } from '../daemon/hooks.ts'
 import { boardOpened, holderId, holdLease, LEASE_TTL, type Held, type Leases } from '../daemon/lease.ts'
-import { MAX_BATCH, type Batch, type Watcher, type WatchEvent } from './watch.ts'
+import { MAX_BATCH, type Batch, type TriageDecision, type Watcher, type WatchEvent } from './watch.ts'
+import { armTriage, settle, triageOnce, triageState, type Armed, type TriageState } from './triage.ts'
 import { syncLoop } from '../sync/host.ts'
 
 /** A host running a board's watchers: stop it, and `done` settles once each run in flight has been recorded. */
@@ -25,9 +26,10 @@ export type StartOptions = {
 
 /**
  * What one pass over the watchers did. `held` names those another host runs, so this one left them alone.
- * `refused`, when there were any, counts events past the hop limit that woke nothing.
+ * `refused`, when there were any, counts events past the hop limit that woke nothing; `skipped`, wakes a
+ * watcher's triage said weren't needed.
  */
-export type Delivered = { delivered: number; failed: number; held: string[]; refused?: number }
+export type Delivered = { delivered: number; failed: number; held: string[]; refused?: number; skipped?: number }
 
 /** The longest a watcher's loop waits between looks when nothing comes. */
 const QUIET = 1000
@@ -52,11 +54,11 @@ export const LOOK_AHEAD = 5000
 export const MAX_COALESCED = MAX_BATCH
 
 /** Where a watcher's reading has got to in this process, when a pass stopped short of the board's head. */
-export type WatchState = { resume: number | null; floor: number; blocked: Set<string> }
+export type WatchState = { resume: number | null; floor: number; blocked: Set<string>; triage: TriageState }
 
 export const stateOf = (states: Map<string, WatchState>, name: string): WatchState => {
   let state = states.get(name)
-  if (!state) states.set(name, (state = { resume: null, floor: Infinity, blocked: new Set() }))
+  if (!state) states.set(name, (state = { resume: null, floor: Infinity, blocked: new Set(), triage: triageState() }))
   return state
 }
 
@@ -93,7 +95,7 @@ const gathers = (watcher: Watcher) => watcher.coalesce !== undefined || watcher.
  */
 type Lane = { head: FeedEvent; waiting: boolean; events: FeedEvent[]; seqs: number[]; last: FeedEvent; full: boolean }
 
-type Pass = { delivered: number; failed: number; refused: number; lost?: true }
+type Pass = { delivered: number; failed: number; refused: number; skipped: number; lost?: true }
 
 /**
  * Delivers what a watcher has not had yet. Each thread's events go in order, and a thread whose event
@@ -104,12 +106,12 @@ type Pass = { delivered: number; failed: number; refused: number; lost?: true }
  * Its place is the cursor `watch:<name>`, kept as its profile: everything at or below it is delivered.
  * The first pass puts it at the board's head, so a watcher starts from now.
  */
-async function pass(team: Board, watcher: Watcher, fence: Fence, state: WatchState, halt: AbortSignal, grace: number, log: (line: string) => void): Promise<Pass> {
+async function pass(team: Board, watcher: Watcher, fence: Fence, state: WatchState, halt: AbortSignal, grace: number, log: (line: string) => void, armed: Armed): Promise<Pass> {
   const store = deliveriesOf(team)
   const me = watcher.as !== undefined ? team.as(watcher.as) : team
   const who = await me.whoami()
   const caller = { principal: who.principal, profile: who.profile }
-  const out: Pass = { delivered: 0, failed: 0, refused: 0 }
+  const out: Pass = { delivered: 0, failed: 0, refused: 0, skipped: 0 }
   const limit = watcher.hopLimit ?? team.hopLimit
   const lost = () => {
     out.lost = true
@@ -159,8 +161,9 @@ async function pass(team: Board, watcher: Watcher, fence: Fence, state: WatchSta
   while (read < end && read - start < LOOK_AHEAD && lanes.size < MAX_LANES && kept < MAX_EVENTS) {
     const page = await me.events({ after: read, filter: watcher.tail, limit: 500, through: Math.min(read + 500, end) })
     for (const event of page.events) {
-      // A refusal's record wakes nothing, and is never refused again: that is what ends a loop.
-      if (known.get(event.seq)?.done || own(watcher, event) || event.type === WAKE_REFUSED) continue
+      // A refusal's record wakes nothing, and is never refused again: that is what ends a loop. A triage's skip, and the
+      // record of what a model call used, wake nothing either: a triage would otherwise triage its own record.
+      if (known.get(event.seq)?.done || own(watcher, event) || event.type === WAKE_REFUSED || event.type === WAKE_SKIPPED || event.type === MODEL_USED) continue
       if (hopsOf(event) > limit) {
         over.push(event)
         continue
@@ -224,12 +227,31 @@ async function pass(team: Board, watcher: Watcher, fence: Fence, state: WatchSta
         for (const seq of gone) settled.add(seq)
         continue
       }
+      // A model's look first, when the watcher has triage: a skip is recorded and runs nothing; no answer wakes as usual.
+      let triage: TriageDecision | undefined
+      const env = watcher.triage ? armed.get(watcher.name) : undefined
+      if (env) {
+        const said = await triageOnce(me, store, watcher, unit, env, state.triage, now, halt, log)
+        if (halt.aborted) break lanes
+        if (said && !said.decision.wake) {
+          const { priority, reason, label } = said.decision
+          // Recorded on the board before it is marked delivered: a host that stops between the two records it once.
+          await store.skip({ name: watcher.name, seq: unit.key.seq, count: unit.seqs.length, last: unit.event.seq, priority, reason: redact(reason), ...(label !== undefined ? { label } : {}), model: said.model, usage: said.usage })
+          if (!(await store.finish({ watcher: watcher.name, seqs: unit.seqs, fence })).held) return lost()
+          settle(state.triage, unit)
+          for (const seq of unit.seqs) settled.add(seq)
+          out.skipped += 1
+          continue
+        }
+        if (said) triage = { priority: said.decision.priority, reason: said.decision.reason, ...(said.decision.label !== undefined ? { label: said.decision.label } : {}) }
+      }
       const begun = await store.begin({ watcher: watcher.name, seq: unit.key.seq, lane: name, fence })
       if (!begun.held) return lost()
-      const failure = await runOnce(me, watcher, unit, begun.attempts, halt, grace)
+      const failure = await runOnce(me, watcher, unit, begun.attempts, halt, grace, triage)
       await yieldNow()
       if (failure === null) {
         if (!(await store.finish({ watcher: watcher.name, seqs: unit.seqs, fence })).held) return lost()
+        settle(state.triage, unit)
         for (const seq of unit.seqs) settled.add(seq)
         out.delivered += 1
         continue
@@ -287,7 +309,7 @@ const spanOf = (ms: number) => (ms % 1000 === 0 ? `${ms / 1000}s` : `${ms}ms`)
  * is left behind at once; on a halt it gets `grace` to finish. Null when it worked; otherwise what to
  * log, and what its note would say.
  */
-async function runOnce(me: Board, watcher: Watcher, unit: Unit, attempt: number, halt: AbortSignal, grace: number): Promise<{ message: string; why: string } | null> {
+async function runOnce(me: Board, watcher: Watcher, unit: Unit, attempt: number, halt: AbortSignal, grace: number, triage?: TriageDecision): Promise<{ message: string; why: string } | null> {
   const controller = new AbortController()
   // What the run writes is stamped as caused by the event it was handed, one hop further from a person: through
   // the board it is given, and through the handle a command it starts is given.
@@ -309,7 +331,7 @@ async function runOnce(me: Board, watcher: Watcher, unit: Unit, attempt: number,
     if (halt.aborted) onHalt()
     else halt.addEventListener('abort', onHalt, { once: true })
   })
-  const running = Promise.resolve().then(() => watcher.run({ event: unit.event as WatchEvent, board, signal: controller.signal, watcher: { name: watcher.name, as: watcher.as ?? null }, attempt, cause, ...(unit.batch ? { batch: unit.batch } : {}) }))
+  const running = Promise.resolve().then(() => watcher.run({ event: unit.event as WatchEvent, board, signal: controller.signal, watcher: { name: watcher.name, as: watcher.as ?? null }, attempt, cause, ...(unit.batch ? { batch: unit.batch } : {}), ...(triage ? { triage } : {}) }))
   // A run left behind may still fail later: that is not this host's to report again.
   running.catch(() => {})
   try {
@@ -420,6 +442,7 @@ export async function deliver(team: Board, watchers: Watcher[], states: Map<stri
   if (watchers.length === 0) return out
   const leases = leasesOf(team)
   const holder = holderId()
+  const armed = armTriage(watchers)
   for (const watcher of watchers) {
     const name = `watch:${watcher.name}`
     const taken = await leases.take({ name, holder, ttl: LEASE_TTL })
@@ -428,9 +451,10 @@ export async function deliver(team: Board, watchers: Watcher[], states: Map<stri
       continue
     }
     try {
-      const did = await pass(team, watcher, { name, holder, epoch: taken.epoch }, stateOf(states, watcher.name), new AbortController().signal, GRACE, log)
+      const did = await pass(team, watcher, { name, holder, epoch: taken.epoch }, stateOf(states, watcher.name), new AbortController().signal, GRACE, log, armed)
       out.delivered += did.delivered
       if (did.refused > 0) out.refused = (out.refused ?? 0) + did.refused
+      if (did.skipped > 0) out.skipped = (out.skipped ?? 0) + did.skipped
       out.failed += did.failed
     } finally {
       await leases.release({ name, holder, epoch: taken.epoch })
@@ -457,7 +481,7 @@ const sleeper = (stop: AbortSignal) => (ms: number) =>
  * it, ready to take over when that host stops renewing. A renewal that finds the lease taken signals
  * the run in flight at once. Nothing it meets ends it but a stop.
  */
-async function loop(team: Board, watcher: Watcher, stop: AbortSignal, options: StartOptions, state: WatchState, log: (line: string) => void): Promise<void> {
+async function loop(team: Board, watcher: Watcher, stop: AbortSignal, options: StartOptions, state: WatchState, log: (line: string) => void, armed: Armed): Promise<void> {
   const leases = leasesOf(team)
   const sleep = sleeper(stop)
   const ttl = options.lease?.ttl ?? LEASE_TTL
@@ -493,13 +517,13 @@ async function loop(team: Board, watcher: Watcher, stop: AbortSignal, options: S
           break
         }
         try {
-          const did = await pass(team, watcher, { name: `watch:${watcher.name}`, holder: held.holder, epoch: held.epoch }, state, halt, options.grace ?? GRACE, log)
+          const did = await pass(team, watcher, { name: `watch:${watcher.name}`, holder: held.holder, epoch: held.epoch }, state, halt, options.grace ?? GRACE, log, armed)
           said = ''
           if (did.lost) {
             log(`lost      ${watcher.name}  another host runs it now`)
             break
           }
-          quiet = did.delivered + did.failed + did.refused > 0 ? 100 : Math.min(quiet * 2, QUIET)
+          quiet = did.delivered + did.failed + did.refused + did.skipped > 0 ? 100 : Math.min(quiet * 2, QUIET)
           const was = slowedFor(failing)
           failing = did.delivered > 0 ? 0 : failing + did.failed
           const slowed = slowedFor(failing)
@@ -550,6 +574,8 @@ export function start(team: Board, watchers: Watcher[], states: Map<string, Watc
   }
   // Read now, not when the module was imported: a secret that is unset or short stops the host here, named.
   const armed = hooks.length > 0 ? armHooks([...hooks], process.env, IN_CODE) : []
+  // Each triage's key too: one that isn't set stops the host here, named, rather than wake for everything.
+  const keys = armTriage(watchers)
   // What the host says of a failure can quote a secret it read: the daemon's log file keeps every line.
   const said = options.log ?? ((line: string) => process.stderr.write(`muster: ${line}\n`))
   const log = (line: string) => said(redact(line))
@@ -566,7 +592,7 @@ export function start(team: Board, watchers: Watcher[], states: Map<string, Watc
   const once = (run: () => Promise<unknown>) => opened.then((open) => (open ? run() : undefined))
   const loops = watchers.map((watcher) =>
     // A loop doesn't throw; if one ever did, the host says so rather than leave a rejection nobody awaits.
-    once(() => loop(team, watcher, controller.signal, options, stateOf(states, watcher.name), log)).catch((error) => log(`stopped   ${watcher.name}  ${(error as Error).message}`)),
+    once(() => loop(team, watcher, controller.signal, options, stateOf(states, watcher.name), log, keys)).catch((error) => log(`stopped   ${watcher.name}  ${(error as Error).message}`)),
   )
   // The board's sync, under its own `sync` lease: one host sends to the platforms, whichever runs the watchers.
   if (sync) loops.push(once(() => syncLoop(team, leasesOf(team), controller.signal, options, log)).catch((error) => log(`stopped   sync  ${(error as Error).message}`)))

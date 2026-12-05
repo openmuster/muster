@@ -1,4 +1,4 @@
-import { hopsOf, WAKE_REFUSED, type Caller } from '../model.ts'
+import { hopsOf, MODEL_USED, WAKE_REFUSED, WAKE_SKIPPED, type Caller } from '../model.ts'
 import { append, toEvent } from '../store/log.ts'
 import { mintCause } from './causes.ts'
 import type { Context } from './context.ts'
@@ -102,6 +102,83 @@ export function refuse(c: Context, request: { waker: Waker; name: string; seq: n
     )
     return { recorded: true }
   })
+}
+
+/** What a triage said about a wake it skipped, as the `wake.skipped` event carries it. */
+export type Skipped = { name: string; seq: number; count: number; last: number; priority: string; reason: string; label?: string; model: string; usage: { input: number; output: number } }
+
+/**
+ * Records, once, that a watcher's triage chose not to wake it for an event (or a batch, standing on its oldest
+ * event): a `wake.skipped` event by the board in that event's thread, with what the model said and the tokens
+ * it used, so a person can see what was filtered. Its cause is the event, one hop on; no waker wakes for a
+ * `wake.skipped`. A second call for the same watcher and event records nothing more.
+ */
+export function skip(c: Context, request: Skipped): { recorded: boolean } {
+  return c.db.write(() => {
+    const key = `board\nwake.skipped:watcher:${request.name}:${request.seq}`
+    if (c.db.raw.prepare('select 1 from idempotency where key = ?').get(key)) return { recorded: false }
+    const row = c.db.raw.prepare('select * from events where seq = ?').get(request.seq) as Parameters<typeof toEvent>[0] | undefined
+    if (!row) return { recorded: false }
+    const event = toEvent(row)
+    const hops = hopsOf(event)
+    append(
+      c.db,
+      {
+        type: WAKE_SKIPPED,
+        by: { principal: 'board', profile: null },
+        channel: event.channel,
+        thread: event.thread,
+        data: {
+          watcher: request.name,
+          seq: event.seq,
+          count: request.count,
+          last: request.last,
+          triage: { priority: request.priority, reason: request.reason.slice(0, 500), ...(request.label !== undefined ? { label: request.label } : {}), model: request.model, tokens: request.usage },
+          cause: { seq: event.seq, hops: hops + 1 },
+          idem: { key, fingerprint: '', answer: null },
+        },
+      },
+      c.now().toISOString(),
+    )
+    return { recorded: true }
+  })
+}
+
+/**
+ * Records what one call a watcher's triage made to a model used: a `model.used` event by the board on the
+ * thread of the event it triaged (`seq`, the oldest of a batch), whether it said to skip, to wake, or gave no
+ * answer. Each call is recorded, a call asked again after a restart too: it was paid for again. Its cause is
+ * the event, one hop on; no waker wakes for a `model.used`.
+ */
+export function used(c: Context, request: { name: string; seq: number; model: string; usage: { input: number; output: number } }): { recorded: boolean } {
+  return c.db.write(() => {
+    const row = c.db.raw.prepare('select * from events where seq = ?').get(request.seq) as Parameters<typeof toEvent>[0] | undefined
+    if (!row) return { recorded: false }
+    const event = toEvent(row)
+    append(
+      c.db,
+      {
+        type: MODEL_USED,
+        by: { principal: 'board', profile: null },
+        channel: event.channel,
+        thread: event.thread,
+        data: { for: 'triage', watcher: request.name, seq: event.seq, model: request.model, input: request.usage.input, output: request.usage.output, cause: { seq: event.seq, hops: hopsOf(event) + 1 } },
+      },
+      c.now().toISOString(),
+    )
+    return { recorded: true }
+  })
+}
+
+/**
+ * The tokens a watcher's triage has used since `since` (an ISO time on the board's clock), from its `model.used`
+ * records: what its daily cap counts, so a host that restarts picks up where the last one stopped.
+ */
+export function usedSince(c: Context, request: { name: string; since: string }): { tokens: number } {
+  const row = c.db.raw
+    .prepare("select coalesce(sum(coalesce(json_extract(data, '$.input'), 0) + coalesce(json_extract(data, '$.output'), 0)), 0) as tokens from events where type = ? and at >= ? and json_extract(data, '$.for') = 'triage' and json_extract(data, '$.watcher') = ?")
+    .get(MODEL_USED, request.since, request.name) as { tokens: number }
+  return { tokens: row.tokens }
 }
 
 /** A cause handle for a run that event `seq` woke, made with the board's own key. Nothing is written. */

@@ -85,6 +85,13 @@ export const who = (by: By) => {
  */
 export type Viewer = { principal: string; profile: string | null; can: Record<string, readonly Permission[]> | null }
 
+/**
+ * Whether the board would take `name` as a profile: lowercase letters, numbers, ".", "_" and "-", as
+ * `profileName` has it. The "as" box holds a name half typed, and the page asks the board only about one it
+ * would take; the board refuses anything else with a 400.
+ */
+export const isProfile = (name: string) => /^[a-z0-9][a-z0-9_.-]{0,63}$/.test(name)
+
 /** A claim this page made: the token the board answered it with, which only its holder settles a task with. */
 export type Kept = { token: string; epoch: number }
 
@@ -152,7 +159,8 @@ export function actionsFor(task: TaskListing, viewer: Viewer | null, kept: Kept 
   const changes = (viewer.can !== null && may(viewer, task.channel, 'manage')) || (owns && may(viewer, task.channel, 'post'))
   const holds = task.state === 'claimed' && heldHere(task, viewer, kept)
   const can: Record<TaskAction, boolean> = {
-    claim: task.state === 'ready' && may(viewer, task.channel, 'label') && (task.for === null || task.for === viewer.profile),
+    // A task with a check, or a task workspace's branch to bring in, is a runner's to claim: it claims with a verifier the page doesn't have.
+    claim: task.state === 'ready' && task.check === null && !task.workspace && may(viewer, task.channel, 'label') && (task.for === null || task.for === viewer.profile),
     // Said done already: its runner's check answers it now.
     complete: holds && !task.verifying,
     renew: holds,

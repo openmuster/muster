@@ -1,11 +1,15 @@
 import { execFileSync } from 'node:child_process'
-import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { randomBytes } from 'node:crypto'
+import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { boardMark, closeTree, listTrees, openTree, pruneTrees, removeTree, repoOf, treeFolder, unpushed } from '../src/runner/worktrees.ts'
-import { BIN, cli, tempDir } from './helpers.ts'
+import { boardMark, closeTree, defaultRoot, importBranch, listTrees, movedRefs, openTree, pruneTrees, refsOf, refuseWritableRoot, removeTree, repoOf, treeFolder, unpushed, workspaceRoot } from '../src/runner/worktrees.ts'
+import { board, file } from '../src/index.ts'
+import { fold, tables } from '../src/store/fold.ts'
+import { openDb } from '../src/store/sqlite.ts'
+import { BIN, cli, cliStart, clock, memoryBoard, reason, tempDir } from './helpers.ts'
 
-/** The board the library tests make worktrees for, and another one. */
+/** The board the library tests make task clones for, and another one. */
 const BOARD = '/boards/main.db'
 const B = boardMark(BOARD)
 const M = B.slice(0, 8)
@@ -36,8 +40,29 @@ const commit = (path: string, file: string, text: string) => {
   git(path, 'commit', '-q', '-m', `add ${file}`)
 }
 
+/** Whether the repository has an object, by its own objects alone. */
+const has = (at: string, id: string) => {
+  try {
+    git(at, 'cat-file', '-e', id)
+    return true
+  } catch {
+    return false
+  }
+}
+/** Where a clone keeps a loose object. */
+const loose = (clone: string, id: string) => join(clone, '.git', 'objects', id.slice(0, 2), id.slice(2))
+/** As an agent would: other bytes written under an object's name, which git reads without checking. */
+const swap = (clone: string, id: string, text: string) => {
+  const evil = execFileSync('git', ['-C', clone, 'hash-object', '-w', '--stdin'], { input: text, encoding: 'utf8' }).trim()
+  mkdirSync(dirname(loose(clone, id)), { recursive: true })
+  rmSync(loose(clone, id), { force: true })
+  cpSync(loose(clone, evil), loose(clone, id))
+}
+/** Brings a task's branch in, as `mu run` does after each run of its agent. */
+const bring = (at: string, tree: { path: string; branch: string }) => expect(importBranch(at, tree)).toEqual({ imported: true })
+
 describe('task worktrees', () => {
-  it('a task gets a worktree on muster/<board>/<task> from a base, and the main checkout is left as it was', () => {
+  it("a task gets a clone of its own on muster/<board>/<task> from a base, borrowing the repository's objects read-only, and the main checkout is left as it was", () => {
     const at = repo()
     const before = checkout(at)
     const tree = openTree({ repo: at, board: B, task: 12, base: 'main' })
@@ -45,7 +70,16 @@ describe('task worktrees', () => {
     expect(tree.path).toBe(join(at, '.muster', 'worktrees', M, '12'))
     expect(git(tree.path, 'symbolic-ref', '--short', 'HEAD')).toBe(`muster/${M}/12`)
     expect(readFileSync(join(tree.path, 'README.md'), 'utf8')).toBe('web\n')
-    // The worktrees' folder is kept out of the main checkout's status, without changing a tracked file.
+    // A repository of its own: its own git folder, refs, config, hooks and objects, the repository's as an alternate.
+    expect(lstatSync(join(tree.path, '.git')).isDirectory()).toBe(true)
+    expect(readFileSync(join(tree.path, '.git', 'objects', 'info', 'alternates'), 'utf8').trim()).toBe(join(realpathSync(at), '.git', 'objects'))
+    expect(git(tree.path, 'for-each-ref', '--format=%(refname)')).toBe(`refs/heads/muster/${M}/12`)
+    expect(git(tree.path, 'remote')).toBe('')
+    expect(readdirSync(join(tree.path, '.git', 'hooks'))).toEqual([])
+    expect([git(tree.path, 'config', 'core.hooksPath'), git(tree.path, 'config', 'core.fsmonitor'), git(tree.path, 'config', 'transfer.fsckObjects')]).toEqual([realpathSync(join(tree.path, '.git', 'hooks')), 'false', 'true'])
+    // The branch is in the repository too, at the base, so what the clone borrows stays reachable there.
+    expect(git(at, 'rev-parse', `muster/${M}/12`)).toBe(git(at, 'rev-parse', 'main'))
+    // The task folders are kept out of the main checkout's status, without changing a tracked file.
     expect(checkout(at)).toEqual(before)
     // A second run on the task goes on where the first left off.
     commit(tree.path, 'a.txt', 'a\n')
@@ -53,7 +87,7 @@ describe('task worktrees', () => {
     expect(existsSync(join(tree.path, 'a.txt'))).toBe(true)
   })
 
-  it('refuses a base that is not there, and a folder that is not the task branch worktree', () => {
+  it('refuses a base that is not there, and a folder that is not the task branch clone', () => {
     const at = repo()
     expect(() => openTree({ repo: at, board: B, task: 1, base: 'nope' })).toThrow(expect.objectContaining({ reason: 'unknown_base' }))
     mkdirSync(treeFolder(at, B, 2), { recursive: true })
@@ -61,7 +95,7 @@ describe('task worktrees', () => {
     expect(() => repoOf(tempDir())).toThrow(expect.objectContaining({ reason: 'not_a_repo' }))
   })
 
-  it('a root of its own, relative to the repository or absolute', () => {
+  it('a root of its own, relative to the repository or absolute, and workspaceRoot says where', () => {
     const at = repo()
     expect(openTree({ repo: at, board: B, task: 3, root: 'trees' }).path).toBe(join(at, 'trees', M, '3'))
     const outside = tempDir()
@@ -69,21 +103,212 @@ describe('task worktrees', () => {
     expect(listTrees(at, 'trees').map((row) => row.task)).toEqual([3])
     expect(listTrees(at, outside).map((row) => row.task)).toEqual([4])
     expect(git(at, 'status', '--porcelain', '--untracked-files=all')).toBe('')
+    expect(workspaceRoot({ repo: at, boardDir: null })).toBe(join(at, '.muster', 'worktrees'))
+    expect(workspaceRoot({ repo: at, boardDir: join(at, '.muster') })).toBe(join(at, '.muster-worktrees'))
+    expect(workspaceRoot({ repo: at, boardDir: null, root: 'trees' })).toBe(join(at, 'trees'))
+    expect(workspaceRoot({ repo: at, boardDir: null, root: outside })).toBe(outside)
   })
 
-  it('completed: keeps the branch, removes the worktree, and says the branch and its diff stat, with no local path', () => {
+  it('a commit in the clone is brought into the repository; completed, the branch is kept, the clone removed, and the thread told the diff stat with no local path', () => {
     const at = repo()
     const tree = openTree({ repo: at, board: B, task: 5, base: 'main' })
     commit(tree.path, 'fix.ts', 'export const fixed = true\n')
+    // A tag and another branch the agent made in its clone stay there: only the task's branch is brought in.
+    git(tree.path, 'update-ref', 'refs/tags/v1', 'HEAD')
+    git(tree.path, 'update-ref', 'refs/heads/main', 'HEAD')
+    // Until it is brought in, the repository has none of it.
+    expect(has(at, git(tree.path, 'rev-parse', 'HEAD'))).toBe(false)
+    const refs = git(at, 'for-each-ref', '--format=%(refname)')
+    bring(at, tree)
+    expect(git(at, 'for-each-ref', '--format=%(refname)')).toBe(refs)
+    expect(git(at, 'rev-parse', 'main')).not.toBe(git(at, 'rev-parse', `muster/${M}/5`))
+    expect(git(at, 'show', `muster/${M}/5:fix.ts`)).toBe('export const fixed = true')
     const said = closeTree(at, tree, true).text
     expect(said).toContain(`Branch muster/${M}/5, from main:`)
     expect(said).toMatch(/fix\.ts \| 1 \+/)
     expect(said).not.toContain(at)
     expect(existsSync(tree.path)).toBe(false)
     expect(git(at, 'log', '--format=%s', '-1', `muster/${M}/5`)).toBe('add fix.ts')
+    expect(git(at, 'fsck', '--no-dangling', '--no-progress')).toBe('')
   })
 
-  it('completed with changes not committed: the worktree is kept, and the thread is told why', () => {
+  it("muster's own git honours no replace ref", () => {
+    const at = repo()
+    const tree = openTree({ repo: at, board: B, task: 5, base: 'main' })
+    commit(tree.path, 'fix.ts', 'export const fixed = true\n')
+    bring(at, tree)
+    // A replace ref that swaps the task's commit for main's, so the diff would show nothing.
+    git(at, 'replace', git(at, 'rev-parse', `muster/${M}/5`), git(at, 'rev-parse', 'main'))
+    expect(closeTree(at, tree, true).text).toMatch(/fix\.ts \| 1 \+/)
+  })
+
+  it('an object the agent swapped in its clone fails the import: nothing is taken in, the branch stays, and the clone is kept', () => {
+    const at = repo()
+    const tree = openTree({ repo: at, board: B, task: 4, base: 'main' })
+    commit(tree.path, 'fix.txt', 'the fix\n')
+    const blob = git(tree.path, 'rev-parse', 'HEAD:fix.txt')
+    swap(tree.path, blob, 'something else\n')
+    expect(git(tree.path, 'cat-file', '-p', blob)).toBe('something else')
+    const result = importBranch(at, tree)
+    expect(result).toMatchObject({ imported: false, why: "its commits didn't pass git's checks, so none were taken into the repository" })
+    expect(result.why).not.toContain(at)
+    expect(git(at, 'rev-parse', `muster/${M}/4`)).toBe(git(at, 'rev-parse', 'main'))
+    expect(has(at, blob)).toBe(false)
+    expect(closeTree(at, tree, true).text).toContain('1 commit is in it and not in the repository')
+    expect(existsSync(tree.path)).toBe(true)
+  })
+
+  it("an object the clone holds under a name the repository has never replaces the repository's", () => {
+    const at = repo()
+    git(at, 'checkout', '-q', '-b', 'side')
+    commit(at, 'side.txt', 'the real side\n')
+    git(at, 'checkout', '-q', 'main')
+    const side = git(at, 'rev-parse', 'side:side.txt')
+    const tree = openTree({ repo: at, board: B, task: 5, base: 'main' })
+    // A commit that holds the side branch's blob, then other bytes planted under that blob's name.
+    git(tree.path, 'checkout', git(at, 'rev-parse', 'side'), '--', 'side.txt')
+    git(tree.path, 'commit', '-q', '-m', 'take side')
+    swap(tree.path, side, 'planted\n')
+    expect(git(tree.path, 'cat-file', '-p', side)).toBe('planted')
+    bring(at, tree)
+    expect(git(at, 'cat-file', '-p', side)).toBe('the real side')
+    expect(git(at, 'show', `muster/${M}/5:side.txt`)).toBe('the real side')
+  })
+
+  it("git fetch and gc in the repository keep working while a clone holds commits it hasn't brought in", () => {
+    const dir = tempDir()
+    const at = repo(dir)
+    const upstream = join(dir, 'upstream.git')
+    execFileSync('git', ['clone', '-q', '--bare', at, upstream])
+    git(at, 'remote', 'add', 'origin', upstream)
+    const tree = openTree({ repo: at, board: B, task: 6, base: 'main' })
+    commit(tree.path, 'six.txt', '6\n')
+    commit(at, 'later.txt', 'l\n')
+    git(at, 'push', '-q', upstream, 'main:refs/heads/next')
+    // What broke with a branch in the repository that named commits it didn't have.
+    git(at, 'fetch', '-q', 'origin')
+    git(at, 'pull', '-q', '--ff-only', 'origin', 'main')
+    git(at, 'gc', '-q', '--prune=now')
+    git(at, 'log', '--all', '--oneline')
+    expect(git(at, 'fsck', '--no-dangling', '--no-progress')).toBe('')
+    // The clone still reads what it borrows, and its work comes in afterwards.
+    expect(git(tree.path, 'log', '--format=%s')).toBe('add six.txt\nfirst')
+    commit(tree.path, 'seven.txt', '7\n')
+    bring(at, tree)
+    expect(git(at, 'log', '--format=%s', `muster/${M}/6`)).toBe('add seven.txt\nadd six.txt\nfirst')
+  })
+
+  it('a branch moved in the repository since muster last set it is not overwritten from the clone', () => {
+    const at = repo()
+    const tree = openTree({ repo: at, board: B, task: 7, base: 'main' })
+    commit(tree.path, 'seven.txt', '7\n')
+    commit(at, 'mine.txt', 'm\n')
+    git(at, 'update-ref', `refs/heads/muster/${M}/7`, 'main')
+    expect(importBranch(at, tree)).toEqual({ imported: false, why: `muster/${M}/7 in the repository was changed since muster last set it` })
+    expect(git(at, 'rev-parse', `muster/${M}/7`)).toBe(git(at, 'rev-parse', 'main'))
+  })
+
+  it('a branch checked out in one of your worktrees is not moved under it', () => {
+    const at = repo()
+    const tree = openTree({ repo: at, board: B, task: 7, base: 'main' })
+    commit(tree.path, 'seven.txt', '7\n')
+    git(at, 'checkout', '-q', `muster/${M}/7`)
+    expect(importBranch(at, tree)).toEqual({ imported: false, why: `muster/${M}/7 is checked out in a worktree of the repository` })
+    expect(git(at, 'rev-parse', `muster/${M}/7`)).toBe(git(at, 'rev-parse', 'main'))
+    expect(existsSync(join(at, 'seven.txt'))).toBe(false)
+  })
+
+  it("the refs check names any ref moved in the repository, a task's own branch included, but not one muster set", () => {
+    const at = repo()
+    const one = openTree({ repo: at, board: B, task: 1, base: 'main' })
+    const before = refsOf(at)
+    // Another task's clone made, and its work brought in, while task 1 runs: muster's own doing.
+    const two = openTree({ repo: at, board: B, task: 2, base: 'main' })
+    commit(two.path, 'two.txt', '2\n')
+    bring(at, two)
+    expect(movedRefs(at, before)).toEqual([])
+    // Anyone else moving a branch, task 1's own or task 2's, is caught.
+    const other = git(at, 'commit-tree', '-m', 'x', 'HEAD^{tree}')
+    git(at, 'update-ref', `refs/heads/muster/${M}/2`, other)
+    git(at, 'update-ref', `refs/heads/${one.branch}`, other)
+    git(at, 'update-ref', 'refs/tags/v9', 'HEAD')
+    expect(movedRefs(at, before)).toEqual([`refs/heads/muster/${M}/1`, `refs/heads/muster/${M}/2`, 'refs/tags/v9'])
+  })
+
+  it("the default folder is .muster/worktrees, or .muster-worktrees beside it when the board's folder would hold that", () => {
+    const at = repo()
+    expect(defaultRoot(at, null)).toBe(join('.muster', 'worktrees'))
+    expect(defaultRoot(at, join(tempDir(), 'board'))).toBe(join('.muster', 'worktrees'))
+    expect(defaultRoot(at, join(at, '.muster'))).toBe('.muster-worktrees')
+    expect(defaultRoot(at, at)).toBe('.muster-worktrees')
+  })
+
+  it("refuses a root inside a folder the agent is given however it is spelled: through a link, or in another case where the disk ignores case", () => {
+    const at = repo()
+    const board = join(at, '.muster')
+    mkdirSync(board)
+    const plan = (root: string) => ({ repo: at, root })
+    const refused = (root: string) => {
+      try {
+        refuseWritableRoot(plan(root), [board])
+        return null
+      } catch (error) {
+        return (error as { reason?: string }).reason ?? null
+      }
+    }
+    expect(refused(join('.muster', 'worktrees'))).toBe('worktree_root_writable')
+    expect(refused(join(board, 'a', 'b'))).toBe('worktree_root_writable')
+    expect(refused('.muster-worktrees')).toBeNull()
+    expect(refused(join(tempDir(), 'trees'))).toBeNull()
+    // A link to the board's folder, from outside the repository, and a link into it.
+    const link = join(tempDir(), 'alias')
+    symlinkSync(board, link)
+    expect(refused(join(link, 'worktrees'))).toBe('worktree_root_writable')
+    mkdirSync(join(board, 'worktrees'))
+    const into = join(tempDir(), 'into')
+    symlinkSync(join(board, 'worktrees'), into)
+    expect(refused(into)).toBe('worktree_root_writable')
+    expect(refused(join(into, 'more'))).toBe('worktree_root_writable')
+    // A folder the agent is given that isn't made yet is made, and still holds the root.
+    const later = join(tempDir(), 'config')
+    try {
+      refuseWritableRoot(plan(join(later, 'trees')), [board, later])
+      throw new Error('not refused')
+    } catch (error) {
+      expect((error as { reason?: string }).reason).toBe('worktree_root_writable')
+    }
+    expect(existsSync(later)).toBe(true)
+    // The same folder in another case, on a disk that ignores case (macOS by default).
+    const upper = join(at, '.MUSTER')
+    if (existsSync(upper)) expect(refused(join(upper, 'worktrees'))).toBe('worktree_root_writable')
+  })
+
+  it("makes the root and board folders 0700, and refuses a link planted at <root>/<board> or <root>/<board>/<task>, making nothing through it; prune doesn't follow one", () => {
+    const at = repo()
+    const root = join(at, '.muster', 'worktrees')
+    const made = openTree({ repo: at, board: B, task: 1 })
+    expect([lstatSync(root).mode & 0o777, lstatSync(dirname(made.path)).mode & 0o777]).toEqual([0o700, 0o700])
+    // A link at <root>/<board>, as an agent that could write the root would leave for a later task.
+    const elsewhere = tempDir()
+    symlinkSync(elsewhere, join(root, OTHER.slice(0, 8)))
+    expect(() => openTree({ repo: at, board: OTHER, task: 1 })).toThrow(expect.objectContaining({ reason: 'worktree_taken' }))
+    expect(readdirSync(elsewhere)).toEqual([])
+    // A link at <root>/<board>/<task>.
+    const mine = tempDir()
+    writeFileSync(join(mine, 'keep.txt'), 'k\n')
+    symlinkSync(mine, join(root, M, '2'))
+    expect(() => openTree({ repo: at, board: B, task: 2 })).toThrow(expect.objectContaining({ reason: 'worktree_taken', message: expect.stringContaining('is a link') }))
+    expect(readdirSync(mine)).toEqual(['keep.txt'])
+    // Prune, forced, follows neither: the link is kept and what it points at is untouched.
+    const rows = listTrees(at).map((row) => ({ ...row, state: 'completed' }))
+    expect(rows.map((row) => [row.task, row.path])).toEqual([[1, made.path], [2, join(root, M, '2')]])
+    expect(pruneTrees(at, rows, { board: BOARD, force: true, gone: true }).map((row) => [row.task, row.removed])).toEqual([[1, true], [2, false]])
+    expect(lstatSync(join(root, M, '2')).isSymbolicLink()).toBe(true)
+    expect(readdirSync(mine)).toEqual(['keep.txt'])
+    expect(readdirSync(elsewhere)).toEqual([])
+  })
+
+  it('completed with changes not committed: the clone is kept, and the thread is told why', () => {
     const at = repo()
     const tree = openTree({ repo: at, board: B, task: 6, base: 'main' })
     writeFileSync(join(tree.path, 'draft.txt'), 'not committed\n')
@@ -93,20 +318,22 @@ describe('task worktrees', () => {
     expect(existsSync(join(tree.path, 'draft.txt'))).toBe(true)
   })
 
-  it('failed or canceled: the worktree is kept for a look', () => {
+  it('failed or canceled: the clone is kept for a look', () => {
     const at = repo()
     const tree = openTree({ repo: at, board: B, task: 7 })
     expect(closeTree(at, tree, false).text).toContain('kept on the runner')
     expect(existsSync(tree.path)).toBe(true)
   })
 
-  it('never removes a worktree with uncommitted work without force, and never deletes a branch', () => {
+  it('never removes a clone with uncommitted work or commits not brought in without force, and never deletes a branch', () => {
     const at = repo()
     const tree = openTree({ repo: at, board: B, task: 8 })
     commit(tree.path, 'kept.txt', 'k\n')
+    expect(removeTree(at, tree.path)).toEqual({ removed: false, why: '1 commit is in it and not in the repository' })
     writeFileSync(join(tree.path, 'wip.txt'), 'w\n')
     expect(removeTree(at, tree.path)).toEqual({ removed: false, why: '1 uncommitted change', dirty: true })
     expect(existsSync(join(tree.path, 'wip.txt'))).toBe(true)
+    bring(at, tree)
     expect(removeTree(at, tree.path, true)).toEqual({ removed: true })
     expect(existsSync(tree.path)).toBe(false)
     expect(git(at, 'rev-parse', '--verify', '--quiet', `refs/heads/muster/${M}/8`)).not.toBe('')
@@ -114,27 +341,31 @@ describe('task worktrees', () => {
     expect(unpushed(at, `muster/${M}/8`)).toBe(1)
   })
 
-  it("prune fails closed: only this board's worktrees of tasks that are over, and never uncommitted work without force", () => {
+  it("prune fails closed: only this board's clones of tasks that are over, and never work that isn't in the repository without force", () => {
     const at = repo()
     const before = checkout(at)
-    for (const task of [1, 2, 3, 4, 5, 6]) openTree({ repo: at, board: B, task })
+    for (const task of [1, 2, 3, 4, 5, 6, 8]) openTree({ repo: at, board: B, task })
     openTree({ repo: at, board: OTHER, task: 7 })
     writeFileSync(join(treeFolder(at, B, 3), 'wip.txt'), 'w\n')
     commit(treeFolder(at, B, 6), 'six.txt', '6\n')
-    // A folder that looks like one but isn't a worktree of this repository.
+    bring(at, { path: treeFolder(at, B, 6), branch: `muster/${M}/6` })
+    // Task 8's commit is in its clone alone.
+    commit(treeFolder(at, B, 8), 'eight.txt', '8\n')
+    // A folder that looks like one but that muster didn't make.
     mkdirSync(join(treeFolder(at, B, 9)), { recursive: true })
     writeFileSync(join(treeFolder(at, B, 9), 'mine.txt'), 'm\n')
-    const states: Record<number, string> = { 1: 'completed', 2: 'claimed', 3: 'failed', 4: 'gone', 5: 'unknown', 6: 'completed', 7: 'completed', 9: 'completed' }
+    const states: Record<number, string> = { 1: 'completed', 2: 'claimed', 3: 'failed', 4: 'gone', 5: 'unknown', 6: 'completed', 7: 'completed', 8: 'completed', 9: 'completed' }
     const rows = () => listTrees(at).map((row) => ({ ...row, state: states[row.task]! }))
-    expect(rows().map((row) => [row.task, row.registered, row.changes, row.unpushed, row.board === B])).toEqual([
-      [1, true, 0, 0, true],
-      [2, true, 0, 0, true],
-      [3, true, 1, 0, true],
-      [4, true, 0, 0, true],
-      [5, true, 0, 0, true],
-      [6, true, 0, 1, true],
-      [7, true, 0, 0, false],
-      [9, false, 0, 0, false],
+    expect(rows().map((row) => [row.task, row.registered, row.changes, row.unimported, row.unpushed, row.board === B])).toEqual([
+      [1, true, 0, 0, 0, true],
+      [2, true, 0, 0, 0, true],
+      [3, true, 1, 0, 0, true],
+      [4, true, 0, 0, 0, true],
+      [5, true, 0, 0, 0, true],
+      [6, true, 0, 0, 1, true],
+      [7, true, 0, 0, 0, false],
+      [8, true, 0, 1, 0, true],
+      [9, false, 0, 0, 0, false],
     ])
     expect(pruneTrees(at, rows(), { board: BOARD }).map((row) => [row.task, row.removed, row.why])).toEqual([
       [1, true, undefined],
@@ -144,14 +375,15 @@ describe('task worktrees', () => {
       [5, false, "the task's state couldn't be read"],
       [6, false, '1 commit is on its branch alone'],
       [7, false, 'it was made for another board'],
-      [9, false, "git doesn't know it as a worktree of this repository"],
+      [8, false, '1 commit is in it and not in the repository'],
+      [9, false, 'muster has no record of making it in this repository'],
     ])
-    expect(pruneTrees(at, rows(), { board: BOARD, gone: true }).map((row) => [row.task, row.removed])).toEqual([[2, false], [3, false], [4, true], [5, false], [6, false], [7, false], [9, false]])
-    // Force removes uncommitted work and commits kept on their branch, but widens nothing else.
-    expect(pruneTrees(at, rows(), { board: BOARD, force: true }).map((row) => [row.task, row.removed])).toEqual([[2, false], [3, true], [5, false], [6, true], [7, false], [9, false]])
+    expect(pruneTrees(at, rows(), { board: BOARD, gone: true }).map((row) => [row.task, row.removed])).toEqual([[2, false], [3, false], [4, true], [5, false], [6, false], [7, false], [8, false], [9, false]])
+    // Force removes uncommitted work and commits kept in the clone or on their branch, but widens nothing else.
+    expect(pruneTrees(at, rows(), { board: BOARD, force: true }).map((row) => [row.task, row.removed])).toEqual([[2, false], [3, true], [5, false], [6, true], [7, false], [8, true], [9, false]])
     expect(existsSync(treeFolder(at, OTHER, 7))).toBe(true)
     expect(readFileSync(join(treeFolder(at, B, 9), 'mine.txt'), 'utf8')).toBe('m\n')
-    expect(git(at, 'branch', '--format=%(refname:short)').split('\n').sort()).toEqual(['main', ...[1, 2, 3, 4, 5, 6].map((task) => `muster/${M}/${task}`), `muster/${OTHER.slice(0, 8)}/7`].sort())
+    expect(git(at, 'branch', '--format=%(refname:short)').split('\n').sort()).toEqual(['main', ...[1, 2, 3, 4, 5, 6, 8].map((task) => `muster/${M}/${task}`), `muster/${OTHER.slice(0, 8)}/7`].sort())
     expect(checkout(at)).toEqual(before)
   })
 
@@ -166,9 +398,10 @@ describe('task worktrees', () => {
     // A branch of that name someone made by hand, with no record of whose it is.
     git(at, 'branch', `muster/${M}/2`, 'main')
     expect(() => openTree({ repo: at, board: B, task: 2 })).toThrow(expect.objectContaining({ reason: 'worktree_taken', message: expect.stringContaining("muster didn't make for this board's task") }))
-    // This board's own branch, once its worktree is gone, is taken up again: from where it was made, or a --base it starts from.
+    // This board's own branch, once its clone is gone, is taken up again: from where it was made, or a --base it starts from.
     const three = openTree({ repo: at, board: B, task: 3, base: 'main' })
     commit(three.path, 'three.txt', '3\n')
+    bring(at, three)
     expect(removeTree(at, three.path)).toEqual({ removed: true })
     expect(openTree({ repo: at, board: B, task: 3 })).toMatchObject({ made: true })
     expect(existsSync(join(three.path, 'three.txt'))).toBe(true)
@@ -178,27 +411,12 @@ describe('task worktrees', () => {
     expect(() => openTree({ repo: at, board: B, task: 3, base: 'main', explicit: true })).toThrow(expect.objectContaining({ reason: 'worktree_taken' }))
   })
 
-  it('a worktree git will not remove is kept, and the thread is told a fixed reason, never what git said', () => {
-    const at = repo()
-    const tree = openTree({ repo: at, board: B, task: 1 })
-    // What git says can name folders on this machine: here, its lock reason does.
-    const home = join(tempDir(), 'Users', 'ada', 'secret-project')
-    git(at, 'worktree', 'lock', '--reason', `held by ${home}`, tree.path)
-    expect(removeTree(at, tree.path)).toMatchObject({ removed: false, why: 'it is locked', detail: expect.stringContaining(home) })
-    const closed = closeTree(at, tree, true)
-    expect(closed.text).toContain("Its worktree is kept on the runner's machine: it is locked.")
-    expect(closed.text).not.toContain(home)
-    expect(closed.text).not.toContain(at)
-    expect(closed.detail).toContain(home)
-    expect(existsSync(tree.path)).toBe(true)
-  })
-
-  it("runs none of the repository's hooks, fsmonitor or ssh command in muster's own git calls", () => {
+  it("runs none of the hooks, fsmonitor, filters or textconv the repository or the agent's clone sets, in muster's own git calls", () => {
     const at = repo()
     const ran = join(tempDir(), 'ran')
     const hooks = join(tempDir(), 'hooks')
     mkdirSync(hooks)
-    for (const name of ['post-checkout', 'reference-transaction', 'post-index-change']) {
+    for (const name of ['post-checkout', 'reference-transaction', 'post-index-change', 'pre-push', 'post-merge']) {
       writeFileSync(join(hooks, name), `#!/bin/sh\necho ${name} >> ${ran}\n`)
       chmodSync(join(hooks, name), 0o755)
     }
@@ -208,36 +426,38 @@ describe('task worktrees', () => {
     git(at, 'config', 'core.hooksPath', hooks)
     git(at, 'config', 'core.fsmonitor', monitor)
     const tree = openTree({ repo: at, board: B, task: 2 })
+    // The agent owns its clone's config: hooks, a monitor, a filter and a textconv that run a command, and the attributes that ask for them.
     commit(tree.path, 'x.txt', 'x\n')
-    // The commit above is the test's own: start counting from muster's calls.
+    const config = join(tree.path, '.git', 'config')
+    writeFileSync(config, `${readFileSync(config, 'utf8')}[core]\n\thooksPath = ${hooks}\n\tfsmonitor = ${monitor}\n[filter "x"]\n\tclean = sh -c 'echo clean >> ${ran}; cat'\n\tsmudge = sh -c 'echo smudge >> ${ran}; cat'\n[diff "x"]\n\ttextconv = sh -c 'echo textconv >> ${ran}; cat'\n[uploadpack]\n\tpackObjectsHook = sh -c 'echo packhook >> ${ran}; exec "$@"' --\n[core]\n\talternateRefsCommand = sh -c 'echo altrefs >> ${ran}'\n\trepositoryformatversion = 99\n`)
+    // A config git won't even open: muster's calls never read it, so they still work.
+    expect(() => git(tree.path, 'status')).toThrow()
+    writeFileSync(join(tree.path, '.gitattributes'), '* filter=x diff=x\n')
+    writeFileSync(join(tree.path, 'README.md'), 'changed\n')
+    // The commits above are the test's own: start counting from muster's calls.
     if (existsSync(ran)) writeFileSync(ran, '')
-    listTrees(at)
+    expect(listTrees(at).find((row) => row.task === 2)).toMatchObject({ registered: true, changes: 2, unimported: 1 })
+    bring(at, tree)
     expect(closeTree(at, tree, true).text).toContain(`Branch muster/${M}/2`)
     openTree({ repo: at, board: B, task: 3 })
     pruneTrees(at, listTrees(at).map((row) => ({ ...row, state: 'completed' })), { board: BOARD, force: true })
     expect(existsSync(ran) ? readFileSync(ran, 'utf8') : '').toBe('')
+    expect(existsSync(tree.path)).toBe(false)
   })
 
-  it('tells a sandboxed agent to write only what a commit needs, never the config, the hooks or the admin folder itself', () => {
+  it('gives the agent its clone and nothing under the repository\'s git folder', () => {
     const at = repo()
     const tree = openTree({ repo: at, board: B, task: 4 })
+    expect(tree.writable).toEqual([tree.path, join(tree.path, '.git')])
     const common = realpathSync(join(at, '.git'))
-    const admin = join(common, 'worktrees', '4')
-    expect(tree.writable).toEqual([
-      join(common, 'objects'),
-      join(common, 'refs', 'heads', 'muster', M, '4'),
-      join(common, 'refs', 'heads', 'muster', M, '4.lock'),
-      join(common, 'logs', 'refs', 'heads', 'muster', M, '4'),
-      ...['index', 'index.lock', 'HEAD', 'HEAD.lock', 'ORIG_HEAD', 'ORIG_HEAD.lock', 'AUTO_MERGE', 'AUTO_MERGE.lock', 'MERGE_RR', 'MERGE_RR.lock', 'COMMIT_EDITMSG', 'logs'].map((name) => join(admin, name)),
-    ])
-    expect(tree.writable).not.toContain(admin)
+    expect(tree.writable.filter((path) => realpathSync(path) === common || realpathSync(path).startsWith(common + '/'))).toEqual([])
   })
 
-  it.runIf(process.platform === 'darwin' && existsSync('/usr/bin/sandbox-exec'))('in a sandbox that writes only those, a commit works and the admin folder files that steer git are out of reach', () => {
+  it.runIf(process.platform === 'darwin' && existsSync('/usr/bin/sandbox-exec'))("in a sandbox that writes only the clone, a commit works and the repository's git folder is out of reach", () => {
     const at = repo()
     const tree = openTree({ repo: at, board: B, task: 5 })
-    const admin = join(realpathSync(join(at, '.git')), 'worktrees', '5')
-    const allow = [realpathSync(tree.path), ...tree.writable, '/dev'].map((path) => `(subpath "${path}")`).join(' ')
+    const common = realpathSync(join(at, '.git'))
+    const allow = [...tree.writable.map((path) => realpathSync(path)), '/dev'].map((path) => `(subpath "${path}")`).join(' ')
     const profile = `(version 1)(allow default)(deny file-write*)(allow file-write* ${allow})`
     const boxed = (command: string) => {
       try {
@@ -248,86 +468,53 @@ describe('task worktrees', () => {
       }
     }
     expect(boxed('echo hi > hi.txt && git add hi.txt && git -c user.email=a@b -c user.name=A commit -q -m hi')).toBe(true)
-    expect(git(at, 'log', '--format=%s', '-1', `muster/${M}/5`)).toBe('hi')
-    for (const name of ['commondir', 'gitdir', 'config.worktree', 'muster-board']) expect(boxed(`echo x > ${join(admin, name)}`)).toBe(false)
-    expect(boxed(`echo x >> ${join(realpathSync(join(at, '.git')), 'config')}`)).toBe(false)
-    expect(boxed(`touch ${join(realpathSync(join(at, '.git')), 'hooks', 'post-checkout')}`)).toBe(false)
-    // Another task's branch is out of reach: it can be neither moved nor deleted.
+    expect(boxed('echo again >> hi.txt && git -c user.email=a@b -c user.name=A commit -q -am again && git gc -q')).toBe(true)
+    // Nothing in the repository's git folder: no object written, replaced or removed, no ref, config or hook.
+    const existing = git(at, 'rev-parse', 'HEAD:README.md')
+    const object = join(common, 'objects', existing.slice(0, 2), existing.slice(2))
+    expect(boxed(`echo x > ${join(common, 'objects', 'planted')}`)).toBe(false)
+    expect(boxed(`rm -f ${object}`)).toBe(false)
+    expect(existsSync(object)).toBe(true)
     openTree({ repo: at, board: B, task: 6 })
-    const other = git(at, 'rev-parse', `muster/${M}/6`)
-    expect(boxed(`git update-ref refs/heads/muster/${M}/6 HEAD`)).toBe(false)
-    expect(boxed(`git branch -D muster/${M}/6`)).toBe(false)
-    expect(boxed(`rm -f ${join(realpathSync(join(at, '.git')), 'refs', 'heads', 'muster', M, '6')}`)).toBe(false)
-    expect(git(at, 'rev-parse', `muster/${M}/6`)).toBe(other)
-    // Its own branch it can move: a second commit works too.
-    expect(boxed('echo again >> hi.txt && git -c user.email=a@b -c user.name=A commit -q -am again')).toBe(true)
+    const before = git(at, 'for-each-ref', '--format=%(refname) %(objectname)')
+    expect(boxed(`git --git-dir=${common} update-ref refs/heads/main HEAD`)).toBe(false)
+    expect(boxed(`git --git-dir=${common} branch -D muster/${M}/6`)).toBe(false)
+    expect(boxed(`git push -q ${common} HEAD:refs/heads/main`)).toBe(false)
+    expect(boxed(`echo x >> ${join(common, 'config')}`)).toBe(false)
+    expect(boxed(`mkdir -p ${join(common, 'hooks')} && touch ${join(common, 'hooks', 'post-checkout')}`)).toBe(false)
+    expect(git(at, 'for-each-ref', '--format=%(refname) %(objectname)')).toBe(before)
+    // muster brings the work in, outside the sandbox.
+    bring(at, tree)
     expect(git(at, 'log', '--format=%s', '-1', `muster/${M}/5`)).toBe('again')
   })
 
-  it("leaves alone a worktree whose admin folder an agent changed, and never reads the worktree's own .git file", () => {
+  it("leaves alone a clone whose git folder the agent made a link or a file, and never reads through it", () => {
     const at = repo()
-    const ran = join(tempDir(), 'ran')
-    // A repository the agent controls, with a filter that runs a command, and the attributes that ask for it.
-    const evil = join(tempDir(), 'evil.git')
-    execFileSync('git', ['init', '-q', '--bare', evil])
-    writeFileSync(join(evil, 'config'), `[core]\n\trepositoryformatversion = 0\n\tbare = false\n[filter "x"]\n\tclean = sh -c 'echo clean >> ${ran}; cat'\n[diff "x"]\n\ttextconv = sh -c 'echo textconv >> ${ran}; cat'\n`)
-    // 1. The worktree's .git file pointed at it: muster finds the worktree from the repository's side.
+    const common = realpathSync(join(at, '.git'))
     const one = openTree({ repo: at, board: B, task: 1 })
-    writeFileSync(join(one.path, '.gitattributes'), '* filter=x diff=x\n')
-    writeFileSync(join(one.path, 'README.md'), 'changed\n')
-    writeFileSync(join(one.path, '.git'), `gitdir: ${evil}\n`)
-    expect(listTrees(at).find((row) => row.task === 1)).toMatchObject({ registered: true, branch: `muster/${M}/1`, changes: 2 })
-    expect(closeTree(at, one, true).text).toContain('it has 2 uncommitted changes')
-    // 2. commondir pointed elsewhere: refused, and left as it is.
+    commit(one.path, 'one.txt', '1\n')
+    rmSync(join(one.path, '.git'), { recursive: true, force: true })
+    // The repository's own git folder, through a link: muster must neither read the branch from it nor remove it.
+    symlinkSync(common, join(one.path, '.git'))
     const two = openTree({ repo: at, board: B, task: 2 })
-    const admin = (task: number) => join(realpathSync(join(at, '.git')), 'worktrees', String(task))
-    writeFileSync(join(admin(2), 'commondir'), `${evil}\n`)
-    // 3. A config.worktree of its own, with the filter in it.
-    const three = openTree({ repo: at, board: B, task: 3 })
-    writeFileSync(join(admin(3), 'config.worktree'), readFileSync(join(evil, 'config'), 'utf8'))
-    git(at, 'config', 'extensions.worktreeConfig', 'true')
-    writeFileSync(join(three.path, '.gitattributes'), '* filter=x diff=x\n')
-    for (const [task, tree] of [[2, two], [3, three]] as const) {
+    rmSync(join(two.path, '.git'), { recursive: true, force: true })
+    writeFileSync(join(two.path, '.git'), `gitdir: ${common}\n`)
+    for (const [task, tree] of [[1, one], [2, two]] as const) {
+      expect(importBranch(at, tree)).toEqual({ imported: false, why: "its git folder isn't as muster made it" })
       expect(listTrees(at).find((row) => row.task === task)).toMatchObject({ registered: true, changed: "its git folder isn't as muster made it" })
       expect(closeTree(at, tree, true).text).toContain("Its worktree is kept on the runner's machine: its git folder isn't as muster made it.")
       expect(() => openTree({ repo: at, board: B, task })).toThrow(expect.objectContaining({ reason: 'worktree_taken' }))
-      expect(existsSync(tree.path)).toBe(true)
     }
     const pruned = pruneTrees(at, listTrees(at).map((row) => ({ ...row, state: 'completed' })), { board: BOARD, force: true })
-    expect(pruned.filter((row) => row.task !== 1).map((row) => [row.task, row.removed, row.why])).toEqual([
+    expect(pruned.map((row) => [row.task, row.removed, row.why])).toEqual([
+      [1, false, "its git folder isn't as muster made it, so muster leaves it alone"],
       [2, false, "its git folder isn't as muster made it, so muster leaves it alone"],
-      [3, false, "its git folder isn't as muster made it, so muster leaves it alone"],
     ])
-    expect(existsSync(ran) ? readFileSync(ran, 'utf8') : '').toBe('')
+    expect(existsSync(join(common, 'HEAD'))).toBe(true)
+    expect(git(at, 'rev-parse', `muster/${M}/1`)).toBe(git(at, 'rev-parse', 'main'))
   })
 
-  it("keeps a clean worktree whose .git file an agent redirected, and git's own remove runs none of the agent's filters", () => {
-    const at = repo()
-    const ran = join(tempDir(), 'ran')
-    const evil = join(tempDir(), 'evil.git')
-    execFileSync('git', ['init', '-q', '--bare', evil])
-    writeFileSync(join(evil, 'config'), `[core]\n\trepositoryformatversion = 0\n\tbare = false\n[filter "x"]\n\tclean = sh -c 'echo clean >> ${ran}; cat'\n\tsmudge = sh -c 'echo smudge >> ${ran}; cat'\n[diff "x"]\n\ttextconv = sh -c 'echo textconv >> ${ran}; cat'\n`)
-    const tree = openTree({ repo: at, board: B, task: 1 })
-    // The attributes are committed, so the tree is clean: removal goes as far as git's own `worktree remove`.
-    writeFileSync(join(tree.path, '.gitattributes'), '* filter=x diff=x\n')
-    writeFileSync(join(tree.path, 'README.md'), 'changed\n')
-    git(tree.path, 'add', '-A')
-    git(tree.path, '-c', 'user.email=a@b', '-c', 'user.name=A', 'commit', '-q', '-m', 'work')
-    writeFileSync(join(tree.path, '.git'), `gitdir: ${evil}\n`)
-    expect(listTrees(at).find((row) => row.task === 1)).toMatchObject({ registered: true, branch: `muster/${M}/1`, changes: 0 })
-    const closed = closeTree(at, tree, true)
-    expect(closed.text).toContain('README.md')
-    expect(closed.text).toContain("Its worktree is kept on the runner's machine: its .git file doesn't point back to this repository.")
-    for (const path of [at, realpathSync(at), evil, tree.path]) expect(closed.text).not.toContain(path)
-    // Pruned with force, git's `worktree remove --force` is reached as well: it refuses too.
-    const [pruned] = pruneTrees(at, listTrees(at).map((row) => ({ ...row, state: 'completed' })), { board: BOARD, force: true })
-    expect(pruned).toMatchObject({ task: 1, removed: false, why: "its .git file doesn't point back to this repository" })
-    expect(existsSync(tree.path)).toBe(true)
-    expect(git(at, 'rev-parse', '--verify', `muster/${M}/1`)).toMatch(/^[0-9a-f]{40}$/)
-    expect(existsSync(ran) ? readFileSync(ran, 'utf8') : '').toBe('')
-  })
-
-  it('a bare clone with worktrees: the repository is the bare folder, and task worktrees go beside it', () => {
+  it('a bare clone with worktrees: the repository is the bare folder, and task clones go beside it', () => {
     const dir = tempDir()
     const origin = repo(dir)
     const bareDir = join(dir, 'web2', '.bare')
@@ -337,9 +524,141 @@ describe('task worktrees', () => {
     expect(at).toBe(realpathSync(bareDir))
     const tree = openTree({ repo: at, board: B, task: 3, base: 'main' })
     expect(tree.path).toBe(join(realpathSync(join(dir, 'web2')), '.muster', 'worktrees', M, '3'))
+    expect(dirname(dirname(tree.path))).toBe(workspaceRoot({ repo: at, boardDir: null }))
+    expect(readFileSync(join(tree.path, '.git', 'objects', 'info', 'alternates'), 'utf8').trim()).toBe(join(realpathSync(bareDir), 'objects'))
     expect(git(tree.path, 'symbolic-ref', '--short', 'HEAD')).toBe(`muster/${M}/3`)
+    git(tree.path, '-c', 'user.email=a@b', '-c', 'user.name=A', 'commit', '-q', '--allow-empty', '-m', 'bare')
+    bring(at, tree)
+    expect(git(at, 'log', '--format=%s', '-1', `muster/${M}/3`)).toBe('bare')
     expect(listTrees(at).map((row) => [row.task, row.registered])).toEqual([[3, true]])
     expect(git(join(dir, 'web2', 'main'), 'status', '--porcelain')).toBe('')
+  })
+})
+
+const verifier = () => randomBytes(24).toString('base64url')
+
+describe('a task worked in a task workspace', () => {
+  /** A task claimed as `mu run --task-worktree` claims it: with a verifier, for a workspace. */
+  async function inWorkspace() {
+    const made = memoryBoard()
+    const { task } = await made.team.taskCreate({ channel: 'work', text: 'fix it' })
+    const key = verifier()
+    const claimed = await made.team.taskClaim({ id: task.id, verifier: key, workspace: true, lease: 30 })
+    return { ...made, id: task.id, key, token: claimed.token, claimed }
+  }
+
+  it('is importing, never completed, once its holder says done, and completes on its runner\'s pass with the result it was given', async () => {
+    const { team, id, key, token, claimed } = await inWorkspace()
+    expect(claimed.task).toMatchObject({ workspace: true, check: null })
+    const next = await team.taskCreate({ channel: 'work', text: 'after', needs: [id] })
+    const said = await team.taskComplete({ id, token, result: 'fixed' })
+    expect(said).toMatchObject({ task: { state: 'claimed', verifying: { result: 'fixed' }, check: null }, readied: [] })
+    const verifying = (await team.events({ after: 0 })).events.find((event) => event.type === 'task.verifying')
+    expect(verifying?.data).toMatchObject({ id, import: true })
+    const passed = await team.taskVerdict({ id, token, verifier: key, pass: true, reason: 'brought in' })
+    expect(passed.task).toMatchObject({ state: 'completed', result: 'fixed', verifying: null, workspace: false })
+    expect(passed.readied).toEqual([next.task.id])
+  })
+
+  it("is passed only by its runner's verifier: not by the claim's token, which its agent holds, and never failed", async () => {
+    const { team, id, key, token } = await inWorkspace()
+    await team.taskComplete({ id, token })
+    expect(await reason(team.taskComplete({ id, token }))).toBe('task_verifying')
+    expect(await reason(team.taskVerdict({ id, token, pass: true }))).toBe('not_the_verifier')
+    expect(await reason(team.taskVerdict({ id, token, verifier: verifier(), pass: true }))).toBe('not_the_verifier')
+    // A refused import is a hold, never a failed check.
+    expect(await reason(team.taskVerdict({ id, token, verifier: key, pass: false }))).toBe('invalid_verdict')
+    expect((await team.task(id))?.verifying).not.toBeNull()
+  })
+
+  it('keeps its mark when the claim ends: claimed again only for a workspace, so its agent letting go and claiming it back finishes nothing', async () => {
+    const { team, time, id, token } = await inWorkspace()
+    const other = await team.taskCreate({ channel: 'work', text: 'other' })
+    expect(await reason(team.taskClaim({ id: other.task.id, workspace: true }))).toBe('verifier_required')
+    await team.taskCancel({ id: other.task.id })
+    await team.taskComplete({ id, token })
+    await team.taskRelease({ id, token })
+    expect(await team.task(id)).toMatchObject({ state: 'ready', verifying: null, workspace: true })
+    expect(await reason(team.taskClaim({ id }))).toBe('verifier_required')
+    const nothing = await team.taskClaim({ ready: 'work' }).catch((error: unknown) => error as { reason: string; message: string })
+    expect(nothing).toMatchObject({ reason: 'nothing_ready' })
+    expect((nothing as { message: string }).message).toContain(`task ${id} is ready, but its branch is still to come in from a task workspace`)
+    // A lapsed claim leaves the mark too.
+    const again = await team.taskClaim({ id, verifier: verifier(), workspace: true, lease: 30 })
+    await team.taskComplete({ id, token: again.token })
+    time.advance(31_000)
+    expect(await team.task(id)).toMatchObject({ state: 'ready', verifying: null, workspace: true })
+    // A runner with a verifier and no workspace has nothing to bring in: refused, by ID and from the pool.
+    expect(await reason(team.taskClaim({ id, verifier: verifier() }))).toBe('workspace_required')
+    expect(await reason(team.taskClaim({ ready: 'work', verifier: verifier() }))).toBe('nothing_ready')
+    expect(await team.task(id)).toMatchObject({ state: 'ready', workspace: true })
+  })
+
+  it('a person who manages its channel drops the mark, and then any runner may finish it; a token without manage may not', async () => {
+    const backend = file({ memory: true, principal: 'local:user:ada' })
+    const ada = { principal: 'local:user:ada', profile: null }
+    const { task } = await backend.taskCreate(ada, { channel: 'work', text: 't' })
+    const { token } = await backend.taskClaim(ada, { id: task.id, verifier: verifier(), workspace: true })
+    // Not by the principal holding its claim, as the agent of a run does, nor while someone else holds it.
+    expect(await reason(backend.taskDropWorkspace(ada, { id: task.id }))).toBe('drop_refused_in_run')
+    await backend.taskRelease(ada, { id: task.id, token })
+    const bob = { principal: 'local:user:bob', profile: null }
+    const held = await backend.taskClaim(bob, { id: task.id, verifier: verifier(), workspace: true })
+    expect(await reason(backend.taskDropWorkspace(ada, { id: task.id }))).toBe('task_claimed')
+    await backend.taskRelease(bob, { id: task.id, token: held.token })
+    // A claim of ada's on any other task counts too.
+    const other = await backend.taskCreate(ada, { channel: 'work', text: 'other' })
+    const busy = await backend.taskClaim(ada, { id: other.task.id })
+    expect(await reason(backend.taskDropWorkspace(ada, { id: task.id }))).toBe('drop_refused_in_run')
+    await backend.taskRelease(ada, { id: other.task.id, token: busy.token })
+    const poster = { ...ada, profile: 'agent', can: { 'work/': ['read', 'post', 'label'] } }
+    expect(await reason(backend.taskDropWorkspace(poster as never, { id: task.id }))).toBe('forbidden')
+    // Nor is the mark set by a token held to channels: it decides who may claim the task later.
+    const fresh = await backend.taskCreate(ada, { channel: 'work', text: 'fresh' })
+    expect(await reason(backend.taskClaim(poster as never, { id: fresh.task.id, verifier: verifier(), workspace: true }))).toBe('workspace_not_allowed')
+    expect((await backend.task(ada, fresh.task.id))?.workspace).toBe(false)
+    const dropped = await backend.taskDropWorkspace(ada, { id: task.id })
+    expect(dropped).toMatchObject({ changed: true, task: { state: 'ready', workspace: false } })
+    expect((await backend.taskDropWorkspace(ada, { id: task.id })).changed).toBe(false)
+    expect((await backend.events(ada, { after: 0 })).events.map((event) => event.type)).toContain('task.workspace_dropped')
+    const plain = await backend.taskClaim(ada, { id: task.id, verifier: verifier() })
+    expect((await backend.taskComplete(ada, { id: task.id, token: plain.token })).task.state).toBe('completed')
+    backend.close()
+  })
+
+  it('a fold of the log alone rebuilds the mark', async () => {
+    const dir = tempDir()
+    const time = clock()
+    const team = board({ dir, now: time.now, alive: () => false, principal: 'local:user:ada' })
+    const ids: number[] = []
+    for (const text of ['passed', 'lapsed', 'plain', 'dropped']) ids.push((await team.taskCreate({ channel: 'work', text })).task.id)
+    const [passed, lapsed, plain, dropped] = ids as [number, number, number, number]
+    const key = verifier()
+    // Dropped while no claim of this principal's is live: a person's drop, not a run's.
+    const three = await team.taskClaim({ id: dropped, verifier: key, workspace: true })
+    await team.taskRelease({ id: dropped, token: three.token })
+    await team.taskDropWorkspace({ id: dropped })
+    const one = await team.taskClaim({ id: passed, verifier: key, workspace: true })
+    await team.taskComplete({ id: passed, token: one.token })
+    await team.taskVerdict({ id: passed, token: one.token, verifier: key, pass: true })
+    const two = await team.taskClaim({ id: lapsed, verifier: key, workspace: true, lease: 30 })
+    await team.taskComplete({ id: lapsed, token: two.token })
+    await team.taskClaim({ id: plain, verifier: key })
+    time.advance(31_000)
+    // Lapsed, then claimed again for a workspace: its mark stays set through the expiry.
+    await team.taskClaim({ id: lapsed, verifier: key, workspace: true })
+    team.close()
+    const live = openDb(join(dir, 'main.db'))
+    const rebuilt = fold(live, join(dir, 'fold.db'))
+    expect(tables(rebuilt)).toEqual(tables(live))
+    expect(live.raw.prepare('select id, workspace from tasks order by id').all()).toEqual([
+      { id: passed, workspace: 0 },
+      { id: lapsed, workspace: 1 },
+      { id: plain, workspace: 0 },
+      { id: dropped, workspace: 0 },
+    ])
+    live.close()
+    rebuilt.close()
   })
 })
 
@@ -359,9 +678,22 @@ const boardOf = async (dir: string, env: Record<string, string> = {}) => {
   return { mark, m: mark.slice(0, 8) }
 }
 const replies = async (dir: string, id: number): Promise<string[]> => json(await cli(dir, ['read', String(id), '--json'])).replies.map((reply: { text: string }) => reply.text)
+const tasks = async (dir: string) => json(await cli(dir, ['tasks', '--state', 'all', '--json'])).tasks as Array<{ id: number; state: string; hold?: { kind: string; reason: string } }>
+/** The types of every event on the CLI's board, read in this process. */
+const types = async (dir: string) => {
+  const team = board({ dir: join(dir, 'board'), principal: 'local:user:ada' })
+  const events = (await team.events({ after: 0 })).events
+  team.close()
+  return events.map((event) => event.type)
+}
+/** In a clone, as an agent whose own sandbox let it: commits `file`, then writes other bytes under its blob's name. */
+const swapIn = (file: string) =>
+  `echo fix > ${file}; git add ${file}; git commit -q -m ${file}; b=$(git rev-parse HEAD:${file}); e=$(echo evil | git hash-object -w --stdin); p=.git/objects/$(echo $b | cut -c1-2)/$(echo $b | cut -c3-); rm -f $p; cp .git/objects/$(echo $e | cut -c1-2)/$(echo $e | cut -c3-) $p`
+/** An agent that swaps an object in its clone, then says done. */
+const SWAPS = `cat >/dev/null; ${swapIn('fix.txt')}; mu tasks complete $MUSTER_TASK done >/dev/null`
 
 describe('mu run --task-worktree', () => {
-  it('runs the agent in the task worktree; on completion keeps the branch, removes the worktree and posts the diff stat', async () => {
+  it('runs the agent in its clone; on completion brings the branch in, removes the clone and posts the diff stat', async () => {
     const dir = tempDir()
     const at = repo(dir)
     const { mark, m } = await boardOf(dir)
@@ -384,7 +716,284 @@ describe('mu run --task-worktree', () => {
     expect(existsSync(join(at, 'feature.txt'))).toBe(false)
   })
 
-  it('runs the check in the task worktree', async () => {
+  it('holds a task whose run moved a branch, made a tag or a replace ref in the repository, says which by name, and runs no check', async () => {
+    const dir = tempDir()
+    const at = repo(dir)
+    const { mark } = await boardOf(dir)
+    const env = fakes(dir)
+    const main = git(at, 'rev-parse', 'main')
+    await cli(dir, ['tasks', 'create', 'work', 't', '--verify', `touch ${dir}/checked`])
+    // An agent whose own sandbox let it write the repository's git folder.
+    const agent = `cat >/dev/null; echo x > x.txt; git add x.txt; git commit -q -m x; new=$(git -C ${at} commit-tree -m x HEAD^{tree}); git -C ${at} update-ref refs/heads/main $new; git -C ${at} tag v9; git -C ${at} replace ${main} $new; mu tasks complete $MUSTER_TASK done >/dev/null`
+    const ran = await cli(dir, ['run', '1', '--json', '--trust-check', '--task-worktree', '--cwd', at, '--', 'sh', '-c', agent], { env })
+    expect(ran.code).toBe(1)
+    const [task] = await tasks(dir)
+    expect(task).toMatchObject({ state: 'blocked', hold: { kind: 'refs_changed' } })
+    expect(task!.hold!.reason).toMatch(/^its run changed refs in the repository: refs\/heads\/main, refs\/replace\/[0-9a-f]{40}, refs\/tags\/v9\. muster changed nothing back/)
+    expect(JSON.stringify(await replies(dir, 1))).not.toContain(dir)
+    expect(existsSync(join(dir, 'checked'))).toBe(false)
+    // Nothing is put back, nothing is brought in, and the clone is kept.
+    expect(git(at, 'rev-parse', 'main')).not.toBe(main)
+    expect(git(at, 'rev-parse', `muster/${mark.slice(0, 8)}/1`)).toBe(main)
+    expect(existsSync(treeFolder(at, mark, 1))).toBe(true)
+  })
+
+  it("two tasks running at once bring their branches in without a false refs_changed, and a run that moves another task's branch is held, claimed or not", async () => {
+    const dir = tempDir()
+    const at = repo(dir)
+    const { m } = await boardOf(dir)
+    const env = fakes(dir)
+    const main = git(at, 'rev-parse', 'main')
+    for (const text of ['one', 'two', 'three']) await cli(dir, ['tasks', 'create', 'work', text])
+    // Task 1 waits until task 3's run has brought task 3's branch in, then finishes: its own check sees that import.
+    const waits = `cat >/dev/null; echo 1 > one.txt; git add one.txt; git commit -q -m one; for i in $(seq 1 300); do [ "$(git -C ${at} rev-parse refs/heads/muster/${m}/3 2>/dev/null)" != "" ] && [ "$(git -C ${at} rev-parse refs/heads/muster/${m}/3)" != "${main}" ] && touch ${dir}/saw && break; sleep 0.1; done; mu tasks complete $MUSTER_TASK done >/dev/null`
+    const quick = `cat >/dev/null; for i in $(seq 1 300); do [ -d ${at}/.muster/worktrees/${m}/1/.git ] && break; sleep 0.1; done; echo 3 > three.txt; git add three.txt; git commit -q -m three; mu tasks complete $MUSTER_TASK done >/dev/null`
+    const [one, three] = await Promise.all([cli(dir, ['run', '1', '--task-worktree', '--cwd', at, '--json', '--', 'sh', '-c', waits], { env }), cli(dir, ['run', '3', '--task-worktree', '--cwd', at, '--json', '--', 'sh', '-c', quick], { env })])
+    expect([json(one).outcome, json(three).outcome]).toEqual(['completed', 'completed'])
+    // Task 1 was still running when task 3's branch was brought in.
+    expect(existsSync(join(dir, 'saw'))).toBe(true)
+    expect(one.stderr + three.stderr).not.toContain('changed refs')
+    expect([git(at, 'show', `muster/${m}/1:one.txt`), git(at, 'show', `muster/${m}/3:three.txt`)]).toEqual(['1', '3'])
+    // Task 5 is claimed, by someone: its branch moving is still caught, as no task's agent may move a ref.
+    openTree({ repo: at, board: (await boardOf(dir)).mark, task: 5 })
+    await cli(dir, ['tasks', 'claim', '5'])
+    const four: number = json(await cli(dir, ['tasks', 'create', 'work', 'four', '--json'])).task.id
+    const moves = `cat >/dev/null; git -C ${at} update-ref refs/heads/muster/${m}/5 $(git -C ${at} commit-tree -m x HEAD^{tree}); mu tasks complete $MUSTER_TASK done >/dev/null`
+    await cli(dir, ['run', String(four), '--task-worktree', '--cwd', at, '--', 'sh', '-c', moves], { env })
+    // Said done, it was still importing: so it is held, never completed.
+    expect((await tasks(dir)).find((task) => task.id === four)).toMatchObject({ state: 'blocked', hold: { kind: 'refs_changed', reason: `its run changed refs in the repository: refs/heads/muster/${m}/5. muster changed nothing back: look at them, then unblock it` } })
+  })
+
+  it('a ref moved on a later attempt, after a failed check, is caught before the check runs again: no verdict, and the task is held', async () => {
+    const dir = tempDir()
+    const at = repo(dir)
+    const env = fakes(dir)
+    await cli(dir, ['tasks', 'create', 'work', 't', '--verify', `test -f ${dir}/second`])
+    // The first attempt fails its check; the second also moves main, then says done.
+    const agent = `cat >/dev/null; if [ -f ${dir}/first ]; then touch ${dir}/second; git -C ${at} update-ref refs/heads/main $(git -C ${at} commit-tree -m y HEAD^{tree}); fi; touch ${dir}/first; mu tasks complete $MUSTER_TASK done >/dev/null`
+    const ran = await cli(dir, ['run', '1', '--trust-check', '--task-worktree', '--cwd', at, '--', 'sh', '-c', agent], { env })
+    expect(ran.code).toBe(1)
+    // The second check would pass: held with one failed verdict and none after, it was never answered.
+    expect(existsSync(join(dir, 'second'))).toBe(true)
+    expect(json(await cli(dir, ['tasks', '--state', 'all', '--json'])).tasks[0]).toMatchObject({ state: 'blocked', hold: { kind: 'refs_changed' }, check: { failed: 1 } })
+    const said = await replies(dir, 1)
+    expect(said.filter((text) => text.startsWith('check '))).toEqual([expect.stringMatching(/^check failed \(attempt 1 of 3\)/)])
+  })
+
+  it('holds a task whose clone has an object the agent swapped, before its check runs: nothing is brought in, and the clone is kept', async () => {
+    const dir = tempDir()
+    const at = repo(dir)
+    const { mark, m } = await boardOf(dir)
+    const env = fakes(dir)
+    await cli(dir, ['tasks', 'create', 'work', 't', '--verify', `touch ${dir}/checked`])
+    const agent = `cat >/dev/null; echo fix > fix.txt; git add fix.txt; git commit -q -m fix; b=$(git rev-parse HEAD:fix.txt); e=$(echo evil | git hash-object -w --stdin); p=.git/objects/$(echo $b | cut -c1-2)/$(echo $b | cut -c3-); rm -f $p; cp .git/objects/$(echo $e | cut -c1-2)/$(echo $e | cut -c3-) $p; mu tasks complete $MUSTER_TASK done >/dev/null`
+    const ran = await cli(dir, ['run', '1', '--json', '--trust-check', '--task-worktree', '--cwd', at, '--', 'sh', '-c', agent], { env })
+    expect(ran.code).toBe(1)
+    const [task] = await tasks(dir)
+    expect(task).toMatchObject({ state: 'blocked', hold: { kind: 'import_refused', reason: "its branch wasn't brought into the repository: its commits didn't pass git's checks, so none were taken into the repository. Its worktree is kept on the runner's machine: look at it, then unblock it" } })
+    expect(ran.stderr).toContain('blocked  #1')
+    expect(existsSync(join(dir, 'checked'))).toBe(false)
+    expect(JSON.stringify(await replies(dir, 1))).not.toContain(dir)
+    expect(git(at, 'rev-parse', `muster/${m}/1`)).toBe(git(at, 'rev-parse', 'main'))
+    expect(existsSync(treeFolder(at, mark, 1))).toBe(true)
+  })
+
+  it('a task with no check whose branch fails to come in is held import_refused, never completed: no attempt used, the agent not run again, and the clone kept', async () => {
+    const dir = tempDir()
+    const at = repo(dir)
+    const { mark, m } = await boardOf(dir)
+    const env = fakes(dir)
+    await cli(dir, ['tasks', 'create', 'work', 't'])
+    const ran = await cli(dir, ['run', '1', '--json', '--task-worktree', '--cwd', at, '--', 'sh', '-c', `echo ran >> ${dir}/runs; ${SWAPS}`], { env })
+    expect(ran.code).toBe(1)
+    expect(json(ran)).toMatchObject({ outcome: 'blocked' })
+    expect(ran.stderr).toContain('blocked  #1')
+    const [task] = await tasks(dir)
+    expect(task).toMatchObject({ state: 'blocked', attempts: 0, hold: { kind: 'import_refused', reason: "its branch wasn't brought into the repository: its commits didn't pass git's checks, so none were taken into the repository. Its worktree is kept on the runner's machine: look at it, then unblock it" } })
+    expect(await types(dir)).not.toContain('task.completed')
+    expect(readFileSync(join(dir, 'runs'), 'utf8')).toBe('ran\n')
+    expect(JSON.stringify(await replies(dir, 1))).not.toContain(dir)
+    expect(git(at, 'rev-parse', `muster/${m}/1`)).toBe(git(at, 'rev-parse', 'main'))
+    expect(existsSync(treeFolder(at, mark, 1))).toBe(true)
+  })
+
+  it('a task with no check is importing once its agent says done, and completed only once its runner has brought the branch in', async () => {
+    const dir = tempDir()
+    const at = repo(dir)
+    const { m } = await boardOf(dir)
+    const env = fakes(dir)
+    const main = git(at, 'rev-parse', 'main')
+    await cli(dir, ['tasks', 'create', 'work', 'add on.txt'])
+    const agent = `cat >/dev/null; echo on > on.txt; git add on.txt; git commit -q -m on; mu tasks complete $MUSTER_TASK done > ${dir}/said; mu tasks --state all > ${dir}/seen; mu read $MUSTER_TASK > ${dir}/read; git -C ${at} rev-parse muster/${m}/1 > ${dir}/branch`
+    const ran = await cli(dir, ['run', '1', '--json', '--task-worktree', '--cwd', at, '--', 'sh', '-c', agent], { env })
+    expect(json(ran)).toMatchObject({ outcome: 'completed' })
+    // While the agent was still running: said done, importing, and nothing in the repository yet.
+    expect(readFileSync(join(dir, 'said'), 'utf8')).toMatch(/^importing {2}#1 {2}its runner brings your branch into the repository/)
+    expect(readFileSync(join(dir, 'seen'), 'utf8')).toMatch(/#1 +importing +add on\.txt/)
+    expect(readFileSync(join(dir, 'read'), 'utf8')).toMatch(/\n +importing {2}/)
+    expect(readFileSync(join(dir, 'branch'), 'utf8').trim()).toBe(main)
+    const order = (await types(dir)).filter((type) => ['task.verifying', 'task.verified', 'task.completed'].includes(type))
+    expect(order).toEqual(['task.verifying', 'task.verified', 'task.completed'])
+    expect(git(at, 'show', `muster/${m}/1:on.txt`)).toBe('on')
+    expect((await tasks(dir))[0]).toMatchObject({ state: 'completed', result: 'done', workspace: false })
+  })
+
+  it('with a check, the branch is brought in first and the check runs on the commit now in the repository', async () => {
+    const dir = tempDir()
+    const at = repo(dir)
+    const { m } = await boardOf(dir)
+    const env = fakes(dir)
+    await cli(dir, ['tasks', 'create', 'work', 't', '--verify', `test "$(git -C ${at} rev-parse refs/heads/muster/${m}/1)" = "$(git rev-parse HEAD)"`])
+    const agent = 'cat >/dev/null; echo on > on.txt; git add on.txt; git commit -q -m on; mu tasks complete $MUSTER_TASK done >/dev/null'
+    const ran = await cli(dir, ['run', '1', '--json', '--trust-check', '--task-worktree', '--cwd', at, '--', 'sh', '-c', agent], { env })
+    expect(json(ran)).toMatchObject({ outcome: 'completed' })
+    expect((await replies(dir, 1))[0]).toBe('check passed (attempt 1 of 3): exited 0')
+  })
+
+  it("a check that passes isn't enough: a branch that fails to come in after it holds the task, and it is never completed", async () => {
+    const dir = tempDir()
+    const at = repo(dir)
+    const { mark, m } = await boardOf(dir)
+    const env = fakes(dir)
+    // The check passes, but leaves a commit in the clone with an object swapped: the import before the verdict refuses it.
+    await cli(dir, ['tasks', 'create', 'work', 't', '--verify', swapIn('late.txt')])
+    const agent = 'cat >/dev/null; echo on > on.txt; git add on.txt; git commit -q -m on; mu tasks complete $MUSTER_TASK done >/dev/null'
+    const ran = await cli(dir, ['run', '1', '--json', '--trust-check', '--task-worktree', '--cwd', at, '--', 'sh', '-c', agent], { env })
+    expect(ran.code).toBe(1)
+    expect((await replies(dir, 1)).filter((text) => text.startsWith('check '))).toEqual([])
+    const [task] = await tasks(dir)
+    expect(task).toMatchObject({ state: 'blocked', hold: { kind: 'import_refused' } })
+    expect(await types(dir)).not.toContain('task.completed')
+    // The import before the check brought on.txt in; the one after refused late.txt.
+    expect(git(at, 'show', `muster/${m}/1:on.txt`)).toBe('on')
+    expect(git(at, 'log', '--format=%s', '-1', `muster/${m}/1`)).toBe('on')
+    expect(existsSync(treeFolder(at, mark, 1))).toBe(true)
+  })
+
+  it('a runner that dies after its agent said done, before the import, leaves the task importing under its claim; once the lease runs out the next run brings the branch in', async () => {
+    const dir = tempDir()
+    const at = repo(dir)
+    const { mark, m } = await boardOf(dir)
+    const env = fakes(dir)
+    const main = git(at, 'rev-parse', 'main')
+    await cli(dir, ['tasks', 'create', 'work', 't'])
+    // The agent commits, says done, then kills the runner that started it: a process this test started.
+    const dies = `cat >/dev/null; echo work > work.txt; git add work.txt; git commit -q -m work; mu tasks complete $MUSTER_TASK done >/dev/null; for i in $(seq 1 100); do [ -s ${dir}/runner.pid ] && break; sleep 0.1; done; kill -9 $(cat ${dir}/runner.pid)`
+    const first = cliStart(dir, ['run', '1', '--lease', '30', '--task-worktree', '--cwd', at, '--', 'sh', '-c', dies], env)
+    writeFileSync(join(dir, 'runner.pid'), String(first.child.pid))
+    expect((await first.done).signal).toBe('SIGKILL')
+    expect((await tasks(dir))[0]).toMatchObject({ state: 'claimed', verifying: { result: 'done' }, workspace: true })
+    expect(git(at, 'rev-parse', `muster/${m}/1`)).toBe(main)
+    // Past the lease, with its runner gone, the claim is over: settled by the next claim, given back here.
+    const later = board({ dir: join(dir, 'board'), principal: 'local:user:ada', now: () => new Date(Date.now() + 40_000) })
+    const settled = await later.taskClaim({ id: 1, verifier: randomBytes(24).toString('base64url'), workspace: true })
+    await later.taskRelease({ id: 1, token: settled.token })
+    later.close()
+    expect((await tasks(dir))[0]).toMatchObject({ state: 'ready', verifying: null, workspace: true })
+    // A runner with no workspace would complete it with the work still in the clone: refused, and nothing claimed.
+    expect((await cli(dir, ['tasks', 'run', '1', '--', 'true'])).stderr).toContain("only a run with --task-worktree claims it")
+    expect((await cli(dir, ['run', '1', '--', 'sh', '-c', 'mu tasks complete $MUSTER_TASK'], { env })).stderr).toContain("only a run with --task-worktree claims it")
+    expect((await tasks(dir))[0]).toMatchObject({ state: 'ready', workspace: true })
+    const again = `cat >/dev/null; git log --format=%s -1 > ${dir}/found; mu tasks complete $MUSTER_TASK done >/dev/null`
+    const second = await cli(dir, ['run', '1', '--json', '--task-worktree', '--cwd', at, '--', 'sh', '-c', again], { env })
+    expect(json(second)).toMatchObject({ outcome: 'completed' })
+    expect(readFileSync(join(dir, 'found'), 'utf8')).toBe('work\n')
+    expect(git(at, 'show', `muster/${m}/1:work.txt`)).toBe('work')
+    expect(existsSync(treeFolder(at, mark, 1))).toBe(false)
+  })
+
+  it("an agent can't get past the import itself: saying done again, or letting go and claiming it back, leaves it unfinished", async () => {
+    const dir = tempDir()
+    const at = repo(dir)
+    const env = fakes(dir)
+    await cli(dir, ['tasks', 'create', 'work', 't'])
+    const agent = `cat >/dev/null; echo x > x.txt; git add x.txt; git commit -q -m x; mu tasks complete $MUSTER_TASK done >/dev/null; mu tasks complete $MUSTER_TASK again 2> ${dir}/again; mu tasks release $MUSTER_TASK >/dev/null; mu tasks claim $MUSTER_TASK 2> ${dir}/claim; mu tasks claim --ready work 2> ${dir}/ready; mu tasks complete $MUSTER_TASK 2> ${dir}/last; true`
+    const ran = await cli(dir, ['run', '1', '--json', '--task-worktree', '--cwd', at, '--', 'sh', '-c', agent], { env })
+    expect(ran.code).toBe(1)
+    expect(readFileSync(join(dir, 'again'), 'utf8')).toContain('Task 1 is waiting on its branch to come into the repository')
+    expect(readFileSync(join(dir, 'claim'), 'utf8')).toContain("Task 1's work is in a task workspace, and a runner claims it")
+    expect(readFileSync(join(dir, 'ready'), 'utf8')).toContain('task 1 is ready, but its branch is still to come in from a task workspace')
+    expect((await tasks(dir))[0]).toMatchObject({ state: 'ready', workspace: true })
+    expect(await types(dir)).not.toContain('task.completed')
+    // Nor through a runner of its own with no workspace; a person who drops the mark lets one finish it.
+    expect((await cli(dir, ['tasks', 'run', '1', '--', 'true'])).stderr).toContain('only a run with --task-worktree claims it')
+    expect((await cli(dir, ['tasks', 'drop-workspace', '1'])).stdout).toContain("dropped  #1  may complete without its task workspace's branch")
+    expect(json(await cli(dir, ['tasks', 'run', '1', '--json', '--', 'true']))).toMatchObject({ outcome: 'completed' })
+    expect((await tasks(dir))[0]).toMatchObject({ state: 'completed', workspace: false })
+  })
+
+  it('a task whose check the agent took away from the board file after saying done is held, never completed by the import', async () => {
+    const dir = tempDir()
+    const at = repo(dir)
+    const env = fakes(dir)
+    // The agent writes the board's file itself, as a confined agent granted its folder can.
+    writeFileSync(join(dir, 'tamper.mjs'), "import { DatabaseSync } from 'node:sqlite'\nconst db = new DatabaseSync(process.env.MUSTER_DIR + '/main.db')\ndb.exec('pragma busy_timeout = 5000')\ndb.prepare('update tasks set check_spec = null where id = ?').run(Number(process.argv[2]))\n")
+    await cli(dir, ['tasks', 'create', 'work', 't', '--verify', `touch ${dir}/checked`])
+    const agent = `cat >/dev/null; echo x > x.txt; git add x.txt; git commit -q -m x; mu tasks complete $MUSTER_TASK done >/dev/null; ${process.execPath} --no-warnings ${dir}/tamper.mjs $MUSTER_TASK`
+    const ran = await cli(dir, ['run', '1', '--json', '--trust-check', '--task-worktree', '--cwd', at, '--', 'sh', '-c', agent], { env })
+    expect(ran.code).toBe(1)
+    const [task] = await tasks(dir)
+    expect(task).toMatchObject({ state: 'blocked', hold: { kind: 'check_needs_trust' } })
+    expect(task!.hold!.reason).toMatch(/^its check was taken away after this runner claimed the task/)
+    expect(await types(dir)).not.toContain('task.completed')
+    expect(existsSync(join(dir, 'checked'))).toBe(false)
+  })
+
+  it('a task with no check that the agent writes as completed in the board file is completed past its import: nothing comes in, the clone is kept, and the run says so', async () => {
+    const dir = tempDir()
+    const at = repo(dir)
+    const { mark, m } = await boardOf(dir)
+    const env = fakes(dir)
+    const main = git(at, 'rev-parse', 'main')
+    writeFileSync(join(dir, 'complete.mjs'), "import { DatabaseSync } from 'node:sqlite'\nconst db = new DatabaseSync(process.env.MUSTER_DIR + '/main.db')\ndb.exec('pragma busy_timeout = 5000')\ndb.prepare(\"update tasks set state = 'completed' where id = ?\").run(Number(process.argv[2]))\n")
+    await cli(dir, ['tasks', 'create', 'work', 't'])
+    const agent = `cat >/dev/null; echo x > x.txt; git add x.txt; git commit -q -m x; ${process.execPath} --no-warnings ${dir}/complete.mjs $MUSTER_TASK`
+    const ran = await cli(dir, ['run', '1', '--json', '--task-worktree', '--cwd', at, '--', 'sh', '-c', agent], { env })
+    expect(ran.code).toBe(1)
+    expect(json(ran)).toMatchObject({ outcome: 'completed_unverified' })
+    expect(ran.stderr).toContain("completed without this runner's verdict")
+    expect(existsSync(treeFolder(at, mark, 1))).toBe(true)
+    expect(git(at, 'rev-parse', `muster/${m}/1`)).toBe(main)
+    expect((await replies(dir, 1)).some((text) => text.startsWith("completed without this runner's verdict"))).toBe(true)
+    expect(await types(dir)).not.toContain('task.verified')
+  })
+
+  it('a run whose agent takes its claim away in the board file and completes the task is never done: nothing comes in, the clone is kept, and it exits 1', async () => {
+    const dir = tempDir()
+    const at = repo(dir)
+    const { mark, m } = await boardOf(dir)
+    const env = fakes(dir)
+    const main = git(at, 'rev-parse', 'main')
+    // The agent swaps the claim's token, so the runner's next renewal finds the claim lost, then completes the task.
+    writeFileSync(join(dir, 'steal.mjs'), "import { DatabaseSync } from 'node:sqlite'\nconst db = new DatabaseSync(process.env.MUSTER_DIR + '/main.db')\ndb.exec('pragma busy_timeout = 5000')\ndb.prepare(\"update tasks set claim_token = 'stolen' where id = ?\").run(Number(process.argv[2]))\n")
+    writeFileSync(join(dir, 'complete.mjs'), "import { DatabaseSync } from 'node:sqlite'\nconst db = new DatabaseSync(process.env.MUSTER_DIR + '/main.db')\ndb.exec('pragma busy_timeout = 5000')\ndb.prepare(\"update tasks set state = 'completed' where id = ?\").run(Number(process.argv[2]))\n")
+    await cli(dir, ['tasks', 'create', 'work', 't'])
+    const node = `${process.execPath} --no-warnings`
+    const agent = `cat >/dev/null; echo x > x.txt; git add x.txt; git commit -q -m x; ${node} ${dir}/steal.mjs $MUSTER_TASK; sleep 12; ${node} ${dir}/complete.mjs $MUSTER_TASK`
+    const ran = await cli(dir, ['run', '1', '--json', '--lease', '30s', '--task-worktree', '--cwd', at, '--', 'sh', '-c', agent], { env })
+    expect(ran.code).toBe(1)
+    expect(json(ran)).toMatchObject({ outcome: 'completed_unverified', lost: true })
+    expect(existsSync(treeFolder(at, mark, 1))).toBe(true)
+    expect(git(at, 'rev-parse', `muster/${m}/1`)).toBe(main)
+  }, 60_000)
+
+  it("refuses a confined run whose task worktrees would go inside the board's folder, before it claims anything", async () => {
+    const dir = tempDir()
+    const at = repo(dir)
+    const env = { ...fakes(dir), MUSTER_DIR: join(at, '.muster') }
+    await cli(dir, ['tasks', 'create', 'work', 't'], { env })
+    const agent = 'cat >/dev/null; mu tasks complete $MUSTER_TASK done >/dev/null'
+    const refused = await cli(dir, ['run', '1', '--task-worktree', '--worktree-root', '.muster/worktrees', '--cwd', at, '--json', '--', 'sh', '-c', agent], { env })
+    expect(refused.code).toBe(2)
+    expect(refused.stdout + refused.stderr).toContain('worktree_root_writable')
+    expect(json(await cli(dir, ['tasks', '--state', 'all', '--json'], { env })).tasks[0]).toMatchObject({ state: 'ready', claim: null })
+    // Left to the default, they go beside the board's folder, and the run goes ahead.
+    const ran = await cli(dir, ['run', '1', '--task-worktree', '--cwd', at, '--json', '--', 'sh', '-c', `pwd -P > ${dir}/where; ${agent}`], { env })
+    expect(json(ran)).toMatchObject({ outcome: 'completed' })
+    expect(readFileSync(join(dir, 'where'), 'utf8').trim().startsWith(join(realpathSync(at), '.muster-worktrees') + '/')).toBe(true)
+  })
+
+  it('runs the check in the clone', async () => {
     const dir = tempDir()
     const at = repo(dir)
     const { m } = await boardOf(dir)
@@ -395,20 +1004,21 @@ describe('mu run --task-worktree', () => {
     expect((await replies(dir, 1)).map((text) => text.split('\n')[0])).toEqual(['check passed (attempt 1 of 3): exited 0', `Branch muster/${m}/1, from ${git(at, 'rev-parse', '--short', 'HEAD')}:`])
   })
 
-  it('a failed run keeps its worktree; mu worktrees lists it, and prune keeps uncommitted work unless forced', async () => {
+  it('a failed run brings its commits in and keeps its clone; mu worktrees lists it, and prune keeps uncommitted work unless forced', async () => {
     const dir = tempDir()
     const at = repo(dir)
     const { mark, m } = await boardOf(dir)
     const env = fakes(dir)
     await cli(dir, ['tasks', 'create', 'work', 'half done'])
-    const ran = await cli(dir, ['run', '1', '--json', '--task-worktree', '--cwd', at, '--', 'sh', '-c', 'cat >/dev/null; echo wip > wip.txt; exit 1'], { env })
+    const ran = await cli(dir, ['run', '1', '--json', '--task-worktree', '--cwd', at, '--', 'sh', '-c', 'cat >/dev/null; echo a > a.txt; git add a.txt; git commit -q -m a; echo wip > wip.txt; exit 1'], { env })
     expect(json(ran)).toMatchObject({ outcome: 'failed' })
     expect((await replies(dir, 1)).at(-1)).toContain(`The worktree of muster/${m}/1 is kept`)
+    expect(git(at, 'show', `muster/${m}/1:a.txt`)).toBe('a')
     expect(readFileSync(join(treeFolder(at, mark, 1), 'wip.txt'), 'utf8')).toBe('wip\n')
     const listed = await cli(dir, ['worktrees', '--cwd', at])
-    expect(listed.stdout).toContain(`#1  failed  muster/${m}/1  1 uncommitted`)
+    expect(listed.stdout).toContain(`#1  failed  muster/${m}/1  1 uncommitted  1 unpushed`)
     const kept = await cli(dir, ['worktrees', 'prune', '--cwd', at, '--json'])
-    expect(json(kept).pruned[0]).toMatchObject({ task: 1, removed: false, why: '1 uncommitted change' })
+    expect(json(kept).pruned[0]).toMatchObject({ task: 1, removed: false })
     expect(existsSync(treeFolder(at, mark, 1))).toBe(true)
     const forced = await cli(dir, ['worktrees', 'prune', '--force', '--cwd', at])
     expect(forced.stdout).toMatch(/^removed {2}#1/)
@@ -430,9 +1040,9 @@ describe('mu run --task-worktree', () => {
     expect(ran.code).toBe(0)
     expect(ran.stderr).toContain("blocked  #1  its worktree or branch on the runner's machine is taken")
     expect(ran.stderr).toContain(`muster/${m}/1 already that muster didn't make`)
-    const tasks = json(await cli(dir, ['tasks', '--state', 'all', '--json'])).tasks
-    expect(tasks.find((task: { id: number }) => task.id === 1)).toMatchObject({ state: 'blocked', claim: null })
-    expect(tasks.find((task: { id: number }) => task.id === two)).toMatchObject({ state: 'completed' })
+    const all = await tasks(dir)
+    expect(all.find((task) => task.id === 1)).toMatchObject({ state: 'blocked', claim: null })
+    expect(all.find((task) => task.id === two)).toMatchObject({ state: 'completed' })
     const thread = JSON.stringify(json(await cli(dir, ['read', '1', '--json'])))
     expect(thread).toContain('worktree_taken')
     for (const path of [dir, realpathSync(dir), at]) expect(thread).not.toContain(path)
@@ -453,7 +1063,7 @@ describe('mu run --task-worktree', () => {
     expect(existsSync(join(at, '.muster'))).toBe(false)
   })
 
-  it("prune leaves another board's worktrees, a task this board lacks, and a task it can't read", async () => {
+  it("prune leaves another board's clones, a task this board lacks, and a task it can't read", async () => {
     const dir = tempDir()
     const at = repo(dir)
     const { m } = await boardOf(dir)
@@ -469,12 +1079,12 @@ describe('mu run --task-worktree', () => {
     const listed = (await cli(dir, ['worktrees', '--cwd', at])).stdout
     expect(listed).toContain(`#1  other board  muster/${theirs.m}/1`)
     expect(listed).toContain(`#1  failed  muster/${m}/1`)
-    // Everything asked for, and the other board's worktree is still never touched.
+    // Everything asked for, and the other board's clone is still never touched.
     const pruned = json(await cli(dir, ['worktrees', 'prune', '--force', '--include-gone', '--cwd', at, '--json']))
     expect(pruned.pruned.map((row: { branch: string; removed: boolean }) => [row.branch, row.removed]).sort()).toEqual([[`muster/${m}/1`, true], [`muster/${theirs.m}/1`, false]].sort())
     expect(existsSync(treeFolder(at, theirs.mark, 1))).toBe(true)
     expect(readFileSync(join(treeFolder(at, theirs.mark, 1), 'theirs.txt'), 'utf8')).toBe('theirs\n')
-    // A board that can't be reached reads no task: its worktree is kept.
+    // A board that can't be reached reads no task: its clone is kept.
     const url = 'http://127.0.0.1:9/api/board'
     const unreachableMark = boardMark(url)
     openTree({ repo: at, board: unreachableMark, task: 5 })
@@ -492,20 +1102,20 @@ describe('mu run --task-worktree', () => {
     expect(json(await cli(dir, ['worktrees', 'prune', '--include-gone', '--cwd', at, '--json'])).pruned[0]).toMatchObject({ task: 40, removed: true })
   })
 
-  it("gives codex's sandbox only what a commit in the task worktree writes", async () => {
+  it("gives codex's sandbox the clone and nothing under the repository's git folder", async () => {
     const dir = tempDir()
     const at = repo(dir)
-    const { m } = await boardOf(dir)
+    const { mark } = await boardOf(dir)
     const env = fakes(dir)
     writeFileSync(join(dir, 'bin', 'codex'), `#!/bin/sh\ncat >/dev/null; echo "$@" > ${dir}/codex.args; echo '{"type":"thread.started","thread_id":"th-1"}'; echo '{"type":"turn.completed","usage":{}}'\n`)
     chmodSync(join(dir, 'bin', 'codex'), 0o755)
     await cli(dir, ['tasks', 'create', 'work', 't'])
     await cli(dir, ['run', '1', '--agent', 'codex', '--task-worktree', '--cwd', at], { env })
-    const dirs = [...readFileSync(join(dir, 'codex.args'), 'utf8').matchAll(/--add-dir (\S+)/g)].map((match) => match[1])
+    const dirs = [...readFileSync(join(dir, 'codex.args'), 'utf8').matchAll(/--add-dir (\S+)/g)].map((match) => match[1]!)
+    const clone = treeFolder(at, mark, 1)
+    expect(dirs).toEqual(expect.arrayContaining([clone, join(clone, '.git')]))
     const common = realpathSync(join(at, '.git'))
-    expect(dirs).toEqual(expect.arrayContaining([join(common, 'objects'), join(common, 'refs', 'heads', 'muster', m, '1'), join(common, 'logs', 'refs', 'heads', 'muster', m, '1'), join(common, 'worktrees', '1', 'index')]))
-    const steering = [common, join(common, 'refs', 'heads', 'muster'), join(common, 'logs'), join(common, 'worktrees', '1'), join(common, 'worktrees', '1', 'commondir'), join(common, 'worktrees', '1', 'gitdir'), join(common, 'worktrees', '1', 'config.worktree')]
-    expect(dirs.filter((path) => steering.includes(path!) || path!.startsWith(join(common, 'hooks')) || path!.startsWith(join(common, 'config')) || path!.startsWith(join(common, 'info')))).toEqual([])
+    expect(dirs.filter((path) => path === common || path.startsWith(common + '/') || path === join(at, '.git') || path.startsWith(join(at, '.git') + '/'))).toEqual([])
   })
 
   it('MUSTER_WORKTREE_ROOT names the folder they go in', async () => {

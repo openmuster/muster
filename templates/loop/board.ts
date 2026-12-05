@@ -958,11 +958,21 @@ async function startWaiting(team: Board): Promise<void> {
   }
 }
 
+/** What the intake triage skips, with LOOP_TRIAGE=1: reports that need no card. When it is unsure, it wakes. */
+const INTAKE_TRIAGE = [
+  'Each event is a new report on a card board: a bug, a feature request or a question from a team\'s tools.',
+  'Skip it only when it plainly needs no work: a thank-you, an auto-reply, an out-of-office, a bot\'s notice, spam, or an empty message.',
+  'Wake for anything else, and set priority high for an outage, data loss or a security problem.',
+].join(' ')
+
 export const watch = {
   // A new report, from anywhere sync or a token brings one: a card held for triage, and the triage workflow asked for.
   intake: {
     tail: { channel: 'cards/', types: ['message.posted'], root: true },
     as: 'intake',
+    // With LOOP_TRIAGE=1 where the daemon starts, a cheap model looks at each new report first, and one that needs no
+    // card is skipped: no card, no triage run, and a wake.skipped event on the report says why. Off unless set.
+    ...(process.env.LOOP_TRIAGE === '1' ? { triage: { instructions: INTAKE_TRIAGE } } : {}),
     run: async ({ event, board: team }) => {
       const owner = await ownerOf(team)
       const message = event.message!
