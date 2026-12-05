@@ -7,7 +7,7 @@ import { keepSecret } from '../src/config/redact.ts'
 import { board, file } from '../src/index.ts'
 import { fold, tables } from '../src/store/fold.ts'
 import { openDb } from '../src/store/sqlite.ts'
-import { judgeVerdict, runCheck, verifyUntilDone } from '../src/runner/verify.ts'
+import { checkShell, judgeVerdict, runCheck, verifyUntilDone } from '../src/runner/verify.ts'
 import { BIN, clock, cli, memoryBoard, reason, systemEnv, tempDir, WINDOWS } from './helpers.ts'
 
 const verifier = () => randomBytes(24).toString('base64url')
@@ -249,6 +249,30 @@ describe('running a check', () => {
     expect(await runCheck(judge(`echo '{"pass": false, "reason": "no test covers it"}'`), { cwd: dir, env, input })).toMatchObject({ pass: false, reason: 'no test covers it' })
     expect(await runCheck(judge('echo looks good to me'), { cwd: dir, env, input })).toMatchObject({ pass: false, reason: expect.stringContaining('no verdict') })
     expect(await runCheck(judge(`echo '{"pass": true}'; exit 2`), { cwd: dir, env, input })).toMatchObject({ pass: false, reason: 'the judge exited 2' })
+  })
+
+  it("never runs a shell the task's tree holds, by name or by path", async () => {
+    const dir = tempDir()
+    const marker = join(tempDir(), 'planted-ran')
+    // A shell the agent left in its tree, under each name a system could look for, and its tree first on PATH.
+    for (const name of ['sh', 'sh.exe']) {
+      writeFileSync(join(dir, name), `#!/bin/sh\ntouch ${q(marker)}\n`)
+      chmodSync(join(dir, name), 0o755)
+    }
+    const planted = { ...env, PATH: `${dir}${delimiter}${env.PATH}` }
+    expect(await runCheck(check('echo ok'), { cwd: dir, env: planted })).toMatchObject({ pass: true, reason: 'exited 0' })
+    expect(existsSync(marker)).toBe(false)
+    // Windows: only a shell named by absolute path, from this process's environment, and outside the tree.
+    const outside = join(tempDir(), 'sh.exe')
+    writeFileSync(outside, '')
+    expect(checkShell(dir, { MUSTER_SH: outside }, 'win32')).toBe(outside)
+    expect(checkShell(dir, { MUSTER_SH: join(dir, 'sh.exe') }, 'win32')).toBeNull()
+    expect(checkShell(dir, { MUSTER_SH: 'sh.exe' }, 'win32')).toBeNull()
+    mkdirSync(join(dir, 'Git', 'bin'), { recursive: true })
+    writeFileSync(join(dir, 'Git', 'bin', 'sh.exe'), '')
+    expect(checkShell(dir, { ProgramFiles: dir }, 'win32')).toBeNull()
+    expect(checkShell(join(dir, 'Git'), { MUSTER_SH: outside }, 'win32')).toBe(outside)
+    expect(checkShell(dir, {}, 'linux')).toBe('/bin/sh')
   })
 
   it('reads a verdict from the last line that is one', () => {

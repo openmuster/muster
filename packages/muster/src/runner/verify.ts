@@ -1,4 +1,6 @@
 import { spawn } from 'node:child_process'
+import { existsSync, realpathSync } from 'node:fs'
+import { win32 } from 'node:path'
 import { redact } from '../config/redact.ts'
 import type { TaskCheck } from '../core/tasks.ts'
 import type { Board } from '../handle.ts'
@@ -39,6 +41,33 @@ export const OUTPUT_MAX = 6000
 
 /** How long a check has between being asked to stop and being killed. */
 const GRACE_MS = 5000
+
+const real = (path: string) => {
+  try {
+    return realpathSync(path)
+  } catch {
+    return path
+  }
+}
+
+/**
+ * The shell a check runs in, by its absolute path: `/bin/sh`, and on Windows the one `MUSTER_SH` names, or Git
+ * for Windows' from where it installs. Never a bare name: Windows looks for one in the child's folder first, the
+ * task's tree, where the agent could have put its own. So `from` is this process's environment, never the
+ * agent's, and a shell inside `cwd` is refused. Null when Windows has none.
+ */
+export function checkShell(cwd: string, from: NodeJS.ProcessEnv = process.env, platform: string = process.platform): string | null {
+  if (platform !== 'win32') return '/bin/sh'
+  const tree = real(cwd)
+  const installs = [from.ProgramFiles, from.ProgramW6432].filter((dir) => dir !== undefined).flatMap((dir) => [win32.join(dir, 'Git', 'bin', 'sh.exe'), win32.join(dir, 'Git', 'usr', 'bin', 'sh.exe')])
+  for (const shell of [from.MUSTER_SH, ...installs]) {
+    if (shell === undefined || !win32.isAbsolute(shell) || !existsSync(shell)) continue
+    const inside = win32.relative(tree, real(shell))
+    if (inside === '' || (inside !== '..' && !inside.startsWith('..\\') && !win32.isAbsolute(inside))) continue
+    return shell
+  }
+  return null
+}
 
 /** The verdict a judge printed: the last line of its output that is a JSON object with a boolean `pass`. */
 export function judgeVerdict(stdout: string): JudgeVerdict | null {
@@ -81,10 +110,11 @@ export function runCheck(check: TaskCheck, options: { cwd: string; env: Record<s
   const command = 'judge' in check ? check.judge : check.command
   return new Promise((resolve) => {
     if (options.signal?.aborted) return resolve({ pass: false, reason: 'stopped before it started', output: '', aborted: true })
-    // Windows has no /bin/sh and no process groups: there the check runs in the sh on PATH, such as Git's, and
-    // stopping it stops that shell alone.
+    const shell = checkShell(options.cwd)
+    if (shell === null) return resolve({ pass: false, reason: "couldn't start: no sh to run it in. Install Git for Windows, or set MUSTER_SH to a sh.exe by its absolute path", output: '', aborted: false })
+    // Windows has no process groups: there, stopping a check stops its shell alone.
     const windows = process.platform === 'win32'
-    const [bin, ...args] = (options.confine ?? ((argv) => argv))([windows ? 'sh' : '/bin/sh', '-c', command])
+    const [bin, ...args] = (options.confine ?? ((argv) => argv))([shell, '-c', command])
     const child = spawn(bin!, args, { cwd: options.cwd, env: options.env, stdio: 'pipe', detached: !windows, windowsHide: true })
     let stdout = ''
     let both = ''

@@ -333,9 +333,11 @@ watchers work as they do on macOS and Linux. What differs:
   on, as Windows has no process groups.
 - **The shell templates need a POSIX shell.** The queue template's
   `start.sh` and `answer.sh`, and any `.sh` a guide shows, run under WSL or
-  Git Bash, not in PowerShell. A task's check (`--verify`) runs in the `sh`
-  on `PATH`, such as Git's, and fails to start without one. `macos()`
-  notifications are for macOS.
+  Git Bash, not in PowerShell. A task's check (`--verify`) runs in Git for
+  Windows' `sh.exe`, from where it installs, or in the one `MUSTER_SH` names
+  by its absolute path. It is never looked up by name, and never taken from
+  the task's folder, where the agent could have left one of its own. Without
+  one, the check fails to start. `macos()` notifications are for macOS.
 
 ## Output
 
