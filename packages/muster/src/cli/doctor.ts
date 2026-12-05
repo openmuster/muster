@@ -4,7 +4,7 @@
 import { existsSync, readdirSync, statSync } from 'node:fs'
 import { delimiter, join } from 'node:path'
 import * as guard from '../daemon/guard.ts'
-import * as launchd from '../daemon/launchd.ts'
+import { managerFor, services } from '../daemon/service.ts'
 import { leftover } from '../config/retired.ts'
 import { Failure } from '../failure.ts'
 import type { Board } from '../handle.ts'
@@ -226,13 +226,16 @@ const daemon: Check = async (context) => {
   if (parked) return problem('daemon', `stopped since ${parked.at}: ${parked.why}`, 'mu daemon reset')
   const retired = leftover()
   if (retired.length) return problem('daemon', `${retired.map((file) => file.path).join(', ')} ${retired.length === 1 ? 'is' : 'are'} no longer read: mu daemon run and mu serve refuse to start`, 'mu daemon status says what to move into a board module')
+  // launchd on macOS, a systemd user unit on Linux: whichever mu daemon install would write.
+  const manager = managerFor(context.env)
+  if (!manager) return ok('daemon', `not installed: mu daemon run runs it here; mu daemon install knows launchd and systemd, not ${process.platform}`)
   let installed = false
   try {
-    installed = typeof process.getuid === 'function' && launchd.loaded(service.name)
+    installed = typeof process.getuid === 'function' && services[manager].loaded(service.name)
   } catch {
     // No service manager to ask.
   }
-  return ok('daemon', installed ? `${launchd.label(service.name)} loaded` : 'not installed: mu daemon run runs it here, mu daemon install at login')
+  return ok('daemon', installed ? `${services[manager].label(service.name)} ${manager === 'systemd' ? 'enabled' : 'loaded'}` : 'not installed: mu daemon run runs it here, mu daemon install at login')
 }
 
 const sync: Check = async (context) => {

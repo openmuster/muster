@@ -54,7 +54,7 @@ machine's, not the board's.
 | `profile` | Always: the [profile](../01-concepts/06-actors.md) you write as, and where it came from | Never |
 | `serve` | `mu serve` would start with `MUSTER_HOST`, `MUSTER_PORT`, `MUSTER_ALLOW_HOSTS` and `oidc.json` as they are, or none of them is set | `MUSTER_HOST` is beyond this machine with no `MUSTER_ALLOW_HOSTS`, `MUSTER_PORT` isn't a number, or `oidc.json` doesn't load |
 | `agents` | Always: which agent CLIs `mu run --agent` can start are on `PATH` | Never |
-| `daemon` | The daemon hasn't stopped restarting, and no file from before board modules is left | Its restart guard stopped it, or `watchers.json`, `sync.json` or `hooks.json` is still in the config folder |
+| `daemon` | The daemon hasn't stopped restarting, and no file from before board modules is left. It also says whether the LaunchAgent (macOS) or the systemd user unit (Linux) is installed | Its restart guard stopped it, or `watchers.json`, `sync.json` or `hooks.json` is still in the config folder |
 | `sync` | Every variable the [board module](../01-concepts/17-board-module.md)'s sync and outgoing webhooks name with `env()` is set, or there is no module | One isn't set, or the module doesn't load |
 | `inbound` | Every [inbound webhook](../03-guides/24-inbound-webhooks.md) the board module declares has its secret set, 16 characters or more, or there is none. It lists each webhook and its channel | A secret isn't set or is shorter, so `mu serve` refuses to start |
 | `cloud` | Each cloud runner and the GitHub App is set up whole, or not at all | One is set up halfway, the App's key file is open to others, or a runner is set up and the board has no URL a sandbox reaches |

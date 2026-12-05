@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:net'
 import type { AddressInfo } from 'node:net'
 import { basename, dirname, join } from 'node:path'
@@ -6,6 +6,8 @@ import { DatabaseSync } from 'node:sqlite'
 import { describe, expect, it } from 'vitest'
 import { FAILING_PAUSE, runDaemon } from '../src/daemon/daemon.ts'
 import { plist } from '../src/daemon/launchd.ts'
+import { managerFor } from '../src/daemon/service.ts'
+import { envFile, unit } from '../src/daemon/systemd.ts'
 import { checkWrite, type Checkable } from '../src/daemon/check.ts'
 import { EXAMPLES, PORTING_URL, RETIRED } from '../src/config/retired.ts'
 import { DELIVERY_ATTEMPTS } from '../src/core/deliveries.ts'
@@ -860,4 +862,99 @@ export default board({
     expect(run.code).toBe(1)
     expect(JSON.parse(run.stderr).error).toMatchObject({ reason: 'timeout', data: { thread: 2 } })
   }, 30_000)
+})
+
+describe('the systemd user unit', () => {
+  it('restarts after a crash but not after a clean exit, starts with the session, and holds no secret', () => {
+    const text = unit({ board: 'main', program: ['/usr/bin/node', '/opt/mu ster/cli.js', 'daemon', 'run', '--module', '/home/ada/100%/$HOME.ts'], dir: '/home/ada/.muster', log: '/home/ada/.config/muster/logs/daemon-main.log', env: { PATH: '/usr/bin:/bin', MUSTER_BOARD: 'main' }, envFile: '/home/ada/.config/systemd/user/muster-daemon-main.env', cwd: '/home/ada/work' })
+    const lines = text.split('\n')
+    expect(lines).toContain('Restart=on-failure')
+    expect(lines).toContain('RestartSec=30')
+    expect(lines).toContain('TimeoutStopSec=60')
+    expect(lines).toContain('StartLimitIntervalSec=0')
+    expect(lines).toContain('WantedBy=default.target')
+    expect(lines).toContain('Type=simple')
+    // Each argument is one word: a space stays inside it, % is not a specifier and $ not a variable.
+    expect(lines).toContain('ExecStart="/usr/bin/node" "/opt/mu ster/cli.js" "daemon" "run" "--module" "/home/ada/100%%/$$HOME.ts"')
+    expect(lines).toContain('Environment="MUSTER_DIR=/home/ada/.muster"')
+    expect(lines).toContain('Environment="PATH=/usr/bin:/bin"')
+    expect(lines).toContain('Environment="MUSTER_BOARD=main"')
+    expect(lines).toContain('EnvironmentFile=/home/ada/.config/systemd/user/muster-daemon-main.env')
+    expect(lines).toContain('WorkingDirectory=/home/ada/work')
+    expect(lines).toContain('StandardOutput=append:/home/ada/.config/muster/logs/daemon-main.log')
+    expect(lines).toContain('StandardError=append:/home/ada/.config/muster/logs/daemon-main.log')
+    // In Environment= only % is special to systemd; a quote and a backslash are escaped.
+    expect(unit({ board: 'a', program: ['x'], log: 'l', env: { ODD: 'a "b" \\c $d 5%' } }).split('\n')).toContain('Environment="ODD=a \\"b\\" \\\\c $d 5%%"')
+    expect(unit({ board: 'a', program: ['x'], log: 'l' })).not.toContain('EnvironmentFile=')
+  })
+
+  it('writes a secret into its environment file, quoted so systemd reads it back as it was', () => {
+    expect(envFile({ GITHUB_TOKEN: 'ghp_value', ODD: 'a "b" \\c $d `e` 5%' })).toBe('GITHUB_TOKEN="ghp_value"\nODD="a \\"b\\" \\\\c \\$d \\`e\\` 5%"\n')
+  })
+})
+
+describe('mu daemon install on Linux (systemctl faked)', () => {
+  it('writes for launchd on macOS, systemd on Linux, and neither elsewhere, unless a stand-in says which', () => {
+    expect([managerFor({}, 'darwin'), managerFor({}, 'linux'), managerFor({}, 'win32')]).toEqual(['launchd', 'systemd', null])
+    expect([managerFor({ MUSTER_SYSTEMCTL: '/x' }, 'darwin'), managerFor({ MUSTER_LAUNCHCTL: '/x' }, 'linux')]).toEqual(['systemd', 'launchd'])
+  })
+
+  /** A systemctl that notes each call, and says a unit is enabled once `enable` ran for it. */
+  const fakeSystemctl = (dir: string, extra = '') => {
+    const calls = join(dir, 'systemctl.calls')
+    const fake = join(dir, 'systemctl')
+    writeFileSync(fake, `#!/bin/sh\n${extra}echo "$@" >> ${calls}\ncase "$2" in enable) touch ${dir}/enabled;; disable) rm -f ${dir}/enabled;; is-enabled) [ -f ${dir}/enabled ] || exit 1;; esac\nexit 0\n`, { mode: 0o755 })
+    return { calls, env: { MUSTER_SYSTEMCTL: fake } }
+  }
+  const seen = (calls: string) => (existsSync(calls) ? readFileSync(calls, 'utf8').trim().split('\n') : [])
+
+  it('writes the unit and an owner-only environment file, reloads, enables and starts it; status, reset and uninstall follow', async () => {
+    const dir = tempDir()
+    const { calls, env } = fakeSystemctl(dir)
+    const secret = { GITHUB_WEBHOOK_SECRET: 'whsec_value' }
+    const unitAt = join(dir, '.config', 'systemd', 'user', 'muster-daemon-main.service')
+    const envAt = join(dir, '.config', 'systemd', 'user', 'muster-daemon-main.env')
+    const installed = await cli(dir, ['daemon', 'install', '--env', 'GITHUB_WEBHOOK_SECRET', '--json'], { env: { ...env, ...secret } })
+    expect(installed.code).toBe(0)
+    expect(JSON.parse(installed.stdout)).toMatchObject({ installed: unitAt, secrets: envAt })
+    expect(seen(calls)).toEqual(['--user show-environment', '--user daemon-reload', '--user enable --now muster-daemon-main.service'])
+    const text = readFileSync(unitAt, 'utf8')
+    expect(text).not.toContain('whsec_value')
+    expect(text).toContain(`EnvironmentFile=${envAt}`)
+    expect(text).toMatch(/^ExecStart=.*"daemon" "run"$/m)
+    expect(readFileSync(envAt, 'utf8')).toBe('GITHUB_WEBHOOK_SECRET="whsec_value"\n')
+    expect(statSync(unitAt).mode & 0o777).toBe(0o600)
+    expect(statSync(envAt).mode & 0o777).toBe(0o600)
+    expect(JSON.parse((await cli(dir, ['daemon', 'status', '--json'], { env })).stdout).installed).toBe(true)
+    // Installing again rewrites both, still owner-only, and restarts what runs; without --env the secrets file goes.
+    chmodSync(unitAt, 0o644)
+    expect((await cli(dir, ['daemon', 'install'], { env })).code).toBe(0)
+    expect(statSync(unitAt).mode & 0o777).toBe(0o600)
+    expect(existsSync(envAt)).toBe(false)
+    expect(readFileSync(unitAt, 'utf8')).not.toContain('EnvironmentFile=')
+    expect(seen(calls).slice(3)).toEqual(['--user is-enabled --quiet muster-daemon-main.service', '--user show-environment', '--user daemon-reload', '--user enable --now muster-daemon-main.service', '--user restart muster-daemon-main.service'])
+    const reset = await cli(dir, ['daemon', 'reset'], { env })
+    expect(reset.stdout).toContain('started   muster-daemon-main.service')
+    expect(seen(calls)).toContain('--user start muster-daemon-main.service')
+    expect((await cli(dir, ['daemon', 'uninstall'], { env })).stdout).toBe(`removed  ${unitAt}\n`)
+    expect(existsSync(unitAt)).toBe(false)
+    expect(seen(calls).slice(-2)).toEqual(['--user disable --now muster-daemon-main.service', '--user daemon-reload'])
+    expect((await cli(dir, ['daemon', 'uninstall'], { env })).stdout).toBe('not installed\n')
+  }, 60_000)
+
+  it('says so clearly on a machine with no systemd, and writes nothing', async () => {
+    const dir = tempDir()
+    const missing = await cli(dir, ['daemon', 'install', '--json'], { env: { MUSTER_SYSTEMCTL: join(dir, 'no-such-systemctl') } })
+    expect(missing.code).toBe(1)
+    expect(JSON.parse(missing.stderr).error).toMatchObject({ reason: 'no_service_manager', message: expect.stringContaining('no systemd user manager') })
+    // systemctl there, but no user manager to talk to, as in a container or a session without one.
+    const { env } = fakeSystemctl(dir, `[ "$2" = show-environment ] && { echo 'Failed to connect to bus: No medium found' >&2; exit 1; }\n`)
+    const unreachable = await cli(dir, ['daemon', 'install'], { env })
+    expect(unreachable.code).toBe(1)
+    expect(unreachable.stderr).toContain('Failed to connect to bus: No medium found')
+    expect(existsSync(join(dir, '.config', 'systemd'))).toBe(false)
+    // Status and uninstall still answer.
+    expect(JSON.parse((await cli(dir, ['daemon', 'status', '--json'], { env: { MUSTER_SYSTEMCTL: join(dir, 'no-such-systemctl') } })).stdout).installed).toBe(false)
+    expect((await cli(dir, ['daemon', 'uninstall'], { env: { MUSTER_SYSTEMCTL: join(dir, 'no-such-systemctl') } })).stdout).toBe('not installed\n')
+  }, 60_000)
 })

@@ -26,6 +26,8 @@ import * as guard from '../daemon/guard.ts'
 import { answer as answerMcp, headerProblem as mcpHeaders } from './mcp.ts'
 import { stopAll as stopMcpTasks } from './mcp-tasks.ts'
 import * as launchd from '../daemon/launchd.ts'
+import { managerFor, services } from '../daemon/service.ts'
+import * as systemd from '../daemon/systemd.ts'
 import { configDir } from './claims.ts'
 import { HELP, helpFor, startHelp } from './help.ts'
 import { SHELLS, completion, type Shell } from './completion.ts'
@@ -1382,42 +1384,53 @@ const commands: Record<string, Command> = {
         }
         return 0
       }
+      // launchd on macOS, a systemd user unit on Linux; none elsewhere, where only install refuses.
+      const manager = managerFor(run.io.env)
+      const service = manager ? services[manager] : null
       if (verb === 'install') {
+        if (!manager) throw new Failure('no_service_manager', `mu daemon install knows launchd on macOS and systemd on Linux, not ${process.platform}.`, { hint: "Run mu daemon run under the supervisor you have, and treat exit 0 as \"don't restart\"." })
         const cliPath = fileURLToPath(new URL('./bin.ts', import.meta.url)).replace(/\/src\/cli\/bin\.ts$/, '/src/cli/bin.ts')
         // A module is recorded by its absolute path, the default one too, and run from the folder it was installed from.
         // The mu that was run, not one a module's project re-exec'd into: that one can vanish with an npm i, and the service with it.
         const program = [process.execPath, invokedAs() ?? process.argv[1] ?? cliPath, 'daemon', 'run', ...(run.module ? ['--module', run.module.path] : [])]
         const log = join(configDir(), 'logs', `daemon-${name}.log`)
-        // launchd starts it with almost no environment: it needs a PATH to find agents and mu, and which board and config.
+        // A service manager starts it with almost no environment: it needs a PATH to find agents and mu, and which board and config.
         const env: Record<string, string> = { PATH: run.io.env.PATH ?? '/usr/bin:/bin' }
         for (const key of ['MUSTER_BOARD', 'MUSTER_CONFIG']) if (run.io.env[key]) env[key] = run.io.env[key]!
         // A board named with --board is the one the service runs, and the one its restart guard is kept for.
         if (str(parsed.flags, 'board') !== undefined) env.MUSTER_BOARD = name
-        // What your sync and watchers need, by name: its value now is written into the file, which only you can read.
+        // What your sync and watchers need, by name: its value now is written into a file only you can read. The
+        // LaunchAgent holds it; a systemd unit names a file of its own beside it, so the unit holds no secret.
+        const secrets: Record<string, string> = {}
         for (const key of list(parsed.flags, 'env')) {
           if (run.io.env[key] === undefined) throw misuse('missing_env', `${key} isn't set, so there is nothing to give the daemon.`)
-          env[key] = run.io.env[key]!
+          secrets[key] = run.io.env[key]!
         }
         // Installing again is trying again: a daemon the restart guard stopped starts afresh.
         guard.reset(guardAt)
         const cwd = process.cwd()
-        const path = launchd.install({ board: name, program, ...(run.io.env.MUSTER_DIR ? { dir: run.io.env.MUSTER_DIR } : {}), env, log, home: run.io.env.HOME ?? homedir(), ...(run.module ? { cwd } : {}) })
-        return print(run, { installed: path, log, ...(run.module ? { module: run.module.path, cwd } : {}) }, () => [`installed  ${path}`, `log        ${log}`, ...(run.module ? [`module     ${run.module.path}`, `cwd        ${cwd}`] : []), 'starts at login, restarts after a crash', list(parsed.flags, 'env').length ? `carries    ${list(parsed.flags, 'env').join(' ')}` : 'pass --env NAME for each secret your sync, watchers or outgoing webhooks need'].join('\n'))
+        const home = run.io.env.HOME ?? homedir()
+        const xdg = run.io.env.XDG_CONFIG_HOME
+        const common = { board: name, program, ...(run.io.env.MUSTER_DIR ? { dir: run.io.env.MUSTER_DIR } : {}), log, ...(run.module ? { cwd } : {}) }
+        const path = manager === 'systemd' ? systemd.install({ ...common, env, secrets, home, ...(xdg ? { xdg } : {}) }) : launchd.install({ ...common, env: { ...env, ...secrets }, home })
+        const kept = manager === 'systemd' && Object.keys(secrets).length ? systemd.envPath(name, home, xdg) : null
+        return print(run, { installed: path, log, ...(kept ? { secrets: kept } : {}), ...(run.module ? { module: run.module.path, cwd } : {}) }, () => [`installed  ${path}`, `log        ${log}`, ...(kept ? [`secrets    ${kept}`] : []), ...(run.module ? [`module     ${run.module.path}`, `cwd        ${cwd}`] : []), 'starts at login, restarts after a crash', list(parsed.flags, 'env').length ? `carries    ${list(parsed.flags, 'env').join(' ')}` : 'pass --env NAME for each secret your sync, watchers or outgoing webhooks need'].join('\n'))
       }
       if (verb === 'uninstall') {
-        const removed = launchd.uninstall({ board: name, home: run.io.env.HOME ?? homedir() })
+        const home = run.io.env.HOME ?? homedir()
+        const removed = manager === 'systemd' ? systemd.uninstall({ board: name, home, ...(run.io.env.XDG_CONFIG_HOME ? { xdg: run.io.env.XDG_CONFIG_HOME } : {}) }) : manager === 'launchd' ? launchd.uninstall({ board: name, home }) : { path: '', wasLoaded: false }
         return print(run, removed, () => (removed.wasLoaded ? `removed  ${removed.path}` : 'not installed'))
       }
       if (verb === 'reset') {
         // The starts counted before the module loaded, too: a module whose install was broken.
         const launched = run.module ? guard.reset(launchGuard(run.module.path)) : null
         const parked = guard.reset(guardAt) ?? launched
-        const installed = launchd.loaded(name)
-        if (installed) launchd.start(name)
+        const installed = service?.loaded(name) ?? false
+        if (installed) service!.start(name)
         return print(run, { reset: parked !== null, started: installed }, () =>
           [
             parked ? `reset     stopped since ${parked.at}` : 'reset     it had not stopped',
-            installed ? `started   ${launchd.label(name)}` : 'not installed: start it with mu daemon run',
+            installed ? `started   ${service!.label(name)}` : 'not installed: start it with mu daemon run',
           ].join('\n'),
         )
       }
@@ -1429,7 +1442,7 @@ const commands: Record<string, Command> = {
         if (loaded) daemonWorkflows(declaredIn(run, loaded))
         // A file from before board modules, left in the config folder: run and serve refuse to start while it is there.
         const retired = leftover().map((file) => file.path)
-        const running = launchd.loaded(name)
+        const running = service?.loaded(name) ?? false
         const watching = loaded ? await moduleWatchers(run) : []
         // The module's sync, by name, and which host holds its lease. Its secrets aren't read: status runs where they aren't.
         const syncHolder = loaded && run.team.sync.length ? ((await run.team.backend.leases?.holder('sync'))?.holder ?? null) : null

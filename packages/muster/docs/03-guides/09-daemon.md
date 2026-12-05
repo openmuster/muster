@@ -1,6 +1,6 @@
 ---
 title: Keep the daemon running
-description: For keeping schedules, watchers and sync running on a Mac across logins and crashes. mu daemon install adds a LaunchAgent per board, and on Linux you run mu daemon run under systemd or another supervisor. mu daemon check proves a watcher or an outgoing webhook answers.
+description: For keeping schedules, watchers and sync running across logins and crashes. mu daemon install adds a LaunchAgent per board on macOS and a systemd user unit on Linux; elsewhere you run mu daemon run under your own supervisor. mu daemon check proves a watcher or an outgoing webhook answers.
 ---
 
 ## Install the daemon on macOS
@@ -17,9 +17,8 @@ mu daemon uninstall
 
 `install` writes a LaunchAgent, a per-user macOS service, for this board and
 loads it. The service starts at login, and launchd, the macOS service
-manager, restarts it after a crash. `install` is for macOS only: on Linux,
-run `mu daemon run` under your own service manager, such as a systemd user
-unit.
+manager, restarts it after a crash. On Linux, `install` writes a systemd
+user unit instead: see [Install the daemon on Linux](#install-the-daemon-on-linux).
 
 The service works like this:
 
@@ -41,6 +40,46 @@ The service works like this:
   [When the daemon keeps crashing](#when-the-daemon-keeps-crashing).
 
 The daemon's log is in `~/.config/muster/logs/`.
+
+## Install the daemon on Linux
+
+The same commands work on Linux, where systemd, the Linux service manager,
+runs the daemon as a user unit:
+
+```bash
+mu daemon install
+mu daemon install --env GITHUB_WEBHOOK_SECRET --env GITHUB_TOKEN
+mu daemon status
+mu daemon uninstall
+```
+
+`install` writes `~/.config/systemd/user/muster-daemon-<board>.service`
+(under `$XDG_CONFIG_HOME` when that is set), then runs
+`systemctl --user daemon-reload` and `systemctl --user enable --now` on it.
+Installing again writes the unit again and restarts it. `uninstall` runs
+`systemctl --user disable --now`, removes the files and reloads.
+
+The unit works like the LaunchAgent, with one difference:
+
+- **The unit sets what the daemon needs.** `PATH`, the board, the config
+  folder and the board module by its absolute path, run from the folder you
+  installed it from, and its log in `~/.config/muster/logs/`.
+- **It restarts after a crash, not after a clean exit.** `Restart=on-failure`
+  with 30 seconds between tries, and systemd never gives up on its own: the
+  [restart guard](#when-the-daemon-keeps-crashing) does that.
+- **Secrets stay out of the unit.** `--env NAME` writes that variable's value
+  now into `muster-daemon-<board>.env` beside the unit, which the unit names
+  as its `EnvironmentFile`. Both files are readable by you alone (mode 600),
+  so `systemctl --user cat` shows no secret.
+
+A user unit starts when you log in and stops when your last session ends.
+To keep the daemon running while you are logged out, and start it at boot,
+turn on lingering for your user once with `loginctl enable-linger`.
+
+On a Linux machine with no systemd user manager, such as a container or a
+session started without one, `install` refuses with `no_service_manager`
+and writes nothing: run `mu daemon run` under the supervisor you have, as
+[the last section](#run-the-daemon-under-systemd-or-another-supervisor) says.
 
 ## Check that a watcher wakes something
 
@@ -96,8 +135,8 @@ board. The secret has to be set where you run it.
 
 ## When the daemon keeps crashing
 
-launchd restarts a crashed daemon after 30 seconds, indefinitely. muster adds
-a restart guard of its own. Before it opens the board, the daemon records
+launchd and the systemd unit restart a crashed daemon after 30 seconds,
+indefinitely. muster adds a restart guard of its own. Before it opens the board, the daemon records
 each start in `~/.config/muster/daemon/`, in a file named for the board and
 its location. A start that ends cleanly removes its record, and a run that
 stays up 2 minutes and [ticks](../01-concepts/09-watchers.md#the-daemon)
@@ -172,6 +211,7 @@ machine.
 
 ## Run the daemon under systemd or another supervisor
 
-The daemon is a plain foreground command, `mu daemon run`. Under systemd or
-any other supervisor, run that, restart it on failure, and treat exit 0 as
+The daemon is a plain foreground command, `mu daemon run`. Where
+`mu daemon install` doesn't fit, such as a system-wide systemd unit or
+another supervisor, run that, restart it on failure, and treat exit 0 as
 "don't restart".

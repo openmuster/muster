@@ -228,4 +228,13 @@ export default board({
     const pkg = JSON.parse(readFileSync(join(import.meta.dirname, '..', 'package.json'), 'utf8')) as { engines: { node: string } }
     expect(NODE_RANGE).toBe(pkg.engines.node)
   })
+  it('the daemon check reads the systemd user unit where mu daemon install writes one', async () => {
+    const dir = tempDir()
+    await cli(dir, ['post', 'dev', 'hello'])
+    const fake = join(dir, 'systemctl')
+    writeFileSync(fake, '#!/bin/sh\n[ "$2" = is-enabled ] && exit 0\nexit 0\n', { mode: 0o755 })
+    expect(named((await checksOf(dir, { MUSTER_SYSTEMCTL: fake })).checks, 'daemon')).toMatchObject({ ok: true, detail: 'muster-daemon-main.service enabled' })
+    // A systemctl that can't be run: not installed, and still ok, since mu daemon run works without one.
+    expect(named((await checksOf(dir, { MUSTER_SYSTEMCTL: join(dir, 'missing') })).checks, 'daemon')).toMatchObject({ ok: true, detail: expect.stringContaining('not installed') })
+  })
 })

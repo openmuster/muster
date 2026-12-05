@@ -1,0 +1,21 @@
+import * as launchd from './launchd.ts'
+import * as systemd from './systemd.ts'
+
+/** The service managers `mu daemon install` writes for. */
+export type Manager = 'launchd' | 'systemd'
+
+/**
+ * Which one keeps the daemon on this machine: launchd on macOS, systemd on Linux, none elsewhere. A
+ * `MUSTER_SYSTEMCTL` or `MUSTER_LAUNCHCTL` set says which, as the program to call, so a stand-in works anywhere.
+ */
+export function managerFor(env: Record<string, string | undefined>, platform: string = process.platform): Manager | null {
+  if (env.MUSTER_SYSTEMCTL) return 'systemd'
+  if (env.MUSTER_LAUNCHCTL) return 'launchd'
+  return platform === 'darwin' ? 'launchd' : platform === 'linux' ? 'systemd' : null
+}
+
+/** What `status`, `reset` and `mu doctor` ask of either: the service's name, whether it is installed, and to start it. */
+export const services: Record<Manager, { label: (board: string) => string; loaded: (board: string) => boolean; start: (board: string) => void }> = {
+  launchd: { label: launchd.label, loaded: (board) => launchd.loaded(board), start: (board) => launchd.start(board) },
+  systemd: { label: systemd.unitName, loaded: systemd.loaded, start: systemd.start },
+}
