@@ -190,6 +190,7 @@ export function file(options: FileOptions = {}): Backend {
       finish: async (request) => deliveries.finish(ctx(), request),
       advance: async (caller, request) => deliveries.advance(ctx(), caller, request),
       refuse: async (request) => deliveries.refuse(ctx(), request),
+      skip: async (request) => deliveries.skip(ctx(), request),
       cause: async (request) => deliveries.cause(ctx(), request),
     },
     onAppend: (listener) => open().onAppend(listener),

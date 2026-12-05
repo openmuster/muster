@@ -111,6 +111,11 @@ export function pointer(context: WatchContext): Record<string, string> {
     env.MUSTER_BATCH_FIRST = String(context.batch.first)
     env.MUSTER_BATCH_LAST = String(context.batch.last)
   }
+  // What a triage said, as its enums only: its reason is a model's words about a stranger's text, so it stays out.
+  if (context.triage) {
+    env.MUSTER_TRIAGE_PRIORITY = context.triage.priority
+    if (context.triage.label !== undefined) env.MUSTER_TRIAGE_LABEL = context.triage.label
+  }
   if (watcher.as !== null) env.MUSTER_PROFILE = watcher.as
   // The board the handle has, whatever this process's environment says: a module may name its own.
   const where = board.backend.where

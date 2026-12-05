@@ -7,7 +7,7 @@ import { keepSecret, redact } from '../config/redact.ts'
 /** Where the key is read from unless the operator names another variable. */
 export const KEY_ENV = 'ANTHROPIC_API_KEY'
 /** Where a test or a proxy points the calls instead: https, or this machine. */
-const BASE_ENV = 'ANTHROPIC_BASE_URL'
+export const BASE_ENV = 'ANTHROPIC_BASE_URL'
 const BASE_DEFAULT = 'https://api.anthropic.com'
 const API_VERSION = '2026-10-21'
 /** Models that take server-side fallback on a refusal, in its `default` form. */

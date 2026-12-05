@@ -93,6 +93,7 @@ A claim's token and its verifier never appear in an event a reader gets.
 | `budget.set` | `channel`, `usd` |
 | `cursor.dropped` | `name`, `owner`, `seq`: `mu board drop-cursor` forgot the cursor `name`, kept by the actor `owner` (null for sync's own), which stood at `seq`. `by` is who dropped it. It is in no channel, so no read, feed or watcher shows it |
 | `wake.refused` | `seq`, `hops`, `limit`, and `watcher`, `hook` or `workflow` with its name: that one didn't wake for event `seq`, which was `hops` from a person, past `limit`. By `board`, on the refused event's thread. It wakes nothing itself |
+| `wake.skipped` | `watcher`, `seq`, `count`, `last` and `triage`: `{ priority, reason, label, model, tokens: { input, output } }`. That watcher's triage said not to wake for event `seq` (and the `count` events up to `last` the run would have stood for). By `board`, on that event's thread. It wakes nothing itself |
 
 ## Filtering by type
 

@@ -1,4 +1,7 @@
 import { Failure } from '../failure.ts'
+import { isEnv, nameOf, type Env } from '../config/env.ts'
+import { KEY_ENV } from '../llm/anthropic.ts'
+import { TRIAGE_MAX_INPUT_TOKENS, TRIAGE_MAX_TOKENS, TRIAGE_MODEL, TRIAGE_TIMEOUT } from '../llm/triage.ts'
 import { channelScope, forName, kindsValid, labelFilter, profileName } from '../model.ts'
 import type { Task } from '../core/tasks.ts'
 import type { FeedEvent, Filter } from '../core/reads.ts'
@@ -17,6 +20,38 @@ export type WatchEvent =
   | (Omit<FeedEvent, 'type' | 'message' | 'task'> & { type: MessageType; message: Message; task?: undefined })
   | (Omit<FeedEvent, 'type' | 'message' | 'task'> & { type: TaskType; task: Task; message?: undefined })
   | (Omit<FeedEvent, 'type' | 'message' | 'task'> & { type: OtherType; message?: undefined; task?: undefined })
+
+
+/**
+ * A model's look at a wake before it happens: declared beside the watcher, off unless given. The model
+ * reads the events the run would stand for and your instructions, and answers whether to wake, how
+ * urgently, why, and one of `labels` when there are some. No answer (an error, a timeout, the cap) wakes
+ * as if there were no triage. The event text it reads can argue with it: it saves runs, it guards nothing.
+ */
+export type Triage = {
+  /** What to wake for and what to skip, in your words: these are the model's instructions, and the board's text never is. */
+  instructions: string
+  /** The variable that holds the model key, named with `env()`: the one `mu judge` reads unless given. Read when the host starts. */
+  key?: Env
+  /** Default `claude-haiku-5-5`. */
+  model?: string
+  /** Labels the model picks one of, given to the run as `triage.label`. Up to 20. */
+  labels?: string[]
+  /** The most tokens one answer may use. Default 2048. */
+  maxTokens?: number
+  /** The most input tokens one call may send, estimated before it is sent. Default 20000. */
+  maxInputTokens?: number
+  /** The most tokens this watcher's triage may use in a day (UTC, on the board's clock), counted by this host process. Unset, no cap. */
+  dailyTokens?: number
+  /** How long one try may take. Default `30s`. */
+  timeout?: Duration
+}
+
+/** What the triage said about the wake a run is for, when the watcher has one and it answered. */
+export type TriageDecision = { priority: 'low' | 'normal' | 'high'; reason: string; label?: string }
+
+/** A triage as `board()` checked it. */
+export type CheckedTriage = { instructions: string; key: string; model: string; labels?: string[]; maxTokens: number; maxInputTokens: number; dailyTokens?: number; timeout: number }
 
 /** A length of time: milliseconds, or `500ms`, `30s`, `5m`, `1h`. */
 export type Duration = number | `${number}${'ms' | 's' | 'm' | 'h'}`
@@ -48,6 +83,12 @@ export type WatchContext = {
    * filter })` reads them.
    */
   batch?: Batch
+  /**
+   * With `triage`, what the model said about this wake when it said to wake: how urgent, why, and one of the
+   * watcher's labels. Undefined when the watcher has no triage, or the triage gave no answer. The reason is the
+   * model's words about text anyone may have written: read it as such.
+   */
+  triage?: TriageDecision
 }
 
 /** What one gathered run stands for: how many events, the first and last of them, and what they were gathered by. */
@@ -89,10 +130,15 @@ export type Watch = {
    * unless given. `Infinity` wakes it for every event, for a watcher that only tells a person or keeps a record.
    */
   hopLimit?: number
+  /**
+   * A cheap model's look before each run: whether to wake, how urgently, and a label. Off unless given; see
+   * `Triage`. A skip is recorded as a `wake.skipped` event; no answer wakes as if there were no triage.
+   */
+  triage?: Triage
 }
 
 /** A watcher as `board()` checked it: its name beside it, its lengths of time in milliseconds. */
-export type Watcher = Omit<Watch, 'timeout' | 'coalesce' | 'debounceMs' | 'maxWaitMs'> & { name: string; timeout: number; coalesce?: number; debounceMs?: number; maxWaitMs?: number }
+export type Watcher = Omit<Watch, 'timeout' | 'coalesce' | 'debounceMs' | 'maxWaitMs' | 'triage'> & { name: string; timeout: number; coalesce?: number; debounceMs?: number; maxWaitMs?: number; triage?: CheckedTriage }
 
 export const DEFAULT_TIMEOUT = 60_000
 const DAY = 86_400_000
@@ -106,13 +152,46 @@ export function millis(value: unknown): number | null {
 }
 
 const NAME = /^[a-z0-9][a-z0-9_.-]{0,63}$/
-const WATCH_KEYS = new Set(['tail', 'run', 'as', 'timeout', 'coalesce', 'debounceMs', 'batchBy', 'batchMax', 'maxWaitMs', 'hopLimit'])
+const WATCH_KEYS = new Set(['tail', 'run', 'as', 'timeout', 'coalesce', 'debounceMs', 'batchBy', 'batchMax', 'maxWaitMs', 'hopLimit', 'triage'])
 /** The most events one gathered run stands for. */
 export const MAX_BATCH = 500
 const FILTER_KEYS = new Set(['channel', 're', 'labels', 'by', 'mentions', 'text', 'types', 'kinds', 'for', 'root'])
 
 const wrong = (name: string, why: string) => new Failure('invalid_watch', `Watcher "${name}" ${why}`, { exit: 2 })
 const wrongWatch = wrong
+
+const TRIAGE_KEYS = new Set(['instructions', 'key', 'model', 'labels', 'maxTokens', 'maxInputTokens', 'dailyTokens', 'timeout'])
+const LABEL = /^[a-z0-9][a-z0-9_-]{0,31}$/
+const MODEL = /^[a-z0-9][a-z0-9._-]{0,99}$/
+const whole = (value: unknown, least: number, most: number) => typeof value === 'number' && Number.isSafeInteger(value) && value >= least && value <= most
+
+function checkTriage(name: string, given: unknown): CheckedTriage {
+  if (given === null || typeof given !== 'object' || Array.isArray(given)) throw wrong(name, 'has a "triage" that isn\'t an object: { instructions, key?, model?, labels? }.')
+  const triage = given as Record<string, unknown>
+  for (const key of Object.keys(triage)) if (!TRIAGE_KEYS.has(key)) throw wrong(name, `has "${key}" in its triage, which it doesn't take. It takes ${[...TRIAGE_KEYS].join(', ')}.`)
+  if (typeof triage.instructions !== 'string' || !triage.instructions.trim()) throw wrong(name, 'has a triage with no "instructions": what to wake for and what to skip, in your words.')
+  if (triage.key !== undefined && !isEnv(triage.key)) throw wrong(name, `has a triage "key" that isn't named with env(): key: env('${KEY_ENV}'). The key itself is never in the module.`)
+  if (triage.model !== undefined && !(typeof triage.model === 'string' && MODEL.test(triage.model))) throw wrong(name, 'has a triage "model" that isn\'t a model ID, such as "claude-haiku-5-5".')
+  const labels = triage.labels
+  if (labels !== undefined && !(Array.isArray(labels) && labels.length >= 1 && labels.length <= 20 && labels.every((label) => typeof label === 'string' && LABEL.test(label)) && new Set(labels).size === labels.length))
+    throw wrong(name, 'has triage "labels" that aren\'t a list of 1 to 20 different labels, each lowercase letters, numbers, "_" and "-", up to 32.')
+  if (triage.maxTokens !== undefined && !whole(triage.maxTokens, 1, 64_000)) throw wrong(name, 'has a triage "maxTokens" that isn\'t a whole number from 1 to 64000.')
+  if (triage.maxInputTokens !== undefined && !whole(triage.maxInputTokens, 100, 1_000_000)) throw wrong(name, 'has a triage "maxInputTokens" that isn\'t a whole number from 100 to 1000000.')
+  if (triage.dailyTokens !== undefined && !whole(triage.dailyTokens, 1, Number.MAX_SAFE_INTEGER)) throw wrong(name, 'has a triage "dailyTokens" that isn\'t a whole number of 1 or more.')
+  const timeout = triage.timeout === undefined ? TRIAGE_TIMEOUT : millis(triage.timeout)
+  if (timeout === null || timeout < 1 || timeout > 10 * 60_000) throw wrong(name, 'has a triage "timeout" that isn\'t a length of time from 1ms to 10m, such as "30s".')
+  return {
+    instructions: triage.instructions,
+    key: triage.key === undefined ? KEY_ENV : nameOf(triage.key as Env),
+    model: (triage.model as string | undefined) ?? TRIAGE_MODEL,
+    ...(labels !== undefined ? { labels: [...(labels as string[])] } : {}),
+    maxTokens: (triage.maxTokens as number | undefined) ?? TRIAGE_MAX_TOKENS,
+    maxInputTokens: (triage.maxInputTokens as number | undefined) ?? TRIAGE_MAX_INPUT_TOKENS,
+    ...(triage.dailyTokens !== undefined ? { dailyTokens: triage.dailyTokens as number } : {}),
+    timeout,
+  }
+}
+
 
 /** Runs a check that throws a misuse, and says which watcher it was about. */
 function namedWith<T>(name: string, what: string, check: () => T, fail: (name: string, why: string) => Failure = wrong): T {
@@ -186,6 +265,7 @@ export function checkWatchers(watch: unknown): Watcher[] {
     if (maxWaitMs === null || (maxWaitMs !== undefined && debounceMs !== undefined && (maxWaitMs < debounceMs || maxWaitMs > DAY))) throw wrong(name, 'has a "maxWaitMs" that isn\'t a length of time from its "debounceMs" to 24h.')
     const hopLimit = given.hopLimit
     if (hopLimit !== undefined && !(hopLimit === Infinity || (typeof hopLimit === 'number' && Number.isSafeInteger(hopLimit) && hopLimit >= 0))) throw wrong(name, 'has a "hopLimit" that isn\'t a whole number of 0 or more, or Infinity.')
+    const triage = given.triage === undefined ? undefined : checkTriage(name, given.triage)
     return {
       name,
       tail,
@@ -197,6 +277,7 @@ export function checkWatchers(watch: unknown): Watcher[] {
       ...(batchMax !== undefined ? { batchMax: batchMax as number } : {}),
       ...(given.as !== undefined ? { as: given.as as string } : {}),
       ...(hopLimit !== undefined ? { hopLimit: hopLimit as number } : {}),
+      ...(triage !== undefined ? { triage } : {}),
     }
   })
 }
