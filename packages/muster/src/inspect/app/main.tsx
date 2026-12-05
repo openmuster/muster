@@ -1,4 +1,4 @@
-import { Activity, Bell, Hash, ListTodo, Menu, Paperclip, Tag, UserPlus, X } from 'lucide-react'
+import { Activity, Bell, Hash, ListTodo, Menu, Paperclip, Search, Tag, UserPlus, X } from 'lucide-react'
 import { useEffect, useReducer, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode, type RefObject } from 'react'
 import { createRoot } from 'react-dom/client'
 import type { FeedEvent, ThreadSummary } from '../../core/reads.ts'
@@ -8,6 +8,7 @@ import type { JoinRecord } from '../../serve/joins.ts'
 import { ACTIONS, actionsFor, announcements, FIRST_RUN, firstRun, GLYPH, initial, link, openCount, reduce, refusal, requestFor, staleClaims, TABS, tasksFor, unchanged, who, type Kept, type Tab, type TaskAction, type Viewer } from './store.ts'
 import { MARK_PATH } from '../mark.ts'
 import { useKeys, type Binding } from './keys.ts'
+import { paletteItems, said as sayCount, SEARCH_MIN, searchItems, type Item } from './palette.ts'
 import { notices, permission, show, type Permission } from './notify.ts'
 import { ICON, ICON_SMALL, STYLE } from './style.ts'
 
@@ -376,7 +377,7 @@ function App() {
   }
   /** J and K move down and up the rows that open, in the views that are lists to work through. */
   const move = (by: 1 | -1) => () => {
-    if (keys || asking || (view.kind !== 'tasks' && view.kind !== 'activity')) return false
+    if (keys || palette || asking || (view.kind !== 'tasks' && view.kind !== 'activity')) return false
     const rows = Array.from(document.querySelectorAll<HTMLElement>('main .rows [data-row]'))
     if (rows.length === 0) return false
     const at = rows.indexOf(document.activeElement as HTMLElement)
@@ -440,6 +441,32 @@ function App() {
     if (!document.activeElement || document.activeElement === document.body) actionsBar.current?.focus()
   }
   /** Does an action, asks first for one that asks, or for an answer, goes to the box it is typed in. */
+  // The palette, over the page like the list of keys: what had the focus gets it back when it closes.
+  const [palette, setPalette] = useState(false)
+  const paletteFrom = useRef<HTMLElement | null>(null)
+  const openPalette = () => {
+    paletteFrom.current = document.activeElement as HTMLElement | null
+    setMenu(false)
+    setPalette(true)
+  }
+  const closePalette = () => {
+    setPalette(false)
+    paletteFrom.current?.focus()
+  }
+  /** Goes where a palette item points, or does its action on the open task. */
+  const choose = (item: Item) => {
+    closePalette()
+    if (item.kind === 'action') return start(item.action)
+    if (item.kind === 'channel') return go(`/c/${encodeURIComponent(item.path)}`)
+    if (item.kind === 'task') {
+      // In the tab you are on when it lists the task, else among them all; Escape comes back to its row.
+      const tab = view.kind === 'tasks' && tasksFor(state, view.tab).some((each) => each.id === item.id) ? view.tab : 'all'
+      from.current = `task-${item.id}`
+      return go(`/?${new URLSearchParams({ state: tab, thread: String(item.id) })}`)
+    }
+    from.current = `thread-${item.kind === 'message' ? item.thread : item.id}`
+    go(`/c/${encodeURIComponent(item.channel)}?thread=${item.kind === 'message' ? item.thread : item.id}`)
+  }
   const start = (action: TaskAction) => {
     if (action === 'answer') replyBox.current?.focus()
     else if (ACTIONS.find((each) => each.action === action)!.asks) {
@@ -454,8 +481,8 @@ function App() {
     does: first.does,
     run: () => {
       // A key pressed while an action is on its way does nothing, and nothing else either.
-      if (acting.current && !keys && available.some((each) => ACTIONS.find((item) => item.action === each)!.key === first.key)) return true
-      const action = keys || asking ? undefined : ACTIONS.find((each) => each.key === first.key && available.includes(each.action))
+      if (acting.current && !keys && !palette && available.some((each) => ACTIONS.find((item) => item.action === each)!.key === first.key)) return true
+      const action = keys || palette || asking ? undefined : ACTIONS.find((each) => each.key === first.key && available.includes(each.action))
       if (!action) return false
       start(action.action)
       return true
@@ -468,9 +495,10 @@ function App() {
     {
       keys: ['Escape'],
       shown: 'esc',
-      does: 'close this list, a question, the menu, or the thread, back on its row',
+      does: 'close this list, the palette, a question, the menu, or the thread, back on its row',
       run: () => {
         if (keys) showKeys(false)
+        else if (palette) closePalette()
         else if (asking) stopAsking()
         else if (menu) setMenu(false)
         else if (thread !== null) {
@@ -480,7 +508,8 @@ function App() {
         return true
       },
     },
-    { keys: ['?'], shown: '?', does: 'show every key', run: () => (showKeys(!keys), true) },
+    { keys: ['?'], shown: '?', does: 'show every key', run: () => (palette ? false : (showKeys(!keys), true)) },
+    { keys: ['/'], shown: '/', does: 'jump to a task, channel or thread, or search the board', run: () => (keys || palette ? false : (openPalette(), true)) },
     ...actionKeys,
   ]
   useKeys(bindings)
@@ -546,6 +575,10 @@ function App() {
         </nav>
         <nav>
           <Link href="/joins" go={go} on={view.kind === 'joins'}><UserPlus size={ICON} /> requests to join</Link>
+          {/* The palette, for a screen with no keyboard to press / on. */}
+          <button className="find" onClick={openPalette}>
+            <Search size={ICON} /> jump to or search
+          </button>
           {alerts === 'default' && (
             <button className="ask" onClick={() => void Notification.requestPermission().then(setAlerts, () => setAlerts(permission()))}>
               <Bell size={ICON} /> notify me of mentions
@@ -741,6 +774,7 @@ function App() {
           })()}
         </section>
       )}
+      {palette && <Palette known={{ tasks: state.tasks, channels: state.channels, threads: state.threads, open: task, actions: available }} onChoose={choose} onClose={closePalette} />}
       {keys && (
         <>
           <div className="veil" onClick={() => showKeys(false)} />
@@ -836,6 +870,83 @@ function JoinRow(props: { join: JoinRecord; onAnswered: () => void; onError: (me
         </div>
       )}
     </div>
+  )
+}
+
+/**
+ * The palette: a box over the page that lists where to jump as you type, and then what the board's search
+ * found. The keys stay in the box: ↓ and ↑ move through the list, Enter goes, Esc closes. A search is asked
+ * a beat after you stop typing, and an answer to anything but what the box says now is dropped, so a slow
+ * one never replaces a newer.
+ */
+function Palette(props: { known: Parameters<typeof paletteItems>[1]; onChoose: (item: Item) => void; onClose: () => void }) {
+  const [query, setQuery] = useState('')
+  const [active, setActive] = useState(0)
+  const [found, setFound] = useState<{ query: string; messages: Message[] } | null>(null)
+  const [failed, setFailed] = useState<string | null>(null)
+  const asked = useRef(0)
+  const typed = query.trim()
+  const searching = typed.length >= SEARCH_MIN && found?.query !== typed && failed === null
+  useEffect(() => {
+    const ask = ++asked.current
+    setFailed(null)
+    if (typed.length < SEARCH_MIN) return
+    const timer = setTimeout(() => {
+      call<{ messages: Message[] }>('search', [{ text: typed, limit: 20 }]).then(
+        (answer) => ask === asked.current && setFound({ query: typed, messages: answer.messages }),
+        (error: Error) => ask === asked.current && setFailed(error.message),
+      )
+    }, 150)
+    return () => clearTimeout(timer)
+  }, [typed])
+  const local = paletteItems(query, props.known)
+  const items = [...local, ...(found && found.query === typed ? searchItems(found.messages, local) : [])]
+  const at = Math.min(active, Math.max(0, items.length - 1))
+  // In braces: a browser's scrollIntoView may answer with a promise, which an effect would take for its cleanup.
+  useEffect(() => {
+    document.getElementById(`palette-${items[at]?.key}`)?.scrollIntoView({ block: 'nearest' })
+  }, [at, items[at]?.key])
+  return (
+    <>
+      <div className="veil" onClick={props.onClose} />
+      {/* The focus stays in the box: a press anywhere else on the palette doesn't take it, so the page under it hears nothing. */}
+      <section className="palette" role="dialog" aria-label="jump to" onMouseDown={(event) => event.target instanceof HTMLInputElement || event.preventDefault()}>
+        <input
+          autoFocus
+          role="combobox"
+          aria-label="jump to or search"
+          aria-expanded="true"
+          aria-controls="palette-list"
+          aria-autocomplete="list"
+          aria-activedescendant={items[at] ? `palette-${items[at].key}` : undefined}
+          value={query}
+          placeholder="#id, a channel, a thread, or words to search"
+          onChange={(event) => (setQuery(event.target.value), setActive(0))}
+          onKeyDown={(event) => {
+            if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+              event.preventDefault()
+              if (items.length) setActive((at + (event.key === 'ArrowDown' ? 1 : items.length - 1)) % items.length)
+            } else if (event.key === 'Enter') {
+              event.preventDefault()
+              if (items[at]) props.onChoose(items[at])
+            } else if (event.key === 'Escape') {
+              event.preventDefault()
+              props.onClose()
+            } else if (event.key === 'Tab') event.preventDefault()
+          }}
+        />
+        {/* One line, always there: how many it lists, and whether the board is still being searched. */}
+        <p className="count" role="status" aria-live="polite">{failed ? `${sayCount(items.length, false)}; the search failed: ${failed}` : sayCount(items.length, searching)}</p>
+        <div className="list" role="listbox" id="palette-list" aria-label="results">
+          {items.map((item, n) => (
+            <div key={item.key} id={`palette-${item.key}`} role="option" aria-selected={n === at} className={n === at ? 'on' : undefined} onClick={() => props.onChoose(item)}>
+              <span className="text">{item.label}</span>
+              <span className="meta">{item.kind === 'action' ? <kbd>{item.hint}</kbd> : item.hint}</span>
+            </div>
+          ))}
+        </div>
+      </section>
+    </>
   )
 }
 
