@@ -687,6 +687,17 @@ dependent one last); and the LaunchAgent, loaded for a scratch board, where it
 sent a scheduled message, was restarted by launchd after being killed, and was
 removed again.
 
+Run for real on 5 Dec 2026, on macOS with Claude Code 2.1.337: `mu run --sandbox`
+in a new worktree, where the agent edited a file, committed and completed its
+task; a run whose working folder held the board's keys, refused before it
+claimed; and outside text sandboxing a bypassed run. For that, a signed
+inbound webhook made a task on a board served on this machine, and
+`mu run --bypass-permissions` on it said why it ran sandboxed. The agent
+declined the task's request to write `CLAUDE.md` and blocked the task, so
+the lock on instruction files wasn't reached live; the escape suite covers it
+against a scripted model. Not run live: Linux, Codex with `--sandbox`,
+Windows, and a task with text from sync.
+
 Run for real on 22 Nov 2026: GitHub sync, against a live private repository
 reached through a tunnel. Issues, comments both ways, edits, deletes, state,
 a board-started issue, pull requests, CI results, a review, a merge, refused
