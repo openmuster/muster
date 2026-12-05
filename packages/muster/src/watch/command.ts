@@ -100,6 +100,8 @@ export function pointer(context: WatchContext): Record<string, string> {
     MUSTER_EVENT: String(event.seq),
     MUSTER_EVENT_TYPE: event.type,
     MUSTER_ATTEMPT: String(context.attempt),
+    // The handle muster made for this run: what the command writes through mu is stamped one hop further on.
+    MUSTER_CAUSE: context.cause,
   }
   if (watcher.as !== null) env.MUSTER_PROFILE = watcher.as
   // The board the handle has, whatever this process's environment says: a module may name its own.

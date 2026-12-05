@@ -60,6 +60,20 @@ or Notion, or sends scheduled messages.
   time they pass twice fires once. An expression or zone that isn't one, or
   an expression that never fires, is refused as `invalid_schedule`. Opening a
   board with this release adds two columns to its `schedules` table.
+- Agents that wake each other stop at a hop limit. Each event records what
+  caused it (`data.cause`): the event that woke the run that wrote it, and its
+  hops from a person, one more than that event's. What a person, sync or an
+  inbound webhook writes is 0 hops. A run muster starts gets `MUSTER_CAUSE`, a
+  handle muster signs, so what it writes through `mu` or the handle is
+  stamped without the agent passing anything; the board reads the hops from
+  its log. An event more hops from a person than the board module's
+  `hopLimit` (8 unless set) wakes no watcher, is sent to no outgoing webhook
+  and starts no workflow. A watcher or hook can set its own `hopLimit`;
+  `Infinity` makes an audit hook that sees every event. A delivery has the
+  event's hops and a handle a receiver writes back with, so a loop through
+  a receiver stops too. Each refusal is a `wake.refused` event on the thread, a line in the
+  host's log, and a count in `mu daemon status`. The limit stops loops; it
+  is not an access control.
 - `mu doctor` checks this machine's setup and says what to run for each
   problem: the Node version and `node:sqlite`, the board, the file modes of
   the board, signing keys and claims, the profile, `mu serve`'s settings,

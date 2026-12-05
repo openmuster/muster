@@ -3,7 +3,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import type { Backend } from '../backend/types.ts'
 import { VERSION } from '../version.ts'
 import { cursorAhead, Failure, misuse } from '../failure.ts'
-import { profileName, WORKFLOWS_PROFILE, type Caller, type Permission } from '../model.ts'
+import { parseCause, profileName, WORKFLOWS_PROFILE, type Caller, type Permission } from '../model.ts'
 import { memoryRegistry, mintToken, PERMISSIONS, type MintRequest, type Registry } from './tokens.ts'
 import { verify, type Claims } from './token.ts'
 import { normalCode } from './joins.ts'
@@ -199,7 +199,10 @@ export function createHandler(options: ServeOptions) {
     const profile = claims.profile ?? (typeof asked === 'string' && asked.length > 0 ? profileName(asked) : null)
     // The daemon's own profile: what it writes as marks a workflow's run, so only the board itself writes as it.
     if (profile === WORKFLOWS_PROFILE && claims.can) throw new Failure('forbidden', `Only the board itself writes as ${WORKFLOWS_PROFILE}.`, { hint: 'Use another profile.' })
-    return { principal: claims.sub, profile, ...(claims.can ? { can: claims.can, meter: claims.sub.startsWith('oidc:') ? '' : (claims.jti ?? claims.profile ?? '') } : {}), ...(claims.noSync ? { noSync: true as const } : {}), ...(claims.profile ? { profileHeld: true as const } : {}), ...(claims.jti ? { token: claims.jti } : {}) }
+    // What woke the run making the request, as its header says. The policy reads the event again, and
+    // ignores one the caller can't read: the most a caller can do is leave it out, and write as a person.
+    const cause = parseCause(typeof req.headers['x-muster-cause'] === 'string' ? req.headers['x-muster-cause'] : null)
+    return { principal: claims.sub, profile, ...(cause ? { cause } : {}), ...(claims.can ? { can: claims.can, meter: claims.sub.startsWith('oidc:') ? '' : (claims.jti ?? claims.profile ?? '') } : {}), ...(claims.noSync ? { noSync: true as const } : {}), ...(claims.profile ? { profileHeld: true as const } : {}), ...(claims.jti ? { token: claims.jti } : {}) }
   }
   /**
    * The caller the owner's `authenticate` names for a request with no token. Nobody, or a hook that fails, is

@@ -2,7 +2,7 @@ import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
 import { Failure, misuse } from '../failure.ts'
 import { actorId, channelScope, inScope, KIND, labelFilter, matchesLabels, profileName, type By, type Caller, type Message } from '../model.ts'
 import { append, type Draft } from '../store/log.ts'
-import { allowed, authorize, byOf, findMessage, fingerprintBy, limitOf, messageFor, once, type Context, type IdempotencyMatch } from './context.ts'
+import { allowed, appendAs, authorize, byOf, findMessage, fingerprintBy, limitOf, messageFor, once, type Context, type IdempotencyMatch } from './context.ts'
 import { hooks, post, type PostRequest } from './messages.ts'
 
 export const LEASE_MIN_S = 30
@@ -304,7 +304,7 @@ export function setBudget(ctx: Context, caller: Caller, request: { channel: stri
   if (request.usd !== null && !(Number.isFinite(request.usd) && request.usd > 0)) throw misuse('invalid_budget', 'A budget is an amount in dollars, more than 0.')
   if (caller.can !== undefined && !allowed(caller, channel, 'manage')) throw new Failure('forbidden', `You can't set a budget for "${channel}".`)
   return ctx.db.write(() => {
-    append(ctx.db, { type: 'budget.set', by: byOf(caller), channel, data: { channel, usd: request.usd } }, ctx.now().toISOString())
+    appendAs(ctx, caller, { type: 'budget.set', by: byOf(caller), channel, data: { channel, usd: request.usd } }, ctx.now().toISOString())
     return { channel, usd: request.usd, spent: spent(ctx, channel) }
   })
 }

@@ -23,7 +23,43 @@ export type Caller = {
    * server for a delivery it verified, never by a request.
    */
   inbound?: string
+  /**
+   * A cause handle muster gave the run that is writing (see `CAUSE_HANDLE`): the policy checks it was made
+   * by this board, reads the event it names from the log, and stamps what the caller writes one hop further
+   * from a person. Anything else, or none, and what it writes is a person's: 0 hops.
+   */
+  cause?: string
 }
+
+/**
+ * What the board stamps on an event a woken run wrote, as `data.cause`: the event that woke the run, and how
+ * many hops this event is from a person, one more than that event's. A person's write has none: 0 hops.
+ */
+export type Cause = { seq: number; hops: number }
+
+/** How many hops an event is from a person: what the board stamped on it, or 0 for one it stamped nothing on. */
+export const hopsOf = (event: { data: Record<string, unknown> }): number => {
+  const hops = (event.data.cause as { hops?: unknown } | undefined)?.hops
+  return typeof hops === 'number' && Number.isSafeInteger(hops) && hops >= 0 ? hops : 0
+}
+
+/** The type of the event that records a refused wake. It wakes nothing itself, so a refusal is never refused again. */
+export const WAKE_REFUSED = 'wake.refused'
+
+/** A number of hops, as a sentence says it: `1 hop`, `4 hops`. */
+export const hopsText = (hops: number): string => `${hops} ${hops === 1 ? 'hop' : 'hops'}`
+
+/** The hop limit a board module gets unless it names one: an event more hops than this from a person wakes no watcher or workflow. */
+export const HOP_LIMIT = 8
+
+/**
+ * The shape of a cause handle, as `MUSTER_CAUSE` and the `x-muster-cause` header carry it: `v1.<seq>.<expires>.<mac>`.
+ * Only the board's host can make one; `src/core/causes.ts` makes and checks them.
+ */
+export const CAUSE_HANDLE = /^v1\.(\d{1,15})\.(\d{1,15})\.([A-Za-z0-9_-]{43})$/
+
+/** A cause handle from the environment or a header, when it has a handle's shape; null for anything else. */
+export const parseCause = (text: string | undefined | null): string | null => (typeof text === 'string' && CAUSE_HANDLE.test(text.trim()) ? text.trim() : null)
 
 /**
  * The profile the daemon writes a workflow's runs as. Only the board itself may write as it: a caller held

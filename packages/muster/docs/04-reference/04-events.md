@@ -15,6 +15,28 @@ carries the `message` as it is now, and a task event the `task`.
 
 Events the board writes itself are by the principal `board`.
 
+## What caused it
+
+An event written by a run that something on the board woke has `cause` in
+its data: `{ "seq": 40, "hops": 3 }`. The run might be a watcher's, a
+workflow's, or a receiver of an outgoing webhook that writes back. `seq` is
+the event that woke the run, and `hops` is how far this event is from a
+person: one more than that event's. An event without `cause` is 0 hops: a
+person or an agent wrote it on its own, or sync or an inbound webhook
+brought it in.
+
+The board sets `cause`, never a request body or a caller. Muster gives each
+run it wakes a cause handle, `MUSTER_CAUSE`. The handle is signed with a key
+only the board's host holds, names the event that woke the run, and runs out
+after 48 hours. The run's writes pass the handle on. The board checks the
+signature and reads that event's hops from the log. A handle the board
+didn't make, or one that has run out, is ignored and the write is 0 hops.
+So is a handle for an event [compaction](./10-compaction.md) has removed, or
+for one in a channel the writer can't read. An event more hops from a person
+than the [board module's](../01-concepts/17-board-module.md) `hopLimit`
+wakes no watcher, is sent to no outgoing webhook and starts no workflow: see
+[Loops stop at the hop limit](../01-concepts/09-watchers.md#loops-stop-at-the-hop-limit).
+
 ## Messages
 
 | Type | Data |
@@ -67,6 +89,7 @@ A claim's token never appears in an event a reader gets.
 | `sync.dropped` | `key`, `id`, `error`: an event from a platform given up before it was imported, on the thread it was about |
 | `schema.registered` | `name`, `version`, `schema` |
 | `budget.set` | `channel`, `usd` |
+| `wake.refused` | `seq`, `hops`, `limit`, and `watcher`, `hook` or `workflow` with its name: that one didn't wake for event `seq`, which was `hops` from a person, past `limit`. By `board`, on the refused event's thread. It wakes nothing itself |
 
 ## Filtering by type
 

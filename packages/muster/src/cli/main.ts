@@ -53,7 +53,7 @@ import { isLoopback, listen, type Authenticate } from '../serve/server.ts'
 import { boardKey, dropRetiredKeys, retiredKeys, rotateKey } from '../serve/token.ts'
 import { loadOidc } from '../serve/oidc.ts'
 import { armInbound } from '../serve/inbound.ts'
-import { actorId, fileName, INVISIBLE, profileName } from '../model.ts'
+import { actorId, fileName, INVISIBLE, parseCause, profileName, WAKE_REFUSED } from '../model.ts'
 import { fileURLToPath } from 'node:url'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -125,6 +125,28 @@ async function moduleWatchers(run: Run) {
       return { name: watcher.name, tail: watcher.tail, as: watcher.as, holder: held?.holder ?? null, lag: behind }
     }),
   )
+}
+
+/** How far back `mu daemon status` looks for wake-ups refused at the hop limit, in events. */
+const REFUSED_LOOK = 5000
+
+/**
+ * The wake-ups refused at the hop limit in the latest stretch of the log: how many, and the latest. A
+ * loop that was stopped is something to look at, so status says so; `mu tail --type wake.refused` lists them.
+ */
+async function refusedWakes(run: Run): Promise<{ limit: number; count: number; latest: number | null; looked: number }> {
+  const root = (run.team as unknown as Record<symbol, () => Board>)[ROOT]!()
+  const head = await root.head()
+  const read = (after: number) => root.events({ after, filter: { types: [WAKE_REFUSED] }, limit: 1000, through: head })
+  // A board compacted past that stretch reads what it holds.
+  const page = await read(Math.max(0, head - REFUSED_LOOK)).catch((error) => {
+    if ((error as { reason?: string }).reason === 'cursor_compacted') return read(0)
+    throw error
+  })
+  const latest = page.events.at(-1)
+  // The limit the latest refusal was past, as it recorded it: a watcher or hook may have its own.
+  const limit = typeof latest?.data.limit === 'number' ? latest.data.limit : run.team.hopLimit
+  return { limit, count: page.events.length, latest: latest?.seq ?? null, looked: REFUSED_LOOK }
 }
 
 /** What a module declares, by name, for the check against workflows.json. */
@@ -1448,10 +1470,12 @@ const commands: Record<string, Command> = {
         const syncHolder = loaded && run.team.sync.length ? ((await run.team.backend.leases?.holder('sync'))?.holder ?? null) : null
         const syncing = loaded ? run.team.sync.map((each) => ({ key: each.key, type: each.type, env: each.env, holder: syncHolder })) : []
         const sending = loaded ? await moduleHooks(run) : []
+        // Status reads what it can: a board it can't open has its own line elsewhere, and this one waits.
+        const refused = await refusedWakes(run).catch(() => null)
         const module = run.module ? { path: run.module.path, ...(run.module.error ? { error: run.module.error.toJSON() } : {}), watchers: watching, sync: syncing, ...(sending.length ? { hooks: sending } : {}) } : null
         // A module watcher nothing holds is declared and not running: the module may be fine, and nothing hosts it.
         const idle = watching.filter((watcher) => watcher.holder === null)
-        return print(run, { installed: running, parked: kept.parked ? { ...kept.parked, retry: guard.retryAt(kept.parked) } : null, starts: recent, module, ...(retired.length ? { retired } : {}) }, () =>
+        return print(run, { installed: running, parked: kept.parked ? { ...kept.parked, retry: guard.retryAt(kept.parked) } : null, starts: recent, module, ...(refused ? { hops: refused } : {}), ...(retired.length ? { retired } : {}) }, () =>
           [
             `service   ${running ? 'loaded' : 'not installed'}`,
             kept.parked ? `stopped   since ${kept.parked.at}: ${kept.parked.why} It tries again at ${guard.retryAt(kept.parked)}, or now with mu daemon reset.` : `restarts  ${recent} quick starts in ${guard.RESTART_WINDOW / 60_000} minutes; it stops at ${guard.RESTART_LIMIT}`,
@@ -1460,6 +1484,7 @@ const commands: Record<string, Command> = {
             ...syncing.map((each) => `sync      ${each.key}  ${each.type}${each.env.length ? `  reads ${each.env.join(' ')}` : ''}  ${each.holder ? `held by ${each.holder}` : 'not running'}`),
             ...sending.map((hook) => `hook      ${hook.name}  ${new URL(hook.url).host}  ${tailText(hook.tail)}  ${hook.holder ? `held by ${hook.holder}` : 'not running'}  ${hook.lag === null ? 'not started' : `lag ${hook.lag}${hook.lag >= LAG_PAGE ? '+' : ''}`}`),
             ...(idle.length || (sending.length && !sending[0]!.holder) ? [`warning   declared but not started: ${[...idle.map((watcher) => watcher.name), ...(sending.length && !sending[0]!.holder ? sending.map((hook) => hook.name) : [])].join(' ')}. Run mu daemon run or mu serve with this module, or start() it in your own process.`] : []),
+            ...(refused && refused.count > 0 ? [`warning   ${refused.count} ${refused.count === 1 ? 'wake-up' : 'wake-ups'} refused at the hop limit in the last ${refused.looked} events, the latest at ${refused.latest}, past a limit of ${refused.limit}: a loop was stopped. mu wait --type wake.refused --after ${refused.latest! - 1} shows it.`] : []),
             ...retired.map((path) => `warning   ${path} is no longer read: mu daemon run and mu serve refuse to start until it is moved into a board module and deleted.`),
           ].join('\n'),
         )
@@ -1907,8 +1932,9 @@ async function runAgent(run: Run, parsed: Parsed, onKind?: (kind: string) => voi
   }
   const leaseS = (Date.parse(claimed.task.claim!.until) - Date.now()) / 1000
   const env: Record<string, string> = { MUSTER_TASK: String(task), ...(me.profile ? { MUSTER_PROFILE: me.profile } : {}), ...pairs(list(parsed.flags, 'env'), 'env') }
-  // With the board's address goes what its owner said of the network it is on, or the agent's own mu would refuse it.
-  for (const name of ['MUSTER_DIR', 'MUSTER_BOARD', 'MUSTER_URL', 'MUSTER_TOKEN', 'MUSTER_CONFIG', 'MUSTER_INSECURE_HTTP']) if (run.io.env[name]) env[name] = run.io.env[name]!
+  // With the board's address goes what its owner said of the network it is on, or the agent's own mu would refuse it,
+  // and what woke this run, so what the agent writes is one hop further from a person than what woke it.
+  for (const name of ['MUSTER_DIR', 'MUSTER_BOARD', 'MUSTER_URL', 'MUSTER_TOKEN', 'MUSTER_CONFIG', 'MUSTER_INSECURE_HTTP', 'MUSTER_CAUSE']) if (run.io.env[name]) env[name] = run.io.env[name]!
   const timeout = str(parsed.flags, 'timeout')
   // An agent that worked this task before picks its own session back up: it remembers what it read and tried.
   const before = (await run.team.readThread({ id: task })).message.labels
@@ -2331,7 +2357,7 @@ async function cloudTask(run: Run, parsed: Parsed, where: string, agent: (typeof
     agent: { ...agent, command: () => ({ bin: 'mu', args: inner }) },
     prompt: '',
     // A claim made for it here is the one it takes there: the claim's token, for this task alone.
-    env: { MUSTER_AGENT_ENV: passed.join(','), ...(held.claimToken ? { MUSTER_CLAIM_TOKEN: held.claimToken } : {}) },
+    env: { MUSTER_AGENT_ENV: passed.join(','), ...(held.claimToken ? { MUSTER_CLAIM_TOKEN: held.claimToken } : {}), ...(parseCause(run.io.env.MUSTER_CAUSE) ? { MUSTER_CAUSE: run.io.env.MUSTER_CAUSE! } : {}) },
     board: { url, token },
     ...(modelKey ? { model: { key: modelKey } } : {}),
     ...(repo ? { repo, install: !on(parsed.flags, 'no-install') } : {}),

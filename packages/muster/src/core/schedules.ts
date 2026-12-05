@@ -2,7 +2,7 @@ import { Failure, misuse } from '../failure.ts'
 import { channelPath, messageText, type By, type Caller } from '../model.ts'
 import { append } from '../store/log.ts'
 import { checkBlocks } from './blocks.ts'
-import { allowed, authorize, byOf, findMessage, messageFor, type Context } from './context.ts'
+import { allowed, appendAs, authorize, byOf, findMessage, messageFor, type Context } from './context.ts'
 import { nextFire, parseCron, zoneOf, type Cron } from './cron.ts'
 
 export type Schedule = {
@@ -110,8 +110,9 @@ export function create(ctx: Context, caller: Caller, request: ScheduleRequest): 
       const going = (ctx.db.raw.prepare('select count(*) as n from schedules where canceled = 0 and next_at is not null and jti = ?').get(caller.token) as { n: number }).n
       if (going >= SCHEDULES_MAX) throw new Failure('too_many_schedules', `This token has ${SCHEDULES_MAX} schedules going, which is the most it may.`, { hint: 'Cancel one with mu schedule cancel, or ask whoever runs the board.' })
     }
-    const event = append(
-      ctx.db,
+    const event = appendAs(
+      ctx,
+      caller,
       { type: 'schedule.created', by: byOf(caller), channel, thread, data: { thread, text, first: first.toISOString(), every: request.every ?? null, ...(cron ? { cron: cron.text, tz } : {}), times: request.every === undefined && cron === null ? 1 : (request.times ?? null), until: request.until ?? null, ...(caller.token ? { jti: caller.token } : {}), ...(request.noSync === true || caller.noSync === true ? { noSync: true } : {}) } },
       now.toISOString(),
     )
@@ -142,7 +143,7 @@ export function cancel(ctx: Context, caller: Caller, request: { id: number }): S
     if (!mine(caller, schedule) && !manages) throw new Failure('not_yours', `Schedule ${request.id} isn't yours to cancel.`)
     // Its own to cancel, and canceling is a write: it takes what making the schedule took.
     if (!manages) authorize(caller, schedule.channel, 'post')
-    if (!schedule.canceled) append(ctx.db, { type: 'schedule.canceled', by: byOf(caller), channel: schedule.channel, thread: schedule.thread, data: { id: schedule.id } }, ctx.now().toISOString())
+    if (!schedule.canceled) appendAs(ctx, caller, { type: 'schedule.canceled', by: byOf(caller), channel: schedule.channel, thread: schedule.thread, data: { id: schedule.id } }, ctx.now().toISOString())
     return find(ctx, request.id)!
   })
 }

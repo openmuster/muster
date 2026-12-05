@@ -77,7 +77,7 @@ describe('outgoing webhooks', () => {
     await pointing.team.post({ channel: 'work/api', text: 'the customer is Initech' })
     await pointing.run()
     expect(JSON.stringify(there.got[0]!.body)).not.toContain('Initech')
-    expect(Object.keys(there.got[0]!.body.event).sort()).toEqual(['at', 'by', 'channel', 'seq', 'thread', 'type'])
+    expect(Object.keys(there.got[0]!.body.event).sort()).toEqual(['at', 'by', 'channel', 'hops', 'seq', 'thread', 'type'])
 
     const whole = setUp(there.url, { body: 'event' })
     await whole.run()
