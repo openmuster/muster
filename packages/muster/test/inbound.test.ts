@@ -338,21 +338,69 @@ describe('the mapping', () => {
 })
 
 describe('names and limits', () => {
-  it('an undeclared name is 404, answered as a route the board does not have, naming none it does', async () => {
-    const { serving, deliver } = await served({ alerts: ALERTS, deploys: { ...ALERTS, secret: env('MUSTER_TEST_DEPLOYS_SECRET'), channel: 'ops/deploys' } })
-    const body = JSON.stringify(PAYLOAD)
-    const unknown = await deliver('alertz', body, signed(body))
-    const route = await fetch(`${new URL(serving.url).origin}/elsewhere`, { method: 'POST', body: '{}' })
-    expect([unknown.status, unknown.body]).toEqual([404, { error: { reason: 'not_found', message: 'No such route.' }, exit: 1 }])
-    expect(await route.json()).toEqual(unknown.body)
-    expect(JSON.stringify(unknown.body)).not.toMatch(/alerts|deploys/)
+  /** Everything a sender sees of an answer: its status, its headers but the time, and its body as bytes. */
+  const seen = async (url: string, init: RequestInit) => {
+    const res = await fetch(url, init)
+    const headers: Record<string, string> = {}
+    res.headers.forEach((value, name) => {
+      if (name !== 'date') headers[name] = value
+    })
+    return { status: res.status, headers, body: await res.text() }
+  }
+  const body = JSON.stringify(PAYLOAD)
+  const large = JSON.stringify({ alert: { name: 'big', summary: 'x'.repeat(256 * 1024) } })
+  const json = { 'content-type': 'application/json' }
+
+  it.each([
+    ['a signature made with another secret', () => ({ method: 'POST', headers: { ...json, ...signed(body, { secret: 'not-the-secret-0123456789' }) }, body }), 401],
+    ['a signature over another body', () => ({ method: 'POST', headers: { ...json, ...signed('{}') }, body }), 401],
+    ['no signature at all', () => ({ method: 'POST', headers: json, body }), 401],
+    ['a bearer token', () => ({ method: 'POST', headers: { ...json, 'muster-delivery': 'd-1', authorization: `Bearer ${SECRET}` }, body }), 401],
+    ['a GET', () => ({ method: 'GET' }), 400],
+    ['a body over 256 KB', () => ({ method: 'POST', headers: { ...json, ...signed(large) }, body: large }), 413],
+    ['a delivery ID with a "."', () => ({ method: 'POST', headers: { ...json, ...signed(body), 'muster-delivery': 'phone.41' }, body }), 400],
+  ])('without the secret, an undeclared name is answered as a declared one is: %s', async (_, request, status) => {
+    const { serving, logs } = await served({ alerts: ALERTS, deploys: { ...ALERTS, secret: env('MUSTER_TEST_DEPLOYS_SECRET'), channel: 'ops/deploys' } }, { [VAR]: SECRET, MUSTER_TEST_DEPLOYS_SECRET: `${SECRET}-deploys` })
+    const init = request() as RequestInit
+    const known = await seen(`${serving.url}/inbound/alerts`, init)
+    const unknown = await seen(`${serving.url}/inbound/alertz`, init)
+    expect(known.status).toBe(status)
+    expect(unknown).toEqual(known)
+    expect(unknown.body).not.toMatch(/alerts|deploys/)
+    // The owner can still tell a sender with a wrong URL from one with a wrong secret.
+    if (status === 401) expect(logs.at(-1)).toBe('refused inbound alertz: no inbound webhook has that name')
+  })
+
+  it('a name that could be no webhook is refused as an undeclared one, and kept out of the log', async () => {
+    const { serving, logs } = await served()
+    const init = { method: 'POST', headers: { ...json, ...signed(body) }, body }
+    const known = await seen(`${serving.url}/inbound/alerts`, { ...init, headers: { ...init.headers, 'muster-signature': 'v1=00' } })
+    const odd = await seen(`${serving.url}/inbound/Not%20A%20Name`, init)
+    expect([odd.status, odd.body]).toEqual([known.status, known.body])
+    expect(logs.at(-1)).toBe('refused inbound a name no webhook can have: no inbound webhook has that name')
+  })
+
+  it('while the secrets cannot be read, every name answers 503 alike', async () => {
+    const { serving } = await served({ alerts: ALERTS }, {})
+    const init = { method: 'POST', headers: { ...json, ...signed(body) }, body }
+    const known = await seen(`${serving.url}/inbound/alerts`, init)
+    expect(known.status).toBe(503)
+    expect(await seen(`${serving.url}/inbound/alertz`, init)).toEqual(known)
+  })
+
+  it('a board whose module declares no inbound webhook answers every name as a route it does not have', async () => {
+    const { serving } = await served({})
+    const unknown = await seen(`${serving.url}/inbound/alerts`, { method: 'POST', headers: { ...json, ...signed(body) }, body })
+    const route = await seen(`${new URL(serving.url).origin}/elsewhere`, { method: 'POST', body: '{}' })
+    expect([unknown.status, JSON.parse(unknown.body)]).toEqual([404, { error: { reason: 'not_found', message: 'No such route.' }, exit: 1 }])
+    expect(route.body).toBe(unknown.body)
   })
 
   it('refusals past the allowance are 429 with Retry-After, and a good delivery is still taken', async () => {
     const { time, deliver, messages } = await served()
-    const body = JSON.stringify(PAYLOAD)
     const { burst, every } = LIMITS.inbound
-    for (let i = 0; i < burst; i++) expect((await deliver(i % 2 ? 'alerts' : 'nope', body, i % 2 ? {} : signed(body))).status).toBe(i % 2 ? 401 : 404)
+    // An undeclared name and a declared one refused both count: one allowance, whichever the caller tries.
+    for (let i = 0; i < burst; i++) expect((await deliver(i % 2 ? 'alerts' : 'nope', body, i % 2 ? {} : signed(body))).status).toBe(401)
     const limited = await deliver('alerts', body, {})
     expect([limited.status, limited.retryAfter, limited.body.error?.reason]).toEqual([429, String(Math.ceil(every / 1000)), 'rate_limited'])
     // The unknown name is answered the same way once the allowance is spent.
