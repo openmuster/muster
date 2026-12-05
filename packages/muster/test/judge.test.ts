@@ -316,7 +316,7 @@ describe('mu judge as a task check', () => {
   })
 
   /** An agent that counts its runs in `runs`, then says the task is done. */
-  const counted = (dir: string) => `cat >/dev/null; echo run >> ${dir}/runs; mu tasks complete $MUSTER_TASK "notes in NOTES.md" >/dev/null`
+  const counted = (dir: string) => `cat >/dev/null; echo run >> '${dir.split(sep).join('/')}/runs'; mu tasks complete $MUSTER_TASK "notes in NOTES.md" >/dev/null`
   const runs = (dir: string) => readFileSync(join(dir, 'runs'), 'utf8').trim().split('\n').length
   const taskOf = async (dir: string) => JSON.parse((await cli(dir, ['tasks', '--state', 'all', '--json'])).stdout).tasks[0]
 

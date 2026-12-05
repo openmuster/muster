@@ -613,7 +613,7 @@ describe('mu run with a check', () => {
   it('mu tasks run holds a task whose check cannot run, and says so', async () => {
     const dir = tempDir()
     await cli(dir, ['tasks', 'create', 'work', 't', '--judge', `echo '{"pass": false, "unavailable": true, "reason": "the API is down"}'`])
-    const ran = await cli(dir, ['tasks', 'run', '1', '--', 'true'])
+    const ran = await cli(dir, ['tasks', 'run', '1', '--', process.execPath, '-e', ''])
     expect(ran.code).toBe(1)
     expect(ran.stdout).toContain('blocked 1')
     expect(ran.stderr).toContain("blocked  #1  its check couldn't run")
