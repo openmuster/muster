@@ -1140,6 +1140,7 @@ describe('sync: GitHub threads the board never saw opened', () => {
     }
   }
 
+  // 1600 issues through a board on disk: about 55 s on a Windows runner, and up to twice that on a slow one.
   it('more changes in one second than a catch-up can read: it goes past that second, says so, and does not read the same page forever', async () => {
     const second = '2026-01-01T00:20:00Z'
     const items = Array.from({ length: 1600 }, (_, index) => openIssue(100 + index, second))
@@ -1163,7 +1164,7 @@ describe('sync: GitHub threads the board never saw opened', () => {
     await backend.syncTick()
     expect(asked.length).toBe(done)
     backend.close()
-  })
+  }, WINDOWS ? 240_000 : undefined)
 
   it('a change made during a catch-up moves to the end of the list, and the page after it is not shifted past anything', async () => {
     const items = Array.from({ length: 250 }, (_, index) => openIssue(100 + index, new Date(Date.UTC(2026, 0, 1, 0, 1) + index * 1000).toISOString()))
