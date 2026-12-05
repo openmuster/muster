@@ -270,8 +270,9 @@ Replace it anyway. Where everything muster keeps lives is on
     own claims and git's shared objects and refs
   - git's hooks and config: `.git/hooks`, git's config files, a config file
     git's config includes from a folder the agent writes, read now or not,
-    and the hooks folder `core.hooksPath` names, such as husky's `.husky`,
-    with the top folder in the working folder that holds it
+    and the hooks folder `core.hooksPath` names in the config git reads now,
+    such as husky's `.husky`, with the top folder in the working folder that
+    holds it
   - the `etc/npmrc` of each toolchain install folder it reads, where
     `npm config set --global` keeps a registry token
   - every host you didn't name
@@ -284,10 +285,18 @@ Replace it anyway. Where everything muster keeps lives is on
     the pre-commit framework, or a hook that runs your tests. Review the diff
     before you commit or push, or use `git commit --no-verify` and
     `git push --no-verify`. Those skip the `pre-commit`, `commit-msg` and
-    `pre-push` hooks. They don't skip `prepare-commit-msg`,
-    `reference-transaction`, `post-commit`, `post-checkout` or `post-merge`.
+    `pre-push` hooks. They don't skip others, such as `prepare-commit-msg`,
+    `reference-transaction`, `post-commit`, `post-checkout` and `post-merge`.
     Where a runner such as lefthook runs those, review the diff before you
     run git in the folder.
+  - A `core.hooksPath` set only in an include git doesn't read now, such as
+    an `includeIf` for another branch, names a hooks folder that isn't
+    locked.
+  - git config that names a program in the working folder runs what the
+    agent wrote there: `core.fsmonitor`, filters, diff and merge drivers,
+    and `!` aliases. Check what your config names with
+    `git config --show-origin --list`, and review what the agent wrote
+    before you run git in that folder.
   - The agent can move any branch or tag, `main` included. In a worktree it
     writes all of the repository's `refs/`. In a plain repository it writes
     `.git/refs`, `HEAD` and `packed-refs`, which sit in the working folder.

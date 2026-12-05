@@ -202,7 +202,7 @@ claimed answers `task_ready`, with the claim to run first.
 | `detach_unsupported` | `--detach` was asked of an E2B run, whose stored credentials only `mu run` removes |
 | `timeout_too_long` | The run wouldn't fit in the longest an E2B sandbox lives: an hour, or `MUSTER_E2B_MAX_LIFETIME` |
 | `sandbox_unsupported` | A sandboxed run was asked of an agent muster can't confine, or without a sandbox plan |
-| `sandbox_unavailable` | `--sandbox` was asked on a machine that can't sandbox Claude Code (`mu doctor` says why), or with a Claude Code older than the first that can. No task was claimed. Or git can't expand the name in an include of the folder's git config, so muster can't tell which config git would run: the task was given back. Also a hold's kind: `--bypass-permissions` on a task with synced text runs sandboxed, and couldn't here, so the task was blocked with why |
+| `sandbox_unavailable` | `--sandbox` was asked on a machine that can't sandbox Claude Code (`mu doctor` says why), or with a Claude Code older than the first that can. No task was claimed. Or git can't list the folder's git config, or expand an include's name in it. The task was given back. Also a hold's kind: `--bypass-permissions` on a task with outside text runs sandboxed, and couldn't here, so the task was blocked with why |
 | `sandbox_and_bypass` | `--sandbox` was given with `--bypass-permissions` |
 | `sandbox_and_full` | `--sandbox` was given with `--full` |
 | `allow_host_needs_sandbox` | `--allow-host` was given without `--sandbox`, so nothing limits the agent's network |

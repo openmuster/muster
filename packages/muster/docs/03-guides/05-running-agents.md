@@ -182,7 +182,7 @@ With Claude Code, the sandbox holds the agent to this:
 | --- | --- |
 | Reads and writes | Its working folder (`--cwd`) |
 | Writes | The board's folder when the board is a file, its own claims, and, in a git worktree, the repository's shared objects and refs |
-| Reads | Your tools on `PATH`, with the install folder of each one a version manager keeps, muster's own package, git's global files, and nothing else under your home folder. A `PATH` folder inside a folder the agent writes opens nothing beyond itself |
+| Reads | Your tools on `PATH`, with the install folder of each one a version manager keeps, muster's own package, git's global files, and nothing else under your home folder. A `PATH` folder inside a folder the agent writes opens nothing beyond itself. muster checks a `PATH` entry as given and where its links end, not each link between. One that passes through a link in a folder the agent writes opens, in the next run, whatever the agent points that link at. Keep `PATH` folders, and the links to them, out of the working folder |
 | Never reads | `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.netrc`, `~/.npmrc`, `~/.docker/config.json`, `~/.config/gh`, `~/.kube`, `~/.claude/.credentials.json`, git and cargo credentials, muster's `keys/` folder, and the `etc/npmrc` of each install folder it reads |
 | Reaches | The board's host, if the board is served, and the hosts you name with `--allow-host` |
 | Sees | An empty model key in the commands it runs |
@@ -193,25 +193,38 @@ branch or tag, `main` included. In a worktree it writes all of the
 repository's `refs/`. In a plain repository it writes `.git/refs`, `HEAD`
 and `packed-refs`, because they sit in the working folder.
 
-With Claude Code, the agent can't write git's hooks or config:
+With Claude Code, the agent can't write these hooks and config files:
 
 - `.git/hooks` and git's config files
 - a config file that git's config includes from a folder the agent writes,
   whether git reads it now or only on another branch
-- the hooks folder that `core.hooksPath` names, such as husky's `.husky`,
-  and the top folder in the working folder that holds it
+- the hooks folder that `core.hooksPath` names in the config git reads now,
+  such as husky's `.husky`, and the top folder in the working folder that
+  holds it
 
 That top folder is locked whole. With `core.hooksPath=.github/hooks`, the
 agent can't write anything in `.github`, your workflows included.
+
+Two kinds of git config still run what the agent wrote:
+
+- **A `core.hooksPath` git doesn't read now:** one set only in an include
+  git skips, such as an `includeIf` for another branch, names a hooks
+  folder that isn't locked.
+- **A program in the working folder:** config that names one runs the file
+  the agent wrote there. That covers `core.fsmonitor`, filters, diff and
+  merge drivers, and `!` aliases.
+
+Check what your config names with `git config --show-origin --list`, and
+review what the agent wrote before you run git in that folder.
 
 A hook that runs files or config from the working folder still runs what
 the agent wrote there. Hook runners such as lint-staged, lefthook and the
 pre-commit framework read their config from it. A hook that runs your tests
 runs the agent's. Review the diff before you commit or push, or use
 `git commit --no-verify` and `git push --no-verify`. Those skip the
-`pre-commit`, `commit-msg` and `pre-push` hooks. They don't skip
-`prepare-commit-msg`, `reference-transaction`, `post-commit`,
-`post-checkout` or `post-merge`. Where a runner such as lefthook runs
+`pre-commit`, `commit-msg` and `pre-push` hooks. They don't skip others,
+such as `prepare-commit-msg`, `reference-transaction`, `post-commit`,
+`post-checkout` and `post-merge`. Where a runner such as lefthook runs
 those, review the diff before you run git in the folder.
 
 ### With Codex
@@ -400,7 +413,7 @@ Use something else when:
 | `sandbox_unavailable` from `mu run --sandbox` | This machine can't sandbox Claude Code: bwrap or socat is missing, or Ubuntu's AppArmor stops bwrap. Follow the hint, and install the profile above |
 | A task blocked with the kind `sandbox_unavailable` | A `--bypass-permissions` run found outside text, and either the machine couldn't sandbox it or the working folder holds secrets. Unblock it with `mu tasks unblock <id>`, then run it with `--bypass-permissions --trust-external`, fix the machine, or use `--cwd <repo>` |
 | `sandbox_unavailable` naming a Claude Code version | Claude Code is older than 2.1.336. Run `claude update` |
-| `sandbox_unavailable` naming an include | git can't expand the name in an include of your git config, such as `~ada/` for a user this machine doesn't have. muster can't tell which file git would read, so it gives the task back. Fix or remove the include |
+| `sandbox_unavailable` naming git's config or an include | git can't list the folder's config, or can't expand the name in one of its includes, read now or not. The cause can be a line it can't parse, includes nested more than 10 deep, or a name such as `~ada/` for a user this machine doesn't have. muster can't tell which file git would read, so it gives the task back. Fix the config or the include |
 | `sandbox_cwd_has_secrets` | The working folder is your home folder, or holds or sits inside a folder of your secrets. Pass the repository's folder with `--cwd <repo>` |
 | `npm install` can't reach the registry | The registry isn't open. Add `--allow-host registry.npmjs.org` |
 | `git push` fails | Your keys and credentials are closed to the agent. Push from your own shell after the run, once you have reviewed the diff: a `pre-push` hook can run files the agent changed. `git push --no-verify` skips that hook |

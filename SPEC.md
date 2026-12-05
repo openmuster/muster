@@ -608,16 +608,17 @@ Specified as they are built: see `docs/`. Their rules in brief:
     secrets it never reads (with each opened install folder's `etc/npmrc`),
     the paths it can't write (git's hooks and config, the config files git
     includes from a folder the agent writes, as git expands their names and
-    through includes git doesn't read now (a name git can't expand stops the
-    run), the hooks folder git says it runs,
+    through includes git doesn't read now, the hooks folder git says it runs,
     which `core.hooksPath` can put in the working folder, with the top folder
     there that holds it, `.claude`, `.mcp.json`), and the hosts it reaches:
-    the board's host and each `--allow-host`. Claude Code gets all
-    of it as `--restricted` and `--settings`, with the working folder's
-    `CLAUDE.md` read by muster (a regular file of at most 100 KB). Codex gets
-    only the writable folders and the hosts, as `workspace-write` with its
-    network opened whole when any host is allowed: it reads your files, has
-    no file locks, and muster doesn't hide the model key from it.
+    the board's host and each `--allow-host`. An include marked
+    `:(optional)` is locked as written and unmarked. A config git can't
+    list, or an include name it can't expand, stops the run. Claude Code
+    gets all of it as `--restricted` and `--settings`, with the working
+    folder's `CLAUDE.md` read by muster (a regular file of at most 100 KB).
+    Codex gets only the writable folders and the hosts, as `workspace-write`
+    with its network opened whole when any host is allowed: it reads your
+    files, has no file locks, and muster doesn't hide the model key from it.
     `--sandbox` runs only Claude Code and Codex.
   - **The outside rule:** `mu run` reads the task's thread once, when it
     claims the task. When sync wrote a message or an edit in it, a
