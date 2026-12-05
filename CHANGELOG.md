@@ -219,6 +219,11 @@ or Notion, or sends scheduled messages.
   `mu workflow lock <channel> --pid $$`, which is refused only while a
   worker of that board's run is going. A worker that ended holds nothing,
   so there is no lock folder in `$TMPDIR` to remove by hand.
+- The inspector's tasks no longer say "no open tasks" before the board has
+  answered. Until its first answer, the tasks, a channel and Activity show
+  rows of dim dots of a real row's height, which the real rows replace
+  without moving anything, and the sidebar's count of open tasks appears
+  once it is known.
 - The update check that `MUSTER_UPDATE_CHECK=1` turns on writes what it
   learned to a file of its own and renames it into place. Before, a command
   that started while the check was writing could read half a file, take it
