@@ -2247,10 +2247,10 @@ function exposedRoot(planned: TreePlan | null, me: Holder, writable: string[] | 
  * The folders task worktrees go in for the repository `cwd` is in: both defaults, as which one a run takes depends on where its board
  * is, and `root` when it is named; and each task clone made from the repository, wherever it went, as an earlier run may have named
  * another root. In a task's clone, a repository of its own, those of the repository it was made from too, when that one confirms it
- * (`origins`, which is `originsOf` but in a test): they only ever add locks. Each repository is asked on its own, so one that fails
+ * (`originsOf`): they only ever add locks. Each repository is asked on its own, so one that fails
  * costs only its own folders. None outside a repository but an absolute `root`.
  */
-export function treeRoots(cwd: string, root: string | undefined, writable: string[], origins: typeof originsOf = originsOf): string[] {
+function treeRoots(cwd: string, root: string | undefined, writable: string[]): string[] {
   let here: string
   try {
     here = repoOf(cwd)
@@ -2273,7 +2273,7 @@ export function treeRoots(cwd: string, root: string | undefined, writable: strin
   }
   let found: string[] = []
   try {
-    found = origins(here, cwd, writable)
+    found = originsOf(here, cwd, writable)
   } catch {
     // A hint that can't be read is no origin: the repository here keeps its own folders.
   }
