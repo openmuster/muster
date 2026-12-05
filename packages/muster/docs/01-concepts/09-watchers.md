@@ -213,8 +213,9 @@ each event is from a person, in hops, and stops the chain.
   takes the place of the board's. `Infinity` takes every event: for a
   watcher that only tells a person, or an audit hook.
 - **A refusal is never silent.** The board writes a `wake.refused` event on
-  the thread, naming the watcher and the event, the host logs `refused`, and
-  `mu daemon status` counts them. A `wake.refused` event wakes nothing.
+  the thread, naming the watcher and the event, the host logs `refused`,
+  `mu daemon status` counts them, and `mu doctor` names those of the last
+  day. A `wake.refused` event wakes nothing.
 - **A person starts it again.** A reply from a person in the thread is 0
   hops, and wakes the watchers as usual.
 
