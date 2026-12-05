@@ -3,6 +3,7 @@ import { activity, IDLE_DEFAULT_MS, idleTimeout, idleWatch, type Timers } from '
 import { claude, codex, generic } from '../src/index.ts'
 import { loadWorkflows } from '../src/daemon/workflows.ts'
 import { workerArgv } from '../src/daemon/runs.ts'
+import { spawn } from 'node:child_process'
 import { chmodSync, mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { BIN, cli, tempDir } from './helpers.ts'
@@ -82,6 +83,19 @@ describe('idle output', () => {
     expect(seen).toEqual(['warn', 'warn', 'idle'])
   })
 
+  it('a warning that throws loses only the warning: the agent is still stopped at the timeout', () => {
+    const { timers, advance } = fakeTimers()
+    const seen: string[] = []
+    idleWatch({ idleMs: 10 * MIN, timers, onWarn: () => {
+      seen.push('warn')
+      throw new Error('write EPIPE')
+    }, onIdle: () => seen.push('idle') })
+    advance(8 * MIN)
+    expect(seen).toEqual(['warn'])
+    advance(2 * MIN)
+    expect(seen).toEqual(['warn', 'idle'])
+  })
+
   it('stops watching once stopped', () => {
     const { timers, advance } = fakeTimers()
     const seen: string[] = []
@@ -150,6 +164,21 @@ describe('mu run --idle-timeout', () => {
     await cli(dir, ['tasks', 'create', 'work', 't'])
     const ran = await cli(dir, ['run', '1', '--idle-timeout', '2s', '--json', '--', 'sh', '-c', 'cat >/dev/null; while true; do printf "\\r- working"; sleep 0.2; printf "\\r| working"; sleep 0.2; done'])
     expect(JSON.parse(ran.stdout)).toMatchObject({ outcome: 'failed', kind: 'idle_timeout' })
+  })
+
+  it('a runner whose stdout and stderr nobody reads any more still stops a silent agent and fails its task', async () => {
+    const dir = tempDir()
+    await cli(dir, ['tasks', 'create', 'work', 't'])
+    const child = spawn(process.execPath, [BIN, 'run', '1', '--idle-timeout', '2s', '--', 'sh', '-c', 'cat >/dev/null; sleep 60'], {
+      env: { PATH: process.env.PATH, HOME: dir, MUSTER_DIR: join(dir, 'board'), MUSTER_CONFIG: join(dir, 'config'), USER: 'ada', LOGNAME: 'ada' },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    })
+    const exited = new Promise<number | null>((done) => child.on('exit', (code) => done(code)))
+    // As when the terminal or the process that started it goes away: the warning at 80% has nowhere to go.
+    child.stdout.destroy()
+    child.stderr.destroy()
+    expect(await exited).toBe(1)
+    expect(JSON.parse((await cli(dir, ['tasks', '--state', 'all', '--json'])).stdout).tasks[0]).toMatchObject({ state: 'failed', failKind: 'idle_timeout' })
   })
 
   it('an agent that keeps printing lines is never stopped for it', async () => {

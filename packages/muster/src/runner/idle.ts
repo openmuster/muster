@@ -65,11 +65,17 @@ export function idleWatch(options: { idleMs: number; onWarn: (silentMs: number) 
       done = true
       return options.onIdle()
     }
+    // Armed before the warning is said: a warning that can't be written (a terminal that went away) must
+    // never leave the agent running for good.
+    timer = timers.setTimeout(tick, (warned || silent >= warnMs ? options.idleMs : warnMs) - silent)
     if (!warned && silent >= warnMs) {
       warned = true
-      options.onWarn(silent)
+      try {
+        options.onWarn(silent)
+      } catch {
+        // The stop is armed; only the warning is lost.
+      }
     }
-    timer = timers.setTimeout(tick, (warned ? options.idleMs : warnMs) - silent)
   }
   timer = timers.setTimeout(tick, warnMs)
   return {
