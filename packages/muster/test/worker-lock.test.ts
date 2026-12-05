@@ -97,7 +97,8 @@ describe("a run's worker lock", () => {
     }
   })
 
-  it("keeps the lock in an owner-only folder beside the board's file", async () => {
+  // Windows has no Unix file modes.
+  it.skipIf(WINDOWS)("keeps the lock in an owner-only folder beside the board's file", async () => {
     const a = holder()
     await a.started
     try {

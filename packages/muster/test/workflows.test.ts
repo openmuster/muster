@@ -10,7 +10,7 @@ import { loadWorkflows, type Workflow } from '../src/daemon/workflows.ts'
 import { randomBytes } from 'node:crypto'
 import { Failure } from '../src/failure.ts'
 import { applyPolicy, board, boardPolicy, file, http, listen, mint } from '../src/index.ts'
-import { cli, cliStart, clock, memoryBoard, reason, tempDir, type Board } from './helpers.ts'
+import { cli, cliStart, clock, memoryBoard, reason, tempDir, type Board, WINDOWS } from './helpers.ts'
 
 const good = {
   name: 'release',
@@ -1053,7 +1053,8 @@ describe('the daemon starts a requested workflow', () => {
     expect(rec.spawned).toHaveLength(2)
   })
 
-  it('under mu serve, a workflows file that is wrong holds requests until it is fixed, and says so', async () => {
+  // Windows: each mu serve here is ended at once, so the next waits out its lease, longer than this test waits.
+  it.skipIf(WINDOWS)('under mu serve, a workflows file that is wrong holds requests until it is fixed, and says so', async () => {
     const dir = tempDir()
     mkdirSync(join(dir, 'config'), { recursive: true })
     const config = (body: unknown) => writeFileSync(join(dir, 'config', 'workflows.json'), typeof body === 'string' ? body : JSON.stringify(body))

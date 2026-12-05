@@ -1,5 +1,5 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
-import { dirname, join, resolve, sep } from 'node:path'
+import { dirname, join, posix, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import ts from 'typescript'
 import { describe, expect, it } from 'vitest'
@@ -221,12 +221,13 @@ function project(block: Block): string {
   write(block)
   const earlier = blocks.filter((each) => each.page === block.page && each.at < block.at).reverse()
   for (const [, spec] of block.source.matchAll(/(?:from |import\()'((?:\.{1,2}|@)\/[^']+)'/g)) {
-    const wanted = (spec!.startsWith('@/') ? spec!.slice(2) : join(dirname(block.name), spec!)).replace(/\.tsx?$/, '')
+    // A block's name and what it imports are written with `/`, on Windows too.
+    const wanted = (spec!.startsWith('@/') ? spec!.slice(2) : posix.join(posix.dirname(block.name), spec!)).replace(/\.tsx?$/, '')
     const found = earlier.find((each) => each.name.replace(/\.tsx?$/, '') === wanted)
     // A template's README shows code beside the template's own files: those are what it imports.
     const own = join(dirname(block.page), `${wanted}.ts`)
     if (found) write(found)
-    else if (block.page.includes('/templates/') && existsSync(own)) write({ ...block, name: `${wanted}.ts`, source: readFileSync(own, 'utf8') })
+    else if (slashed(block.page).includes('/templates/') && existsSync(own)) write({ ...block, name: `${wanted}.ts`, source: readFileSync(own, 'utf8') })
   }
   return dir
 }
