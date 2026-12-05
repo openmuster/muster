@@ -25,6 +25,7 @@ ok       profile  none: you write as local:user:ada
 ok       serve    not served from this machine: mu serve serves it
 ok       agents   claude at /opt/homebrew/bin/claude, codex not on PATH
 ok       daemon   not installed: mu daemon run runs it here, mu daemon install at login
+ok       hops     no wake-up refused at the hop limit in the last day
 ok       sync     no board module: nothing syncs
 ok       inbound  no board module: no inbound webhook
 ok       cloud    no cloud runner set up: mu run runs agents on this machine
@@ -55,6 +56,7 @@ machine's, not the board's.
 | `serve` | `mu serve` would start with `MUSTER_HOST`, `MUSTER_PORT`, `MUSTER_ALLOW_HOSTS` and `oidc.json` as they are, or none of them is set | `MUSTER_HOST` is beyond this machine with no `MUSTER_ALLOW_HOSTS`, `MUSTER_PORT` isn't a number, or `oidc.json` doesn't load |
 | `agents` | Always: which agent CLIs `mu run --agent` can start are on `PATH` | Never |
 | `daemon` | The daemon hasn't stopped restarting, and no file from before board modules is left. It also says whether the LaunchAgent (macOS) or the systemd user unit (Linux) is installed | Its restart guard stopped it, or `watchers.json`, `sync.json` or `hooks.json` is still in the config folder |
+| `hops` | No watcher, outgoing webhook or workflow was refused at the [hop limit](../01-concepts/09-watchers.md#loops-stop-at-the-hop-limit) in the last day, or there is no board yet. It reads the `wake.refused` events in the latest 5,000 | One was: a loop was stopped. It says how many, which watchers or hooks, and the latest. The fix shows that one with `mu wait`, and points to a watcher's or hook's own `hopLimit` |
 | `sync` | Every variable the [board module](../01-concepts/17-board-module.md)'s sync and outgoing webhooks name with `env()` is set, or there is no module | One isn't set, or the module doesn't load |
 | `inbound` | Every [inbound webhook](../03-guides/24-inbound-webhooks.md) the board module declares has its secret set, 16 characters or more, or there is none. It lists each webhook and its channel | A secret isn't set or is shorter, so `mu serve` refuses to start |
 | `cloud` | Each cloud runner and the GitHub App is set up whole, or not at all | One is set up halfway, the App's key file is open to others, or a runner is set up and the board has no URL a sandbox reaches |
