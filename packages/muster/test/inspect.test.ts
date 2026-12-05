@@ -1,7 +1,7 @@
 import { request } from 'node:http'
 import { describe, expect, it } from 'vitest'
 import { inspect } from '../src/inspect/server.ts'
-import { FIRST_RUN, firstRun, GLYPH, initial, openCount, reduce, tasksFor } from '../src/inspect/app/store.ts'
+import { announcements, FIRST_RUN, firstRun, GLYPH, initial, openCount, reduce, tasksFor, type State } from '../src/inspect/app/store.ts'
 import { notices, readable, show } from '../src/inspect/app/notify.ts'
 import { board as handle, file } from '../src/index.ts'
 import { GLOBAL } from '../src/cli/args.ts'
@@ -145,6 +145,31 @@ describe('the page store', () => {
       const ran = await cli(dir, words.slice(1))
       expect(ran.code, `${command}: ${ran.stderr}`).toBe(0)
     }
+  })
+
+  it('tells a screen reader what changed under the view you are in, and nothing that came with opening it or that you wrote', () => {
+    const by = (profile: string) => ({ principal: 'local:user:ada', profile }) as never
+    const tasks = (...list: [number, TaskListing['state']][]) => reduce(initial, { type: 'snapshot', channels: [], cursor: 1, tasks: list.map(([id, state]) => ({ ...task(id, state), text: `t${id}\nmore` })) })
+    const onTasks = { view: 'tasks', channel: null, thread: null } as const
+    const none = new Set<number>()
+    // The first answer is what the view opened with.
+    expect(announcements(initial, tasks([1, 'ready']), onTasks, none)).toEqual([])
+    expect(announcements(tasks([1, 'ready'], [2, 'ready']), tasks([1, 'claimed'], [2, 'ready'], [3, 'ready']), onTasks, none)).toEqual(['#1 claimed: t1', 'new task #3, ready: t3'])
+    // What you made yourself, you know about; a task changing state is still said.
+    expect(announcements(tasks([1, 'ready']), tasks([1, 'completed'], [3, 'ready']), onTasks, new Set([3]))).toEqual(['#1 completed: t1'])
+    expect(announcements(tasks([1, 'ready']), tasks([1, 'failed']), { view: 'activity', channel: null, thread: null }, none)).toEqual(['#1 failed: t1'])
+    // A channel: what is new in the one you are reading, not on the tasks you aren't looking at.
+    const thread = (id: number, text: string) => ({ message: { id, text, by: by('lead') }, replies: 0 }) as never
+    const reading = (state: State, ...items: never[]) => reduce(state, { type: 'threads', channel: 'general', threads: items })
+    const inGeneral = { view: 'channel', channel: 'general', thread: null } as const
+    expect(announcements(tasks([1, 'ready']), reading(tasks([1, 'ready'])), inGeneral, none)).toEqual([])
+    expect(announcements(reading(tasks([1, 'ready']), thread(5, 'hi')), reading(tasks([1, 'claimed']), thread(5, 'hi'), thread(7, 'ship it\nnow')), inGeneral, none)).toEqual(['lead via ada in #general: ship it'])
+    // The open thread: a new reply, not the ones it opened with.
+    const open = (...replies: number[]) => reduce(initial, { type: 'thread', message: message(5, 1, 'root'), replies: replies.map((id) => ({ id, text: `r${id}`, by: by('codex') }) as unknown as Message) })
+    const inThread = { view: 'channel', channel: 'other', thread: 5 } as const
+    expect(announcements(initial, open(6), inThread, none)).toEqual([])
+    expect(announcements(open(6), open(6, 8), inThread, none)).toEqual(['codex via ada replied in #5: r8'])
+    expect(announcements(open(6), open(6, 8), inThread, new Set([8]))).toEqual([])
   })
 
   it('an older snapshot never replaces a newer one, and an older revision of a message never replaces a newer', () => {

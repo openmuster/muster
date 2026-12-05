@@ -1,6 +1,6 @@
 import type { FeedEvent, ThreadSummary } from '../../core/reads.ts'
 import type { TaskListing, TaskState } from '../../core/tasks.ts'
-import type { Message } from '../../model.ts'
+import type { By, Message } from '../../model.ts'
 
 /** What the page shows. Pure: every change is a function from one state to the next. */
 export type State = {
@@ -58,6 +58,50 @@ export const FIRST_RUN = [
 
 /** Whether the board has no task at all, as far as the page knows: never before its first answer. */
 export const firstRun = (state: State) => state.loaded && state.tasks.length === 0
+
+/** Who wrote something, as the page says it: the profile and the person it is via, or the person. */
+export const who = (by: By) => {
+  const person = by.principal.slice(by.principal.lastIndexOf(':') + 1)
+  return by.profile ? `${by.profile} via ${person}` : person
+}
+
+/** What is on the screen, as far as what to announce goes: a view, and the thread open over it. */
+type Watching = { view: 'tasks' | 'activity' | 'joins' | 'channel'; channel: string | null; thread: number | null }
+
+const firstLine = (text: string) => text.split('\n')[0]!.slice(0, 140)
+
+/**
+ * What a screen reader is told when the board changes under the view you are in, from one state to the
+ * next: a task that changes state or is new (in the tasks and Activity), a new message in the channel
+ * you are reading, and a new reply in the open thread. Nothing that came with the first answer, or with
+ * opening a view, and nothing this tab wrote (`mine`): you know about those.
+ */
+export function announcements(before: State, after: State, watching: Watching, mine: ReadonlySet<number>): string[] {
+  const said: string[] = []
+  if ((watching.view === 'tasks' || watching.view === 'activity') && before.loaded) {
+    const had = new Map(before.tasks.map((task) => [task.id, task.state]))
+    for (const task of after.tasks) {
+      const was = had.get(task.id)
+      if (was === undefined && !mine.has(task.id)) said.push(`new task #${task.id}, ${task.state}: ${firstLine(task.text)}`)
+      else if (was !== undefined && was !== task.state) said.push(`#${task.id} ${task.state}: ${firstLine(task.text)}`)
+    }
+  }
+  const channel = watching.view === 'channel' ? watching.channel : null
+  const old = channel === null ? undefined : before.threads[channel]
+  if (channel !== null && old) {
+    const known = new Set(old.map((item) => item.message.id))
+    for (const item of after.threads[channel] ?? []) {
+      if (!known.has(item.message.id) && !mine.has(item.message.id)) said.push(`${who(item.message.by)} in #${channel}: ${firstLine(item.message.text)}`)
+    }
+  }
+  if (watching.thread !== null && before.open?.message.id === watching.thread && after.open?.message.id === watching.thread) {
+    const known = new Set(before.open.replies.map((reply) => reply.id))
+    for (const reply of after.open.replies) {
+      if (!known.has(reply.id) && !mine.has(reply.id)) said.push(`${who(reply.by)} replied in #${watching.thread}: ${firstLine(reply.text)}`)
+    }
+  }
+  return said
+}
 
 /** A message never replaces a newer revision of itself: an answer that arrives late doesn't undo a later one. */
 export const newer = (have: Message | undefined, next: Message) => !have || next.revision >= have.revision

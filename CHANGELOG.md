@@ -49,6 +49,11 @@ or Notion, or sends scheduled messages.
   shows its state in the brighter text, as a ready or claimed one already
   did. The glyphs are text, not colour, and a screen reader says only the
   state's name.
+- The inspector works with a screen reader. It announces what changes under
+  the view you are in: a task that changes state or is new, a new message in
+  the channel you are reading, and a new reply in the open thread, but not
+  what you wrote. The tasks and Activity are lists whose selected row is the
+  one the keys are on, and the composer's boxes have names.
 - On a board with no tasks yet, the inspector's tasks view shows three
   commands to start with, each with a copy button, in place of "no open
   tasks": create a task, have an agent do it with `mu run`, and read the docs
@@ -237,6 +242,9 @@ or Notion, or sends scheduled messages.
   `mu workflow lock <channel> --pid $$`, which is refused only while a
   worker of that board's run is going. A worker that ended holds nothing,
   so there is no lock folder in `$TMPDIR` to remove by hand.
+- A channel or thread you open in the inspector after the page has loaded
+  shows new messages and replies as they come. Before, only the view the
+  page was opened on did, and the rest needed a reload.
 - The inspector's tasks no longer say "no open tasks" before the board has
   answered. Until its first answer, the tasks, a channel and Activity show
   rows of dim dots of a real row's height, which the real rows replace
