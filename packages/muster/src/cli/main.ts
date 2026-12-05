@@ -2116,8 +2116,9 @@ async function runClaimed(run: Run, parsed: Parsed, agent: Agent, me: Holder, cw
     dropClaim(me, task)
     throw error
   }
-  // Text synced in from another platform is instructions no one on the board wrote. It is looked for only where it changes how the agent
-  // runs: a bypass not trusted with it, a sandbox, or a command muster can't sandbox, which is warned of unless the text is trusted.
+  // Text synced in from another platform, or posted by an inbound webhook, is instructions no one on the board wrote. It is looked
+  // for only where it changes how the agent runs: a bypass not trusted with it, a sandbox, or a command muster can't sandbox, which
+  // is warned of unless the text is trusted.
   // Inside a cloud runner, the runner's sandbox is the boundary: one that says which it is (MUSTER_RUNNER), or an older one that only
   // says it is a sandbox (IS_SANDBOX=1).
   const bypass = on(parsed.flags, 'bypass-permissions')

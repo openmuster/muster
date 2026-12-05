@@ -1,7 +1,7 @@
 import { createHmac } from 'node:crypto'
 import { describe, expect, it } from 'vitest'
 import { board, file, github, type BoardEvent } from '../src/index.ts'
-import { fromSync, outsideAuthors } from '../src/runner/outside.ts'
+import { fromInbound, fromSync, outsideAuthors } from '../src/runner/outside.ts'
 
 /** An event as the board's log keeps it, by whoever and with whatever data the case needs. */
 const event = (type: string, principal: string, data: Record<string, unknown>, profile: string | null = null): BoardEvent => ({ seq: 3, at: '2026-12-04T00:00:00.000Z', type, by: { principal, profile }, channel: 'web/issues', thread: 1, data })
@@ -22,6 +22,19 @@ describe('fromSync', () => {
     expect(fromSync(event('message.posted', 'ghx:user:nico', fromGithub))).toBeUndefined()
     expect(fromSync(event('message.deleted', 'gh:user:nico', { id: 2, origin: { key: 'gh' } }))).toBeUndefined()
     expect(fromSync(event('labels.changed', 'gh:user:nico', { id: 1, set: { state: 'closed' }, origin: { key: 'gh' } }))).toBeUndefined()
+  })
+})
+
+describe('fromInbound', () => {
+  it('takes what an inbound webhook wrote: the author of a message it posted or edited, and no one else', () => {
+    // As the server writes a delivery: its webhook's principal, no profile, and a source label.
+    expect(fromInbound(event('message.posted', 'inbound:alerts', { labels: { source: 'alerts' } }))).toBe('inbound:alerts')
+    expect(fromInbound(event('message.edited', 'inbound:alerts', {}))).toBe('inbound:alerts')
+    // A principal that only starts so, with a profile, is someone on the board.
+    expect(fromInbound(event('message.posted', 'inbound:alerts', { labels: { source: 'alerts' } }, 'x'))).toBeUndefined()
+    expect(fromInbound(event('message.posted', 'local:user:ada', { labels: { source: 'alerts' } }))).toBeUndefined()
+    expect(fromInbound(event('message.posted', 'inboundx', {}))).toBeUndefined()
+    expect(fromInbound(event('task.created', 'inbound:alerts', { id: 1 }))).toBeUndefined()
   })
 })
 

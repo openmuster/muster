@@ -22,9 +22,19 @@ export function fromSync(event: BoardEvent): string | undefined {
 }
 
 /**
- * Everyone whose text sync brought into a thread, each once, in the order they first wrote: its first message,
- * the replies, and the edits sync applied to any of them, a message the board wrote included. None for a thread
- * only the board wrote in.
+ * Who wrote an event's text, when an inbound webhook posted it: the webhook's principal, `inbound:<name>`. Only a
+ * message posted or edited counts, and only when its author has no profile, as the server writes a delivery. Its
+ * words are a stranger's, like what sync brings in.
+ */
+export function fromInbound(event: BoardEvent): string | undefined {
+  if (!WRITES.includes(event.type) || event.by.profile !== null) return undefined
+  return event.by.principal.startsWith('inbound:') ? event.by.principal : undefined
+}
+
+/**
+ * Everyone whose text sync brought into a thread, or an inbound webhook posted there, each once, in the order they
+ * first wrote: its first message, the replies, and the edits sync applied to any of them, a message the board wrote
+ * included. None for a thread only the board wrote in.
  */
 export async function outsideAuthors(team: Board, thread: number): Promise<string[]> {
   const authors = new Set<string>()
@@ -33,7 +43,7 @@ export async function outsideAuthors(team: Board, thread: number): Promise<strin
   for (;;) {
     const page = await team.events({ after, filter: { re: thread, types: WRITES }, limit: PAGE })
     for (const event of page.events) {
-      const author = fromSync(event)
+      const author = fromSync(event) ?? fromInbound(event)
       if (author !== undefined) authors.add(author)
     }
     if (page.events.length < PAGE) return [...authors]
