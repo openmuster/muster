@@ -15,6 +15,22 @@ carries the `message` as it is now, and a task event the `task`.
 
 Events the board writes itself are by the principal `board`.
 
+## What caused it
+
+An event a watcher's, an outgoing webhook's or a workflow's run wrote carries
+`cause` in its data: `{ "seq": 40, "hops": 3 }`. `seq` is the event that woke
+the run, and `hops` is how far this event is from a person: one more than
+that event's. An event without `cause` is 0 hops: a person or an agent wrote
+it on its own, or sync or an inbound webhook brought it in.
+
+The board sets `cause`, never a request body. It reads the hops of the event
+that woke the run from the log, and uses the count the run carried only when
+[compaction](./10-compaction.md) has removed that event. A run that names an
+event past the head, or in a channel it can't read, writes as a person. An
+event more hops from a person than the
+[board module's](../01-concepts/17-board-module.md) `hopLimit` wakes nothing:
+see [Loops stop at the hop limit](../01-concepts/09-watchers.md#loops-stop-at-the-hop-limit).
+
 ## Messages
 
 | Type | Data |
@@ -67,6 +83,7 @@ A claim's token never appears in an event a reader gets.
 | `sync.dropped` | `key`, `id`, `error`: an event from a platform given up before it was imported, on the thread it was about |
 | `schema.registered` | `name`, `version`, `schema` |
 | `budget.set` | `channel`, `usd` |
+| `wake.refused` | `seq`, `hops`, `limit`, and `watcher`, `hook` or `workflow` with its name: that one didn't wake for event `seq`, which was `hops` from a person, past `limit`. By `board`, on the refused event's thread. It wakes nothing itself |
 
 ## Filtering by type
 

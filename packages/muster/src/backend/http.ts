@@ -1,6 +1,6 @@
 import { Failure } from '../failure.ts'
 import { keepSecret } from '../config/redact.ts'
-import type { Caller } from '../model.ts'
+import { causeText, type Caller } from '../model.ts'
 import { ROUTES } from '../serve/server.ts'
 import type { MintRequest, TokenRecord } from '../serve/tokens.ts'
 import type { JoinRecord } from '../serve/joins.ts'
@@ -56,6 +56,8 @@ export function http(options: HttpOptions): Backend {
           // Asking to join is the one thing done with no token yet.
           ...(options.token ? { authorization: `Bearer ${options.token}` } : {}),
           ...(caller.profile ? { 'x-muster-profile': caller.profile } : {}),
+          // What woke the run making this request: the server stamps what it writes with one more hop.
+          ...('cause' in caller && caller.cause ? { 'x-muster-cause': causeText(caller.cause) } : {}),
           ...(init.method === 'POST' ? { 'content-type': 'application/json' } : {}),
         },
         ...(init.method === 'POST' ? { body: JSON.stringify({ args: init.args ?? [] }) } : {}),

@@ -339,6 +339,27 @@ describe('the daemon starts a requested workflow', () => {
     return { ...made, root, rec }
   }
 
+  it("writes a run's tasks and its answer as caused by the request, one hop on", async () => {
+    const { team, root, rec } = await ready()
+    const { seq } = await team.workflowRequest({ name: 'release', on: root.id, args: { version: '1.2.0' } })
+    expect((await runWorkflows(team, [release], rec.deps)).started).toEqual([seq])
+    const written = (await team.events({ after: seq, filter: { channel: 'work/' } })).events.filter((event) => event.by.profile === 'workflows')
+    expect(written.length).toBeGreaterThan(3)
+    expect(written.map((event) => event.data.cause)).toEqual(written.map(() => ({ seq, hops: 1 })))
+  })
+
+  it('refuses a request past the hop limit: says so on the thread, records it, and starts nothing', async () => {
+    const { team, root, rec } = await ready()
+    // Asked for by a run that a person's message woke: 1 hop, past a limit of 0.
+    const { seq } = await team.causedBy({ seq: root.id, hops: 0 }).workflowRequest({ name: 'release', on: root.id })
+    const limited = board({ backend: team.backend, hopLimit: 0 })
+    expect(await runWorkflows(limited, [release], rec.deps)).toEqual({ started: [], refused: [seq] })
+    expect(rec.spawned).toEqual([])
+    expect((await repliesOn(team, root.id)).at(-1)!.text).toBe('release wasn\'t started: the request is 1 hop from a person, past the hop limit of 0')
+    const records = (await team.events({ after: seq, filter: { channel: 'work/', types: ['wake.refused'] } })).events
+    expect(records.map((event) => event.data)).toEqual([expect.objectContaining({ workflow: 'release', seq, hops: 1, limit: 0 })])
+  })
+
   it('creates the steps as tasks, starts the workers, labels the run and says so on the thread', async () => {
     const { team, root, rec } = await ready()
     const on = await team.reply({ to: root.id, text: 'go' })
@@ -355,7 +376,8 @@ describe('the daemon starts a requested workflow', () => {
     const opening = await openings(team, run)
     expect(opening.map((message) => message.text)).toEqual([`release, asked for by ${OWNER} on #${root.id}`])
     expect(opening[0]!.labels).toMatchObject({ workflow: 'release', request: String(seq), thread: String(root.id) })
-    expect(rec.spawned).toEqual([1, 2].map((i) => ({ name: `worker-${i}`, argv: argvFor(release, run, seq, i), cwd: '/srv/app' })))
+    // Each worker starts with the request as its cause, so what it and its agent write is one hop further on.
+    expect(rec.spawned).toEqual([1, 2].map((i) => ({ name: `worker-${i}`, argv: argvFor(release, run, seq, i), cwd: '/srv/app', env: { MUSTER_CAUSE: `${seq}:0` } })))
     const replies = await repliesOn(team, root.id)
     expect(replies.at(-1)!.text).toBe(`started release: 2 tasks in ${run}`)
     expect(replies.at(-1)!.by).toEqual({ principal: OWNER, profile: 'workflows' })
@@ -1509,15 +1531,16 @@ describe('the daemon says how a run went on the thread it was asked on', () => {
       const lossy: Board = {
         ...made.team,
         as: (profile) => {
-          const writer = made.team.as(profile)
-          return { ...writer, reply: async (request) => {
+          // The daemon writes for a run as caused by its request: that writer loses the answer too.
+          const lossyWriter = (writer: Board): Board => ({ ...writer, causedBy: (cause) => lossyWriter(writer.causedBy(cause)), reply: async (request) => {
             const written = await writer.reply(request)
             if (lose && request.idempotencyKey === `workflow-${made.seq}-report`) {
               lose = false
               throw new Failure('network_error', 'connection reset')
             }
             return written
-          } }
+          } })
+          return lossyWriter(made.team.as(profile))
         },
       }
       expect((await runWorkflows(lossy, [pipeline], made.deps)).why).toMatch(/connection reset/)

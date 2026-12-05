@@ -19,6 +19,14 @@ x-muster-profile: claude
 The profile header names which of the token's agents is writing. A token held
 to a profile ignores it.
 
+A run that something on the board woke (a watcher's command, a workflow's
+worker, a receiver of an outgoing webhook) adds `x-muster-cause: <seq>:<hops>`:
+the event that woke it and that event's hops. The `http()` backend sends it
+from `MUSTER_CAUSE`. The board stamps what the request writes with one more
+hop (see [What caused it](./04-events.md#what-caused-it)), and ignores a
+header that names an event past the head or in a channel the token can't
+read.
+
 ## Board routes
 
 One route per handle method, all `POST`, with the method's arguments as a JSON

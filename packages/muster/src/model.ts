@@ -23,7 +23,52 @@ export type Caller = {
    * server for a delivery it verified, never by a request.
    */
   inbound?: string
+  /**
+   * The event whose watcher, hook or workflow run is writing, and how many hops that event was from a person
+   * (see `Cause`). The policy reads the event again where the log still has it, and stamps what this caller
+   * writes with one more hop. Left out, what it writes is a person's: 0 hops.
+   */
+  cause?: Cause
 }
+
+/**
+ * What woke the run that wrote an event: that event's seq, and how many hops it was from a person or an
+ * outside system. A person's write is 0 hops; a write by a run woken by an event of `n` hops is `n + 1`.
+ */
+export type Cause = { seq: number; hops: number }
+
+/** How many hops an event is from a person: what the policy stamped on it, or 0 for one it stamped nothing on. */
+export const hopsOf = (event: { data: Record<string, unknown> }): number => {
+  const hops = (event.data.cause as { hops?: unknown } | undefined)?.hops
+  return typeof hops === 'number' && Number.isSafeInteger(hops) && hops >= 0 ? hops : 0
+}
+
+/** The type of the event that records a refused wake. It wakes nothing itself, so a refusal is never refused again. */
+export const WAKE_REFUSED = 'wake.refused'
+
+/** A number of hops, as a sentence says it: `1 hop`, `4 hops`. */
+export const hopsText = (hops: number): string => `${hops} ${hops === 1 ? 'hop' : 'hops'}`
+
+/** The hop limit a board module gets unless it names one: an event more hops than this from a person wakes nothing. */
+export const HOP_LIMIT = 8
+
+/** The most hops a carried cause may say: far past any limit, so a number that big is a mistake, not a chain. */
+const HOPS_MOST = 1_000_000
+
+/**
+ * A cause as `MUSTER_CAUSE` and the `x-muster-cause` header carry it: `<seq>:<hops>`, or `<seq>` for an event
+ * of 0 hops. Null for anything else: a run whose cause can't be read writes as a person does.
+ */
+export function parseCause(text: string | undefined | null): Cause | null {
+  const match = typeof text === 'string' ? /^(\d{1,15})(?::(\d{1,7}))?$/.exec(text.trim()) : null
+  if (!match) return null
+  const seq = Number(match[1])
+  const hops = match[2] === undefined ? 0 : Number(match[2])
+  return seq > 0 && Number.isSafeInteger(seq) && hops <= HOPS_MOST ? { seq, hops } : null
+}
+
+/** A cause as `MUSTER_CAUSE` and `x-muster-cause` carry it. */
+export const causeText = (cause: Cause): string => `${cause.seq}:${cause.hops}`
 
 /**
  * The profile the daemon writes a workflow's runs as. Only the board itself may write as it: a caller held

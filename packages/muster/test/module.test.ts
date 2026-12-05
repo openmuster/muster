@@ -600,6 +600,29 @@ export default board({ watch: { failing: { tail: { channel: 'features' }, run: (
     expect((await status(dir)).module?.watchers[0]?.lag).toBe(1)
   }, 60_000)
 
+  it('daemon status says when wake-ups were refused at the hop limit, and how to see the latest', async () => {
+    const module = `import { board } from '@openmuster/muster'
+export default board({ hopLimit: 0, watch: { lead: { tail: { channel: 'features' }, run: () => {} } } })
+`
+    const dir = folder(module)
+    const root = await post(dir, 'features', 'dark mode')
+    expect((await cli(dir, ['daemon', 'status'])).stdout).not.toMatch(/refused/)
+    const host = board({ dir: boardDir(dir), hopLimit: 0, watch: { lead: { tail: { channel: 'features' }, run: () => {} } } })
+    await host.deliver()
+    // An agent a watcher woke for the post answers through mu: 1 hop, past a limit of 0.
+    const answered = await cli(dir, ['reply', String(root), 'on it', '--json'], { env: { MUSTER_CAUSE: `${root}:0` } })
+    const reply = (JSON.parse(answered.stdout) as { message: { id: number } }).message.id
+    expect(await host.deliver()).toMatchObject({ delivered: 0, refused: 1 })
+    host.close()
+    const shown = JSON.parse((await cli(dir, ['daemon', 'status', '--json'])).stdout) as { hops: { limit: number; count: number; latest: number } }
+    expect(shown.hops).toMatchObject({ limit: 0, count: 1 })
+    const text = (await cli(dir, ['daemon', 'status'])).stdout
+    expect(text).toContain(`warning   1 wake-up refused at the hop limit of 0 in the last 5000 events, the latest at ${shown.hops.latest}: a loop was stopped. mu wait --type wake.refused --after ${shown.hops.latest - 1} shows it.`)
+    // What it points to prints the record, which names the reply that went past the limit.
+    const record = JSON.parse((await cli(dir, ['wait', '--type', 'wake.refused', '--after', String(shown.hops.latest - 1), '--json'])).stdout) as { event: { data: { seq: number; watcher: string } } }
+    expect(record.event.data).toMatchObject({ seq: reply, watcher: 'lead' })
+  }, 60_000)
+
   it('daemon run stops its watchers, and lets a run in flight finish, before it closes the board', async () => {
     const dir = folder()
     const marker = join(dir, 'started')

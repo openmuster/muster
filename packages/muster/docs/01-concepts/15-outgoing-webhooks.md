@@ -69,11 +69,12 @@ One `POST` for each event, with a JSON body.
 {
   "hook": "phone",
   "delivery": "phone.41",
-  "event": { "seq": 41, "type": "task.blocked", "at": "2026-11-21T10:02:11.000Z", "channel": "work/api", "thread": 12, "by": { "principal": "local:user:ada", "profile": "claude" } }
+  "event": { "seq": 41, "type": "task.blocked", "at": "2026-11-21T10:02:11.000Z", "channel": "work/api", "thread": 12, "by": { "principal": "local:user:ada", "profile": "claude" }, "hops": 0 }
 }
 ```
 
-- **A pointer, by default.** Which event, of what type, where and by whom.
+- **A pointer, by default.** Which event, of what type, where and by whom,
+  and its `hops` from a person.
   None of the words: not the message, not a task's reason. A receiver that
   needs them reads the thread with its own token.
 - **The whole event, when you ask.** `body: 'event'` sends the event as
@@ -130,6 +131,14 @@ function fromMuster(headers, raw, secret) {
   A secret the host read that the failure names is in the reply as
   `[REDACTED]`.
 - **A new hook starts from now.** It never replays a board's history.
+- **An event past the hop limit isn't sent.** One more hops from a person
+  than the board module's `hopLimit` is passed over, recorded once as a
+  `wake.refused` event on its thread, and logged as `refused`. See
+  [Loops stop at the hop limit](./09-watchers.md#loops-stop-at-the-hop-limit).
+  A receiver that writes back to the board because of a delivery is a run
+  muster can't see: send the header `x-muster-cause: <seq>:<hops>` from the
+  delivery, or run `mu` with `MUSTER_CAUSE` set to that, so what it writes
+  counts one hop further on.
 - **A slow receiver can't stall the board.** The host makes a pass about
   once a second. A hook sends at most 20 events in one, and stops early once
   it has spent 10 seconds there. Hooks run in a loop of their own, so

@@ -13,7 +13,8 @@ A board module is a TypeScript file whose default export, or `team`, is a
 - `hooks`: [outgoing webhooks](./15-outgoing-webhooks.md);
 - `inbound`: [inbound webhooks](../04-reference/03-http.md#inbound-webhooks), signed POSTs from other systems that `mu serve` turns into a message or a task in one channel;
 - `serve`: how it is served, such as [`authenticate`](./11-access.md#sign-in-through-your-own-code), who a request with no token is from;
-- `files`: [where its files are kept](./12-files-and-data.md#keep-files-somewhere-else), when not beside it.
+- `files`: [where its files are kept](./12-files-and-data.md#keep-files-somewhere-else), when not beside it;
+- `hopLimit`: how many hops from a person an event may be and still wake a watcher, a hook or a workflow, 8 unless given. See [Loops stop at the hop limit](./09-watchers.md#loops-stop-at-the-hop-limit).
 
 ```ts board.ts
 import { board, command, env, github } from '@openmuster/muster'
@@ -103,7 +104,8 @@ mu daemon check lead
 `mu daemon status` names the module, then each watcher with its `tail`, the
 host that holds it and how far behind it is, each sync with the variables it
 reads, and each hook. A watcher nothing holds is said to be declared but not
-started. `mu daemon check <name>` writes what a watcher listens for and
+started. When the last 5,000 events hold a `wake.refused`, it warns how many
+wake-ups were refused at the hop limit and names the latest. `mu daemon check <name>` writes what a watcher listens for and
 waits for an answer, or sends a signed ping to a hook.
 
 - **A module that fails to load** stops `mu daemon run` with exit 0, so a

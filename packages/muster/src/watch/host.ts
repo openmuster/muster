@@ -3,6 +3,7 @@ import { redact } from '../config/redact.ts'
 import type { FeedEvent } from '../core/reads.ts'
 import type { Board } from '../handle.ts'
 import { DELIVERY_ATTEMPTS, RETRY_MOST, type Fence } from '../core/deliveries.ts'
+import { hopsOf, hopsText, WAKE_REFUSED } from '../model.ts'
 import { armHooks, hostHooks, IN_CODE, type Hook } from '../daemon/hooks.ts'
 import { holderId, holdLease, LEASE_TTL, type Held, type Leases } from '../daemon/lease.ts'
 import type { Watcher, WatchEvent } from './watch.ts'
@@ -22,8 +23,11 @@ export type StartOptions = {
   grace?: number
 }
 
-/** What one pass over the watchers did. `held` names those another host runs, so this one left them alone. */
-export type Delivered = { delivered: number; failed: number; held: string[] }
+/**
+ * What one pass over the watchers did. `held` names those another host runs, so this one left them alone.
+ * `refused`, when there were any, counts events past the hop limit that woke nothing.
+ */
+export type Delivered = { delivered: number; failed: number; held: string[]; refused?: number }
 
 /** The longest a watcher's loop waits between looks when nothing comes. */
 const QUIET = 1000
@@ -82,7 +86,7 @@ const laneOf = (event: FeedEvent) => (event.thread !== null ? String(event.threa
  */
 type Lane = { head: FeedEvent; waiting: boolean; events: FeedEvent[]; seqs: number[]; last: FeedEvent }
 
-type Pass = { delivered: number; failed: number; lost?: true }
+type Pass = { delivered: number; failed: number; refused: number; lost?: true }
 
 /**
  * Delivers what a watcher has not had yet. Each thread's events go in order, and a thread whose event
@@ -98,7 +102,8 @@ async function pass(team: Board, watcher: Watcher, fence: Fence, state: WatchSta
   const me = watcher.as !== undefined ? team.as(watcher.as) : team
   const who = await me.whoami()
   const caller = { principal: who.principal, profile: who.profile }
-  const out: Pass = { delivered: 0, failed: 0 }
+  const out: Pass = { delivered: 0, failed: 0, refused: 0 }
+  const limit = team.hopLimit
   const lost = () => {
     out.lost = true
     return out
@@ -127,6 +132,8 @@ async function pass(team: Board, watcher: Watcher, fence: Fence, state: WatchSta
   // Threads with an event this pass leaves undelivered: their later events wait behind it, in this
   // stretch and the next ones, until the reading comes back round.
   const blocked = new Set(state.blocked)
+  // Events more hops from a person than the limit: each is refused on its own, whatever its thread is doing.
+  const over: FeedEvent[] = []
   let kept = 0
   let dropped = Infinity
   let read = start
@@ -137,7 +144,12 @@ async function pass(team: Board, watcher: Watcher, fence: Fence, state: WatchSta
   while (read < end && read - start < LOOK_AHEAD && lanes.size < MAX_LANES && kept < MAX_EVENTS) {
     const page = await me.events({ after: read, filter: watcher.tail, limit: 500, through: Math.min(read + 500, end) })
     for (const event of page.events) {
-      if (known.get(event.seq)?.done || own(watcher, event)) continue
+      // A refusal's record wakes nothing, and is never refused again: that is what ends a loop.
+      if (known.get(event.seq)?.done || own(watcher, event) || event.type === WAKE_REFUSED) continue
+      if (hopsOf(event) > limit) {
+        over.push(event)
+        continue
+      }
       const name = laneOf(event)
       if (state.blocked.has(name)) {
         leave(name, event.seq)
@@ -169,6 +181,15 @@ async function pass(team: Board, watcher: Watcher, fence: Fence, state: WatchSta
     await yieldNow()
   }
   const settled = new Set<number>()
+  for (const event of over) {
+    if (halt.aborted) break
+    // Recorded on the board before it is marked delivered: a host that stops between the two records it once.
+    await store.refuse({ waker: 'watcher', name: watcher.name, seq: event.seq, limit })
+    if (!(await store.finish({ watcher: watcher.name, seqs: [event.seq], fence })).held) return lost()
+    settled.add(event.seq)
+    out.refused += 1
+    log(`refused   ${watcher.name}  at ${event.seq}  ${hopsText(hopsOf(event))} from a person, past the limit of ${limit}`)
+  }
   lanes: for (const [name, lane] of lanes) {
     if (lane.waiting) continue
     const units: Unit[] = watcher.coalesce !== undefined ? [{ event: lane.last, key: lane.head, seqs: lane.seqs }] : lane.events.map((event) => ({ event, key: event, seqs: [event.seq] }))
@@ -206,6 +227,7 @@ async function pass(team: Board, watcher: Watcher, fence: Fence, state: WatchSta
   // Everything at or below the cursor is delivered: it stops below the oldest event that isn't, in this
   // stretch or one read before it since the reading last came back round.
   let oldest = Math.min(dropped, state.floor)
+  for (const event of over) if (!settled.has(event.seq)) oldest = Math.min(oldest, event.seq)
   for (const [name, lane] of lanes) {
     for (const seq of [lane.head.seq, ...lane.events.map((event) => event.seq), ...lane.seqs]) {
       if (settled.has(seq)) continue
@@ -241,7 +263,8 @@ const spanOf = (ms: number) => (ms % 1000 === 0 ? `${ms / 1000}s` : `${ms}ms`)
  */
 async function runOnce(me: Board, watcher: Watcher, unit: Unit, attempt: number, halt: AbortSignal, grace: number): Promise<{ message: string; why: string } | null> {
   const controller = new AbortController()
-  const board = keyed(me, watcher.name, `watch:${watcher.name}:${unit.event.seq}`, controller.signal)
+  // What the run writes is stamped as caused by the event it was handed, one hop further from a person.
+  const board = keyed(me.causedBy({ seq: unit.event.seq, hops: hopsOf(unit.event) }), watcher.name, `watch:${watcher.name}:${unit.event.seq}`, controller.signal)
   const timers: ReturnType<typeof setTimeout>[] = []
   let onHalt = () => {}
   const cut = new Promise<'timeout' | 'stopped'>((resolve) => {
@@ -318,6 +341,8 @@ function keyed(me: Board, watcher: string, prefix: string, signal: AbortSignal, 
       if (prop === 'as') return (profile: string | null) => keyed(target.as(profile), watcher, prefix, signal, counts)
       if (prop === 'backend') return guarded(target.backend)
       if (prop === 'close' || prop === 'start' || prop === 'deliver') return () => { throw refused(watcher, prop === 'close' ? 'close' : 'start or deliver on') }
+      // Its writes are the event's consequence: a run can't say they were caused by something else, or by nobody.
+      if (prop === 'causedBy') return () => { throw refused(watcher, 'change the cause of') }
       if (typeof prop !== 'string' || typeof value !== 'function') return value
       return async (request?: unknown, ...rest: unknown[]) => {
         check()
@@ -350,7 +375,7 @@ async function giveUp(me: Board, store: ReturnType<typeof deliveriesOf>, watcher
   const seqs = [...unit.seqs]
   if (unit.key.thread !== null) {
     const text = redact(`watcher "${watcher.name}" couldn't deliver a wake-up after ${DELIVERY_ATTEMPTS} tries (${why}).`)
-    const note = await me.reply({ to: unit.key.thread, text, noSync: true, idempotencyKey: `watch:${watcher.name}:${unit.key.seq}:gave-up`, idempotencyMatch: 'shape' }).catch(() => null)
+    const note = await me.causedBy({ seq: unit.key.seq, hops: hopsOf(unit.key) }).reply({ to: unit.key.thread, text, noSync: true, idempotencyKey: `watch:${watcher.name}:${unit.key.seq}:gave-up`, idempotencyMatch: 'shape' }).catch(() => null)
     if (note) seqs.push(note.id)
   }
   log(`gave up   ${watcher.name}  at ${unit.key.seq}  after ${DELIVERY_ATTEMPTS} tries (${why})`)
@@ -376,6 +401,7 @@ export async function deliver(team: Board, watchers: Watcher[], states: Map<stri
     try {
       const did = await pass(team, watcher, { name, holder, epoch: taken.epoch }, stateOf(states, watcher.name), new AbortController().signal, GRACE, log)
       out.delivered += did.delivered
+      if (did.refused > 0) out.refused = (out.refused ?? 0) + did.refused
       out.failed += did.failed
     } finally {
       await leases.release({ name, holder, epoch: taken.epoch })
@@ -444,7 +470,7 @@ async function loop(team: Board, watcher: Watcher, stop: AbortSignal, options: S
             log(`lost      ${watcher.name}  another host runs it now`)
             break
           }
-          quiet = did.delivered + did.failed > 0 ? 100 : Math.min(quiet * 2, QUIET)
+          quiet = did.delivered + did.failed + did.refused > 0 ? 100 : Math.min(quiet * 2, QUIET)
           const was = slowedFor(failing)
           failing = did.delivered > 0 ? 0 : failing + did.failed
           const slowed = slowedFor(failing)

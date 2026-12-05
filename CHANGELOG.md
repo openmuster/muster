@@ -60,6 +60,17 @@ or Notion, or sends scheduled messages.
   time they pass twice fires once. An expression or zone that isn't one, or
   an expression that never fires, is refused as `invalid_schedule`. Opening a
   board with this release adds two columns to its `schedules` table.
+- Agents that wake each other stop at a hop limit. Each event records what
+  caused it (`data.cause`): the event whose watcher, outgoing webhook or
+  workflow run wrote it, and its hops, one more than that event's. What a
+  person, sync or an inbound webhook writes is 0 hops. A run started by
+  `command()` or by a workflow gets `MUSTER_CAUSE`, so what it writes through
+  `mu` or the handle is stamped without the agent passing anything. An event
+  more hops from a person than the board module's `hopLimit` (8 unless set)
+  wakes no watcher, hook or workflow; each refusal is a `wake.refused` event
+  on the thread, said in the host's log, and counted by `mu daemon status`.
+  `board.causedBy({ seq, hops })` writes for a run from your own code, and a
+  served board reads the cause from the `x-muster-cause` header.
 - `mu doctor` checks this machine's setup and says what to run for each
   problem: the Node version and `node:sqlite`, the board, the file modes of
   the board, signing keys and claims, the profile, `mu serve`'s settings,

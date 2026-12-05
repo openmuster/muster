@@ -1,4 +1,5 @@
-import type { Caller } from '../model.ts'
+import { hopsOf, WAKE_REFUSED, type Caller } from '../model.ts'
+import { append, toEvent } from '../store/log.ts'
 import type { Context } from './context.ts'
 import { cursorOwner } from './reads.ts'
 
@@ -66,5 +67,38 @@ export function advance(c: Context, caller: Caller, request: { watcher: string; 
       .run(`watch:${request.watcher}`, cursorOwner(caller), request.to)
     c.db.raw.prepare('delete from deliveries where watcher = ? and seq <= ?').run(request.watcher, request.to)
     return { held: true }
+  })
+}
+
+/** What refused to wake for an event that was past the hop limit. */
+export type Waker = 'watcher' | 'hook' | 'workflow'
+
+/**
+ * Records, once, that a watcher, hook or workflow did not wake for an event because it was more than
+ * `limit` hops from a person: a `wake.refused` event by the board in the refused event's thread, carrying
+ * the refused event's seq and hops. Its own cause is the refused event, one hop on, so it is past the limit
+ * too; and no waker wakes for a `wake.refused` at all. A second call for the same waker and event (a host
+ * that crashed before marking the event delivered) records nothing more.
+ */
+export function refuse(c: Context, request: { waker: Waker; name: string; seq: number; limit: number }): { recorded: boolean } {
+  return c.db.write(() => {
+    const key = `board\nwake.refused:${request.waker}:${request.name}:${request.seq}`
+    if (c.db.raw.prepare('select 1 from idempotency where key = ?').get(key)) return { recorded: false }
+    const row = c.db.raw.prepare('select * from events where seq = ?').get(request.seq) as Parameters<typeof toEvent>[0] | undefined
+    if (!row) return { recorded: false }
+    const event = toEvent(row)
+    const hops = hopsOf(event)
+    append(
+      c.db,
+      {
+        type: WAKE_REFUSED,
+        by: { principal: 'board', profile: null },
+        channel: event.channel,
+        thread: event.thread,
+        data: { [request.waker]: request.name, seq: event.seq, hops, limit: request.limit, cause: { seq: event.seq, hops: hops + 1 }, idem: { key, fingerprint: '', answer: null } },
+      },
+      c.now().toISOString(),
+    )
+    return { recorded: true }
   })
 }

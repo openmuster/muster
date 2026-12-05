@@ -6,6 +6,7 @@ import { isEnv, nameOf, type Env } from '../config/env.ts'
 import { keepSecret, redact } from '../config/redact.ts'
 import { checkFilter } from '../watch/watch.ts'
 import { holdLease, LEASE_TTL, type Held } from './lease.ts'
+import { hopsOf, WAKE_REFUSED } from '../model.ts'
 
 /**
  * An outgoing webhook, as a board module declares it: what to listen for and where to send it. Like a
@@ -120,7 +121,11 @@ export function armHooks(hooks: Hook[], env: NodeJS.ProcessEnv = process.env, pa
 /** The signature a receiver checks: HMAC-SHA256, in hex, over the delivery's ID, its time and the exact bytes of the body. */
 export const sign = (key: string, delivery: string, timestamp: number, body: string) => createHmac('sha256', key).update(`${delivery}.${timestamp}.${body}`).digest('hex')
 
-const pointer = (event: FeedEvent) => ({ seq: event.seq, type: event.type, at: event.at, channel: event.channel, thread: event.thread, by: event.by })
+/**
+ * What a pointer delivery carries. `hops` is how far the event is from a person: a receiver that writes back
+ * because of it sends `x-muster-cause: <seq>:<hops>`, so what it writes is one hop further on.
+ */
+const pointer = (event: FeedEvent) => ({ seq: event.seq, type: event.type, at: event.at, channel: event.channel, thread: event.thread, by: event.by, hops: hopsOf(event) })
 
 /** One signed POST. Anything but a 2xx answer is a failure: a redirect is not followed, so a body never goes where the config didn't say. */
 export async function send(hook: ArmedHook, delivery: string, event: unknown, deps: HookDeps): Promise<Sent> {
@@ -166,8 +171,8 @@ const backoff = (attempts: number) => Math.min(5 * 2 ** (attempts - 1), 300) * 1
  * receiver would feed itself. They are known by ID and never by their words, so nobody can write a
  * message that a hook leaves out.
  */
-export async function runHook(team: Board, hook: ArmedHook, state: HookState, deps: HookDeps, notes: Set<number> = new Set()): Promise<{ sent: number[]; failed: number[]; dropped: number[]; why?: string }> {
-  const out: { sent: number[]; failed: number[]; dropped: number[]; why?: string } = { sent: [], failed: [], dropped: [] }
+export async function runHook(team: Board, hook: ArmedHook, state: HookState, deps: HookDeps, notes: Set<number> = new Set()): Promise<{ sent: number[]; failed: number[]; dropped: number[]; refused: number[]; why?: string }> {
+  const out: { sent: number[]; failed: number[]; dropped: number[]; refused: number[]; why?: string } = { sent: [], failed: [], dropped: [], refused: [] }
   if (deps.now() < state.retryAt) return out
   const name = `hook:${hook.name}`
   let cursor = await team.cursorGet(name)
@@ -181,6 +186,13 @@ export async function runHook(team: Board, hook: ArmedHook, state: HookState, de
   const started = Date.now()
   for (const event of page.events) {
     if (event.type === 'message.posted' && notes.has(event.seq)) continue
+    // A refusal's record goes nowhere; an event past the hop limit is refused, and that is recorded once.
+    if (event.type === WAKE_REFUSED) continue
+    if (hopsOf(event) > team.hopLimit && team.backend.deliveries) {
+      await team.backend.deliveries.refuse({ waker: 'hook', name: hook.name, seq: event.seq, limit: team.hopLimit })
+      out.refused.push(event.seq)
+      continue
+    }
     if (Date.now() - started > (deps.budget ?? BUDGET)) {
       reached = event.seq - 1
       break
@@ -204,7 +216,7 @@ export async function runHook(team: Board, hook: ArmedHook, state: HookState, de
     out.dropped.push(event.seq)
     if (event.thread !== null) {
       // Why it failed is what the network said, and may repeat a secret this process read: the log keeps it for ever.
-      const note = await team.reply({ to: event.thread, text: redact(`outgoing webhook "${hook.name}" couldn't deliver event ${event.seq} after ${HOOK_ATTEMPTS} tries (${out.why}).`), noSync: true }).catch(() => null)
+      const note = await team.causedBy({ seq: event.seq, hops: hopsOf(event) }).reply({ to: event.thread, text: redact(`outgoing webhook "${hook.name}" couldn't deliver event ${event.seq} after ${HOOK_ATTEMPTS} tries (${out.why}).`), noSync: true }).catch(() => null)
       if (note) notes.add(note.id)
     }
   }
@@ -285,6 +297,7 @@ export async function hostHooks(team: Board, hooks: ArmedHook[], stop: AbortSign
             if (result.sent.length) log(`sent      hook ${hook.name}  ${result.sent.length}`)
             if (result.failed.length) log(`failed    hook ${hook.name}  at ${result.failed[0]}  ${result.why}`)
             if (result.dropped.length) log(`dropped   hook ${hook.name}  ${result.dropped.join(' ')}  ${result.why}`)
+            if (result.refused.length) log(`refused   hook ${hook.name}  ${result.refused.join(' ')}  past the hop limit of ${team.hopLimit}`)
           } catch (error) {
             fail(error)
           }

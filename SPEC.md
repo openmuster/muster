@@ -250,7 +250,7 @@ A channel is a path: segments of `[a-z0-9][a-z0-9_.-]*` joined by `/`, at most
 `task.expired`, `task.blocked`, `task.unblocked`, `task.completed`,
 `task.failed`, `task.canceled`, `task.reopened`, `task.assigned`,
 `task.needs_changed`, `task.waiting`, `task.extended`, `idem.recorded`,
-`schedule.created`, `schedule.canceled`.
+`schedule.created`, `schedule.canceled`, `wake.refused`.
 
 A `labels.changed` event carries the labels as they were `before`, and a task
 event the state it came `from`, so a filter can match an event by what its
@@ -258,6 +258,21 @@ thread was before it as well as after. A claim's token hash never leaves the
 store: readers get events without it. The one exception is the archive
 `mu board compact` writes beside the board, the owner's own copy of the
 events it removed, which keeps each event as stored.
+
+**What caused an event.** An event written by a run that a watcher, an
+outgoing webhook or a workflow started carries `cause: { seq, hops }` in its
+data: the event that woke the run, and how many hops this event is from a
+person, one more than that event's. An event without one is 0 hops: a person
+or an agent acting on its own wrote it, or sync, an inbound webhook or a
+schedule did. The caller says only which event woke it (`Caller.cause`: the
+`MUSTER_CAUSE` variable a woken run starts with, the `x-muster-cause` header,
+or `board.causedBy()`); the policy reads that event's hops from the log and
+stamps what the caller writes, never what the board itself appends in the
+same write. The hops the caller carried count only for an event compaction
+removed. A cause past the head or in a channel the caller can't read is
+ignored. A caller can always leave the cause out and write as a person: the
+count stops loops between runs that pass it on, which every run muster starts
+does, not a caller that means to get around it.
 
 ## 5. Tasks
 
@@ -407,6 +422,15 @@ Specified as they are built: see `docs/`. Their rules in brief:
   the board's file (`watch:<name>`, `sync`, `hooks`; `tick` only for the
   daemon and `mu serve`), so any number of hosts can run one module and each
   role has one holder. Importing a module opens nothing and reads no secret.
+- **Hop limit**: an event more hops from a person than the module's
+  `hopLimit` (default 8) wakes no watcher, outgoing webhook or workflow. Each
+  refusal is recorded once, as a `wake.refused` event by `board` on the
+  refused event's thread, carrying the refused seq, its hops, the limit and
+  the waker's name, and keyed so a host that restarts doesn't record it
+  twice. Its own cause is the refused event, so it is past the limit too, and
+  nothing wakes for a `wake.refused` at all: a refusal never leads to
+  another. The host logs it, and `mu daemon status` counts those in the last
+  5,000 events.
 - **Watchers** are declared in a board module (`board({ watch })`) and run in
   a loop each, wherever `start()` is called (`mu daemon run`, `mu serve`, or
   your own process), each under its own lease `watch:<name>`;

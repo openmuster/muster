@@ -21,9 +21,17 @@ const me = await team.whoami()
 | `memory` | Keeps the board in memory, for tests |
 | `backend` | Where the board lives: `http({ url, token })` for one behind `mu serve` |
 | `now`, `alive` | A clock, and a process check, for tests |
+| `hopLimit` | How many hops from a person an event may be and still wake a watcher, an outgoing webhook or a workflow. Default 8 |
+| `cause` | The event that woke the run this handle writes for, as `{ seq, hops }`. Default `MUSTER_CAUSE` |
 
 `team.as(profile)` is the same board as one of your profiles. `team.close()`
 closes the file.
+
+`team.causedBy({ seq, hops })` is the same board writing for a run that event
+`seq`, `hops` from a person, woke: each event it writes carries `cause`, one
+hop further on (see [What caused it](./04-events.md#what-caused-it)).
+`causedBy(null)` writes as a person. `as()` keeps the cause. A watcher's run,
+a `command()` and a workflow's workers get theirs without asking.
 
 Every method returns a promise. A refusal throws a `Failure` with a `reason`
 to branch on: see [Errors](./05-errors.md).
@@ -245,6 +253,12 @@ broken: the watcher's loop waits 2 seconds between passes, then 4, and so on
 up to ten minutes, logs `slowed`, and is back to its pace after one run that
 works.
 
+The `board` a run is given writes as caused by the event it was handed, and
+refuses `causedBy`. An event more hops from a person than `hopLimit` is not
+run: the host marks it delivered, logs `refused`, and the board records a
+`wake.refused` event on its thread, once. A `wake.refused` event wakes no
+watcher. `deliver()` counts them as `refused`, when there were any.
+
 ### Waking a command
 
 `command()` is a `run` that starts a command: the way to wake an agent.
@@ -269,7 +283,8 @@ returns one; never a string for a shell to split. The command starts with
 nothing of this process's environment but `PATH`, `HOME` and the like, the
 names `env` lists, and a pointer to what happened: `MUSTER_THREAD`,
 `MUSTER_CHANNEL`, `MUSTER_EVENT`, `MUSTER_EVENT_TYPE`, `MUSTER_WATCHER`,
-`MUSTER_ATTEMPT`, `MUSTER_PROFILE` (the watcher's `as`), and `MUSTER_DIR` and
+`MUSTER_ATTEMPT`, `MUSTER_PROFILE` (the watcher's `as`), `MUSTER_CAUSE` (the
+event and its hops, as `<seq>:<hops>`), and `MUSTER_DIR` and
 `MUSTER_BOARD` for the board the handle has; `MUSTER_URL` and
 `MUSTER_INSECURE_HTTP` are dropped, and on a board in memory so are
 `MUSTER_DIR` and `MUSTER_BOARD`, unless `env` names them. Never the text: what
