@@ -83,7 +83,7 @@ export function inspect(options: InspectOptions): Promise<{ url: string; link: s
         // Who the page belongs to, as the board names them: what a mention of them reads as, for its notifications.
         if (route === 'whoami') return send(res, 200, { ok: actorId(await options.backend.self(null)) })
         const answering = route === 'joinList' || route === 'joinApprove' || route === 'joinDeny'
-        if (!ALLOWED.has(route) && !answering) throw new Failure('not_found', 'No such route.')
+        if (!ALLOWED.has(route) && !answering && route !== 'caller') throw new Failure('not_found', 'No such route.')
         const chunks: Buffer[] = []
         for await (const chunk of req) chunks.push(chunk as Buffer)
         const body = chunks.length ? (JSON.parse(Buffer.concat(chunks).toString('utf8')) as { args?: unknown[]; as?: string | null }) : {}
@@ -95,6 +95,8 @@ export function inspect(options: InspectOptions): Promise<{ url: string; link: s
           return send(res, 200, { ok: result })
         }
         const caller: Caller = await options.backend.self(body.as ? profileName(body.as) : null)
+        // What the page may do, so it offers only what the board would take: who it acts as, and what by channel.
+        if (route === 'caller') return send(res, 200, { ok: { principal: caller.principal, profile: caller.profile, can: caller.can ?? null } })
         const result = await (options.backend[route as (typeof ROUTES)[number]] as (caller: Caller, ...rest: unknown[]) => Promise<unknown>)(caller, ...(body.args ?? []))
         return send(res, 200, { ok: result === undefined ? null : result })
       }

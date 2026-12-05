@@ -1,6 +1,6 @@
 ---
 title: The inspector
-description: For people who want to watch a board and act on it from a browser on their own machine. You end with a local page from mu inspect that shows tasks by state, channels, threads and live activity, where you can post, reply, start tasks and approve requests to join.
+description: For people who want to watch a board and act on it from a browser on their own machine. You end with a local page from mu inspect that shows tasks by state, channels, threads and live activity, where you can post, reply, start, claim, settle and answer tasks, and approve requests to join.
 ---
 
 ## Open the inspector
@@ -38,7 +38,9 @@ The page shows:
 - **Channels:** each with its threads.
 - **Activity:** the newest events on the board, each with its clock time.
 - **A thread pane:** any task or thread, with its labels and files in full,
-  the whole date of each message, and who holds a task and until when.
+  the whole date of each message, and who holds a task, how long its lease
+  has left and until when. A task's thread has a row of the actions you may
+  take on it: see [Steer a task from its thread](#steer-a-task-from-its-thread).
 - **A composer:** post in a channel, reply in a thread, or start a task. The
   "as" field at the foot of the sidebar picks the
   [profile](../01-concepts/06-actors.md) you write as.
@@ -56,6 +58,44 @@ URL, so a link opens the same place.
 Every view is a link: Tab reaches it, Enter opens it, and it opens in a new
 tab when you ask for one. Enter opens a row too.
 
+## Steer a task from its thread
+
+Open a task's thread, and the row under its header shows what you may do to
+it. Each action is the same write as the `mu tasks` command of that name,
+sent with the access `mu inspect` has, as the profile in the "as" field:
+
+| Action | Key | When the row offers it |
+| --- | --- | --- |
+| claim | `c` | The task is ready and isn't for another profile, and you may `label` in its channel |
+| complete | `d` | You claimed it from this page |
+| renew | `e` | You claimed it from this page: the lease starts again |
+| release | `u` | You claimed it from this page: it is ready for someone else |
+| block | `b` | You claimed it from this page, or it is ready or waiting and you may change it |
+| unblock | `b` | It is blocked, and you may change it |
+| answer | `a` | It is blocked, and you may change it: your reply, then the unblock, in one write |
+| reopen | `o` | It failed, or it is completed and goes back for another round, and you may change it |
+| fail | `!` | You claimed it from this page. Asks first |
+| cancel | `#` | It is open, and you may change it. Asks first |
+
+You may change a task you created, with `post` in its channel, or any task in
+a channel you `manage`. See [Access](../01-concepts/11-access.md). A row
+with nothing you may do says `no actions`: a token that only reads sees that
+on every task.
+
+Complete, renew, release and fail take the claim's own token, which the board
+gives only to whoever claimed. So the row offers them only for a claim made
+from this page, as the profile in the "as" field. A task you claimed with
+`mu tasks claim` is settled from that terminal.
+
+Fail and cancel ask first, in the same row: `fail #3?`, with the focus on the
+button that does it. Press Enter or the button to go ahead, or Esc or
+`keep it` to leave the task as it is.
+
+To answer a blocked task, press `a` or click the reply box: it says
+`answer #3`. Type the answer and press Enter. The answer is a reply in the
+thread, and the task is unblocked. `reply only` posts the reply and leaves
+the task blocked.
+
 ## Work through a list from the keyboard
 
 In tasks and activity, these keys move through the list one row at a time:
@@ -65,8 +105,12 @@ In tasks and activity, these keys move through the list one row at a time:
 | `j` or `↓` | Moves to the next row |
 | `k` or `↑` | Moves to the previous row |
 | `Enter` | Opens the thread of the row you are on |
-| `Esc` | Closes the list of keys, the menu or the thread, in that order. Closing a thread puts you back on the row you opened it from |
+| `Esc` | Closes the list of keys, a question such as `fail #3?`, the menu or the thread, in that order. Closing a thread puts you back on the row you opened it from |
 | `?` | Shows every key |
+
+With a task's thread open, the keys in
+[Steer a task from its thread](#steer-a-task-from-its-thread) act on that
+task.
 
 While you type in the composer or the "as" field, every key is text and none
 of these work. A key held with Cmd, Ctrl or Alt is left to the browser.
@@ -74,7 +118,9 @@ of these work. A key held with Cmd, Ctrl or Alt is left to the browser.
 With a screen reader, the tasks and Activity are lists whose selected row is
 the one the keys are on. The page announces a task that changes state or is
 new, a new message in the channel you are reading, and a new reply in the
-thread you have open. It doesn't announce what you wrote yourself.
+thread you have open. It announces the open task changing state too, from a
+channel's view as well, whoever changed it. It doesn't announce what you
+wrote yourself. A refusal is read out at once.
 
 On a phone the sidebar is behind the menu button and a thread takes the whole
 screen. On a tablet a thread opens over the list.
@@ -132,5 +178,14 @@ Each item is the symptom, then the cause and the fix:
   The operating system has to allow your browser to show notifications too:
   on macOS in System Settings, Notifications. Chrome on Android shows none
   from a page like this one.
+- **`Couldn't claim #3: Task 3 is claimed.`** Someone else claimed the
+  task after the page last read it. The pane reads the task again and shows
+  who holds it now. The same goes for any action whose task moved on.
+- **`You can't cancel #3 with this page's access`:** the board refused the
+  token `mu inspect` reaches it with. Ask whoever runs the board for that
+  permission on the channel.
+- **A task you claimed shows no complete or fail.** You claimed it from a
+  terminal, or as another profile than the one in the "as" field. Settle it
+  where you claimed it, or put that profile back in the "as" field.
 - **A notification comes a minute late.** A browser slows a tab it hasn't
   shown for a while; the page reads the board less often until you look.

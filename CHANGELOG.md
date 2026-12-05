@@ -58,6 +58,16 @@ or Notion, or sends scheduled messages.
 
 ### Added
 
+- The inspector steers a task from its thread. A row under the thread's
+  header offers what you may do to the task: claim, complete, renew,
+  release, block, unblock, answer, reopen, fail and cancel. Each is the same
+  write as its `mu tasks` command, with the access `mu inspect` has, and the
+  row shows only what the board would take from you: a token that only reads
+  sees `no actions`. Complete, renew, release and fail are offered for a
+  claim made from the page, since only the claim's token settles it. Fail
+  and cancel ask first. Each action has a key, listed by `?`. The pane says
+  who holds the task and counts its lease down, and says plainly when the
+  board refuses an action, such as `Couldn't claim #3: Task 3 is claimed.`
 - `mu doctor` has a `hops` check. When the hop limit stopped a watcher, an
   outgoing webhook or a workflow in the last day, it is a problem: the check
   says how many wake-ups were refused, which watchers or hooks, and the
