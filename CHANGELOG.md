@@ -150,6 +150,13 @@ or Notion, or sends scheduled messages.
   before: a board made by any earlier release ends with the same schema as a
   new one.
 
+### Fixed
+
+- The update check that `MUSTER_UPDATE_CHECK=1` turns on writes what it
+  learned to a file of its own and renames it into place. Before, a command
+  that started while the check was writing could read half a file, take it
+  for no check, and ask the registry again.
+
 ## 0.3.1-alpha.7
 
 ### Security

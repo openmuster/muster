@@ -62,12 +62,32 @@ export function readChecked(path: string): Checked | null {
   }
 }
 
+/** The parts of `node:fs` that keeping a check uses. */
+type Keeping = { writeFileSync(path: string, data: string): void; renameSync(from: string, to: string): void; rmSync(path: string, options: { force: boolean }): void }
+
+/**
+ * Keeps what a check learned. Writing a file empties it first, so the check is written to a file of its own in the
+ * same folder and renamed over the last one: a command that reads at any moment finds a whole check. The check's
+ * process runs this from its source text, so it uses nothing but what it is given.
+ */
+export function keep(fs: Keeping, path: string, checked: Checked): void {
+  const writing = `${path}.${process.pid}.tmp`
+  try {
+    fs.writeFileSync(writing, JSON.stringify(checked))
+    fs.renameSync(writing, path)
+  } catch (error) {
+    fs.rmSync(writing, { force: true })
+    throw error
+  }
+}
+
 // Run with `node -e` in a process of its own: it asks for the latest version and keeps the answer. A failed
 // request is kept as a check too, so a registry out of reach is asked again tomorrow, not on every command.
 const ASK = `
 const [path, url, before] = process.argv.slice(1)
 const fs = require('node:fs')
-const write = (latest) => { try { fs.mkdirSync(require('node:path').dirname(path), { recursive: true }); fs.writeFileSync(path, JSON.stringify({ checked: Date.now(), latest })) } catch {} }
+const keep = ${keep.toString()}
+const write = (latest) => { try { fs.mkdirSync(require('node:path').dirname(path), { recursive: true }); keep(fs, path, { checked: Date.now(), latest }) } catch {} }
 fetch(url, { signal: AbortSignal.timeout(5000), headers: { accept: 'application/json' } })
   .then((response) => (response.ok ? response.json() : null))
   .then((tags) => write(tags && typeof tags.latest === 'string' ? tags.latest : before || null), () => write(before || null))
