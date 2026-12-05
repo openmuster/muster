@@ -360,7 +360,8 @@ export type CreateRequest = (PostRequest | { thread: number; idempotencyKey?: st
   for?: string
   /** What it must pass before it counts as completed. */
   check?: CheckRequest
-  claim?: { lease?: number; pid?: number; pidStart?: string; token?: string }
+  /** Claimed in the same write. A task with a check is claimed only with a `verifier`, as `claim` is. */
+  claim?: { lease?: number; pid?: number; pidStart?: string; token?: string; verifier?: string }
   /** Made held, in the same write: no one can claim it between its making and its block. */
   hold?: { kind?: string; reason?: string }
 }
@@ -432,9 +433,20 @@ function chosenToken(token: unknown, what: 'token' | 'verifier' = 'token'): stri
   return token
 }
 
+/**
+ * Why a task with a check is claimed only with a verifier: its check is answered with the verifier alone, so
+ * a claim without one would leave it to the claim's token, which the agent working it holds.
+ */
+const verifierRequired = (id: number) =>
+  new Failure('verifier_required', `Task ${id} has a check, so a runner claims it: one that keeps a verifier from its agent and answers the check itself.`, {
+    hint: 'Run it through a runner: mu run, or mu tasks run with a command that does the work (true if it is done).',
+    next: [`mu tasks run ${id} -- <cmd>`],
+  })
+
 function claimNow(ctx: Context, caller: Caller, row: TaskRow, root: Message, claim: { lease?: number; pid?: number; pidStart?: string; token?: string; verifier?: string }, emit: Emit): string {
   const token = chosenToken(claim.token) ?? randomBytes(16).toString('base64url')
   const verifier = chosenToken(claim.verifier, 'verifier')
+  if (row.check_spec !== null && verifier === undefined) throw verifierRequired(row.id)
   const until = new Date(ctx.now().getTime() + leaseMs(claim.lease)).toISOString()
   emit({
     type: 'task.claimed',
@@ -790,6 +802,9 @@ function claimOrRefusal(ctx: Context, caller: Caller, request: ClaimRequest): { 
       const candidates = ctx.db.raw.prepare("select * from tasks where state in ('ready', 'claimed') order by id").all() as TaskRow[]
       let pick: { row: TaskRow; root: Message } | null = null
       let overspent: Failure | null = null
+      // A task with a check is for a runner, which claims with a verifier: anyone else passes it by.
+      let checked: number | null = null
+      const verifies = request.verifier !== undefined
       for (const candidate of candidates) {
         if (!owners.has(candidate.owner)) continue
         // Exactly who made it: the same principal under another profile is someone else.
@@ -802,6 +817,10 @@ function claimOrRefusal(ctx: Context, caller: Caller, request: ClaimRequest): { 
         // Not what it already holds under a token it chose: two workers of one run share that token, and
         // each asks for a task of its own. Only a claim by ID is answered again.
         if (row.state !== 'ready') continue
+        if (row.check_spec !== null && !verifies) {
+          checked ??= row.id
+          continue
+        }
         const broke = refuseOverBudget(ctx, root.channel)
         if (broke) {
           overspent ??= broke
@@ -816,6 +835,8 @@ function claimOrRefusal(ctx: Context, caller: Caller, request: ClaimRequest): { 
       }
       if (!pick && overspent) return { answer: overspent, ref: null }
       if (!pick) {
+        // Still nothing_ready, so a worker or a --wait waits on as it would: but it says what it passed by.
+        if (checked !== null) return { answer: new Failure('nothing_ready', `Nothing is ready in ${request.ready} that you can claim: task ${checked} is ready, but it has a check, so a runner claims it.`, { hint: 'Run it through a runner: mu run, or mu tasks run.', next: [`mu tasks run ${checked} -- <cmd>`] }), ref: null }
         return { answer: new Failure('nothing_ready', `Nothing is ready in ${request.ready}.`, { hint: "That isn't a failure of the work: there is nothing to take." }), ref: null }
       }
       const token = claimNow(ctx, caller, pick.row, pick.root, request, emit)
@@ -912,7 +933,8 @@ export function verdict(ctx: Context, caller: Caller, request: VerdictRequest): 
     const { row, root } = taskFor(ctx, caller, request.id)
     fence(ctx, caller, row, request.token)
     if (row.verifying !== 1) throw new Failure('not_verifying', `Task ${row.id} isn't waiting on a check.`, { hint: 'A check is answered after its holder says the task is done.', next: [`mu read ${row.id}`] })
-    if (row.claim_verifier !== null && !(typeof request.verifier === 'string' && sameHash(request.verifier, row.claim_verifier))) {
+    // Always the verifier, never the claim's token alone: the agent working the task holds that token.
+    if (row.claim_verifier === null || !(typeof request.verifier === 'string' && sameHash(request.verifier, row.claim_verifier))) {
       throw new Failure('not_the_verifier', `Task ${row.id}'s check is answered by the runner that claimed it.`, { hint: 'An agent says the task is done; its runner runs the check and answers it.' })
     }
     const by = byOf(caller)
