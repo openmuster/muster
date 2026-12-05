@@ -315,9 +315,10 @@ watchers work as they do on macOS and Linux. What differs:
   Windows doesn't have: a board, its keys and its logs are as private as the
   folder they are in, and `mu doctor` doesn't check modes. Keep `~/.muster`
   and the config folder under your user profile.
-- **`mu run --task-worktree` isn't tested.** Task worktrees, and
-  `mu worktrees`, aren't tested on Windows yet. Use `--cwd` for the folder
-  the agent works in.
+- **`mu run --task-worktree` is tested in part.** muster's own work on a
+  task's clone (making, listing, pruning and bringing a branch in) is tested
+  on Windows; a whole run with an agent isn't yet, nor the clone folders'
+  0700 modes, which Windows doesn't have.
 - **A process is known by its pid alone.** A claim taken by `mu run` or
   `mu tasks run`, and a lock taken by `mu workflow lock`, name their process
   by its pid and the time it started. Windows gives neither `/proc` nor `ps`,

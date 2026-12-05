@@ -7,7 +7,7 @@ import { boardMark, closeTree, defaultRoot, importBranch, listTrees, movedRefs, 
 import { board, file } from '../src/index.ts'
 import { fold, tables } from '../src/store/fold.ts'
 import { openDb } from '../src/store/sqlite.ts'
-import { BIN, cli, cliStart, clock, memoryBoard, reason, tempDir } from './helpers.ts'
+import { BIN, cli, cliStart, clock, memoryBoard, reason, tempDir, WINDOWS } from './helpers.ts'
 
 /** The board the library tests make task clones for, and another one. */
 const BOARD = '/boards/main.db'
@@ -283,7 +283,8 @@ describe('task worktrees', () => {
     if (existsSync(upper)) expect(refused(join(upper, 'worktrees'))).toBe('worktree_root_writable')
   })
 
-  it("makes the root and board folders 0700, and refuses a link planted at <root>/<board> or <root>/<board>/<task>, making nothing through it; prune doesn't follow one", () => {
+  // Windows: no Unix file modes.
+  it.skipIf(WINDOWS)("makes the root and board folders 0700, and refuses a link planted at <root>/<board> or <root>/<board>/<task>, making nothing through it; prune doesn't follow one", () => {
     const at = repo()
     const root = join(at, '.muster', 'worktrees')
     const made = openTree({ repo: at, board: B, task: 1 })
@@ -514,7 +515,8 @@ describe('task worktrees', () => {
     expect(git(at, 'rev-parse', `muster/${M}/1`)).toBe(git(at, 'rev-parse', 'main'))
   })
 
-  it('a bare clone with worktrees: the repository is the bare folder, and task clones go beside it', () => {
+  // Windows: compares git's long `/` path with the temp folder's short (8.3) one.
+  it.skipIf(WINDOWS)('a bare clone with worktrees: the repository is the bare folder, and task clones go beside it', () => {
     const dir = tempDir()
     const origin = repo(dir)
     const bareDir = join(dir, 'web2', '.bare')
@@ -695,7 +697,8 @@ const swapIn = (file: string) =>
 const SWAPS = `cat >/dev/null; ${swapIn('fix.txt')}; mu tasks complete $MUSTER_TASK done >/dev/null`
 
 describe('mu run --task-worktree', () => {
-  it('runs the agent in its clone; on completion brings the branch in, removes the clone and posts the diff stat', async () => {
+  // Windows: the agent is a sh script that writes to and compares Windows paths unquoted, which Git's sh mangles.
+  it.skipIf(WINDOWS)('runs the agent in its clone; on completion brings the branch in, removes the clone and posts the diff stat', async () => {
     const dir = tempDir()
     const at = repo(dir)
     const { mark, m } = await boardOf(dir)
@@ -740,7 +743,8 @@ describe('mu run --task-worktree', () => {
     expect(existsSync(treeFolder(at, mark, 1))).toBe(true)
   })
 
-  it("two tasks running at once bring their branches in without a false refs_changed, and a run that moves another task's branch is held, claimed or not", async () => {
+  // Windows: the agent is a sh script that writes to and compares Windows paths unquoted, which Git's sh mangles.
+  it.skipIf(WINDOWS)("two tasks running at once bring their branches in without a false refs_changed, and a run that moves another task's branch is held, claimed or not", async () => {
     const dir = tempDir()
     const at = repo(dir)
     const { m } = await boardOf(dir)
@@ -766,7 +770,8 @@ describe('mu run --task-worktree', () => {
     expect((await tasks(dir)).find((task) => task.id === four)).toMatchObject({ state: 'blocked', hold: { kind: 'refs_changed', reason: `its run changed refs in the repository: refs/heads/muster/${m}/5. muster changed nothing back: look at them, then unblock it` } })
   })
 
-  it('a ref moved on a later attempt, after a failed check, is caught before the check runs again: no verdict, and the task is held', async () => {
+  // Windows: the agent is a sh script that writes to and compares Windows paths unquoted, which Git's sh mangles.
+  it.skipIf(WINDOWS)('a ref moved on a later attempt, after a failed check, is caught before the check runs again: no verdict, and the task is held', async () => {
     const dir = tempDir()
     const at = repo(dir)
     const env = fakes(dir)
@@ -800,7 +805,8 @@ describe('mu run --task-worktree', () => {
     expect(existsSync(treeFolder(at, mark, 1))).toBe(true)
   })
 
-  it('a task with no check whose branch fails to come in is held import_refused, never completed: no attempt used, the agent not run again, and the clone kept', async () => {
+  // Windows: the agent is a sh script that writes to and compares Windows paths unquoted, which Git's sh mangles.
+  it.skipIf(WINDOWS)('a task with no check whose branch fails to come in is held import_refused, never completed: no attempt used, the agent not run again, and the clone kept', async () => {
     const dir = tempDir()
     const at = repo(dir)
     const { mark, m } = await boardOf(dir)
@@ -819,7 +825,8 @@ describe('mu run --task-worktree', () => {
     expect(existsSync(treeFolder(at, mark, 1))).toBe(true)
   })
 
-  it('a task with no check is importing once its agent says done, and completed only once its runner has brought the branch in', async () => {
+  // Windows: the agent is a sh script that writes to and compares Windows paths unquoted, which Git's sh mangles.
+  it.skipIf(WINDOWS)('a task with no check is importing once its agent says done, and completed only once its runner has brought the branch in', async () => {
     const dir = tempDir()
     const at = repo(dir)
     const { m } = await boardOf(dir)
@@ -872,7 +879,8 @@ describe('mu run --task-worktree', () => {
     expect(existsSync(treeFolder(at, mark, 1))).toBe(true)
   })
 
-  it('a runner that dies after its agent said done, before the import, leaves the task importing under its claim; once the lease runs out the next run brings the branch in', async () => {
+  // Windows: the runner is killed by a signal from another process, which Windows doesn't have.
+  it.skipIf(WINDOWS)('a runner that dies after its agent said done, before the import, leaves the task importing under its claim; once the lease runs out the next run brings the branch in', async () => {
     const dir = tempDir()
     const at = repo(dir)
     const { mark, m } = await boardOf(dir)
@@ -904,7 +912,8 @@ describe('mu run --task-worktree', () => {
     expect(existsSync(treeFolder(at, mark, 1))).toBe(false)
   })
 
-  it("an agent can't get past the import itself: saying done again, or letting go and claiming it back, leaves it unfinished", async () => {
+  // Windows: the agent is a sh script that writes to and compares Windows paths unquoted, which Git's sh mangles.
+  it.skipIf(WINDOWS)("an agent can't get past the import itself: saying done again, or letting go and claiming it back, leaves it unfinished", async () => {
     const dir = tempDir()
     const at = repo(dir)
     const env = fakes(dir)
@@ -924,7 +933,8 @@ describe('mu run --task-worktree', () => {
     expect((await tasks(dir))[0]).toMatchObject({ state: 'completed', workspace: false })
   })
 
-  it("refuses a confined run whose task worktrees would go inside the board's folder, before it claims anything", async () => {
+  // Windows: the agent is a sh script that writes to and compares Windows paths unquoted, which Git's sh mangles.
+  it.skipIf(WINDOWS)("refuses a confined run whose task worktrees would go inside the board's folder, before it claims anything", async () => {
     const dir = tempDir()
     const at = repo(dir)
     const env = { ...fakes(dir), MUSTER_DIR: join(at, '.muster') }
@@ -1010,7 +1020,8 @@ describe('mu run --task-worktree', () => {
     expect(existsSync(join(at, '.muster'))).toBe(false)
   })
 
-  it("prune leaves another board's clones, a task this board lacks, and a task it can't read", async () => {
+  // Windows: the agent is a sh script that writes to and compares Windows paths unquoted, which Git's sh mangles.
+  it.skipIf(WINDOWS)("prune leaves another board's clones, a task this board lacks, and a task it can't read", async () => {
     const dir = tempDir()
     const at = repo(dir)
     const { m } = await boardOf(dir)
@@ -1049,7 +1060,8 @@ describe('mu run --task-worktree', () => {
     expect(json(await cli(dir, ['worktrees', 'prune', '--include-gone', '--cwd', at, '--json'])).pruned[0]).toMatchObject({ task: 40, removed: true })
   })
 
-  it("gives codex's sandbox the clone and nothing under the repository's git folder", async () => {
+  // Windows: codex is faked as a #!/bin/sh script started by name, which Windows can't start.
+  it.skipIf(WINDOWS)("gives codex's sandbox the clone and nothing under the repository's git folder", async () => {
     const dir = tempDir()
     const at = repo(dir)
     const { mark } = await boardOf(dir)
@@ -1065,7 +1077,8 @@ describe('mu run --task-worktree', () => {
     expect(dirs.filter((path) => path === common || path.startsWith(common + '/') || path === join(at, '.git') || path.startsWith(join(at, '.git') + '/'))).toEqual([])
   })
 
-  it('MUSTER_WORKTREE_ROOT names the folder they go in', async () => {
+  // Windows: the agent is a sh script that writes to and compares Windows paths unquoted, which Git's sh mangles.
+  it.skipIf(WINDOWS)('MUSTER_WORKTREE_ROOT names the folder they go in', async () => {
     const dir = tempDir()
     const at = repo(dir)
     const { m } = await boardOf(dir)
