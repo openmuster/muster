@@ -211,6 +211,19 @@ or Notion, or sends scheduled messages.
 
 ### Fixed
 
+- A claim held by a `mu tasks run` or `mu run` that is still running is kept
+  when its lease lapses, whichever process looks. The run recorded when its
+  process started as `ps` wrote it, in the time zone and language of the
+  shell it started in. A process with other settings, such as a worker the
+  daemon started (a service manager gives the daemon neither), read another
+  text for the same process. So once a renewal was missed, it took the task
+  while the run went on, and the run stopped on `claim_lost`. Affects
+  every release from 0.1.0 to 0.3.1-alpha.7, for a shell with a language
+  other than English or a time zone of its own (`TZ`). On Linux the start is
+  now read from `/proc`. That also covers the container image, which has no
+  `ps`: there a run recorded no process, and its claim was never kept. A
+  claim made by an earlier release and still held when you upgrade lapses
+  by the clock alone, once.
 - The queue template's `answer.sh` no longer mistakes another board's worker
   for its own. It looked for a worker of the run by its command line, and
   every new board's card run is `cards/card-<n>`, so two boards on one

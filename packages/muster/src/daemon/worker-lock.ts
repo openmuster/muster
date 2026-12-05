@@ -42,15 +42,9 @@ function real(path: string): string {
 /** Whether `where` is a board's file, which a worker lock can be kept beside: not a URL, not memory. */
 export const hasFolder = (where: string) => isAbsolute(where) && where.endsWith('.db')
 
-/**
- * When `pid` started, read the same way in every process: the daemon that records a worker and the shell
- * that checks for one needn't share a time zone or a language.
- */
-const startOf = (pid: number) => processStart(pid, { ...process.env, TZ: 'UTC', LC_ALL: 'C' })
-
 /** The process `pid` as a holder, or a refusal when there is no such process. */
 function holderOf(pid: number): Holder {
-  const start = startOf(pid)
+  const start = processStart(pid)
   if (start === null) throw misuse('invalid_pid', `${pid} isn't a running process.`, 'Pass the pid of the process that holds the lock while it runs: in a shell script, $$.')
   return { pid, start }
 }
@@ -65,7 +59,7 @@ function read(path: string): Holder | null {
 }
 
 const same = (a: Holder | null, b: Holder | null) => a !== null && b !== null && a.pid === b.pid && a.start === b.start
-const alive = (holder: Holder | null): holder is Holder => holder !== null && startOf(holder.pid) === holder.start
+const alive = (holder: Holder | null): holder is Holder => holder !== null && processStart(holder.pid) === holder.start
 
 function ensure(dir: string) {
   mkdirSync(dir, { recursive: true, mode: 0o700 })
