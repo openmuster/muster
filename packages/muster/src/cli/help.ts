@@ -52,7 +52,9 @@ tasks
   tasks renew <id> [--lease 15m]
   tasks release <id>
   tasks complete <id> [<result>]
-                                 with a check, verifying until it passes
+                                 with a check, verifying until it passes;
+                                 in a task worktree, importing until its
+                                 branch is in
   tasks fail <id> <reason> [--kind <kind>]
   tasks block <id> [<reason>] [--kind needs_input]
   tasks unblock <id>
@@ -63,6 +65,8 @@ tasks
   tasks reopen <id> [--round]
   tasks cancel <id>
   tasks assign <id> --for <profile> | --pool
+  tasks drop-workspace <id>      lets it complete without its task
+                                 worktree's branch
   tasks needs <id> <id>... | --none
   budget [<channel> <usd> | <channel> --none]
                                  what a channel's tasks may cost in all

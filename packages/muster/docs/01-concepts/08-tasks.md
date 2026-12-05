@@ -79,7 +79,10 @@ mu tasks create ship "Ship it" --needs 12 --needs 14
 "Verifying" is `claimed` with something on it too: a task with a check
 whose holder said done, and whose check is still to run. It is still held,
 and nothing that needs it is ready until the check passes. See
-[Make a task pass a check](../03-guides/26-verify-until-done.md).
+[Make a task pass a check](../03-guides/26-verify-until-done.md). A task run
+in a task worktree with no check shows `importing` instead: it is verifying
+until its runner brings its branch into your repository. See
+[Give each task a worktree of its own](../03-guides/28-task-worktrees.md#when-the-task-counts-as-done).
 
 Route work with your own labels (`step=review`) and filter on them:
 `mu tasks claim --ready work/ --label step=review`.

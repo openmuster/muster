@@ -319,11 +319,11 @@ States: `waiting`, `ready`, `claimed`, `blocked`, `completed`, `failed`,
 | Command | From | To |
 | --- | --- | --- |
 | `tasks create` | (new) | `ready`, or `waiting` when it `needs` unfinished tasks; `blocked` with `--hold`, in the same write |
-| `tasks claim` | `ready`; with a check, only with a verifier | `claimed` |
+| `tasks claim` | `ready`; with a check, only with a verifier; with a workspace mark, only with a verifier and `workspace` | `claimed` |
 | `tasks renew` | `claimed` (holder) | `claimed`, lease extended from now |
 | `tasks release` | `claimed` (holder) | `ready` |
-| `tasks complete` | `claimed` (holder) | `completed`; each task that needed it becomes `ready` when all its needs are completed. With a check, `claimed` and verifying instead |
-| `taskVerdict` | `claimed` and verifying (holder, with the claim's verifier) | pass: `completed`, as `complete`; fail: `claimed`, or `failed` with kind `verify_failed` at the check's last attempt |
+| `tasks complete` | `claimed` (holder) | `completed`; each task that needed it becomes `ready` when all its needs are completed. With a check, or claimed for a workspace, `claimed` and verifying instead |
+| `taskVerdict` | `claimed` and verifying (holder, with the claim's verifier) | pass: `completed`, as `complete`; fail: `claimed`, or `failed` with kind `verify_failed` at the check's last attempt; refused with no check |
 | `tasks fail` | `claimed` (holder) | `failed` |
 | `tasks block` | `ready`, `claimed` (holder), `waiting` (owner) | `blocked`, with a `kind` and a reason |
 | `tasks unblock` | `blocked` | `ready` or `waiting` |
@@ -331,6 +331,7 @@ States: `waiting`, `ready`, `claimed`, `blocked`, `completed`, `failed`,
 | `tasks reopen` | `failed` | `ready` or `waiting` |
 | `tasks cancel` | any open | `canceled` |
 | `tasks assign` | any open, unclaimed | same, `for` set or cleared |
+| `tasks drop-workspace` | any open, unclaimed (`manage`) | same, workspace mark cleared |
 | `tasks needs` | `waiting`, `ready`, `blocked` | recomputed |
 
 - **Owner and holder.** The owner is the principal that created the task. A
@@ -411,6 +412,25 @@ States: `waiting`, `ready`, `claimed`, `blocked`, `completed`, `failed`,
   says `--trust-check`; otherwise it holds the task with kind
   `check_needs_trust` before the agent starts. A runner that loses the claim
   mid-check stops the check and writes no verdict.
+- **A workspace mark** (muster's addition): a runner that works a task in a
+  clone of its own (`mu run --task-worktree`) claims it with a verifier and
+  `workspace`. Its holder's `complete` then makes it verifying, as a check
+  does (shown `importing` when it has no check), until the runner has
+  brought the branch into the repository and answers with `verdict`. With a
+  check too, the runner brings the branch in, runs the check, brings it in
+  again, then answers. A verdict on a task with no check only passes
+  (`invalid_verdict`): a refused import holds the task with kind
+  `import_refused`. The mark is the task's, not the claim's: a released or
+  lapsed task keeps it, and is claimed again only with a verifier and
+  `workspace` (`workspace_required`; a `--ready` claim without both skips
+  it). A token held to channels can't set it (`workspace_not_allowed`).
+  `completed` clears it, and so does `taskDropWorkspace`, which takes
+  `manage`, a task nobody holds, and a caller whose principal holds no live
+  claim, the condition that marks a check `fromRun`
+  (`drop_refused_in_run`); it is closed to sandbox tokens
+  (`task.workspace_dropped`). On a file board the agent can write, an agent
+  that acts outside its claim still gets around both; a served board with
+  claim-scoped tokens is the strong form.
 - **A review that sends work back** (muster's addition): `tasks reopen` also
   accepts a `completed` task from its owner, with `--round`, which counts
   rounds in `board.rounds`.

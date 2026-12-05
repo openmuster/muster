@@ -131,17 +131,18 @@ the board stores only its hash. The CLI keeps it for you; code keeps its own.
 | `taskCreate` | A message's fields, or `thread`; `needs?`, `for?`, `claim?`, `check?` (see below) |
 | `taskPlan` | `channel`, `tasks: [{ key, text, labels?, needs?, for?, check? }]`; a need is `{ key }`, `{ id }`, or either one bare |
 | `taskPlanStages` | `channel`, `note?`, `stages: [[{ title, body?, labels?, assignee?, check? }]]`; each task needs every task of the stage before, and has the label `note` with the note's ID. Returns `{ note, stages }`, a message and the tasks by stage. A problem refuses the whole plan with `invalid_plan`, each one in `data.errors` as `{ path, message }` |
-| `taskClaim` | `id`, or `ready` with `labels?`, `from?` and `by?` (only tasks that actor created, by its whole ID); `lease?`, `pid?`, `pidStart?`, `token?` (a claim token you chose, in place of the board's), `verifier?` (a second secret: only a caller with it answers the task's check, and a task with a check is claimed only with one, `verifier_required`; a `ready` claim without one skips such a task) |
+| `taskClaim` | `id`, or `ready` with `labels?`, `from?` and `by?` (only tasks that actor created, by its whole ID); `lease?`, `pid?`, `pidStart?`, `token?` (a claim token you chose, in place of the board's), `verifier?` (a second secret: only a caller with it answers the task's check, and a task with a check is claimed only with one, `verifier_required`; a `ready` claim without one skips such a task), `workspace?` (claimed for a task worktree: needs `verifier`, and sets `workspace` on the task; a task with `workspace` set is claimed only this way, `workspace_required`; refused to a token held to channels, `workspace_not_allowed`) |
 | `taskRenew`, `taskRelease` | `id`, `token` |
-| `taskComplete`, `taskFail`, `taskBlock` | `id`, `token`, and `result`, `reason` (and `kind?` on fail), or `reason` and `kind`. A task with a check is verifying after `taskComplete`, not completed |
-| `taskVerdict` | `id`, `token`, `pass`, `reason?`, `verifier?`, `usage?`: answers a verifying task's check. A pass completes it with the result its holder gave; a fail sends it back to its holder, or fails it with kind `verify_failed` at the check's last attempt. `usage`, `{ model, input, output, cost? }`, is what the judge's model call used, recorded beside the verdict as a `model.used` event. Returns `{ task, readied }` |
+| `taskComplete`, `taskFail`, `taskBlock` | `id`, `token`, and `result`, `reason` (and `kind?` on fail), or `reason` and `kind`. A task with a check, or with `workspace`, is verifying after `taskComplete`, not completed |
+| `taskVerdict` | `id`, `token`, `pass`, `reason?`, `verifier?`, `usage?`: answers a verifying task's check, or its import. A pass completes it with the result its holder gave; a fail sends it back to its holder, or fails it with kind `verify_failed` at the check's last attempt. A task with no check isn't failed (`invalid_verdict`). `usage`, `{ model, input, output, cost? }`, is what the judge's model call used, recorded beside the verdict as a `model.used` event. Returns `{ task, readied }` |
 | `taskUnblock`, `taskReopen`, `taskCancel` | `id` (`round?` on reopen) |
 | `taskAnswer` | `text`, and `ids` or `channel` (a trailing `/` takes the channels under it); `kind?` (default `needs_input`). Returns `{ answered: [{ task, reply }], skipped: [{ id, reason, message }] }`: a skip is `not_blocked` or `other_kind`. One task it can't answer refuses them all with `answer_refused` |
 | `taskAssign`, `taskNeeds` | `id`, and `for` or `needs` |
+| `taskDropWorkspace` | `id`: clears `workspace` on a task nobody holds, so it may complete without its branch. Takes `manage` on its channel, and a caller whose principal holds no live claim (`drop_refused_in_run`); closed to sandbox tokens. Returns `{ task, changed }` |
 | `taskList`, `task` | `channel?`, `state?`, `labels?`, `limit?`, `latest?` (the last active, not the first made); an ID |
 
 A task is `{ id, channel, owner, for, state, needs, hold, result, reason,
-claim, attempts, rounds, check, verifying, failKind }`.
+claim, attempts, rounds, check, verifying, failKind, workspace }`.
 
 A check is `{ command }` or `{ judge }`, a shell command, with `attempts?`
 (1 to 10, default 3) and `timeout?` in seconds (1 to 3,600, default 600). On
@@ -156,6 +157,11 @@ ignored, never a way to clear the mark.
 and its check is still to answer, and null otherwise. `failKind` is the kind
 a failed task failed with, or null. See
 [Make a task pass a check](../03-guides/26-verify-until-done.md).
+`workspace` is true when its last runner claimed it for a task worktree:
+`taskComplete` then leaves it verifying until that runner brings its branch
+in, and until it completes it is claimed only with a verifier and
+`workspace`. `taskDropWorkspace` clears it. See
+[Give each task a worktree of its own](../03-guides/28-task-worktrees.md#when-the-task-counts-as-done).
 
 ## Watchers
 

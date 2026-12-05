@@ -12,7 +12,7 @@ import { processStart } from '../process.ts'
 import { cursor, duration, GLOBAL, id, list, on, pairs, parse, str, type Flags, type Parsed, type Spec, distance } from './args.ts'
 import { findPage, pageText, readPages, searchDocs } from './docs.ts'
 import { dropClaim, heldClaim, keepClaim, type Holder } from './claims.ts'
-import { eventLine, messageLines, outageText, reportText, span, taskRow, taskState, jsonText, terminalText, threadLines, who } from './format.ts'
+import { eventLine, messageLines, outageText, reportText, shownState, span, taskRow, taskState, jsonText, terminalText, threadLines, who } from './format.ts'
 import { FAILING_PAUSE, clashWithWorkflows, daemonWorkflows, runDaemon } from '../daemon/daemon.ts'
 import { keepSecret, redact } from '../config/redact.ts'
 import { leftover, refuseRetired } from '../config/retired.ts'
@@ -1588,7 +1588,7 @@ const commands: Record<string, Command> = {
   },
 }
 
-const TASK_VERBS = ['create', 'claim', 'renew', 'release', 'complete', 'fail', 'block', 'unblock', 'answer', 'reopen', 'cancel', 'assign', 'needs', 'run', 'plan'] as const
+const TASK_VERBS = ['create', 'claim', 'renew', 'release', 'complete', 'fail', 'block', 'unblock', 'answer', 'reopen', 'cancel', 'assign', 'drop-workspace', 'needs', 'run', 'plan'] as const
 
 /**
  * The flags each verb takes. `tasks` parses the flags of all of them, so without this a flag only another
@@ -1609,6 +1609,7 @@ const TASK_FLAGS: Record<(typeof TASK_VERBS)[number] | 'list', readonly string[]
   reopen: ['round'],
   cancel: [],
   assign: ['for', 'pool'],
+  'drop-workspace': [],
   needs: ['none'],
   run: [...CLAIM_FLAGS, 'result', 'trust-check'],
   plan: ['idempotency-key'],
@@ -1674,7 +1675,7 @@ function refuseByWithoutReady(parsed: Parsed) {
   }
 }
 
-async function claimWith(run: Run, parsed: Parsed, target: string | undefined, me: Holder, pid: number | undefined, verifier?: string) {
+async function claimWith(run: Run, parsed: Parsed, target: string | undefined, me: Holder, pid: number | undefined, verifier?: string, workspace = false) {
   refuseByWithoutReady(parsed)
   const ready = str(parsed.flags, 'ready')
   const labels = list(parsed.flags, 'label')
@@ -1689,6 +1690,7 @@ async function claimWith(run: Run, parsed: Parsed, target: string | undefined, m
     ...(pid !== undefined ? { pid, pidStart: processStart(pid) ?? undefined } : {}),
     ...(chosenClaim(run) !== undefined ? { token: chosenClaim(run) } : {}),
     ...(verifier !== undefined ? { verifier } : {}),
+    ...(workspace ? { workspace } : {}),
   }
   const wait = str(parsed.flags, 'wait')
   const deadline = wait === undefined ? 0 : Date.now() + duration(wait, 'wait') * 1000
@@ -1821,7 +1823,11 @@ async function tasks(run: Run, parsed: Parsed): Promise<number | void> {
       const result = parsed.positionals[2] ?? str(parsed.flags, 'result')
       const done = await run.team.taskComplete({ ...held(task), ...(result !== undefined ? { result } : {}) })
       // A task with a check is still claimed while it is checked: a check that fails sends it back to this claim.
-      if (done.task.verifying) return print(run, { ...done, outcome: 'verifying' }, () => `${run.paint.state('verifying')}  ${run.paint.dim(`#${task}`)}  its runner runs the check; a fail comes back to you in its thread`)
+      // One in a task workspace is too, until its runner has brought its branch into the repository.
+      if (done.task.verifying) {
+        const next = done.task.check === null ? 'its runner brings your branch into the repository, then it is completed' : `its runner ${done.task.workspace ? 'brings your branch into the repository and ' : ''}runs the check; a fail comes back to you in its thread`
+        return print(run, { ...done, outcome: 'verifying' }, () => `${run.paint.state(shownState(done.task))}  ${run.paint.dim(`#${task}`)}  ${next}`)
+      }
       dropClaim(me, task)
       return print(run, { ...done, outcome: 'completed' }, () => [`${run.paint.state('completed')}  ${run.paint.dim(`#${task}`)}`, ...done.readied.map((next) => `${run.paint.state('ready')}      ${run.paint.dim(`#${next}`)}`)].join('\n'))
     }
@@ -1886,6 +1892,10 @@ async function tasks(run: Run, parsed: Parsed): Promise<number | void> {
       if (assignee === undefined && !on(parsed.flags, 'pool')) throw misuse('missing_assignee', 'Say who: --for <profile>, or --pool for anyone.')
       const done = await run.team.taskAssign({ id: id(target, 'a task'), for: on(parsed.flags, 'pool') ? null : assignee! })
       return print(run, { ...done, outcome: done.task.for ? 'assigned' : 'unassigned' }, () => (done.task.for ? `assigned  #${done.task.id}  for ${done.task.for}` : `unassigned  #${done.task.id}`))
+    }
+    case 'drop-workspace': {
+      const done = await run.team.taskDropWorkspace({ id: id(target, 'a task') })
+      return print(run, { ...done, outcome: done.changed ? 'dropped' : 'unchanged' }, () => `${done.changed ? 'dropped' : 'unchanged'}  #${done.task.id}  ${done.changed ? 'may complete without its task workspace\'s branch' : 'had no workspace mark'}`)
     }
     case 'needs': {
       const needs = on(parsed.flags, 'none') ? [] : parsed.positionals.slice(2).map((need) => id(need, 'a task'))
@@ -2107,6 +2117,18 @@ async function heldImport(run: Run, me: Holder, task: number, token: string, bro
   return true
 }
 
+/**
+ * Completes a task in a task workspace that waits only on its import: once the refs check passes and the branch
+ * is in (`refsMoved`, which holds the task otherwise), its runner answers with the verifier. A task with a
+ * check was answered by its check, after the same import.
+ */
+async function passImport(run: Run, task: number, token: string, verifier: string, epoch: number, refsMoved: () => Promise<boolean>) {
+  const now = await run.team.task(task)
+  if (now?.state !== 'claimed' || !now.verifying || now.check !== null || now.claim?.epoch !== epoch) return
+  if (await refsMoved()) return
+  await run.team.taskVerdict({ id: task, token, verifier, pass: true, reason: 'its branch was brought into the repository' }).catch(() => {})
+}
+
 /** For a board in a file, its folder: a sandboxed agent is given it, to write the board. */
 const boardDirOf = (run: Run) => (run.team.backend.kind === 'file' ? resolvePath(run.team.backend.where, '..') : null)
 
@@ -2216,7 +2238,8 @@ async function runAgent(run: Run, parsed: Parsed, onKind?: (kind: string) => voi
   const cwd = resolvePath(str(parsed.flags, 'cwd') ?? process.cwd())
   const worktree = str(parsed.flags, 'worktree')
   const verifier = newVerifier()
-  const claimed = await claimWith(run, parsed, parsed.positionals[0], me, process.pid, verifier)
+  // For a task workspace, the import is part of finishing: the agent's `complete` leaves the task verifying until it is in.
+  const claimed = await claimWith(run, parsed, parsed.positionals[0], me, process.pid, verifier, planned !== null)
   const task = claimed.task.id
   const token = claimed.token
   if (await refusedCheck(run, me, claimed.task, token, { confined: !on(parsed.flags, 'bypass-permissions'), trusted: on(parsed.flags, 'trust-check') })) return 1
@@ -2316,6 +2339,7 @@ async function runAgent(run: Run, parsed: Parsed, onKind?: (kind: string) => voi
     },
   })
   if (checked.stopped && !lost) result = { ...result, kind: 'stopped' }
+  if (tree && !checked.stopped) await passImport(run, task, token, verifier, claimed.task.claim!.epoch, refsMoved)
   await refsMoved()
   clearInterval(renewing)
   onKind?.(checked.held ? CHECK_UNAVAILABLE : result.kind)

@@ -340,6 +340,16 @@ describe("the actions in a task's thread", () => {
     { state: 'ready, for another profile', make: async (backend) => ({ id: await create(backend, { for: 'reviewer' }) }) },
     // A runner claims it, with a verifier the page doesn't have.
     { state: 'ready, with a check', make: async (backend) => ({ id: await create(backend, { check: { command: 'true' } }) }) },
+    // Its runner let go of it with its branch still to bring in: a runner claims it again, with a verifier.
+    {
+      state: 'ready, last run in a task workspace',
+      make: async (backend) => {
+        const id = await create(backend)
+        const { token } = await backend.taskClaim(claude, { id, verifier: 'inspect-test-verifier-abcdefghijklmnop', workspace: true })
+        await backend.taskRelease(claude, { id, token })
+        return { id }
+      },
+    },
     { state: 'waiting', make: async (backend) => ({ id: await create(backend, { needs: [await create(backend)] }) }) },
     {
       state: 'claimed here',

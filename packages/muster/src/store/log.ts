@@ -243,7 +243,7 @@ function applyTask(db: Db, event: BoardEvent) {
       break
     case 'task.claimed':
       touch(
-        "state = 'claimed', epoch = ?, claim_principal = ?, claim_profile = ?, claim_until = ?, claim_token = ?, claim_renewed = ?, claim_pid = ?, claim_pid_start = ?, claim_verifier = ?, verifying = 0, pending_result = null",
+        "state = 'claimed', epoch = ?, claim_principal = ?, claim_profile = ?, claim_until = ?, claim_token = ?, claim_renewed = ?, claim_pid = ?, claim_pid_start = ?, claim_verifier = ?, verifying = 0, pending_result = null, workspace = max(workspace, ?)",
         data.epoch,
         event.by.principal,
         event.by.profile,
@@ -253,6 +253,7 @@ function applyTask(db: Db, event: BoardEvent) {
         data.pid ?? null,
         data.pidStart ?? null,
         data.verifier ?? null,
+        data.workspace ? 1 : 0,
       )
       state('claimed')
       break
@@ -282,7 +283,8 @@ function applyTask(db: Db, event: BoardEvent) {
       touch('verifying = 0, pending_result = null, check_failed = check_failed + ?', data.pass ? 0 : 1)
       break
     case 'task.completed':
-      touch(`state = 'completed', result = ?, ${clearClaim}`, data.result ?? null)
+      // Its branch came in, or there was none: a workspace's mark ends with the work.
+      touch(`state = 'completed', result = ?, workspace = 0, ${clearClaim}`, data.result ?? null)
       state('completed')
       break
     case 'task.failed':
@@ -299,6 +301,9 @@ function applyTask(db: Db, event: BoardEvent) {
       break
     case 'task.assigned':
       touch('for_profile = ?', data.for ?? null)
+      break
+    case 'task.workspace_dropped':
+      touch('workspace = 0')
       break
     case 'task.needs_changed':
       raw.prepare('delete from needs where task = ?').get(id)
