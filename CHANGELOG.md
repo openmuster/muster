@@ -26,6 +26,28 @@ daemon logs, or whose outgoing webhooks or watchers give up on an event.
 
 Affects no release: a task's check is new since 0.3.1-alpha.7.
 
+- On a board in a file, a runner runs a task's check only when its operator
+  says so, with `--trust-check` or `MUSTER_TRUST_CHECKS=1` in the runner's
+  own environment, confined agent or not. A confined agent is given the
+  board's folder, so it could write the board's file directly: set its own
+  task's check to any command and say done, and its runner ran that
+  command on the host, outside the sandbox, as it re-read the check after
+  the agent; or plant a check, with no `fromRun` mark, on another task for
+  a later run to take as yours. A runner now also keeps the check it
+  claimed the task with and runs only that one: a check changed, added or
+  taken away during the run holds the task with kind `check_needs_trust`,
+  uses no attempt, and runs nothing. A task with a check or a task
+  worktree that turns up completed without the runner's own passing
+  verdict (its check taken away before its agent said done, or its state
+  written in the file) is not taken as done: the run brings no branch in,
+  keeps the clone, says so on the thread, reports `completed_unverified`
+  and exits 1. The completion itself stays on the board. A run that lost
+  its claim, which such an agent can also bring about, is never done
+  either: it reports `claim_lost` or `completed_unverified` and exits 1. A board on a file is only as trusted as the least confined agent that
+  could write it; a served board, where agents hold claim-scoped tokens,
+  keeps the rules below. Importing a task worktree's branch is muster's own
+  step, not a check, and needs no flag. `mu tasks run` on a board in a file
+  needs `--trust-check` for a task with a check too.
 - A runner no longer runs a task's check outside the confinement its agent
   ran in. A check runs the code the agent just changed (`pnpm test` runs
   the tests the agent may have edited), as the runner, so after an agent
@@ -47,7 +69,8 @@ Affects no release: a task's check is new since 0.3.1-alpha.7.
   ignores a `fromRun: false`. An operator who adds a task with a check
   while one of their runners holds a claim is asked for `--trust-check`
   too. An agent that writes a file board directly still isn't marked,
-  which is why the rule above holds for every check after a confined run.
+  which is why every check on a board in a file needs the operator's
+  word (see the first entry).
 - A task's check could be passed without running it. A verdict needed the
   claim's verifier only when the claim had one, and any claim could leave it
   out. So a holder, such as an agent under its runner's principal, could
@@ -151,9 +174,10 @@ or Notion, or sends scheduled messages.
   `cost` label, which budgets count, when it gives a cost. `mu run` counts
   every run of the agent on the task in `cost` and `tokens`. Only the runner that claimed the task answers its
   check, with a secret it keeps from the agent; a runner runs only its own
-  principal's checks, and a token held to channels can't set one. After a
-  confined agent, or for a check set from inside a run, it runs the check
-  only with `--trust-check`. A task with a check is claimed only by a
+  principal's checks, and a token held to channels can't set one. On a
+  board in a file, after a confined agent, or for a check set from inside
+  a run, it runs the check only with `--trust-check` or
+  `MUSTER_TRUST_CHECKS=1`, and only the check it claimed the task with. A task with a check is claimed only by a
   runner, so a person completes one by running it through `mu tasks run`.
   `mu tasks fail --kind` fails a task with a kind. See "Make a task pass a
   check".
