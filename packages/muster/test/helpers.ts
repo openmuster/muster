@@ -86,6 +86,27 @@ export function cliStart(dir: string, args: string[], extra: Record<string, stri
   return { child, done, output: () => stdout, errors: () => stderr }
 }
 
+/**
+ * What a process printed once `pattern` matches it, read as it arrives: no polling, and no time limit but the
+ * test's own. Patterns end in a newline, so a line split between two chunks is never read half-written. A
+ * process that exits first fails the wait with what it printed.
+ */
+export function printed(started: ReturnType<typeof cliStart>, stream: 'stdout' | 'stderr', pattern: RegExp): Promise<RegExpExecArray> {
+  return new Promise((resolve, reject) => {
+    const text = () => (stream === 'stdout' ? started.output() : started.errors())
+    const look = () => {
+      const found = pattern.exec(text())
+      if (!found) return
+      started.child[stream].off('data', look)
+      resolve(found)
+    }
+    // Added after cliStart's own listener, so text() already holds each chunk this one is told about.
+    started.child[stream].on('data', look)
+    look()
+    void started.done.then((ran) => reject(new Error(`exited (${ran.code ?? ran.signal}) before printing ${pattern}:\n${ran.stdout}${ran.stderr}`)))
+  })
+}
+
 export const reason = async (run: Promise<unknown>): Promise<string> => {
   try {
     await run

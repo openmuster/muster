@@ -1,9 +1,12 @@
 import { spawn } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { describe, expect, it } from 'vitest'
-import { refusal } from '../src/cli/mcp.ts'
-import { BIN, cli, cliStart, tempDir } from './helpers.ts'
+import { randomBytes } from 'node:crypto'
+import { afterEach, describe, expect, it } from 'vitest'
+import { main, type Io } from '../src/cli/main.ts'
+import { answer, headerProblem, refusal } from '../src/cli/mcp.ts'
+import { file, listen } from '../src/index.ts'
+import { BIN, cli, cliStart, printed, tempDir } from './helpers.ts'
 import { boardKey, mint } from '../src/serve/token.ts'
 
 /** Starts `mu mcp` and speaks to it as an agent's MCP client would: one JSON message per line, answers matched by id. */
@@ -364,20 +367,37 @@ describe('mu mcp', () => {
 })
 
 describe('mcp over http, on mu serve', () => {
+  // Each test waits for what the server prints or the board records, never for a set time: this bounds only a
+  // test that hangs. A loaded runner takes seconds to start `mu serve` alone.
+  const BOUND = 60_000
+
+  /** Every server a test started, stopped after it even when the test failed before it could stop it. */
+  const running = new Set<ReturnType<typeof cliStart>>()
+  afterEach(async () => {
+    for (const serving of running) serving.child.kill('SIGTERM')
+    await Promise.all([...running].map((serving) => serving.done))
+    running.clear()
+  })
+
   async function serve() {
     const dir = tempDir()
     await cli(dir, ['post', 'general', 'board exists'])
     const serving = cliStart(dir, ['serve', '--port', '0', '--print-token'])
-    for (let i = 0; i < 100 && !serving.output().includes('MUSTER_TOKEN='); i++) await new Promise((resolve) => setTimeout(resolve, 50))
-    const url = /MUSTER_URL=(\S+)/.exec(serving.output())![1]!
-    const owner = /MUSTER_TOKEN=(\S+)/.exec(serving.output())![1]!
+    running.add(serving)
+    // Once it has printed its address and token, however long a loaded machine takes to get there.
+    const [, url = '', owner = ''] = await printed(serving, 'stdout', /export MUSTER_URL=(\S+)\n\s*export MUSTER_TOKEN=(\S+)\n/)
     let next = 0
     const post = (body: unknown, headers: Record<string, string> = {}) =>
       fetch(`${url}/mcp`, { method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', ...headers }, body: JSON.stringify(body) })
     const ask = async (token: string, method: string, params?: object, headers: Record<string, string> = {}) =>
       (await post({ jsonrpc: '2.0', id: ++next, method, params }, { authorization: `Bearer ${token}`, ...headers })).json() as Promise<any>
     const mu = async (token: string, args: string[], headers: Record<string, string> = {}) => (await ask(token, 'tools/call', { name: 'mu', arguments: { args } }, headers)).result
-    return { dir, url, owner, serving, post, ask, mu, stop: async () => (serving.child.kill('SIGTERM'), await serving.done) }
+    const stop = async () => {
+      serving.child.kill('SIGTERM')
+      await serving.done
+      running.delete(serving)
+    }
+    return { dir, url, owner, serving, post, ask, mu, stop }
   }
 
   it('prints its address, and speaks MCP one message per POST', async () => {
@@ -391,7 +411,7 @@ describe('mcp over http, on mu serve', () => {
     expect([stream.status, stream.headers.get('allow')]).toEqual([405, 'POST'])
     expect((await board.ask(board.owner, 'tools/list')).result.tools.map((tool: any) => tool.name)).toEqual(['mu'])
     await board.stop()
-  }, 20_000)
+  }, BOUND)
 
   it('writes as the profile the request names, through the same checks as any client', async () => {
     const board = await serve()
@@ -401,7 +421,7 @@ describe('mcp over http, on mu serve', () => {
     const read = await cli(board.dir, ['read', 'general', '--json'])
     expect(JSON.parse(read.stdout).threads.map((thread: any) => thread.message.text)).toContain('from far away')
     await board.stop()
-  }, 20_000)
+  }, BOUND)
 
   it('a token held to a profile and channels holds the tool to them too', async () => {
     const board = await serve()
@@ -418,7 +438,7 @@ describe('mcp over http, on mu serve', () => {
     const minting = await board.mu(fixer, ['token', 'create', '--as', 'fixer'])
     expect([minting.isError, minting.content[0].text]).toEqual([true, expect.stringMatching(/isn't available/)])
     await board.stop()
-  }, 20_000)
+  }, BOUND)
 
   it("one caller's claim is never used for another who writes under the same profile name", async () => {
     const board = await serve()
@@ -432,7 +452,7 @@ describe('mcp over http, on mu serve', () => {
     const mine = await board.mu(board.owner, ['tasks', 'complete', String(task), 'fixed'], { 'x-muster-profile': 'fixer' })
     expect([mine.isError, mine.content[0].text]).toEqual([false, `completed  #${task}`])
     await board.stop()
-  }, 20_000)
+  }, BOUND)
 
   it('a 2026-07-28 request repeats its version, method and tool name in headers, and is refused when they disagree', async () => {
     const board = await serve()
@@ -451,7 +471,7 @@ describe('mcp over http, on mu serve', () => {
     const version = await board.post({ jsonrpc: '2.0', id: 4, method: 'tools/list', params: { _meta: { ...meta, 'io.modelcontextprotocol/protocolVersion': '2099-01-01' } } }, { ...auth, 'mcp-protocol-version': '2099-01-01', 'mcp-method': 'tools/list' })
     expect([version.status, ((await version.json()) as any).error.code]).toEqual([400, -32022])
     await board.stop()
-  }, 20_000)
+  }, BOUND)
 
   it('polls events over http under the token\'s own reach, with the event name in a header', async () => {
     const board = await serve()
@@ -466,7 +486,7 @@ describe('mcp over http, on mu serve', () => {
     const unnamed = await board.post({ jsonrpc: '2.0', id: 2, method: 'events/poll', params: { name: 'message.posted', cursor: null, _meta } }, headers())
     expect([unnamed.status, ((await unnamed.json()) as any).error.code]).toEqual([400, -32020])
     await board.stop()
-  }, 20_000)
+  }, BOUND)
 
   it('streams events over http as server-sent events, and ends the stream when its token is revoked', async () => {
     const board = await serve()
@@ -501,7 +521,7 @@ describe('mcp over http, on mu serve', () => {
     expect((await next('notifications/events/terminated')).params.error.code).toBe(-32024)
     expect(await next(null)).toMatchObject({ id: 5, result: { resultType: 'complete' } })
     await board.stop()
-  }, 20_000)
+  }, BOUND)
 
   it('a task over http is its caller\'s alone, named by its ID in a header, and what it claimed goes back when the server stops', async () => {
     const board = await serve()
@@ -518,27 +538,48 @@ describe('mcp over http, on mu serve', () => {
     expect((await send(fixer, 'tasks/get', { taskId: handle.taskId }, handle.taskId)).error.code).toBe(-32602)
     expect((await send(fixer, 'tasks/cancel', { taskId: handle.taskId }, handle.taskId)).error.code).toBe(-32602)
     const id = await created(board.dir, 'fix the redirect')
-    await until(() => states(board.dir), (now) => now[id] === 'claimed')
+    // Once the board records the claim the task made: the only claim on this board.
+    const claimed = JSON.parse((await cli(board.dir, ['wait', '--type', 'task.claimed', '--after', '0', '--json'])).stdout).event
+    expect([claimed.data.id, (await states(board.dir))[id]]).toEqual([id, 'claimed'])
     // Nobody read the result before the server stopped: the claim goes back.
     await board.stop()
     expect(await states(board.dir)).toEqual({ [id]: 'ready' })
-  }, 30_000)
+  }, BOUND)
 
   it('a claim whose client hung up before anything was ready takes nothing', async () => {
-    const board = await serve()
-    const gone = new AbortController()
-    const body = { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'mu', arguments: { args: ['tasks', 'claim', '--ready', 'work', '--wait', '40s'] } } }
-    const waiting = fetch(`${board.url}/mcp`, { method: 'POST', signal: gone.signal, headers: { 'content-type': 'application/json', authorization: `Bearer ${board.owner}` }, body: JSON.stringify(body) })
-    void waiting.catch(() => {})
-    await new Promise((resolve) => setTimeout(resolve, 700))
-    gone.abort()
-    await new Promise((resolve) => setTimeout(resolve, 500))
-    await cli(board.dir, ['tasks', 'create', 'work', 'nobody is listening for this'])
-    await new Promise((resolve) => setTimeout(resolve, 2500))
-    const tasks = JSON.parse((await cli(board.dir, ['tasks', '--state', 'all', '--json'])).stdout).tasks
-    expect(tasks.map((task: any) => task.state)).toEqual(['ready'])
-    await board.stop()
-  }, 20_000)
+    // The server mu serve runs, answering with the tool as mu serve does, in this process: here the test can
+    // know when the claim's run has ended, which nothing outside the process shows.
+    const dir = tempDir()
+    await cli(dir, ['post', 'general', 'board exists'])
+    const key = randomBytes(32)
+    const owner = mint(key, { sub: 'local:user:ada', profile: null, exp: Math.floor(Date.now() / 1000) + 3600 })
+    const started = Promise.withResolvers<void>()
+    const ended = Promise.withResolvers<{ code: number; stopped: boolean }>()
+    const run = (argv: readonly string[], io: Io) => {
+      started.resolve()
+      const code = main(argv, io)
+      void code.then((exit) => ended.resolve({ code: exit, stopped: io.stop.aborted }), ended.reject)
+      return code
+    }
+    let self = ''
+    const server = await listen({ backend: file({ dir: join(dir, 'board'), principal: 'local:user:ada', key }), key, mcpHeaders: headerProblem, mcp: (message, as, signal, notify) => answer(message, { MUSTER_URL: self, MUSTER_TOKEN: as.token, MUSTER_INSECURE_HTTP: '1' }, run, { signal, notify }) })
+    self = server.url
+    try {
+      const gone = new AbortController()
+      const body = { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'mu', arguments: { args: ['tasks', 'claim', '--ready', 'work', '--wait', '10m'] } } }
+      const waiting = fetch(`${server.url}/mcp`, { method: 'POST', signal: gone.signal, headers: { 'content-type': 'application/json', authorization: `Bearer ${owner}` }, body: JSON.stringify(body) })
+      void waiting.catch(() => {})
+      // Hung up once the claim is running, and the task written once its run has ended, stopped by the
+      // hang-up rather than at the end of its wait.
+      await started.promise
+      gone.abort()
+      expect(await ended.promise).toEqual({ code: 1, stopped: true })
+      const id = await created(dir, 'nobody is listening for this')
+      expect(await states(dir)).toEqual({ [id]: 'ready' })
+    } finally {
+      await server.close()
+    }
+  }, BOUND)
 
   it('refuses a request with no token, a revoked token, or one sent from another site', async () => {
     const board = await serve()
@@ -549,5 +590,5 @@ describe('mcp over http, on mu serve', () => {
     expect((await board.post({ jsonrpc: '2.0', id: 2, method: 'ping' }, { authorization: `Bearer ${made.token}` })).status).toBe(401)
     expect((await board.post({ jsonrpc: '2.0', id: 3, method: 'ping' }, { authorization: `Bearer ${board.owner}`, origin: 'https://evil.example' })).status).toBe(403)
     await board.stop()
-  }, 20_000)
+  }, BOUND)
 })
