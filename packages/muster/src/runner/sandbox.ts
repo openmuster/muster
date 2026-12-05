@@ -272,8 +272,11 @@ export function isThisMachine(host: string): boolean {
   return host === 'localhost' || host === '::1' || /^127\.\d+\.\d+\.\d+$/.test(host)
 }
 
-/** Everything a sandboxed run is allowed and denied, worked out once from where it runs. */
-export function sandboxPlan(options: { cwd: string; home: string; path: string; config: string; writable: string[]; cache: string; hosts?: string[]; hiddenEnv?: string[]; outside?: boolean }): SandboxPlan {
+/**
+ * Everything a sandboxed run is allowed and denied, worked out once from where it runs. `treeRoots` are the folders task worktrees go in,
+ * which are locked whole where the agent writes, unless it works inside one.
+ */
+export function sandboxPlan(options: { cwd: string; home: string; path: string; config: string; writable: string[]; cache: string; hosts?: string[]; hiddenEnv?: string[]; outside?: boolean; treeRoots?: string[] }): SandboxPlan {
   // Resolved first: containment is checked by segment, and `/home/ada/.`, `x/../.ssh` and `//.cargo` would slip past it.
   const home = resolve(options.home)
   const cwd = resolve(options.cwd)
@@ -324,10 +327,11 @@ export function sandboxPlan(options: { cwd: string; home: string; path: string; 
   const agents = [cwd, ...writable].flatMap(forms)
 
   // The repository's other worktrees in a folder the agent writes, such as task worktrees a bypassed run made in the board's folder
-  // or in the working folder: one task's agent could change another's work, and what a person's git there runs. Never the run's own
-  // folder, nor one that holds it. git names each as it really is: it is locked under every form of the folder it lies in.
+  // or in the working folder: one task's agent could change another's work, and what a person's git there runs. And the folders task
+  // worktrees go in, whole: a worktree another run makes there later, and a link planted where muster would make one. Never the run's
+  // own folder, nor one that holds it. git names each as it really is: it is locked under every form of the folder it lies in.
   const own = forms(cwd)
-  for (const tree of worktreesOf(cwd)) {
+  for (const tree of [...worktreesOf(cwd), ...(options.treeRoots ?? []).map((root) => resolve(root))]) {
     const all = forms(tree)
     if (own.some((one) => all.some((form) => within(one, form)))) continue
     for (const folder of [cwd, ...writable]) {

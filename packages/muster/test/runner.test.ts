@@ -917,6 +917,21 @@ describe('mu run --sandbox --task-worktree', () => {
     expect(denied.filter((path) => one === path.slice(1) || one.startsWith(`${path.slice(1)}/`))).toEqual([])
   }, 30_000)
 
+  it('a sandboxed run may not write the folders task worktrees go in, before any is made there', async () => {
+    const dir = tempDir()
+    const at = gitRepo(dir)
+    const run = await cli(dir, ['run', String(await newTask(dir)), '--agent', 'claude', '--sandbox', '--cwd', at], { env: notesArgs(dir) })
+    expect(run.code, run.stderr).toBe(0)
+    // None is there yet: locked whole, so no folder can be made, nor a link planted, where muster would make a worktree.
+    expect(existsSync(join(at, '.muster'))).toBe(false)
+    expect(deniedWrite(dir)).toContain(`/${join(at, '.muster', 'worktrees')}`)
+    // The folder this run's worktree root names, in the board's folder: as named and as it really is.
+    const inBoard = join(dir, 'board', 'trees')
+    const named = await cli(dir, ['run', String(await newTask(dir)), '--agent', 'claude', '--sandbox', '--cwd', at], { env: { ...notesArgs(dir), MUSTER_WORKTREE_ROOT: inBoard } })
+    expect(named.code, named.stderr).toBe(0)
+    expect(deniedWrite(dir)).toEqual(expect.arrayContaining([`/${inBoard}`, `/${join(realpathSync(join(dir, 'board')), 'trees')}`]))
+  }, 30_000)
+
   it('a sandboxed run with its task worktrees elsewhere still may not write those a bypassed run made in the board folder', async () => {
     const dir = tempDir()
     const at = gitRepo(dir)

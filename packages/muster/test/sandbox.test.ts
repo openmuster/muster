@@ -118,6 +118,26 @@ describe('sandboxPlan', () => {
     expect(sandboxPlan({ ...base, home: join(dir, 'home'), cwd: join(theirs, 'sub'), writable: [board] }).locked).not.toContain(theirs)
   })
 
+  it('a folder task worktrees go in is locked whole where the agent writes, unless the run works inside it', () => {
+    const dir = realpathSync(tempDir())
+    const repo = join(dir, 'repo')
+    mkdirSync(repo)
+    git(repo, 'init', '-q')
+    git(repo, 'commit', '-q', '--allow-empty', '-m', 'x')
+    const [inRepo, inBoard, apart] = [join(repo, '.muster/worktrees'), join(dir, 'board/trees'), join(dir, 'trees')]
+    const writable = [join(dir, 'board')]
+    // None is there yet: locked, no worktree can be made in one, nor a link planted where muster would make one.
+    const plan = sandboxPlan({ ...base, home: join(dir, 'home'), cwd: repo, writable, treeRoots: [inRepo, inBoard, apart] })
+    expect(plan.locked).toEqual(expect.arrayContaining([inRepo, inBoard]))
+    expect(plan.locked).not.toContain(apart)
+    // Run in a task worktree in one, that folder isn't locked: the others are.
+    const mine = join(inRepo, 'm', '1')
+    git(repo, 'worktree', 'add', '-q', '-b', 'one', mine)
+    const inside = sandboxPlan({ ...base, home: join(dir, 'home'), cwd: mine, writable, treeRoots: [inRepo, inBoard] })
+    expect(inside.locked).not.toContain(inRepo)
+    expect(inside.locked).toContain(inBoard)
+  })
+
   it("git's own variables can't point it at another repository, and a repository it can't read is locked whole", () => {
     const dir = realpathSync(tempDir())
     const [a, b] = [join(dir, 'a'), join(dir, 'b')]
