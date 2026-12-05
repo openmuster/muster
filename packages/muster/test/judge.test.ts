@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto'
 import { chmodSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { createServer, type IncomingHttpHeaders } from 'node:http'
 import type { AddressInfo } from 'node:net'
-import { join } from 'node:path'
+import { delimiter, join, sep } from 'node:path'
 import { afterAll, describe, expect, it } from 'vitest'
 import { keepSecret } from '../src/config/redact.ts'
 import { board } from '../src/index.ts'
@@ -283,9 +283,11 @@ describe('mu judge as a task check', () => {
   function muOnPath(dir: string) {
     const bin = join(dir, 'bin')
     mkdirSync(bin, { recursive: true })
-    writeFileSync(join(bin, 'mu'), `#!/bin/sh\nexec ${process.execPath} ${BIN} "$@"\n`)
+    // Quoted, with forward slashes, so a Windows path reaches sh (Git's, there) as it is.
+    const posix = (path: string) => `'${path.split(sep).join('/')}'`
+    writeFileSync(join(bin, 'mu'), `#!/bin/sh\nexec ${posix(process.execPath)} ${posix(BIN)} "$@"\n`)
     chmodSync(join(bin, 'mu'), 0o755)
-    return `${bin}:${process.env.PATH}`
+    return `${bin}${delimiter}${process.env.PATH}`
   }
 
   it('passes a task through mu run when the model says the goal is met, and sends it back when it says not', async () => {
