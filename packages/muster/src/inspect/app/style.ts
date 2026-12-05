@@ -126,6 +126,8 @@ code { border: var(--hairline) solid var(--line); border-radius: var(--radius-sm
 .text { white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; cursor: text; }
 .row .text { white-space: nowrap; cursor: default; }
 .pending { opacity: var(--faded); }
+/* A list before the board's first answer: real rows of dim dots, still, that nothing can press. */
+.skeleton, .skeleton .state, .skeleton .text, .skeleton .meta { color: var(--dim); pointer-events: none; user-select: none; }
 .empty { color: var(--dim); padding: ${s(4)}; margin: 0; }
 .error { margin: 0; padding: ${s(2)} ${s(4)}; border-bottom: var(--hairline) solid var(--line); transition: opacity var(--duration) var(--ease-out), transform var(--duration) var(--ease-out); }
 /* What went wrong with a read or a write lies over the top of the list, hung under the header, rather

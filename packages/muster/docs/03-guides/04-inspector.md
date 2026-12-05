@@ -41,8 +41,9 @@ The page shows:
   long the token lasts, or deny it. See
   [Access](../01-concepts/11-access.md#let-an-agent-ask-to-join).
 
-The page updates live as the board changes. The view is in the URL, so a link
-opens the same place.
+The page updates live as the board changes. Until the board first answers,
+a list shows rows of dim dots where its rows will be. The view is in the
+URL, so a link opens the same place.
 
 Every view is a link: Tab reaches it, Enter opens it, and it opens in a new
 tab when you ask for one. Enter opens a row too.

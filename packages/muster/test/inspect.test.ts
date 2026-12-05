@@ -112,6 +112,17 @@ describe('the page store', () => {
     expect(openCount(state)).toBe(4)
   })
 
+  it('knows a list is empty only once the board has first answered', () => {
+    expect(initial.loaded).toBe(false)
+    expect(reduce(initial, { type: 'events', events: [{ seq: 1, type: 'message.posted' } as never], cursor: 1 }).loaded).toBe(false)
+    expect(reduce(initial, { type: 'connected', connected: true }).loaded).toBe(false)
+    expect(reduce(initial, { type: 'snapshot', channels: [], cursor: 0, tasks: [] }).loaded).toBe(true)
+    // Activity's own first answer, even an empty one from a new board.
+    expect(reduce(initial, { type: 'snapshot', channels: [], cursor: 0, tasks: [] }).heard).toBe(false)
+    expect(reduce(initial, { type: 'events', events: [], cursor: 0 }).heard).toBe(true)
+    expect(reduce(initial, { type: 'events', events: [{ seq: 1, type: 'message.posted' } as never], cursor: 1 }).heard).toBe(true)
+  })
+
   it('an older snapshot never replaces a newer one, and an older revision of a message never replaces a newer', () => {
     const newer = reduce(initial, { type: 'snapshot', channels: [], cursor: 10, tasks: [task(1, 'completed')] })
     const stale = reduce(newer, { type: 'snapshot', channels: [], cursor: 8, tasks: [task(1, 'ready')] })

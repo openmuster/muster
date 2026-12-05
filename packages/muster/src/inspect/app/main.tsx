@@ -104,6 +104,43 @@ const opens = (key: string, open: () => void) => ({
   },
 })
 
+/**
+ * Rows that stand in for a list until the board's first answer: a real row's classes, so each is a real
+ * row's height, with dim dots where its words will be. They are hidden from a screen reader, which hears
+ * the list is busy instead, and nothing moves when the real rows take their place.
+ */
+const SKELETON = [28, 40, 22]
+function Skeleton(props: { kind: 'row' | 'event' | 'thread' }) {
+  const dots = (n: number) => '·'.repeat(n)
+  return (
+    <>
+      {SKELETON.map((width) =>
+        props.kind === 'event' ? (
+          // An event says who and when on a line of its own on a narrow screen, and so does this.
+          <div key={width} className="row event skeleton" aria-hidden="true">
+            <span className="id">{dots(3)}</span>
+            <span className="state">{dots(12)}</span>
+            <span className="text">{dots(width)}</span>
+            <span className="grow" />
+            <span className="meta">{dots(16)}</span>
+          </div>
+        ) : props.kind === 'row' ? (
+          <div key={width} className="row skeleton" aria-hidden="true">
+            <span className="state">{dots(7)}</span>
+            <span className="id">{dots(3)}</span>
+            <span className="text">{dots(width)}</span>
+          </div>
+        ) : (
+          <div key={width} className="thread skeleton" aria-hidden="true">
+            <div className="by">{dots(12)}</div>
+            <div className="text">{dots(width)}</div>
+          </div>
+        ),
+      )}
+    </>
+  )
+}
+
 type View = { kind: 'activity' } | { kind: 'joins' } | { kind: 'tasks'; tab: Tab } | { kind: 'channel'; path: string }
 
 function viewOf(location: Location): { view: View; thread: number | null } {
@@ -280,6 +317,10 @@ function App() {
 
   // The task the open thread is, if it is one: the pane says who holds it.
   const task = state.open ? state.tasks.find((each) => each.id === state.open!.message.id) : undefined
+  // Until the board's first answer a list draws placeholders, unless the board refused: then the error says why.
+  const loading = !state.loaded && !state.error
+  const loadingThreads = view.kind === 'channel' && state.threads[view.path] === undefined && !state.error
+  const loadingActivity = !state.heard && !state.error
   const title = view.kind === 'tasks' ? 'tasks' : view.kind === 'activity' ? 'activity' : view.kind === 'joins' ? 'requests to join' : `#${view.path}`
 
   return (
@@ -291,7 +332,7 @@ function App() {
         </div>
         <nav>
           <Link href="/activity" go={go} on={view.kind === 'activity'}><Activity size={ICON} /> activity</Link>
-          <Link href="/" go={go} on={view.kind === 'tasks'}><ListTodo size={ICON} /> tasks <i>{openCount(state)}</i></Link>
+          <Link href="/" go={go} on={view.kind === 'tasks'}><ListTodo size={ICON} /> tasks {state.loaded && <i>{openCount(state)}</i>}</Link>
           <h6>channels</h6>
           {state.channels.map((channel) => {
             // The last part is what tells two channels apart, so it is the part that is never cut short.
@@ -355,7 +396,8 @@ function App() {
                 </Link>
               ))}
             </div>
-            <div className="rows">
+            <div className="rows" aria-busy={loading}>
+              {loading && <Skeleton kind="row" />}
               {tasksFor(state, view.tab).map((task) => (
                 <div key={task.id} className={`row ${task.state}${thread === task.id ? ' on' : ''}`} {...opens(`task-${task.id}`, openRow(`task-${task.id}`, task.id))}>
                   <span className="state"><State state={task.state} /></span>
@@ -372,12 +414,13 @@ function App() {
                   <span className="meta" title={when(task.at)}>{ago(task.at)}</span>
                 </div>
               ))}
-              {tasksFor(state, view.tab).length === 0 && <p className="empty">no {view.tab === 'all' ? '' : view.tab} tasks</p>}
+              {state.loaded && tasksFor(state, view.tab).length === 0 && <p className="empty">no {view.tab === 'all' ? '' : view.tab} tasks</p>}
             </div>
           </>
         )}
         {view.kind === 'channel' && (
-          <div className="rows">
+          <div className="rows" aria-busy={loadingThreads}>
+            {loadingThreads && <Skeleton kind="thread" />}
             {(state.threads[view.path] ?? []).map((item) => (
               <div key={item.message.id} className={thread === item.message.id ? 'thread on' : 'thread'} {...opens(`thread-${item.message.id}`, openRow(`thread-${item.message.id}`, item.message.id))}>
                 <div className="by" title={when(item.message.at)}>#{item.message.id} {who(item.message.by)} · {ago(item.message.at)} {item.task && <code className="state"><State state={item.task.state} /></code>}</div>
@@ -392,7 +435,8 @@ function App() {
           </div>
         )}
         {view.kind === 'activity' && (
-          <div className="rows">
+          <div className="rows" aria-busy={loadingActivity}>
+            {loadingActivity && <Skeleton kind="event" />}
             {state.activity.map((event) => (
               <div key={event.seq} className={event.thread && thread === event.thread ? 'row event on' : 'row event'} {...(event.thread ? opens(`event-${event.seq}`, openRow(`event-${event.seq}`, event.thread)) : {})}>
                 <span className="id">{event.seq}</span>
@@ -402,7 +446,7 @@ function App() {
                 <span className="meta">{who(event.by)} · {clock(event.at)}</span>
               </div>
             ))}
-            {state.connected && state.activity.length === 0 && <p className="empty">nothing has happened on this board yet</p>}
+            {state.heard && state.activity.length === 0 && <p className="empty">nothing has happened on this board yet</p>}
           </div>
         )}
         {view.kind === 'joins' && <Joins />}

@@ -24,7 +24,7 @@ afterAll(async () => {
 })
 
 /** A board with a little on it, the real inspector server in front, and the built page open in a browser. */
-async function open(path = '/', options: { context?: BrowserContextOptions; channels?: string[] } = {}) {
+async function open(path = '/', options: { context?: BrowserContextOptions; channels?: string[]; hold?: string[] } = {}) {
   const backend = file({ memory: true, principal: 'local:user:ada' })
   const team = board({ backend })
   const kickoff = await team.as('lead').post({ channel: 'general', text: 'kickoff: fix the login redirect' })
@@ -36,6 +36,16 @@ async function open(path = '/', options: { context?: BrowserContextOptions; chan
   const context = await browser.newContext(options.context)
   await context.addInitScript(SHIFTS)
   const page = await context.newPage()
+  // The board routes named in `hold` get no answer until `release()`: the page as it is before the board answers.
+  let release = () => {}
+  const held = new Promise<void>((resolve) => (release = resolve))
+  const hold = options.hold ?? []
+  if (hold.length) {
+    await page.route('**/board/*', async (route) => {
+      if (hold.includes(new URL(route.request().url()).pathname.slice('/board/'.length))) await held
+      await route.continue()
+    })
+  }
   const errors: string[] = []
   page.on('pageerror', (error) => errors.push(error.message))
   page.on('console', (message) => message.type() === 'error' && errors.push(message.text()))
@@ -45,8 +55,8 @@ async function open(path = '/', options: { context?: BrowserContextOptions; chan
   })
   // The link `mu inspect` prints, to the view asked for: the token rides after the #.
   await page.goto(`${serving.url}${path}#k=${serving.token}`)
-  await page.locator('header em.live').waitFor()
-  return { page, team, serving, errors, kickoff, ready, taken }
+  if (!hold.length) await page.locator('header em.live').waitFor()
+  return { page, team, serving, errors, kickoff, ready, taken, release }
 }
 
 const rows = (page: Page) => page.locator('.rows .row .text')
@@ -428,6 +438,37 @@ describe('the inspector, in a browser', () => {
       await page.waitForTimeout(500)
       expect(await shifts(page), `a claim, ${context.viewport.width}px`).toEqual([])
       expect(errors).toEqual([])
+    }
+  })
+
+  it('draws still rows of dim dots until the board first answers, never "no tasks", and the real rows take their place without moving anything', async () => {
+    for (const [context, touch] of [[DESKTOP, false], [PHONE, false], [{ ...PHONE, hasTouch: true, isMobile: true }, true]] as const) {
+      const at = `${context.viewport.width}px${touch ? ', touch' : ''}`
+      for (const [view, route, real] of [['/', 'taskList', '.rows .row'], ['/c/general', 'readChannel', '.rows .thread'], ['/activity', 'events', '.rows .row']] as const) {
+        const { page, release, errors } = await open(view, { context, hold: [route] })
+        const skeleton = page.locator('.rows .skeleton')
+        await skeleton.first().waitFor()
+        await page.waitForTimeout(300)
+        // Nothing says the list is empty while it isn't known, and a screen reader hears that it is busy.
+        expect(await page.locator('.rows .empty').count(), `${view}, ${at}`).toBe(0)
+        expect(await skeleton.count()).toBe(3)
+        expect(await page.locator('.rows').getAttribute('aria-busy')).toBe('true')
+        expect(await skeleton.first().getAttribute('aria-hidden')).toBe('true')
+        expect(await skeleton.first().textContent()).toMatch(/^·+$/)
+        // A placeholder is still: it doesn't pulse or shimmer.
+        expect(await skeleton.first().evaluate((el) => el.getAnimations({ subtree: true }).length)).toBe(0)
+        const before = (await skeleton.first().boundingBox())!
+        release()
+        await page.locator(`${real}:not(.skeleton)`).first().waitFor()
+        expect(await skeleton.count()).toBe(0)
+        expect(await page.locator('.rows').getAttribute('aria-busy')).toBe('false')
+        // Each placeholder was a real row's height, where the first real row is.
+        const after = await box(page, `${real}:not(.skeleton)`)
+        expect([before.y, before.height], `${view}, ${at}`).toEqual([after.y, after.height])
+        await page.waitForTimeout(500)
+        expect(await shifts(page), `${view}, ${at}`).toEqual([])
+        expect(errors).toEqual([])
+      }
     }
   })
 
