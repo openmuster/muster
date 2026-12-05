@@ -1,9 +1,12 @@
 import { request } from 'node:http'
 import { describe, expect, it } from 'vitest'
 import { inspect } from '../src/inspect/server.ts'
-import { GLYPH, initial, openCount, reduce, tasksFor } from '../src/inspect/app/store.ts'
+import { FIRST_RUN, firstRun, GLYPH, initial, openCount, reduce, tasksFor } from '../src/inspect/app/store.ts'
 import { notices, readable, show } from '../src/inspect/app/notify.ts'
 import { board as handle, file } from '../src/index.ts'
+import { GLOBAL } from '../src/cli/args.ts'
+import { SPECS } from '../src/cli/main.ts'
+import { cli, tempDir } from './helpers.ts'
 import { TASK_STATES, type TaskListing } from '../src/core/tasks.ts'
 import type { Message } from '../src/model.ts'
 
@@ -121,6 +124,27 @@ describe('the page store', () => {
     expect(reduce(initial, { type: 'snapshot', channels: [], cursor: 0, tasks: [] }).heard).toBe(false)
     expect(reduce(initial, { type: 'events', events: [], cursor: 0 }).heard).toBe(true)
     expect(reduce(initial, { type: 'events', events: [{ seq: 1, type: 'message.posted' } as never], cursor: 1 }).heard).toBe(true)
+  })
+
+  it('welcomes you only once the board has answered that it has no task at all', () => {
+    expect(firstRun(initial)).toBe(false)
+    expect(firstRun(reduce(initial, { type: 'snapshot', channels: [], cursor: 1, tasks: [] }))).toBe(true)
+    expect(firstRun(reduce(initial, { type: 'snapshot', channels: [], cursor: 1, tasks: [task(1, 'canceled')] }))).toBe(false)
+  })
+
+  it('the commands it welcomes you with are real: each runs as written, but for the agent, whose flags are checked', async () => {
+    const dir = tempDir()
+    for (const { command } of FIRST_RUN) {
+      const words = command.match(/"[^"]*"|\S+/g)!.map((word) => word.replace(/^"|"$/g, ''))
+      expect(words[0]).toBe('mu')
+      const spec = SPECS[words[1]!]
+      expect(spec, command).toBeDefined()
+      const known = new Set([...GLOBAL.value, ...GLOBAL.bool, ...(spec!.value ?? []), ...(spec!.many ?? []), ...(spec!.bool ?? [])])
+      for (const word of words.slice(2)) if (word.startsWith('--')) expect(known.has(word.slice(2)), `${word} in ${command}`).toBe(true)
+      if (words[1] === 'run') continue
+      const ran = await cli(dir, words.slice(1))
+      expect(ran.code, `${command}: ${ran.stderr}`).toBe(0)
+    }
   })
 
   it('an older snapshot never replaces a newer one, and an older revision of a message never replaces a newer', () => {
