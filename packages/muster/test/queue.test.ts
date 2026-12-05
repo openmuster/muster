@@ -1,12 +1,13 @@
-import { execFile, spawn } from 'node:child_process'
+import { execFile, execFileSync, spawn } from 'node:child_process'
 import { createHmac } from 'node:crypto'
-import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { tickOnce } from '../src/daemon/daemon.ts'
 import { watcherEnv } from '../src/watch/command.ts'
-import { openRuns, threadQuote, type Spawner } from '../src/daemon/runs.ts'
+import { openRuns, spawnWorker, threadQuote, type Spawner } from '../src/daemon/runs.ts'
+import { workersDir } from '../src/daemon/worker-lock.ts'
 import { fillResults, pushesTask } from '../src/daemon/steps.ts'
 import { RETRY_MOST } from '../src/core/deliveries.ts'
 import { board, file, linear, loadWorkflows, type Board, type WatchContext } from '../src/index.ts'
@@ -16,28 +17,6 @@ import { BIN, cliStart, tempDir } from './helpers.ts'
 const queue = resolve(dirname(fileURLToPath(import.meta.url)), '../../../templates/queue')
 const SECRET = 'whsec'
 const sign = (body: string) => createHmac('sha256', SECRET).update(body).digest('hex')
-
-/**
- * `pgrep -f <pattern>` over the processes descended from the one given first, and not itself: what pgrep
- * finds, on a machine that runs nothing but this test.
- */
-const PGREP = `import { execFileSync } from 'node:child_process'
-const [root, flag, pattern] = process.argv.slice(2)
-if (flag !== '-f' || pattern === undefined) process.exit(2)
-const children = new Map()
-const args = new Map()
-for (const line of execFileSync('ps', ['-A', '-ww', '-o', 'pid=,ppid=,args='], { encoding: 'utf8' }).split('\\n')) {
-  const found = /^\\s*(\\d+)\\s+(\\d+)\\s(.*)$/.exec(line)
-  if (!found) continue
-  args.set(found[1], found[3])
-  children.set(found[2], [...(children.get(found[2]) ?? []), found[1]])
-}
-const ours = []
-for (const queue = [root]; queue.length > 0; ) for (const pid of children.get(queue.shift()) ?? []) (ours.push(pid), queue.push(pid))
-const matched = ours.filter((pid) => pid !== String(process.pid) && new RegExp(pattern).test(args.get(pid)))
-if (matched.length > 0) console.log(matched.join('\\n'))
-process.exit(matched.length > 0 ? 0 : 1)
-`
 
 /**
  * A board on disk with Linear sync mapping team ENG to `cards`, the template's watchers and workflow, and a
@@ -103,18 +82,15 @@ function setup(options: { mu?: (dir: string) => string } = {}) {
     GITHUB_APP_KEY_FILE: '/k.pem',
     LINEAR_API_KEY: 'lin_api_secret',
     NOTIFY_CMD: join(bin, 'notified'),
-    // Its own, so answer.sh's lock is this test's alone.
-    TMPDIR: dir,
   }
   writeFileSync(join(bin, 'notified'), `#!/bin/sh\nprintf '%s\\n' "$@" >> ${dir}/notified.txt\n`)
   chmodSync(join(bin, 'notified'), 0o755)
   // macOS's own notifier, stood in for: a test never pops a notification, and Linux has none.
   writeFileSync(join(bin, 'osascript'), '#!/bin/sh\nexit 0\n')
   chmodSync(join(bin, 'osascript'), 0o755)
-  // answer.sh's `pgrep -f`, held to this test's own processes: the real one looks across the machine, where
-  // another muster's worker on a card run (every new board's run is cards/card-<n>) would pass for this test's.
-  writeFileSync(join(dir, 'pgrep.mjs'), PGREP)
-  writeFileSync(join(bin, 'pgrep'), `#!/bin/sh\nexec ${process.execPath} ${join(dir, 'pgrep.mjs')} ${process.pid} "$@"\n`)
+  // A machine where every search of the process list finds a card run's worker: another board's, since every
+  // new board's run is cards/card-<n>. Nothing of this board's may stand on what such a search finds.
+  writeFileSync(join(bin, 'pgrep'), '#!/bin/sh\necho 1\nexit 0\n')
   chmodSync(join(bin, 'pgrep'), 0o755)
   /** Each run of the module's watchers, as the host ran it: which watcher, and how its script exited. */
   const ran: { watcher: string; code: number | null }[] = []
@@ -162,14 +138,14 @@ function setup(options: { mu?: (dir: string) => string } = {}) {
   /** Time passing on the board's clock: a failed delivery is tried again only once its wait is up. */
   const later = (ms = RETRY_MOST) => void (skew += ms)
   const requests = async () => (await team.events({ after: 0, filter: { types: ['workflow.requested'] }, limit: 1000 })).events
-  return { dir, bin, team, lin, sent, tick, later, ran, workers, requests, daemonEnv, listed, restart }
+  return { dir, bin, team, lin, sent, tick, later, ran, workers, requests, daemonEnv, listed, restart, where: join(dir, 'board', 'main.db') }
 }
 
 const issue = (more: Record<string, unknown> = {}) => ({ id: 'iss-1', identifier: 'ENG-42', title: 'Fix the login redirect', description: 'It loops.', team: { key: 'ENG' }, creatorId: 'u-nico', state: { name: 'Todo' }, ...more })
 
 describe('the queue template: what it rests on', () => {
   it("a Linear issue labelled agent starts the card workflow from the watcher's script, in file mode, as intake", async () => {
-    const { team, lin, tick, workers, requests, ran } = setup()
+    const { team, lin, tick, workers, requests, ran, where } = setup()
     await tick()
     await lin({ type: 'Issue', action: 'create', data: issue({ labels: [{ name: 'Agent' }] }) })
     const did = await tick()
@@ -180,6 +156,8 @@ describe('the queue template: what it rests on', () => {
     expect(did.workflows).toEqual({ started: [asked[0]!.seq], refused: [] })
     expect(workers).toHaveLength(1)
     expect(workers[0]!.argv).toEqual(expect.arrayContaining(['--ready', `cards/card-${asked[0]!.seq}`, '--runner', 'vercel', '--push', '--repo', 'https://github.com/your-org/your-repo']))
+    // Recorded as this board's worker of the run while it runs, where answer.sh looks for one.
+    expect(workers[0]!.lock).toEqual({ where: resolve(where), channel: `cards/card-${asked[0]!.seq}` })
     const card = (await team.readChannel({ channel: 'cards' })).threads[0]!
     expect(card.message.labels).toMatchObject({ 'tag.agent': 'agent', started: 'yes' })
   }, 30_000)
@@ -547,6 +525,37 @@ globalThis.fetch = async (url, init) => {
   }, 60_000)
 })
 
+/**
+ * A worker as the daemon starts one, on a board's run: through its own spawner, with `MUSTER_BIN` a program
+ * that runs until `end()` writes to its pipe. Settles once it is recorded; `record` is what was kept for it.
+ */
+async function daemonWorker(dir: string, where: string, run: string) {
+  const pipe = join(dir, `worker-${Date.now()}-${Math.random().toString(16).slice(2)}`)
+  execFileSync('mkfifo', [pipe])
+  const bin = `${pipe}.sh`
+  writeFileSync(bin, `#!/bin/sh\nread line < ${pipe}\n`)
+  chmodSync(bin, 0o755)
+  const saved = process.env.MUSTER_BIN
+  process.env.MUSTER_BIN = bin
+  try {
+    await spawnWorker({ name: 'agent-1', argv: ['run', '--ready', run, '--loop'], lock: { where, channel: run } })
+  } finally {
+    if (saved === undefined) delete process.env.MUSTER_BIN
+    else process.env.MUSTER_BIN = saved
+  }
+  const name = readdirSync(workersDir(where, run)).find((each) => each.startsWith('worker-'))!
+  const record = readFileSync(join(workersDir(where, run), name), 'utf8')
+  const pid = (JSON.parse(record) as { pid: number }).pid
+  return {
+    record,
+    /** Ends it, and settles once the daemon has taken it off the run. */
+    end: async () => {
+      writeFileSync(pipe, 'done\n')
+      await vi.waitFor(() => expect(existsSync(join(workersDir(where, run), `worker-${pid}`))).toBe(false), { timeout: 10_000 })
+    },
+  }
+}
+
 describe('the queue template: a blocked task', () => {
   /**
    * A card's run with its spec task claimed by a worker and blocked on a question. `mu run --ready ... --loop` is
@@ -687,23 +696,50 @@ exec ${node} "$@"
     expect(runs().split('\n').filter(Boolean)).toHaveLength(1)
   }, 60_000)
 
-  it("starts no worker while one of the run's is still going, and leaves the task to it", async () => {
-    const { spec, run, answer, runs, answers } = await blocked()
-    // A worker the daemon started, as the process list shows it.
-    const alive = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 30000)', 'run', '--ready', run, '--loop', '--wait', '10m'], { stdio: 'ignore' })
+  it("starts no worker while one the daemon started on the run is still going, and leaves the task to it", async () => {
+    const { spec, run, answer, runs, answers, where, dir } = await blocked()
+    const worker = await daemonWorker(dir, where, run)
     try {
-      await new Promise((resolve) => alive.once('spawn', resolve))
       const done = await answer([String(spec.id), 'SSO first'])
-      expect(done).toMatchObject({ code: 0, stdout: expect.stringContaining(`answered #${spec.id}; a worker of ${run} is still going and takes it`) })
+      expect(done).toMatchObject({ code: 0, stdout: expect.stringContaining(`answered #${spec.id}; a worker of ${run} is still going and takes it\n`) })
       expect(runs()).toBe('')
       expect((await answers(spec.id)).map((reply) => reply.text)).toEqual(['SSO first'])
     } finally {
-      // Gone before the next test: answer.sh looks for a worker by its command line among this file's processes, and
-      // every new board's run has the same channel name, so a stand-in still dying would pass for that test's worker.
-      const gone = new Promise((resolve) => alive.once('exit', resolve))
-      alive.kill()
-      await gone
+      await worker.end()
     }
+  }, 60_000)
+
+  it('starts a worker while another board on this machine has a worker on a run of the same name', async () => {
+    const one = await blocked()
+    const two = await blocked()
+    expect(two.run).toBe(one.run)
+    const worker = await daemonWorker(one.dir, one.where, one.run)
+    try {
+      const done = await two.answer([String(two.spec.id), 'SSO first'])
+      expect([done.code, done.stderr]).toEqual([0, ''])
+      expect(done.stdout).toContain(`answered #${two.spec.id}; starting a worker on ${two.run}\n`)
+      expect(two.runs().split('\n').filter(Boolean)).toHaveLength(1)
+      expect(await two.states()).toEqual([['spec', 'completed'], ['work', 'completed'], ['review', 'completed']])
+      // The board whose worker is going still leaves its task to it.
+      expect((await one.answer([String(one.spec.id), 'SSO first'])).stdout).toContain('is still going and takes it')
+      expect(one.runs()).toBe('')
+    } finally {
+      await worker.end()
+    }
+  }, 90_000)
+
+  it('starts a worker when the one that held the run ended without letting it go', async () => {
+    const { spec, run, answer, runs, where, dir } = await blocked()
+    const worker = await daemonWorker(dir, where, run)
+    // Its record is left behind, as when the daemon that started it was stopped first.
+    const kept = readdirSync(workersDir(where, run))
+    await worker.end()
+    expect(readdirSync(workersDir(where, run))).toEqual([])
+    for (const name of kept) writeFileSync(join(workersDir(where, run), name), worker.record)
+    const done = await answer([String(spec.id), 'SSO first'])
+    expect([done.code, done.stderr]).toEqual([0, ''])
+    expect(done.stdout).toContain(`answered #${spec.id}; starting a worker on ${run}\n`)
+    expect(runs().split('\n').filter(Boolean)).toHaveLength(1)
   }, 60_000)
 
   it("says so, with the line to run, when the worker's task fails", async () => {
