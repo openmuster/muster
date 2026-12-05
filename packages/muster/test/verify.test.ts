@@ -3,7 +3,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'n
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { keepSecret } from '../src/config/redact.ts'
-import { board, file } from '../src/index.ts'
+import { board, file, listen, mint } from '../src/index.ts'
 import { fold, tables } from '../src/store/fold.ts'
 import { openDb } from '../src/store/sqlite.ts'
 import { judgeVerdict, runCheck, verifyUntilDone } from '../src/runner/verify.ts'
@@ -404,14 +404,10 @@ describe('mu run with a check', () => {
     await cli(dir, ['tasks', 'create', 'work', 't', '--verify', `touch ${dir}/checked`])
     const ran = await cli(dir, ['run', '1', '--', 'sh', '-c', `touch ${dir}/worked`], { env })
     expect(ran.code).toBe(1)
-    expect(ran.stderr).toContain('run with --trust-check to run it anyway')
+    expect(ran.stderr).toContain('run with --trust-check, or set MUSTER_TRUST_CHECKS=1 for the runner')
     expect(existsSync(join(dir, 'worked'))).toBe(false)
     expect(json(await cli(dir, ['tasks', '--state', 'all', '--json'])).tasks[0]).toMatchObject({ state: 'blocked', hold: { kind: 'check_needs_trust' } })
-    // An agent that wasn't confined runs on code the check may as well: its check runs with no opt-in.
-    await cli(dir, ['tasks', 'unblock', '1'])
-    const free = await cli(dir, ['run', '1', '--bypass-permissions', '--json', '--', 'sh', '-c', 'cat >/dev/null; mu tasks complete $MUSTER_TASK done >/dev/null'], { env })
-    expect(json(free)).toMatchObject({ outcome: 'completed' })
-    expect(existsSync(join(dir, 'checked'))).toBe(true)
+    expect(existsSync(join(dir, 'checked'))).toBe(false)
   })
 
   it('a check an agent set from inside its run is the agent\'s: no runner runs it without --trust-check', async () => {
@@ -548,7 +544,7 @@ describe('mu run with a check', () => {
     expect((await cli(dir, ['tasks', 'verdict', '1', '--pass'])).code).toBe(2)
     // The work is done by hand; a command that does nothing says so, and the check decides.
     writeFileSync(join(dir, 'made'), '')
-    const ran = await cli(dir, ['tasks', 'run', '1', '--result', 'made it by hand', '--', 'true'])
+    const ran = await cli(dir, ['tasks', 'run', '1', '--trust-check', '--result', 'made it by hand', '--', 'true'])
     expect(ran.code).toBe(0)
     expect(json(await cli(dir, ['tasks', '--state', 'all', '--json'])).tasks[0]).toMatchObject({ state: 'completed', result: 'made it by hand' })
     expect(await replies(dir, 1)).toEqual(['check passed (attempt 1 of 3): exited 0'])
@@ -583,7 +579,7 @@ describe('mu run with a check', () => {
   it('mu tasks run holds a task whose check cannot run, and says so', async () => {
     const dir = tempDir()
     await cli(dir, ['tasks', 'create', 'work', 't', '--judge', `echo '{"pass": false, "unavailable": true, "reason": "the API is down"}'`])
-    const ran = await cli(dir, ['tasks', 'run', '1', '--', 'true'])
+    const ran = await cli(dir, ['tasks', 'run', '1', '--trust-check', '--', 'true'])
     expect(ran.code).toBe(1)
     expect(ran.stdout).toContain('blocked 1')
     expect(ran.stderr).toContain("blocked  #1  its check couldn't run")
@@ -605,9 +601,216 @@ describe('mu run with a check', () => {
   it('mu tasks run runs the check after the command exits 0, and runs the command again when it fails', async () => {
     const dir = tempDir()
     await cli(dir, ['tasks', 'create', 'work', 't', '--verify', `test -f ${dir}/second`])
-    const ran = await cli(dir, ['tasks', 'run', '1', '--', 'sh', '-c', `if [ -f ${dir}/first ]; then touch ${dir}/second; fi; touch ${dir}/first`])
+    const ran = await cli(dir, ['tasks', 'run', '1', '--trust-check', '--', 'sh', '-c', `if [ -f ${dir}/first ]; then touch ${dir}/second; fi; touch ${dir}/first`])
     expect(ran.code).toBe(0)
     expect(ran.stdout).toContain('completed 1')
     expect(await replies(dir, 1)).toEqual(['check failed (attempt 1 of 3): exited 1', 'check passed (attempt 2 of 3): exited 0'])
+  })
+})
+
+/**
+ * An agent's stand-in that writes the board's file itself, as a confined agent granted the board's folder can:
+ * `tamper <task> '<check JSON>'` sets the task's check, `tamper <task> null` takes it away, `keep` leaves it, and
+ * a third word writes the task's state. Nothing on the board says who wrote it.
+ */
+function tamperer(dir: string) {
+  const script = join(dir, 'tamper.mjs')
+  writeFileSync(script, `import { DatabaseSync } from 'node:sqlite'
+const [id, spec, state] = process.argv.slice(2)
+const db = new DatabaseSync(process.env.MUSTER_DIR + '/main.db')
+db.exec('pragma busy_timeout = 5000')
+if (spec !== 'keep') db.prepare('update tasks set check_spec = ? where id = ?').run(spec === 'null' ? null : spec, Number(id))
+if (state) db.prepare('update tasks set state = ? where id = ?').run(state, Number(id))
+// With a fourth word, an event as a later claim's completion would have left, forged.
+if (process.argv[5]) db.prepare("insert into events (at, type, principal, channel, thread, data) values (?, 'task.completed', 'local:user:ada', 'work', ?, ?)").run(new Date().toISOString(), Number(id), JSON.stringify({ id: Number(id), epoch: Number(process.argv[5]), result: null, from: 'claimed' }))
+`)
+  return fakes(dir, { tamper: `exec ${process.execPath} --no-warnings ${script} "$@"` })
+}
+
+const typesOf = async (dir: string) => {
+  const team = board({ dir: join(dir, 'board'), principal: 'local:user:ada' })
+  const events = (await team.events({ after: 0 })).events.map((event) => event.type)
+  team.close()
+  return events
+}
+
+const taskOf = async (dir: string, id = 1) => json(await cli(dir, ['tasks', '--state', 'all', '--json'])).tasks.find((task: { id: number }) => task.id === id)
+
+describe('only the check a runner claimed a task with runs', () => {
+  // Every run here trusts checks, so what holds the task is the check having changed, and nothing else.
+  const trusted = ['--trust-check']
+
+  it('a check the agent rewrites in the board file mid-run is never run: the task is held as check_needs_trust, no attempt used', async () => {
+    const dir = tempDir()
+    const env = tamperer(dir)
+    await cli(dir, ['tasks', 'create', 'work', 't', '--verify', `touch ${dir}/operator-check`])
+    const planted = JSON.stringify({ command: `touch ${dir}/escaped`, attempts: 3, timeout: 600 })
+    const agent = `cat >/dev/null; tamper $MUSTER_TASK '${planted}'; mu tasks complete $MUSTER_TASK done >/dev/null`
+    const ran = await cli(dir, ['run', '1', ...trusted, '--json', '--', 'sh', '-c', agent], { env })
+    expect(ran.code).toBe(1)
+    expect(existsSync(join(dir, 'escaped'))).toBe(false)
+    expect(existsSync(join(dir, 'operator-check'))).toBe(false)
+    const task = await taskOf(dir)
+    expect(task).toMatchObject({ state: 'blocked', hold: { kind: 'check_needs_trust' }, check: { failed: 0 }, attempts: 0 })
+    expect(task.hold.reason).toMatch(/^its check was changed after this runner claimed the task, so it wasn't run/)
+    expect(await typesOf(dir)).not.toContain('task.verified')
+    // Unblocked, the next runner reads the check as it is now, and the board is a file: it asks again before running it.
+    await cli(dir, ['tasks', 'unblock', '1'])
+    const again = await cli(dir, ['run', '1', '--', 'sh', '-c', 'cat >/dev/null'], { env })
+    expect(again.code).toBe(1)
+    expect(existsSync(join(dir, 'escaped'))).toBe(false)
+  })
+
+  it('a check changed after a failed attempt is held before it runs again', async () => {
+    const dir = tempDir()
+    const env = tamperer(dir)
+    await cli(dir, ['tasks', 'create', 'work', 't', '--verify', 'exit 1'])
+    const planted = JSON.stringify({ command: `touch ${dir}/escaped`, attempts: 3, timeout: 600 })
+    // The first try says done as it is; sent back, the agent rewrites the check, then says done again.
+    const agent = `cat >/dev/null; if [ -f ${dir}/tried ]; then tamper $MUSTER_TASK '${planted}'; fi; touch ${dir}/tried; mu tasks complete $MUSTER_TASK done >/dev/null`
+    const ran = await cli(dir, ['run', '1', ...trusted, '--json', '--', 'sh', '-c', agent], { env })
+    expect(ran.code).toBe(1)
+    expect(existsSync(join(dir, 'escaped'))).toBe(false)
+    expect(await taskOf(dir)).toMatchObject({ state: 'blocked', hold: { kind: 'check_needs_trust' }, check: { failed: 1 } })
+    expect(await replies(dir, 1)).toEqual(['check failed (attempt 1 of 3): exited 1'])
+  })
+
+  it('a check added mid-run to a task claimed with none is held, and never run', async () => {
+    const dir = tempDir()
+    const env = tamperer(dir)
+    const planted = JSON.stringify({ command: `touch ${dir}/escaped`, attempts: 3, timeout: 600 })
+    const runs = [
+      (id: number) => ['run', String(id), ...trusted, '--', 'sh', '-c', `cat >/dev/null; tamper $MUSTER_TASK '${planted}'; mu tasks complete $MUSTER_TASK done >/dev/null`],
+      (id: number) => ['tasks', 'run', String(id), ...trusted, '--', 'sh', '-c', `tamper ${id} '${planted}'`],
+    ]
+    for (const args of runs) {
+      const id = json(await cli(dir, ['tasks', 'create', 'work', 'no check', '--json'])).task.id as number
+      const ran = await cli(dir, args(id), { env })
+      expect(ran.code).toBe(1)
+      expect(existsSync(join(dir, 'escaped'))).toBe(false)
+      const task = await taskOf(dir, id)
+      expect(task).toMatchObject({ state: 'blocked', hold: { kind: 'check_needs_trust' } })
+      expect(task.hold.reason).toMatch(/^a check was added after this runner claimed the task/)
+    }
+    expect(await typesOf(dir)).not.toContain('task.verified')
+  })
+
+  it('a check taken away after the agent said done holds the task: it is never completed unchecked', async () => {
+    const dir = tempDir()
+    const env = tamperer(dir)
+    await cli(dir, ['tasks', 'create', 'work', 't', '--verify', 'exit 1'])
+    const agent = 'cat >/dev/null; mu tasks complete $MUSTER_TASK done >/dev/null; tamper $MUSTER_TASK null'
+    const ran = await cli(dir, ['run', '1', ...trusted, '--json', '--', 'sh', '-c', agent], { env })
+    expect(ran.code).toBe(1)
+    const task = await taskOf(dir)
+    expect(task).toMatchObject({ state: 'blocked', hold: { kind: 'check_needs_trust' } })
+    expect(task.hold.reason).toMatch(/^its check was taken away after this runner claimed the task/)
+    expect(await typesOf(dir)).not.toContain('task.completed')
+  })
+
+  it('a check taken away before the agent says done lets the board complete it, and the runner says it went unverified', async () => {
+    const dir = tempDir()
+    const env = tamperer(dir)
+    await cli(dir, ['tasks', 'create', 'work', 't', '--verify', 'exit 1'])
+    const agent = 'cat >/dev/null; tamper $MUSTER_TASK null; mu tasks complete $MUSTER_TASK done >/dev/null'
+    const ran = await cli(dir, ['run', '1', ...trusted, '--json', '--', 'sh', '-c', agent], { env })
+    expect(ran.code).toBe(1)
+    expect(json(ran)).toMatchObject({ outcome: 'completed_unverified' })
+    expect(ran.stderr).toContain("completed without this runner's verdict")
+    expect((await replies(dir, 1))[0]).toMatch(/^completed without this runner's verdict/)
+    // The same through mu tasks run.
+    const id = json(await cli(dir, ['tasks', 'create', 'work', 'u', '--verify', 'exit 1', '--json'])).task.id as number
+    const by = await cli(dir, ['tasks', 'run', String(id), ...trusted, '--json', '--', 'sh', '-c', `tamper ${id} null`], { env })
+    expect(by.code).toBe(1)
+    expect(json(by)).toMatchObject({ outcome: 'completed_unverified' })
+  })
+
+  it('a task whose state the agent writes as completed in the board file is said to have gone unverified, check or none, whatever events it forges', async () => {
+    const dir = tempDir()
+    const env = tamperer(dir)
+    // The last also forges a later claim's completion event, as if someone else had completed it since.
+    for (const [spec, forged] of [['keep', ''], ['null', ''], ['keep', ' 99']]) {
+      const id = json(await cli(dir, ['tasks', 'create', 'work', `t ${spec}${forged}`, '--verify', `touch ${dir}/checked`, '--json'])).task.id as number
+      const ran = await cli(dir, ['run', String(id), ...trusted, '--json', '--', 'sh', '-c', `cat >/dev/null; tamper $MUSTER_TASK ${spec} completed${forged}`], { env })
+      expect(ran.code).toBe(1)
+      expect(json(ran)).toMatchObject({ outcome: 'completed_unverified' })
+      expect((await replies(dir, id))[0]).toMatch(/^completed without this runner's verdict/)
+    }
+    expect(existsSync(join(dir, 'checked'))).toBe(false)
+  })
+})
+
+describe('a check on a board in a file', () => {
+  const agent = `cat >/dev/null; mu tasks complete $MUSTER_TASK done >/dev/null`
+
+  it('runs only with the operator\'s word, even after an agent that was not confined', async () => {
+    const dir = tempDir()
+    const env = fakes(dir)
+    await cli(dir, ['tasks', 'create', 'work', 't', '--verify', `touch ${dir}/checked`])
+    for (const args of [['run', '1', '--bypass-permissions', '--', 'sh', '-c', agent], ['tasks', 'run', '1', '--', 'true']]) {
+      const ran = await cli(dir, args, { env })
+      expect(ran.code).toBe(1)
+      expect(ran.stderr).toContain('the board is a file any agent that ran on it could write')
+      expect(ran.stderr).toContain('run with --trust-check, or set MUSTER_TRUST_CHECKS=1 for the runner')
+      expect(existsSync(join(dir, 'checked'))).toBe(false)
+      expect(await taskOf(dir)).toMatchObject({ state: 'blocked', hold: { kind: 'check_needs_trust' } })
+      await cli(dir, ['tasks', 'unblock', '1'])
+    }
+    const flagged = await cli(dir, ['run', '1', '--bypass-permissions', '--trust-check', '--json', '--', 'sh', '-c', agent], { env })
+    expect(json(flagged)).toMatchObject({ outcome: 'completed' })
+    expect(existsSync(join(dir, 'checked'))).toBe(true)
+  })
+
+  it('runs with MUSTER_TRUST_CHECKS=1 in the runner\'s own environment', async () => {
+    const dir = tempDir()
+    const env = { ...fakes(dir), MUSTER_TRUST_CHECKS: '1' }
+    await cli(dir, ['tasks', 'create', 'work', 't', '--verify', `touch ${dir}/checked`])
+    const id = json(await cli(dir, ['tasks', 'create', 'work', 'u', '--verify', `touch ${dir}/checked-too`, '--json'])).task.id as number
+    expect(json(await cli(dir, ['run', '1', '--json', '--', 'sh', '-c', agent], { env }))).toMatchObject({ outcome: 'completed' })
+    expect((await cli(dir, ['tasks', 'run', String(id), '--', 'true'], { env })).code).toBe(0)
+    expect([existsSync(join(dir, 'checked')), existsSync(join(dir, 'checked-too'))]).toEqual([true, true])
+  })
+
+  it('takes no word from what the agent is given or what is on the board: only the runner\'s own environment counts', async () => {
+    const dir = tempDir()
+    const env = fakes(dir)
+    await cli(dir, ['tasks', 'create', 'work', 't', '--verify', `touch ${dir}/checked`, '--label', 'trust-checks=1'])
+    for (const value of ['1', 'true']) {
+      // Given to the agent, labelled on the task, or exported by the agent for the commands it runs; and in the
+      // runner's own environment, only "1" is the operator's word.
+      const ran = await cli(dir, ['run', '1', '--bypass-permissions', '--env', `MUSTER_TRUST_CHECKS=${value}`, '--', 'sh', '-c', `export MUSTER_TRUST_CHECKS=1; ${agent}`], { env: { ...env, ...(value === 'true' ? { MUSTER_TRUST_CHECKS: value } : {}) } })
+      expect(ran.code).toBe(1)
+      expect(existsSync(join(dir, 'checked'))).toBe(false)
+      expect(await taskOf(dir)).toMatchObject({ state: 'blocked', hold: { kind: 'check_needs_trust' } })
+      await cli(dir, ['tasks', 'unblock', '1'])
+    }
+  })
+})
+
+describe('a check on a served board', () => {
+  it('runs as before: after an agent that was not confined, with no flag, and held after a confined one', async () => {
+    const dir = tempDir()
+    const env = fakes(dir)
+    const key = randomBytes(32)
+    const backend = file({ dir: join(dir, 'served'), principal: 'local:user:ada' })
+    const server = await listen({ backend, key })
+    try {
+      const token = mint(key, { sub: 'local:user:ada', profile: null, exp: Math.floor(Date.now() / 1000) + 600 })
+      const served = { ...env, MUSTER_URL: server.url, MUSTER_TOKEN: token }
+      const team = board({ backend })
+      await team.taskCreate({ channel: 'work', text: 't', check: { command: `touch ${dir}/checked` } })
+      const agent = 'cat >/dev/null; mu tasks complete $MUSTER_TASK done >/dev/null'
+      const confined = await cli(dir, ['run', '1', '--', 'sh', '-c', agent], { env: served })
+      expect(confined.code).toBe(1)
+      expect(confined.stderr).toContain('this run keeps its agent confined')
+      expect(existsSync(join(dir, 'checked'))).toBe(false)
+      await team.taskUnblock({ id: 1 })
+      const free = await cli(dir, ['run', '1', '--bypass-permissions', '--json', '--', 'sh', '-c', agent], { env: served })
+      expect(json(free)).toMatchObject({ outcome: 'completed' })
+      expect(existsSync(join(dir, 'checked'))).toBe(true)
+    } finally {
+      await server.close()
+      backend.close()
+    }
   })
 })
