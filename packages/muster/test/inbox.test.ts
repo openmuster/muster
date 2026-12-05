@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest'
+import { execFileSync } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
+import { closeSync, constants, mkdtempSync, openSync, writeFileSync } from 'node:fs'
+import { readFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { board as handle, file, http, listen, mint } from '../src/index.ts'
 import { cli, cliStart, HTTP, memoryBoard, reason, tempDir } from './helpers.ts'
 
@@ -154,6 +159,58 @@ describe('events for one profile', () => {
   })
 })
 
+/** Settles once a running CLI has printed `lines` whole lines. */
+function printed(run: ReturnType<typeof cliStart>, lines: number) {
+  return new Promise<void>((resolve) => {
+    const check = () => {
+      if (run.output().split('\n').length > lines) resolve()
+      else run.child.stdout!.once('data', () => setImmediate(check))
+    }
+    check()
+  })
+}
+
+/**
+ * What a CLI process is started with so that `read()` settles once it handles Ctrl-C itself: a module loaded
+ * before the CLI writes to a pipe when the CLI puts its handler for SIGINT in place.
+ */
+function handlesInterrupt(dir: string) {
+  const at = mkdtempSync(join(dir, 'sigint-'))
+  const pipe = join(at, 'ready.pipe')
+  execFileSync('mkfifo', [pipe])
+  const preload = join(at, 'ready.mjs')
+  writeFileSync(
+    preload,
+    `import { writeFileSync } from 'node:fs'
+const on = process.on
+process.on = function (event, listener) {
+  const result = on.call(this, event, listener)
+  if (event === 'SIGINT') {
+    process.on = on
+    writeFileSync(${JSON.stringify(pipe)}, 'ready')
+  }
+  return result
+}
+`,
+  )
+  return {
+    env: { NODE_OPTIONS: `--import=${pathToFileURL(preload).href}` },
+    /** Settles once `run` handles Ctrl-C, or fails if it ended first. */
+    read: async (run: ReturnType<typeof cliStart>) => {
+      // Ended before it said so: the pipe is closed from this side, so the read stops waiting.
+      void run.done.then(() => {
+        try {
+          closeSync(openSync(pipe, constants.O_WRONLY | constants.O_NONBLOCK))
+        } catch {
+          // Nobody reads it any more: it said it was ready.
+        }
+      })
+      const said = await readFile(pipe, 'utf8')
+      if (said !== 'ready') throw new Error(`the CLI ended before it took Ctrl-C: ${run.errors()}`)
+    },
+  }
+}
+
 describe('mu inbox', () => {
   /** A board with lead's profile known, one mention and one assignment for it, and one post that is not for it. */
   async function busy() {
@@ -251,8 +308,10 @@ describe('mu inbox', () => {
     const dir = tempDir()
     await cli(dir, ['post', 'work', 'here', '--as', 'lead'])
     for (const extra of [[], ['--json']]) {
-      const waiting = cliStart(dir, ['inbox', '--as', 'lead', '--wait', '30s', ...extra])
-      await new Promise((resolve) => setTimeout(resolve, 800))
+      const ready = handlesInterrupt(dir)
+      const waiting = cliStart(dir, ['inbox', '--as', 'lead', '--wait', '30s', ...extra], ready.env)
+      // Interrupted once it takes Ctrl-C: before that, Node itself would end it.
+      await ready.read(waiting)
       waiting.child.kill('SIGINT')
       const ended = await waiting.done
       expect(ended.code).toBe(130)
@@ -285,8 +344,10 @@ describe('mu inbox', () => {
     await cli(dir, ['post', 'work', 'here', '--as', 'lead'])
     const quiet = await cli(dir, ['wait', '--for', 'lead', '--timeout', '300ms', '--json'])
     expect(quiet.code).toBe(1)
-    const waiting = cli(dir, ['wait', '--for', 'lead', '--timeout', '10s', '--json'])
-    await new Promise((resolve) => setTimeout(resolve, 500))
+    const here = JSON.parse(quiet.stderr).error.data.cursor as number
+    // From the board's head as it was, not as it is when the waiting process gets going: what is posted below
+    // is after it, however long a loaded machine takes to start that process.
+    const waiting = cli(dir, ['wait', '--for', 'lead', '--after', String(here), '--timeout', '10s', '--json'])
     await cli(dir, ['post', 'work', 'unrelated', '--as', 'bob'])
     await cli(dir, ['post', 'work', '@lead hello', '--as', 'bob'])
     const got = await waiting
@@ -297,7 +358,8 @@ describe('mu inbox', () => {
   it('tail --for lists what is for a profile, with the reason', async () => {
     const dir = await busy()
     const tail = cliStart(dir, ['tail', '--for', 'lead', '--last', '10', '--json'])
-    await new Promise((resolve) => setTimeout(resolve, 1500))
+    // Stopped once it has printed what is there, not after a guess at how long that takes.
+    await printed(tail, 2)
     tail.child.kill('SIGTERM')
     const run = await tail.done
     expect(run.stdout.trim().split('\n').map((line) => JSON.parse(line).for)).toEqual(['mention', 'assigned'])
