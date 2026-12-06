@@ -181,7 +181,11 @@ itself, past the import. The runner takes a task as done only once it has
 passed the task itself. Otherwise the run brings nothing in, keeps the
 clone, says so in the thread, reports `completed_unverified` and exits 1.
 The task stays completed on the board, since nothing on a file the agent
-can write undoes it: reopen it, or bring its branch in by hand.
+can write undoes it: reopen it, or bring its branch in by hand. No runner
+starts a task that needs it, though: the runner's claim for the workspace
+is in this machine's proof record, with no verdict after it, so the next
+runner holds that task as `needs_unverified`. See
+[What the verifier guards against](./26-verify-until-done.md#what-the-verifier-guards-against).
 
 ## When the task ends
 
