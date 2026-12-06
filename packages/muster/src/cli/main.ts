@@ -2601,16 +2601,16 @@ async function runAgent(run: Run, parsed: Parsed, onKind?: (kind: string) => voi
   if (cloudOnly) throw misuse(cloudOnly === 'push' ? 'push_unsupported' : 'unknown_flag', `--${cloudOnly} is for a cloud runner, and this run is on this machine.`, 'Add --runner vercel, --runner cloudflare or --runner e2b, or leave it out.')
   const me = await run.team.whoami()
   // A sandboxed agent writes the board's file and its own claim: both must be in reach. Of the config folder it gets only the claims,
-  // not board.ts (the module `mu serve` and `mu daemon` run), workflows.json or keys/.
+  // not board.ts (the module `mu serve` and `mu daemon` run), workflows.json, keys/ or proofs/.
   const granted = me.mode === 'file' ? [resolvePath(me.where, '..'), join(configDir(), 'claims')] : []
   // Before the claim: a confined agent may write the board's folder, so it must not hold what muster runs or trusts outside the agent.
   if (me.mode === 'file' && !on(parsed.flags, 'bypass-permissions')) refuseHostFolder(granted[0]!, hostPaths(run, parsed, planned), pathEntries(run))
+  // And the folder of the task's clone, which its agent works in, before anything is made. That needs the task's number, so the
+  // folder this board's clones go in stands for it.
+  if (planned && named !== undefined && !on(parsed.flags, 'bypass-permissions')) refuseConfigIn(dirname(treeFolder(planned.repo, boardMark(me.where), 1, planned.root)), { name: "The task worktrees' folder", fix: 'Put task worktrees elsewhere, --worktree-root <dir> or MUSTER_WORKTREE_ROOT' })
   for (const folder of granted) mkdirSync(folder, { recursive: true, mode: 0o700 })
   // Before the claim: a confined agent that could write where task worktrees go could change another task's.
   if (planned && !on(parsed.flags, 'bypass-permissions')) refuseWritableRoot(planned, granted)
-  // And the folder of the task's clone, which its agent works in. That needs the task's number, so the folder this board's clones
-  // go in stands for it.
-  if (planned && named !== undefined && !on(parsed.flags, 'bypass-permissions')) refuseConfigIn(dirname(treeFolder(planned.repo, boardMark(me.where), 1, planned.root)), { name: "The task worktrees' folder", fix: 'Put task worktrees elsewhere, --worktree-root <dir> or MUSTER_WORKTREE_ROOT' })
   const cwd = resolvePath(str(parsed.flags, 'cwd') ?? process.cwd())
   const worktree = str(parsed.flags, 'worktree')
   const verifier = newVerifier()

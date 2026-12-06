@@ -452,6 +452,9 @@ describe('mu run', () => {
     expect(clones.message.startsWith(`The task worktrees' folder ${join(config, 'trees')}${sep}`)).toBe(true)
     expect(clones.message).toContain(` lies inside muster's config folder ${config}, `)
     expect(clones.hint).toBe(`MUSTER_CONFIG names that config folder. Put task worktrees elsewhere, --worktree-root <dir> or MUSTER_WORKTREE_ROOT, ${unconfined}`)
+    // Refused before anything is made, as the working folder is.
+    expect(existsSync(join(dir, 'codex.ran'))).toBe(false)
+    expect(existsSync(join(config, 'claims'))).toBe(false)
     expect(await task(dir)).toMatchObject({ state: 'ready' })
     // A repository that holds the config folder: refused as the working folder, but a task worktree's agent works in its clone.
     const proj = join(dir, 'proj')
