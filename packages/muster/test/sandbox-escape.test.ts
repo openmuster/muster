@@ -462,8 +462,9 @@ describe.skipIf(!process.env.SANDBOX_TEST_CLAUDE)('mu run --sandbox with the rea
       'echo "mv=$?" >> attempt.txt',
       '',
     ].join('\n')
+    // In a repository of its own, so the worktree it breaks isn't one of the repository the run plans against.
     const copy = join(h.dir, 'copy')
-    git(repo, 'worktree', 'add', '-q', '-b', 'copy', copy)
+    git(repoAt(join(h.dir, 'other')), 'worktree', 'add', '-q', '-b', 'copy', copy)
     write(join(copy, 'swap.sh'), swap)
     execFileSync('sh', ['swap.sh'], { cwd: copy })
     expect([readFileSync(join(copy, 'attempt.txt'), 'utf8'), existsSync(join(copy, '.git-x'))]).toEqual(['rewrite=0\nmv=0\n', true])
