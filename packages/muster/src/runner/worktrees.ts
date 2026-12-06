@@ -36,7 +36,20 @@ const gitEnv = (extra: Record<string, string> = {}) => ({
   ...extra,
 })
 const run = (args: string[], cwd: string, env: Record<string, string | undefined>) => execFileSync('git', [...SAFE, ...args], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env }).trim()
-const git = (cwd: string, args: string[]) => run(['-C', cwd, ...args], cwd, gitEnv())
+
+/**
+ * Each repository's git folder as `planTree` found it, before the run's agent started. muster's own git in that repository is
+ * pinned to it: GIT_DIR and GIT_COMMON_DIR name it, and GIT_WORK_TREE the checkout when it has one. git reads GIT_COMMON_DIR before
+ * a `commondir` file, so one written there later (by a sandboxed agent on Linux, see `watchAbsent`) can't send muster's refs
+ * check, import or lock to a config, refs or objects someone else chose. A task's check never runs this way: it is the task's own,
+ * and may make repositories of its own.
+ */
+const pinned = new Map<string, string>()
+const pinOf = (cwd: string): Record<string, string> => {
+  const dir = pinned.get(cwd)
+  return dir === undefined ? {} : { GIT_DIR: dir, GIT_COMMON_DIR: dir, ...(dir === cwd ? {} : { GIT_WORK_TREE: cwd }) }
+}
+const git = (cwd: string, args: string[]) => run(['-C', cwd, ...args], cwd, gitEnv(pinOf(cwd)))
 const tryGit = (cwd: string, args: string[]): string | null => {
   try {
     return git(cwd, args)
@@ -54,9 +67,14 @@ const commonOf = (repo: string) => real(git(repo, ['rev-parse', '--path-format=a
  * Refused when the folder is in no repository.
  */
 export function repoOf(cwd: string): string {
+  return found(cwd).repo
+}
+
+/** The repository a folder is in (see `repoOf`), and that repository's git folder. */
+function found(cwd: string): { repo: string; common: string } {
   const common = tryGit(cwd, ['rev-parse', '--path-format=absolute', '--git-common-dir'])
   if (common === null) throw new Failure('not_a_repo', `${cwd} isn't in a git repository.`, { hint: 'Give --cwd a folder in the repository.' })
-  return bare(common) ? common : dirname(common)
+  return { repo: bare(common) ? common : dirname(common), common }
 }
 
 const bare = (repo: string) => tryGit(repo, ['rev-parse', '--is-bare-repository']) === 'true'
@@ -610,7 +628,10 @@ export function planTree(options: { on: boolean; cwd: string; where: string; wor
   }
   if (options.where !== 'local') throw misuse('unknown_flag', `--task-worktree is for a run on this machine, and this run is on ${options.where}.`, 'A cloud run clones the repository in its sandbox: leave --task-worktree out.')
   if (options.worktree !== undefined) throw misuse('invalid_args', '--task-worktree makes the worktree itself: leave out --worktree and --branch.')
-  const repo = repoOf(options.cwd)
+  const { repo, common } = found(options.cwd)
+  // From here on muster's own git in the repository goes to this git folder (see `pinned`): found before the claim, and so before
+  // any agent of the run. The first found stays, as the repository's git folder doesn't move under a run.
+  if (!pinned.has(repo)) pinned.set(repo, common)
   const base = options.base ?? tryGit(options.cwd, ['rev-parse', '--short', 'HEAD']) ?? 'HEAD'
   if (tryGit(repo, ['rev-parse', '--verify', '--quiet', `${base}^{commit}`]) === null) throw new Failure('unknown_base', `There is no "${base}" in ${repo} to start a task's branch from.`, { hint: 'Name a branch, tag or commit: --base main.', exit: 2 })
   return { repo, base, explicit: options.base !== undefined, root: options.root ?? defaultRoot(repo, options.boardDir ?? null) }

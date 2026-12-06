@@ -3,7 +3,7 @@ import { randomBytes } from 'node:crypto'
 import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { boardMark, closeTree, defaultRoot, importBranch, listTrees, movedRefs, openTree, pruneTrees, refsOf, refuseWritableRoot, removeTree, repoOf, treeFolder, unpushed, workspaceRoot } from '../src/runner/worktrees.ts'
+import { boardMark, closeTree, defaultRoot, importBranch, listTrees, movedRefs, openTree, planTree, pruneTrees, refsOf, refuseWritableRoot, removeTree, repoOf, treeFolder, unpushed, workspaceRoot } from '../src/runner/worktrees.ts'
 import { board, file } from '../src/index.ts'
 import { fold, tables } from '../src/store/fold.ts'
 import { openDb } from '../src/store/sqlite.ts'
@@ -233,6 +233,43 @@ describe('task worktrees', () => {
     git(at, 'update-ref', `refs/heads/${one.branch}`, other)
     git(at, 'update-ref', 'refs/tags/v9', 'HEAD')
     expect(movedRefs(at, before)).toEqual([`refs/heads/muster/${M}/1`, `refs/heads/muster/${M}/2`, 'refs/tags/v9'])
+  })
+
+  it("muster's own git in a repository a run planned is pinned to its git folder: a commondir written there later gets it no config, objects or lock of its own, and the refs check and import fail closed", () => {
+    const at = repo()
+    expect(planTree({ on: true, cwd: at, where: 'local' })?.repo).toBe(at)
+    const tree = openTree({ repo: at, board: B, task: 1, base: 'main' })
+    const before = refsOf(at)
+    commit(tree.path, 'one.txt', '1\n')
+    const tip = git(tree.path, 'rev-parse', 'HEAD')
+    const made = git(at, 'rev-parse', `refs/heads/${tree.branch}`)
+    // A repository with refs, config and objects of its own, named by a commondir as a sandboxed agent on Linux could write it.
+    // Its config says the task's branch was last set to the clone's commit, which would let the import through.
+    const evil = join(dirname(at), 'evil')
+    git(dirname(at), 'init', '-q', '--bare', evil)
+    git(evil, 'config', `branch.${tree.branch}.musterTip`, tip)
+    writeFileSync(join(at, '.git', 'commondir'), `${evil}\n`)
+    try {
+      // Git that isn't pinned follows it, for its config and its refs.
+      expect(git(at, 'config', '--get', `branch.${tree.branch}.musterTip`)).toBe(tip)
+      expect(git(at, 'for-each-ref')).toBe('')
+      // git's files ref store reads the commondir file whatever GIT_COMMON_DIR says, so muster's reads of the refs go there too:
+      // the refs check sees every ref moved, which holds the task, and the import is refused, as the branch isn't where the
+      // repository's own config says muster last set it.
+      expect(movedRefs(at, before)).toEqual(['refs/heads/main', `refs/heads/${tree.branch}`])
+      expect(importBranch(at, tree)).toEqual({ imported: false, why: `${tree.branch} in the repository was changed since muster last set it` })
+    } finally {
+      rmSync(join(at, '.git', 'commondir'))
+    }
+    // Nothing was written there: no lock or view of muster's, no ref, no object.
+    expect(existsSync(join(evil, 'muster'))).toBe(false)
+    expect(git(evil, 'for-each-ref')).toBe('')
+    expect(git(evil, 'count-objects')).toBe('0 objects, 0 kilobytes')
+    // And the repository is as it was: the branch where muster made it, the clone's commit not brought in.
+    expect(git(at, 'rev-parse', `refs/heads/${tree.branch}`)).toBe(made)
+    expect(movedRefs(at, before)).toEqual([])
+    bring(at, tree)
+    expect(git(at, 'rev-parse', `refs/heads/${tree.branch}`)).toBe(tip)
   })
 
   it("the default folder is .muster/worktrees, or .muster-worktrees beside it when the board's folder would hold that", () => {
