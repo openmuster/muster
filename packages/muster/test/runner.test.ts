@@ -155,6 +155,15 @@ describe('mu run', () => {
     expect(refused.code).toBe(2)
     expect(refused.stderr).toMatch(/The board's folder .* holds .*work\/web, which a confined agent may then write/)
     expect(existsSync(join(dir, 'codex.ran'))).toBe(false)
+    // From a linked worktree outside the board's folder, the repository is known only once git has found it: still refused before
+    // muster makes the folders it would let the agent write, its claims among them.
+    const linked = join(dir, 'linked')
+    execFileSync('git', ['-C', repo, 'worktree', 'add', '-q', '-b', 'side', linked], { stdio: 'pipe' })
+    const found = await cli(dir, ['run', '1', '--agent', 'codex', '--cwd', linked, '--task-worktree'], { env: inRepo })
+    expect(found.code, found.stderr).toBe(2)
+    expect(found.stderr).toMatch(/The board's folder .* holds .*work\/web, which a confined agent may then write/)
+    expect(existsSync(join(dir, 'config', 'claims'))).toBe(false)
+    expect(existsSync(join(dir, 'codex.ran'))).toBe(false)
     // Run with --bypass-permissions, the agent may write anything already: nothing is refused.
     const bypass = await cli(dir, ['run', '1', '--agent', 'codex', '--cwd', dir, '--bypass-permissions'], { env: { ...env, MUSTER_DIR: join(dir, 'config') } })
     expect(bypass.code).toBe(0)

@@ -419,8 +419,9 @@ board folder (`~/.muster`, or the folder `MUSTER_DIR` names).
   `sandboxed #12  its thread has text from gh:user:nico; --trust-external
   runs it as asked`. The network is the board's host alone, and `--full` is
   dropped, because a sandboxed run is lean.
-- **The task is blocked where it can't be sandboxed.** A switched run is
-  held wherever `--sandbox` would be refused. That is when:
+- **The task is blocked where it can't be sandboxed.** A
+  `--bypass-permissions` run that outside text sandboxes is held wherever
+  `--sandbox` would be refused. That is when:
   - the machine can't sandbox the agent;
   - the working folder holds secrets;
   - the board's folder holds what muster runs or trusts outside the agent,
