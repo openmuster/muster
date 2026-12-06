@@ -3,6 +3,7 @@ import { accessSync, chmodSync, closeSync, constants, existsSync, fchmodSync, fs
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { Failure } from '../failure.ts'
 import { PACKAGE_ROOT } from '../version.ts'
+import { pathFolders, pathOf } from './program.ts'
 import { gitFoldersByShape } from './worktrees.ts'
 
 export type SandboxSupport = { ok: true; detail: string } | { ok: false; detail: string; fix: string }
@@ -17,7 +18,7 @@ export const CLAUDE_FLOOR = '2.1.336'
 export const SECRET_PATHS: readonly string[] = ['.ssh', '.aws', '.gnupg', '.netrc', '.npmrc', '.docker/config.json', '.config/gh', '.kube', '.claude/.credentials.json', '.git-credentials', '.config/git/credentials', '.cargo/credentials.toml']
 
 const onPath = (bin: string): string | undefined => {
-  for (const dir of (process.env.PATH ?? '').split(':')) {
+  for (const dir of pathFolders(pathOf(process.env))) {
     if (!dir) continue
     try {
       accessSync(join(dir, bin), constants.X_OK)

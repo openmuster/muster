@@ -1,17 +1,20 @@
 import { spawn } from 'node:child_process'
 import { basename, dirname } from 'node:path'
+import { WINDOWS_ENV } from '../process.ts'
 import type { WatchContext } from './watch.ts'
 
-const WATCHER_ENV = ['PATH', 'HOME', 'USER', 'LOGNAME', 'SHELL', 'LANG', 'LC_ALL', 'TMPDIR', 'MUSTER_DIR', 'MUSTER_BOARD', 'MUSTER_CONFIG', 'MUSTER_URL', 'MUSTER_INSECURE_HTTP']
+// MUSTER_HOST_MODULE is the module the host runs (`mu daemon` and `mu serve` set it): a confined `mu run` the command starts refuses a
+// board whose folder holds it, as a confined agent there could change what the host runs next. No mu takes it for its own module.
+const WATCHER_ENV = ['PATH', 'HOME', 'USER', 'LOGNAME', 'SHELL', 'LANG', 'LC_ALL', 'TMPDIR', 'MUSTER_DIR', 'MUSTER_BOARD', 'MUSTER_CONFIG', 'MUSTER_URL', 'MUSTER_INSECURE_HTTP', 'MUSTER_HOST_MODULE']
 
 /**
  * What a watcher's command starts with: built from nothing, then the few names above. The host holds
  * the platforms' secrets in its own environment, and what it wakes is often an agent reading text a
  * stranger wrote, so nothing else is passed on unless the watcher names it.
  */
-export function watcherEnv(extra: Record<string, string>, allow: readonly string[] = [], from: NodeJS.ProcessEnv = process.env): Record<string, string> {
+export function watcherEnv(extra: Record<string, string>, allow: readonly string[] = [], from: NodeJS.ProcessEnv = process.env, platform: string = process.platform): Record<string, string> {
   const env: Record<string, string> = {}
-  for (const name of [...WATCHER_ENV, ...allow]) if (from[name] !== undefined) env[name] = from[name]!
+  for (const name of [...WATCHER_ENV, ...(platform === 'win32' ? WINDOWS_ENV : []), ...allow]) if (from[name] !== undefined) env[name] = from[name]!
   return { ...env, ...extra }
 }
 
@@ -65,7 +68,9 @@ function run(argv: string[], env: Record<string, string>, signal: AbortSignal, g
     const child = spawn(argv[0]!, argv.slice(1), { env, stdio: ['ignore', mode === 'answer' ? 'pipe' : 'inherit', 'inherit'], detached: true })
     const group = (name: NodeJS.Signals) => {
       try {
-        if (child.pid !== undefined) process.kill(-child.pid, name)
+        // Windows has no process groups: there the command itself is killed, and what it started lives on.
+        if (process.platform === 'win32') child.kill(name)
+        else if (child.pid !== undefined) process.kill(-child.pid, name)
       } catch {
         // Gone already.
       }

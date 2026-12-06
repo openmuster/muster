@@ -5,7 +5,7 @@ import { createServer } from 'node:http'
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import { conformance, mint } from '../src/index.ts'
-import { cli, cliStart, memoryBoard, tempDir } from './helpers.ts'
+import { cli, cliStart, memoryBoard, tempDir, WINDOWS } from './helpers.ts'
 import { descriptionFile } from '../src/daemon/steps.ts'
 
 describe('conformance', () => {
@@ -1224,7 +1224,8 @@ export const Sandbox = { async create(template, options) {
     expect(await liveTokens(dir)).toEqual([])
   }, 20_000)
 
-  it('cloudflare: Ctrl-C while a worker waits on a task stops the container and gives the claim back', async () => {
+  // Windows: Ctrl-C from another process ends mu run at once, so it can't stop the sandbox or exit 130.
+  it.skipIf(WINDOWS)('cloudflare: Ctrl-C while a worker waits on a task stops the container and gives the claim back', async () => {
     const worker = await standIn({ state: 'running' })
     const dir = tempDir()
     const id = JSON.parse((await cli(dir, ['tasks', 'create', 'swarm/web', 'only', '--json'])).stdout).task.id
@@ -1487,7 +1488,8 @@ export const Sandbox = { async create(template, options) {
     expect(lines.some((e) => 'exited' in e || e.deleted || e.update === 'deny-all')).toBe(false)
   })
 
-  it('vercel: stopping mu run here ends the sandbox too', async () => {
+  // Windows: Ctrl-C from another process ends mu run at once, so it can't stop the sandbox or exit 130.
+  it.skipIf(WINDOWS)('vercel: stopping mu run here ends the sandbox too', async () => {
     const dir = tempDir()
     const sdk = fakeSdk(dir, { after: 60_000 })
     const run = cliStart(dir, ['run', '12', '--runner', 'vercel', '--agent', 'claude'], { ...board, ...sdk.env })

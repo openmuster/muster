@@ -8,9 +8,11 @@ import { describe, expect, it, vi } from 'vitest'
 import { DELIVERY_ATTEMPTS } from '../src/core/deliveries.ts'
 import { board, command, type Watch } from '../src/index.ts'
 import { watcherEnv } from '../src/watch/command.ts'
-import { clock, tempDir } from './helpers.ts'
+import { clock, tempDir, WINDOWS } from './helpers.ts'
 
 const SECOND = 1000
+/** A path as a regular expression that matches it: a Windows one is full of backslashes. */
+const escape = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 
 /**
  * A pipe a command writes to once it is running: reading it settles when the command has written, whatever the
@@ -86,7 +88,7 @@ describe('a watcher that wakes a command', () => {
   it('takes its words from the event when given a function', async () => {
     const dir = tempDir()
     const marker = join(dir, 'marker')
-    const team = board({ dir, principal: 'local:user:ada', watch: { lead: { tail: { channel: 'work/' }, run: command(({ event }) => ['sh', '-c', `echo "$1" >> ${marker}`, 'wake', String(event.thread)]) } } })
+    const team = board({ dir, principal: 'local:user:ada', watch: { lead: { tail: { channel: 'work/' }, run: command(({ event }) => ['sh', '-c', `echo "$1" >> '${marker}'`, 'wake', String(event.thread)]) } } })
     await team.deliver()
     const a = await team.post({ channel: 'work/api', text: 'x' })
     await team.deliver()
@@ -207,7 +209,8 @@ describe('a watcher that wakes a command', () => {
     expect(existsSync(join(dir, 'pwned'))).toBe(false)
   })
 
-  it('a command that runs past the timeout is stopped, with everything it started, and the try counts as failed', async () => {
+  // Windows has no mkfifo to know the command is running, nor process groups to stop what it started.
+  it.skipIf(WINDOWS)('a command that runs past the timeout is stopped, with everything it started, and the try counts as failed', async () => {
     const { team, dir } = harness({ timeout: '300ms', script: 'sleep 30 & echo "$$ $!" > "$READY"; wait', env: ['READY'] })
     const ready = pipe(dir)
     process.env.READY = ready.path
@@ -227,10 +230,16 @@ describe('a watcher that wakes a command', () => {
 })
 
 describe("a command's environment", () => {
-  it('starts from nothing: PATH, HOME and the board, and only the names it is given beside them', () => {
-    const from = { PATH: '/bin', HOME: '/home/ada', GITHUB_WEBHOOK_SECRET: 'whsec', GITHUB_TOKEN: 'ghs', MUSTER_TOKEN: 'mu1.x', MUSTER_DIR: '/boards', ALLOWED: 'yes' }
-    expect(watcherEnv({ MUSTER_THREAD: '7' }, [], from)).toEqual({ PATH: '/bin', HOME: '/home/ada', MUSTER_DIR: '/boards', MUSTER_THREAD: '7' })
-    expect(watcherEnv({}, ['ALLOWED'], from)).toEqual({ PATH: '/bin', HOME: '/home/ada', MUSTER_DIR: '/boards', ALLOWED: 'yes' })
+  it('starts from nothing: PATH, HOME, the board and the module the host runs, and only the names it is given beside them', () => {
+    const from = { PATH: '/bin', HOME: '/home/ada', GITHUB_WEBHOOK_SECRET: 'whsec', GITHUB_TOKEN: 'ghs', MUSTER_TOKEN: 'mu1.x', MUSTER_DIR: '/boards', MUSTER_MODULE: '/home/ada/mine.ts', MUSTER_HOST_MODULE: '/srv/board.ts', ALLOWED: 'yes' }
+    expect(watcherEnv({ MUSTER_THREAD: '7' }, [], from)).toEqual({ PATH: '/bin', HOME: '/home/ada', MUSTER_DIR: '/boards', MUSTER_HOST_MODULE: '/srv/board.ts', MUSTER_THREAD: '7' })
+    expect(watcherEnv({}, ['ALLOWED'], from)).toEqual({ PATH: '/bin', HOME: '/home/ada', MUSTER_DIR: '/boards', MUSTER_HOST_MODULE: '/srv/board.ts', ALLOWED: 'yes' })
+  })
+
+  it('on Windows also has what a program there needs to start, and still no secrets', () => {
+    const from = { PATH: 'C:\\bin', SystemRoot: 'C:\\Windows', TEMP: 'C:\\Temp', PATHEXT: '.EXE;.CMD', USERPROFILE: 'C:\\Users\\ada', GITHUB_TOKEN: 'ghs' }
+    expect(watcherEnv({}, [], from, 'win32')).toEqual({ PATH: 'C:\\bin', SystemRoot: 'C:\\Windows', TEMP: 'C:\\Temp', PATHEXT: '.EXE;.CMD', USERPROFILE: 'C:\\Users\\ada' })
+    expect(watcherEnv({}, [], from, 'linux')).toEqual({ PATH: 'C:\\bin' })
   })
 
   it("is built from nothing: this process's secrets are not passed on unless the watcher names them, and it is told which board", async () => {
@@ -247,7 +256,7 @@ describe("a command's environment", () => {
       expect(env).toMatch(new RegExp(`^MUSTER_THREAD=${posted.id}$`, 'm'))
       expect(env).toMatch(/^MUSTER_WATCHER=lead$/m)
       // The board the handle has, though this process's environment names none.
-      expect(env).toMatch(new RegExp(`^MUSTER_DIR=${dir}$`, 'm'))
+      expect(env).toMatch(new RegExp(`^MUSTER_DIR=${escape(dir)}$`, 'm'))
       expect(env).toMatch(/^MUSTER_BOARD=main$/m)
     } finally {
       delete process.env.GITHUB_TOKEN
@@ -257,7 +266,8 @@ describe("a command's environment", () => {
 })
 
 describe('a command and what it starts', () => {
-  it('an agent the command starts in the background lives on: the run is delivered when the command exits', async () => {
+  // Windows: the pid sh gives a background job there is its own, not the system's.
+  it.skipIf(WINDOWS)('an agent the command starts in the background lives on: the run is delivered when the command exits', async () => {
     // The agent outlives the test: a run that waited for it would never be delivered.
     const { team, marker } = harness({ timeout: '2s', script: 'sleep 600 & echo $! > "$MARKER"; exit 0' })
     await team.deliver()
@@ -277,7 +287,8 @@ describe('a command and what it starts', () => {
     }
   })
 
-  it('a command that ignores SIGTERM is killed once its grace is up', async () => {
+  // Windows has no mkfifo to know the command is running.
+  it.skipIf(WINDOWS)('a command that ignores SIGTERM is killed once its grace is up', async () => {
     const dir = tempDir()
     const ready = pipe(dir)
     const team = board({
@@ -304,7 +315,8 @@ describe('a command and what it starts', () => {
     team.close()
   })
 
-  it("a host's stop() stops the command in flight, rather than leave it to run", async () => {
+  // Windows has no mkfifo to know the command is running.
+  it.skipIf(WINDOWS)("a host's stop() stops the command in flight, rather than leave it to run", async () => {
     const dir = tempDir()
     const ready = pipe(dir)
     const team = board({ dir, principal: 'local:user:ada', watch: { lead: { tail: { channel: 'work/' }, timeout: '30s', run: command(['sh', '-c', `echo $$ > ${ready.path}; exec sleep 30`], { grace: 200 }) } } })
@@ -330,11 +342,11 @@ describe('a command and what it starts', () => {
       await team.deliver()
       const env = readFileSync(marker, 'utf8')
       expect(env).not.toMatch(/^MUSTER_URL=|^MUSTER_INSECURE_HTTP=/m)
-      expect(env).toMatch(new RegExp(`^MUSTER_DIR=${dir}$`, 'm'))
+      expect(env).toMatch(new RegExp(`^MUSTER_DIR=${escape(dir)}$`, 'm'))
       // A board in memory can't be reached from another process: the command is told of none.
       const memory = tempDir()
       const markerOf = join(memory, 'env')
-      const kept = board({ memory: true, principal: 'local:user:ada', watch: { lead: { tail: { channel: 'work/' }, run: command(['sh', '-c', `env > ${markerOf}`]) } } })
+      const kept = board({ memory: true, principal: 'local:user:ada', watch: { lead: { tail: { channel: 'work/' }, run: command(['sh', '-c', `env > '${markerOf}'`]) } } })
       await kept.deliver()
       await kept.post({ channel: 'work/api', text: 'x' })
       await kept.deliver()

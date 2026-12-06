@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { NODE_RANGE, sandboxResult } from '../src/cli/doctor.ts'
 import { refusal } from '../src/cli/mcp.ts'
 import { board, type Watch } from '../src/index.ts'
-import { cli, tempDir } from './helpers.ts'
+import { cli, tempDir, WINDOWS } from './helpers.ts'
 
 type Check = { name: string; ok: boolean; detail: string; fix?: string }
 
@@ -72,7 +72,8 @@ describe('mu doctor', () => {
     expect(existsSync(join(dir, 'config'))).toBe(false)
   })
 
-  it('reports a signing key others can read as a problem, says how to fix it, exits 1, and changes nothing', async () => {
+  // Windows has no Unix file modes, and mu doctor doesn't check them there.
+  it.skipIf(WINDOWS)('reports a signing key others can read as a problem, says how to fix it, exits 1, and changes nothing', async () => {
     const dir = tempDir()
     await cli(dir, ['token', 'create', '--all'])
     const keys = join(dir, 'config', 'keys')
@@ -89,7 +90,8 @@ describe('mu doctor', () => {
     expect(mode(key)).toBe('644')
   })
 
-  it('reports a board file others can read without opening it, which would change it', async () => {
+  // Windows has no Unix file modes, and mu doctor doesn't check them there.
+  it.skipIf(WINDOWS)('reports a board file others can read without opening it, which would change it', async () => {
     const dir = tempDir()
     await cli(dir, ['post', 'dev', 'hello'])
     const path = join(dir, 'board', 'main.db')
@@ -100,7 +102,8 @@ describe('mu doctor', () => {
     expect(mode(path)).toBe('644')
   })
 
-  it('reports a claim file others can read', async () => {
+  // Windows has no Unix file modes, and mu doctor doesn't check them there.
+  it.skipIf(WINDOWS)('reports a claim file others can read', async () => {
     const dir = tempDir()
     await cli(dir, ['tasks', 'create', 'dev', 'fix it', '--claim'])
     const claims = join(dir, 'config', 'claims')
@@ -288,7 +291,8 @@ export default board({
     })
   })
 
-  it('the daemon check reads the systemd user unit where mu daemon install writes one', async () => {
+  // The stand-in systemctl is a #!/bin/sh script, which Windows can't run by its path; nor is there systemd.
+  it.skipIf(WINDOWS)('the daemon check reads the systemd user unit where mu daemon install writes one', async () => {
     const dir = tempDir()
     await cli(dir, ['post', 'dev', 'hello'])
     const fake = join(dir, 'systemctl')
@@ -371,7 +375,8 @@ describe('mu doctor hops', () => {
     expect([docs.code, docs.stdout]).toEqual([0, expect.stringContaining('## Loops stop at the hop limit')])
   })
 
-  it('opens no board whose files are open to others, and leaves a board that does not answer to the board check', async () => {
+  // Windows has no Unix file modes, and mu doctor doesn't check them there.
+  it.skipIf(WINDOWS)('opens no board whose files are open to others, and leaves a board that does not answer to the board check', async () => {
     const dir = tempDir()
     await cli(dir, ['post', 'dev', 'hello'])
     const files = join(dir, 'board', 'main.files')

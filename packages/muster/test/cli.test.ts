@@ -3,10 +3,10 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { createServer } from 'node:http'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { describe, expect, it } from 'vitest'
 import { HELP } from '../src/cli/help.ts'
-import { cli, cliStart, tempDir } from './helpers.ts'
+import { cli, cliStart, tempDir, WINDOWS } from './helpers.ts'
 
 /** Names a message's files as a board made before it refused such names could hold them: written to its file directly. */
 function nameOnBoard(dir: string, id: number, ...names: string[]) {
@@ -289,7 +289,8 @@ describe('cli', () => {
       `error: ${file} isn't JSON, so it isn't a plan of tasks.`,
       '',
       '  For one task with that text, give - as the text and the file on stdin.',
-      `  mu tasks create work - --label role=worker --label 'note=two words' --as lead < ${file}`,
+      // A Windows path has backslashes, so it is quoted.
+      `  mu tasks create work - --label role=worker --label 'note=two words' --as lead < ${WINDOWS ? `'${file}'` : file}`,
     ])
     const one = await cli(dir, ['tasks', 'create', 'work', '-', '--label', 'role=worker', '--label', 'note=two words', '--as', 'lead', '--json'], { input: readFileSync(file, 'utf8') })
     expect(JSON.parse(one.stdout).task).toMatchObject({ id: 1, state: 'ready' })
@@ -334,7 +335,8 @@ describe('cli', () => {
     expect(run.stderr).toBe('noise\n')
   })
 
-  it('tasks run releases the task and exits 143 when it is told to stop, and its command stops too', async () => {
+  // Windows: a stop from another process ends this one at once, so it can't stop cleanly or exit 130/143.
+  it.skipIf(WINDOWS)('tasks run releases the task and exits 143 when it is told to stop, and its command stops too', async () => {
     const dir = tempDir()
     await cli(dir, ['tasks', 'create', 'work', 'long'])
     const marker = join(dir, 'still-running')
@@ -411,7 +413,8 @@ describe('cli', () => {
     expect([none.code, JSON.parse(none.stderr).error.reason]).toEqual([1, 'timeout'])
   })
 
-  it('tail prints each event as it happens, one JSON line each with --json, and exits 130 on Ctrl-C', async () => {
+  // Windows: a stop from another process ends this one at once, so it can't stop cleanly or exit 130/143.
+  it.skipIf(WINDOWS)('tail prints each event as it happens, one JSON line each with --json, and exits 130 on Ctrl-C', async () => {
     const dir = tempDir()
     const tailing = cliStart(dir, ['tail', 'work', '--json'])
     await new Promise((resolve) => setTimeout(resolve, 600))
@@ -502,7 +505,7 @@ describe('cli', () => {
       expect([name, page.slice(1, -2).filter((line) => !whole.includes(line))]).toEqual([name, []])
       expect([name, page.length < whole.length / 2]).toEqual([name, true])
     }
-  })
+  }, 90_000) // a process per command: about 60, which a busy CI runner takes past the default 30s
 
   it('leaves --help and --json after -- to the command it runs', async () => {
     const dir = tempDir()
@@ -669,7 +672,7 @@ describe('files', () => {
     const dir = tempDir()
     const log = join(dir, 'net.log')
     const hook = fileURLToPath(new URL('./fixtures/no-network.mjs', import.meta.url))
-    const env = { NODE_OPTIONS: `--import=${hook}`, MUSTER_TEST_NETLOG: log }
+    const env = { NODE_OPTIONS: `--import=${pathToFileURL(hook).href}`, MUSTER_TEST_NETLOG: log }
     for (const args of [['whoami'], ['post', 'general', 'hello'], ['read', 'general'], ['tasks', 'create', 'work', 'a task'], ['tasks'], ['search', 'hello'], ['--version']]) {
       expect((await cli(dir, args, { env })).code).toBe(0)
     }

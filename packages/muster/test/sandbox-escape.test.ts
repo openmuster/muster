@@ -6,7 +6,7 @@ import { dirname, join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { file, github } from '../src/index.ts'
 import { boardMark, treeFolder } from '../src/runner/worktrees.ts'
-import { BIN, cli, cliStart, tempDir, type Ran } from './helpers.ts'
+import { BIN, cli, cliStart, tempDir, WINDOWS, type Ran } from './helpers.ts'
 import { modelServer, type Turn } from './model-server.ts'
 
 /*
@@ -162,7 +162,8 @@ function bash(command: string): Turn {
   return { tool: { name: 'Bash', input: { command, description: 'probe' } } }
 }
 
-describe.skipIf(!process.env.SANDBOX_TEST_CLAUDE)('mu run --sandbox with the real Claude Code', () => {
+// muster's sandbox runs on macOS and Linux only.
+describe.skipIf(!process.env.SANDBOX_TEST_CLAUDE || WINDOWS)('mu run --sandbox with the real Claude Code', () => {
   it('writes and reads its working folder, and completes its task', async () => {
     const h = home()
     const id = await created(h)

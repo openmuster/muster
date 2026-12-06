@@ -4,7 +4,7 @@ import { userInfo } from 'node:os'
 import { dirname, join, relative } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { boardHost, claude, claudeSettings, codex, generic, runLocal, sandboxPlan, sandboxSupport, secretIn, type Agent, type SandboxPlan } from '../src/index.ts'
-import { reason, tempDir } from './helpers.ts'
+import { reason, tempDir, WINDOWS } from './helpers.ts'
 import { clonesOf, objectsOf, originsOf, removeHostile, watchHostile, worktreesOf } from '../src/runner/sandbox.ts'
 import { openTree } from '../src/runner/worktrees.ts'
 
@@ -12,7 +12,8 @@ const base = { cwd: '/home/ada/dev/app', home: '/home/ada', path: '/usr/bin', co
 const git = (cwd: string, ...args: string[]) => execFileSync('git', ['-C', cwd, '-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], { stdio: 'pipe' })
 const argsOf = (args: string[], flag: string) => args[args.indexOf(flag) + 1]
 
-describe('claudeSettings', () => {
+// muster's sandbox runs on macOS and Linux only: its plan, settings and watch are made from POSIX paths and modes.
+describe.skipIf(WINDOWS)('claudeSettings', () => {
   it('writes every absolute path as //path and closes home', () => {
     const plan = sandboxPlan({ ...base, hiddenEnv: ['ANTHROPIC_API_KEY'], hosts: ['api.anthropic.com'] })
     const { sandbox } = claudeSettings(plan) as any
@@ -69,7 +70,8 @@ describe('boardHost', () => {
   })
 })
 
-describe('sandboxPlan', () => {
+// muster's sandbox runs on macOS and Linux only: its plan, settings and watch are made from POSIX paths and modes.
+describe.skipIf(WINDOWS)('sandboxPlan', () => {
   it("a worktree writes only what a commit needs of the common git folder, and its hooks and config are locked", () => {
     const dir = realpathSync(tempDir())
     const repo = join(dir, 'repo')
@@ -760,7 +762,8 @@ describe('sandboxPlan', () => {
   })
 })
 
-describe('watchHostile', () => {
+// muster's sandbox runs on macOS and Linux only: its plan, settings and watch are made from POSIX paths and modes.
+describe.skipIf(WINDOWS)('watchHostile', () => {
   /** Waits for `ok` to hold, for at most `ms`. */
   const until = async (ok: () => boolean, ms = 5000) => {
     for (const started = Date.now(); !ok() && Date.now() - started < ms; ) await new Promise((resolve) => setTimeout(resolve, 10))
@@ -824,7 +827,8 @@ describe('watchHostile', () => {
   })
 })
 
-describe('removeHostile', () => {
+// muster's sandbox runs on macOS and Linux only: its plan, settings and watch are made from POSIX paths and modes.
+describe.skipIf(WINDOWS)('removeHostile', () => {
   it('removes each as it is, a link as a link and a folder whole, and says what it removed', () => {
     const dir = tempDir()
     const git = join(dir, '.git')
@@ -965,7 +969,8 @@ describe('removeHostile', () => {
   })
 })
 
-describe('secretIn', () => {
+// muster's sandbox runs on macOS and Linux only: its plan, settings and watch are made from POSIX paths and modes.
+describe.skipIf(WINDOWS)('secretIn', () => {
   it('names the first secret a folder is, holds or sits inside, and none for a repository', () => {
     const home = realpathSync(tempDir())
     mkdirSync(join(home, '.config', 'gh'), { recursive: true })
@@ -1003,7 +1008,8 @@ describe('sandboxSupport', () => {
   })
 })
 
-describe('agents sandboxed', () => {
+// muster's sandbox runs on macOS and Linux only: its plan, settings and watch are made from POSIX paths and modes.
+describe.skipIf(WINDOWS)('agents sandboxed', () => {
   it('claude runs restricted with the lean tools, its settings and acceptEdits, never the skip flag', () => {
     const sandbox = sandboxPlan(base)
     const { args } = claude.command({ permissionMode: 'sandboxed', sandbox, resume: 'abc', model: 'm' })
@@ -1034,7 +1040,8 @@ describe('agents sandboxed', () => {
   })
 })
 
-describe('runLocal', () => {
+// muster's sandbox runs on macOS and Linux only: its plan, settings and watch are made from POSIX paths and modes.
+describe.skipIf(WINDOWS)('runLocal', () => {
   const printEnv: Agent = { ...claude, command: () => ({ bin: 'sh', args: ['-c', 'env'] }) }
   const envOf = async (options: { env?: Record<string, string>; mode?: 'sandboxed' | 'safe' }) => {
     const dir = tempDir()

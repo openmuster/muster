@@ -117,7 +117,7 @@ agent wrote all of it. It fetches from, and reads status through, a folder
 it makes for the call in your repository's git folder, with its own config,
 the clone's branch, and the clone's objects to read. Your global and system
 config, hooks, fsmonitor, filters, textconv, replace refs and lazy fetches
-are all off in muster's own git calls.
+are all off in the clone and in the folders muster makes for its calls.
 
 ## When the task counts as done
 
@@ -282,6 +282,8 @@ What it doesn't protect:
 - `--worktree <repo> --branch <name>` is the older, plainer option: it makes
   `--cwd` a linked git worktree and does nothing when the run ends. It
   shares your repository's refs and objects. Use one or the other.
+- The board-folder check (`board_folder_unsafe`) doesn't follow a file
+  that git config includes (`include.path`, `includeIf`).
 - A clone borrows your repository's objects. `git gc` in your repository
   keeps every object a task branch reaches, and the branch is made at the
   base before the clone, so the clone's base is safe. `git gc --prune` can

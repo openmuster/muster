@@ -12,7 +12,7 @@ import { fillResults, pushesTask } from '../src/daemon/steps.ts'
 import { RETRY_MOST } from '../src/core/deliveries.ts'
 import { board, file, linear, loadWorkflows, type Board, type WatchContext } from '../src/index.ts'
 import * as module from '../../../templates/queue/board.ts'
-import { BIN, cliStart, tempDir } from './helpers.ts'
+import { ABSOLUTE_PATH, BIN, cliStart, tempDir, WINDOWS } from './helpers.ts'
 
 const queue = resolve(dirname(fileURLToPath(import.meta.url)), '../../../templates/queue')
 const SECRET = 'whsec'
@@ -70,7 +70,7 @@ function setup(options: { mu?: (dir: string) => string } = {}) {
   }
   // The daemon's own environment: a file-mode board, the sandboxes' address, and the cloud settings its workers need.
   const daemonEnv: NodeJS.ProcessEnv = {
-    PATH: `${bin}:${process.env.PATH}`,
+    PATH: `${bin}:${ABSOLUTE_PATH}`,
     HOME: dir,
     USER: process.env.USER,
     LOGNAME: process.env.LOGNAME,
@@ -143,7 +143,8 @@ function setup(options: { mu?: (dir: string) => string } = {}) {
 
 const issue = (more: Record<string, unknown> = {}) => ({ id: 'iss-1', identifier: 'ENG-42', title: 'Fix the login redirect', description: 'It loops.', team: { key: 'ENG' }, creatorId: 'u-nico', state: { name: 'Todo' }, ...more })
 
-describe('the queue template: what it rests on', () => {
+// The queue template's watchers run its sh scripts (start.sh, answer.sh), which Windows can't run by their paths.
+describe.skipIf(WINDOWS)('the queue template: what it rests on', () => {
   it("a Linear issue labelled agent starts the card workflow from the watcher's script, in file mode, as intake", async () => {
     const { team, lin, tick, workers, requests, ran, where } = setup()
     await tick()
@@ -203,7 +204,8 @@ describe('the queue template: what it rests on', () => {
   }, 30_000)
 })
 
-describe('the queue template: what later steps read', () => {
+// The queue template's watchers run its sh scripts (start.sh, answer.sh), which Windows can't run by their paths.
+describe.skipIf(WINDOWS)('the queue template: what later steps read', () => {
   it("has the spec and review push nothing, and quotes the spec's result into work and review, fenced, when each is taken", async () => {
     const { team, lin, tick, requests, workers } = setup()
     await tick()
@@ -254,7 +256,8 @@ describe('the queue template: config', () => {
   })
 })
 
-describe('the queue template: a card starts a run', () => {
+// The queue template's watchers run its sh scripts (start.sh, answer.sh), which Windows can't run by their paths.
+describe.skipIf(WINDOWS)('the queue template: a card starts a run', () => {
   const comment = (id: string, body: string) => ({ type: 'Comment', action: 'create', data: { id, body, issueId: 'iss-1', issue: { id: 'iss-1', team: { key: 'ENG' } }, userId: 'u-nico' } })
   const labelled = (names: string[], at: string) => ({ type: 'Issue', action: 'update', data: issue({ labels: names.map((name) => ({ name })), labelIds: names, updatedAt: at }) })
 
@@ -386,7 +389,8 @@ describe('the queue template: a card starts a run', () => {
 const gaveUp = async (team: ReturnType<typeof setup>['team'], thread: number, name: string) =>
   (await team.readThread({ id: thread })).replies.filter((reply) => reply.text.startsWith(`watcher "${name}" couldn't deliver a wake-up after 5 tries`))
 
-describe('the queue template: when a script fails', () => {
+// The queue template's watchers run its sh scripts (start.sh, answer.sh), which Windows can't run by their paths.
+describe.skipIf(WINDOWS)('the queue template: when a script fails', () => {
   const failing = (verbs: string[], _dir: string) =>
     `#!/bin/sh\ncase "$1" in ${verbs.join('|')}) echo 'error: the board is busy' >&2; exit 1 ;; esac\nexec ${process.execPath} ${BIN} "$@"\n`
 
@@ -433,7 +437,8 @@ describe('the queue template: when a script fails', () => {
   }, 30_000)
 })
 
-describe('the queue template: its board module, run by mu', () => {
+// The queue template's watchers run its sh scripts (start.sh, answer.sh), which Windows can't run by their paths.
+describe.skipIf(WINDOWS)('the queue template: its board module, run by mu', () => {
   /** Waited for, not timed: on a busy machine the daemon takes longer to start and to deliver. */
   const until = async (done: () => boolean | Promise<boolean>, ms = 30_000) => {
     for (const end = Date.now() + ms; Date.now() < end; await new Promise((resolve) => setTimeout(resolve, 100))) if (await done()) return
@@ -442,10 +447,11 @@ describe('the queue template: its board module, run by mu', () => {
 
   /**
    * What `mu` runs with: the daemon's environment, the module's Linear secrets, a stand-in for the worker
-   * it starts, and Linear's API stood in for inside the process (loaded before the CLI), noting each call.
+   * it starts, which notes its arguments and the module it was given, and Linear's API stood in for inside
+   * the process (loaded before the CLI), noting each call.
    */
   function muEnv(dir: string, bin: string, daemonEnv: NodeJS.ProcessEnv) {
-    writeFileSync(join(bin, 'worker'), `#!/bin/sh\nprintf '%s\\n' "$*" >> ${dir}/workers.txt\n`)
+    writeFileSync(join(bin, 'worker'), `#!/bin/sh\nprintf '%s\\n' "$MUSTER_HOST_MODULE" >> ${dir}/modules.txt\nprintf '%s\\n' "$*" >> ${dir}/workers.txt\n`)
     chmodSync(join(bin, 'worker'), 0o755)
     const stand = join(dir, 'linear-api.mjs')
     writeFileSync(
@@ -485,6 +491,8 @@ globalThis.fetch = async (url, init) => {
       expect(asked.map((each) => [each.thread, each.by.profile])).toEqual([[card.id, 'intake']])
       expect((await team.readThread({ id: card.id })).message.labels.started).toBe('yes')
       expect(readFileSync(join(dir, 'workers.txt'), 'utf8')).toContain(`--ready cards/card-${asked[0]!.seq}`)
+      // Each worker is told the module the daemon runs, so its `mu run` refuses a board whose folder holds it.
+      expect(new Set(readFileSync(join(dir, 'modules.txt'), 'utf8').split('\n').filter(Boolean))).toEqual(new Set([join(queue, 'board.ts')]))
     } finally {
       daemon.child.kill('SIGTERM')
     }
@@ -517,6 +525,9 @@ globalThis.fetch = async (url, init) => {
       await until(() => linear().some((call) => call.query.includes('commentCreate')))
       const comment = linear().find((call) => call.query.includes('commentCreate'))!
       expect([comment.variables.input.issueId, comment.variables.input.body]).toEqual(['iss-1', `started card: 3 tasks in cards/card-${asked[0]!.seq}`])
+      // The server's workers are told the module it runs too: each notes it before its arguments.
+      await until(() => existsSync(join(dir, 'workers.txt')))
+      expect(new Set(readFileSync(join(dir, 'modules.txt'), 'utf8').split('\n').filter(Boolean))).toEqual(new Set([join(queue, 'board.ts')]))
     } finally {
       serving.child.kill('SIGTERM')
     }
@@ -556,7 +567,8 @@ async function daemonWorker(dir: string, where: string, run: string) {
   }
 }
 
-describe('the queue template: a blocked task', () => {
+// The queue template's watchers run its sh scripts (start.sh, answer.sh), which Windows can't run by their paths.
+describe.skipIf(WINDOWS)('the queue template: a blocked task', () => {
   /**
    * A card's run with its spec task claimed by a worker and blocked on a question. `mu run --ready ... --loop` is
    * the stand-in for a cloud worker: it notes how it was called, takes the ready tasks it would take (the same

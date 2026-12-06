@@ -1,4 +1,5 @@
 import { request } from 'node:http'
+import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 import { inspect } from '../src/inspect/server.ts'
 import { ACTIONS, actionsFor, announcements, may, staleClaims, FIRST_RUN, firstRun, GLYPH, heldHere, initial, isProfile, link, openCount, reduce, refusal, requestFor, tasksFor, unchanged, type Kept, type State, type TaskAction, type Viewer } from '../src/inspect/app/store.ts'
@@ -20,7 +21,7 @@ import { allowed } from '../src/core/context.ts'
 
 async function page() {
   const backend = file({ memory: true, principal: 'local:user:ada' })
-  const serving = await inspect({ backend, bundle: new URL('./helpers.ts', import.meta.url).pathname })
+  const serving = await inspect({ backend, bundle: fileURLToPath(new URL('./helpers.ts', import.meta.url)) })
   const board = (route: string, init: { token?: string; origin?: string | null; body?: unknown; method?: string } = {}) =>
     fetch(`${serving.url}/board/${route}`, {
       method: init.method ?? 'POST',

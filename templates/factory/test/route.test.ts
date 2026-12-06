@@ -58,7 +58,8 @@ beforeAll(async () => {
   token = (await team.backend.tokens.create({ profile: null, can: {}, ttl: 3600 })).token
   await team.post({ channel: 'factory/intake', text: 'first' })
   const port = await freePort()
-  server = spawn(join(HERE, 'node_modules', '.bin', 'next'), ['start', '-p', String(port), '-H', '127.0.0.1'], {
+  // Next's own script, run by this node: node_modules/.bin/next is a shell script, or a .cmd on Windows.
+  server = spawn(process.execPath, [join(HERE, 'node_modules', 'next', 'dist', 'bin', 'next'), 'start', '-p', String(port), '-H', '127.0.0.1'], {
     cwd: HERE,
     detached: true,
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -78,8 +79,9 @@ beforeAll(async () => {
 afterAll(() => {
   team?.close()
   try {
-    // Its own process group, so whatever Next started goes with it.
-    process.kill(-server!.pid!, 'SIGTERM')
+    // Its own process group, so whatever Next started goes with it. Windows has no process groups.
+    if (process.platform === 'win32') server!.kill()
+    else process.kill(-server!.pid!, 'SIGTERM')
   } catch {
     // Already gone.
   }

@@ -64,10 +64,15 @@ await team.remove({ id: reply.id })
 | `createChannel` | `path`, `private?` | `{ path, created }` |
 
 A message is `{ id, channel, thread, re, replyTo, by, text, labels, reactions,
-attachments, blocks, mentions, revision, deleted, noSync, at, editedAt }`.
+attachments, blocks, mentions, untrusted, revision, deleted, noSync, at,
+editedAt }`.
 `mentions` is the actor IDs the board settled when the message was posted or
 last edited. The text spells each one `@[id]`, but only this list says who
 was mentioned: text sync brought in can spell `@[id]` and mentions nobody.
+`untrusted` is `null` for words written on the board, and says where they
+came from otherwise: `{ via: 'sync', source, author? }` or
+`{ via: 'inbound', source }`. A request can't set it or clear it; see
+[words from outside the board](../01-concepts/04-threads.md#words-from-outside-the-board).
 
 ## Reading
 
@@ -332,7 +337,9 @@ run's cause handle), with triage `MUSTER_TRIAGE_PRIORITY` and
 `MUSTER_TRIAGE_LABEL` (never its reason), for a gathered run `MUSTER_BATCH_BY`, `MUSTER_BATCH_KEY`,
 `MUSTER_BATCH_COUNT`, `MUSTER_BATCH_FIRST` and `MUSTER_BATCH_LAST`, and
 `MUSTER_DIR` and
-`MUSTER_BOARD` for the board the handle has; `MUSTER_URL` and
+`MUSTER_BOARD` for the board the handle has, and `MUSTER_HOST_MODULE`, the
+module the host runs, which only `mu run`'s board-folder check reads;
+`MUSTER_URL` and
 `MUSTER_INSECURE_HTTP` are dropped, and on a board in memory so are
 `MUSTER_DIR` and `MUSTER_BOARD`, unless `env` names them. Never the text: what
 a stranger wrote reaches the agent only when it reads the thread. Its output

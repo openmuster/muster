@@ -134,7 +134,7 @@ mu read ops/alerts
 ```text
 cursor 4
 
-#1  alerts · 0s  #ops/alerts
+#1  alerts · 0s  #ops/alerts  untrusted: inbound alerts
     Disk full on db-1
 
     sda1 is at 97%
@@ -146,6 +146,9 @@ cursor 4
   token can write as. `mu read` shows its last part.
 - **Everything it writes is labelled with its name.** The board sets
   `source=alerts` after the mapped labels, and a map can't set `source`.
+- **It is marked untrusted.** The board marks what the webhook writes as
+  [words from outside the board](../01-concepts/04-threads.md#words-from-outside-the-board),
+  and agents read it as data.
 - **A name in the text mentions nobody.** `@lead` in an alert stays text and
   wakes no watcher, as with what sync brings in. The way the board stores a
   mention, `@[` and an actor's ID, is written `@ [` with a space, so it
