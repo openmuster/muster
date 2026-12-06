@@ -217,6 +217,10 @@ With Claude Code, the agent can't write these hooks and config files:
 That top folder is locked whole. With `core.hooksPath=.github/hooks`, the
 agent can't write anything in `.github`, your workflows included.
 
+Claude Code's sandbox also stops the agent from moving `.git` aside, and
+from rewriting or moving a linked worktree's `.git` file. muster's tests
+check both against the real Claude Code.
+
 Two kinds of git config still run what the agent wrote:
 
 - **A `core.hooksPath` git doesn't read now:** one set only in an include
@@ -240,11 +244,14 @@ and runs no git there. It guards three points, on every platform:
   with `commondir_unsafe` and exit 2. That holds for any run on this
   machine, whatever its flags. muster looks in the working folder, the
   `--worktree` folder and the `--task-worktree` repository. The error names
-  the file and the command that deletes it.
+  the file and how to delete it. A git folder muster can't look in counts
+  as one.
 - **While the run lasts:** muster watches for one. The moment it sees one,
   it kills the agent, with no grace period. It removes the file once the
-  agent has exited, never through a link put in place of `.git`. It gives
-  the git folder its write bit back first, in case the agent took it.
+  agent has exited, never through a link put in place of `.git`. First it
+  gives the git folder its owner's read, write and search bits back, in
+  case the agent took one. A folder it can't open, as its read bit is
+  gone, it leaves as it is, with the file in it.
 - **Before each step:** muster looks again before each git command or check
   it runs there. Its own git reaches your repository through a git folder
   of its own, so a file made after that look is never followed.
@@ -253,7 +260,11 @@ It then holds the task with the kind `commondir_created`. `mu run` exits 1,
 or 130/143 when you stopped it. A task the agent had already completed
 stays completed, and its thread is told. If muster can't remove the file,
 every later run there is refused until you delete it. `mu run`'s stderr
-names the file, with the command that deletes it.
+names the file. It gives a command that deletes it when the folder it is
+in, and each folder up to the git folder, is a real folder. When one of
+them is a link, it gives no command, as `rm` would act where the link
+leads. It names the link: check where it leads before you remove the link
+or the file.
 
 For an instant, until muster sees that file, git you run yourself in that
 repository could follow it. To be safe, don't run git there until the run
@@ -483,8 +494,8 @@ Use something else when:
 | `sandbox_unavailable` naming a Claude Code version | Claude Code is older than 2.1.336. Run `claude update` |
 | `sandbox_unavailable` naming git's config or an include | git can't list the folder's config, or can't expand the name in one of its includes, read now or not. The cause can be a line it can't parse, includes nested more than 10 deep, or a name such as `~ada/` for a user this machine doesn't have. muster can't tell which file git would read, so it gives the task back. Fix the config or the include |
 | `sandbox_cwd_has_secrets` | The working folder is your home folder, or holds or sits inside a folder of your secrets. Pass the repository's folder with `--cwd <repo>` |
-| A task blocked with the kind `commondir_created` | On Linux, the agent created `.git/commondir` in its repository. muster killed the agent, removed the file, and ran no git and no check there. `mu run` exited 1, or 130/143 when you stopped it. If muster couldn't remove the file, its stderr gives the command that deletes it: run that before any git there. Then run `mu tasks unblock <id>` |
-| `commondir_unsafe` from `mu run`, or a task blocked with that kind | A git folder there has a `commondir` file git never makes. muster ran no git there. Delete the file with the command `mu run` printed. Then run again, or `mu tasks unblock <id>` |
+| A task blocked with the kind `commondir_created` | On Linux, the agent created `.git/commondir` in its repository. muster killed the agent, removed the file, and ran no git and no check there. `mu run` exited 1, or 130/143 when you stopped it. If muster couldn't remove the file, its stderr gives the command that deletes it, or names a link to check first. Delete the file before any git there. Then run `mu tasks unblock <id>` |
+| `commondir_unsafe` from `mu run`, or a task blocked with that kind | A git folder there has a `commondir` file git never makes. muster ran no git there. Delete the file with the command `mu run` printed. When it named a link instead, check where the link leads first. Then run again, or `mu tasks unblock <id>` |
 | `npm install` can't reach the registry | The registry isn't open. Add `--allow-host registry.npmjs.org` |
 | `git push` fails | Your keys and credentials are closed to the agent. Push from your own shell after the run, once you have reviewed the diff: a `pre-push` hook can run files the agent changed. `git push --no-verify` skips that hook |
 | A tool on `PATH` fails with "operation not permitted" | Its folder holds shims, and `mu run` named it in a `note` line. A shim runs its tool through the version manager's files under your home folder, which are closed. Put the tool's own install folder's `bin` on `PATH` for the run, as `mise activate` does |

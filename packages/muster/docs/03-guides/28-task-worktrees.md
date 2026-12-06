@@ -373,8 +373,9 @@ What it doesn't protect:
   `.git/commondir` in its clone. muster killed the agent, removed the file,
   ran no git and no check there, and brought nothing in. `mu run`'s stderr
   names the file. If muster couldn't remove it, the stderr also gives the
-  command that deletes it: run that before any git there. Then look at the
-  clone, and `mu tasks unblock` the task.
+  command that deletes it, or names a link to check first. Delete the file
+  before any git there. Then look at the clone, and `mu tasks unblock` the
+  task.
 - **`commondir_unsafe`.** Before the agent started, a git folder in the
   task's clone or your repository had a `commondir` file git never makes.
   muster ran no agent and no git there, and removed nothing. Delete the
