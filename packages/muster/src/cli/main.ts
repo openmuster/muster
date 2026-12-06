@@ -2316,8 +2316,10 @@ function hostHeld(boardDir: string, also: readonly (string | undefined)[]): stri
  * The git folders of the worktree `path` is in, read from its files, without running git: the folder its `.git` file names
  * (`gitdir:`), the common git folder that one names (`commondir`), where the config `git worktree add` reads lives, and
  * that folder's repository. In a main checkout, its `.git` folder and the checkout. With them, the `.git` and `commondir` files
- * themselves: a link to either in the board's folder is the agent's to point at a git folder of its own. None outside a
- * repository.
+ * themselves: a link to either in the board's folder is the agent's to point at a git folder of its own. And in each git folder,
+ * the files git reads to add a worktree, `config`, `config.worktree` and `info/attributes`: a link to one in the board's folder is
+ * the agent's to fill with a filter git then runs. A file such config includes (`include.path`, `includeIf`) isn't followed. None
+ * outside a repository.
  */
 function gitFolders(path: string): string[] {
   // Found from where `git -C` would start: the folder as it really is, and up.
@@ -2342,7 +2344,8 @@ function gitFolders(path: string): string[] {
         // None: the git folder is its own common one.
       }
       const real = realish(common)
-      return [...new Set([...(basename(real) === '.git' ? [dirname(real)] : []), common, gitdir, dot, pointer])]
+      const read = [...new Set([gitdir, common])].flatMap((folder) => ['config', 'config.worktree', `info${sep}attributes`].map((name) => `${folder}${sep}${name}`))
+      return [...new Set([...(basename(real) === '.git' ? [dirname(real)] : []), common, gitdir, dot, pointer, ...read])]
     }
     if (dirname(at) === at) return []
   }

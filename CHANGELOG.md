@@ -34,7 +34,9 @@ for what its folder held. 0.3.1-alpha.8 refused one, but missed these cases:
   of a linked worktree it names, nor the `.git` and `commondir` files that
   lead there. muster runs `git worktree add` there, which reads its config.
   Nor was a folder on `PATH`, where muster finds git, the check and the next
-  run's agent. All of them now count.
+  run's agent. All of them now count, and so do the git folders' `config`,
+  `config.worktree` and `info/attributes` files. A file that config
+  includes isn't followed.
 
 Every release up to 0.3.1-alpha.8 also missed this, for Codex run by
 `mu run` without `--bypass-permissions`, on any board:
