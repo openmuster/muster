@@ -329,10 +329,10 @@ Replace it anyway. Where everything muster keeps lives is on
     file points git at the config and hooks of a folder the agent chose.
     muster refuses any `commondir` git wouldn't make, before the claim of
     any local run and before each git command it runs. During a run it
-    deletes the file the moment it sees one, kills the agent at once, and
-    fails the run. A folder, or a file in a folder the agent made
-    read-only, it removes once the agent has exited. A file it can't
-    remove refuses every later run there.
+    kills the agent the moment it sees one, with no grace period. It
+    removes the file once the agent has exited, and fails the run. It
+    never removes one through a link put in place of `.git`. A file it
+    can't remove refuses every later run there.
     For that instant, git you run yourself in that repository could follow
     it. To be safe, don't run git there until the run ends. On Linux, run
     one sandboxed run at a time in a repository's own checkout. Task clones

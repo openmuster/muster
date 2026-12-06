@@ -31,8 +31,9 @@ without `--bypass-permissions`.
   `.git/commondir` in a repository that isn't a linked worktree. muster
   refuses any `commondir` git wouldn't make: before the claim of any local
   run, as `commondir_unsafe`, and before each git command it runs. During a
-  run it deletes the file the moment it sees it, and kills the agent. Then
-  it holds the task as `commondir_created` and fails the run. See
+  run it kills the agent the moment it sees one, and removes the file once
+  the agent has exited. Then it holds the task as `commondir_created` and
+  fails the run. See
   [Run an agent in a sandbox on this machine](./packages/muster/docs/03-guides/05-running-agents.md#run-an-agent-in-a-sandbox-on-this-machine).
   Codex gets limited writes and an all-or-nothing network, and still reads
   your files. On Linux it needs bubblewrap and socat, and on Ubuntu 24.04

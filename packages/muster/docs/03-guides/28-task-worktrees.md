@@ -97,9 +97,9 @@ A sandboxed run checks one thing first. On Linux, the sandbox can't stop
 the agent from creating `.git/commondir` in its clone. That file would point
 git there at the config and hooks of a folder the agent chose. muster
 watches for one until the run ends, and looks again before each step. If
-the agent made one, muster deletes it and kills the agent at once. One it
-can't delete then, it removes once the agent has exited. Then it holds the
-task with kind `commondir_created`. It
+the agent made one, muster kills the agent at once, and removes the file
+once the agent has exited. Then it holds the task with kind
+`commondir_created`. It
 runs no git and no check in the clone, brings nothing in, and keeps the
 clone. `mu run` names the file on stderr alone. A file muster can't remove
 holds every later run of the task, as `commondir_unsafe`, until you delete
@@ -370,7 +370,7 @@ What it doesn't protect:
   it, and `mu tasks unblock` the task. Its next `mu run --task-worktree`
   brings the branch in again.
 - **`commondir_created`.** On Linux, the sandboxed agent created
-  `.git/commondir` in its clone. muster removed the file, killed the agent,
+  `.git/commondir` in its clone. muster killed the agent, removed the file,
   ran no git and no check there, and brought nothing in. `mu run`'s stderr
   names the file. If muster couldn't remove it, the stderr also gives the
   command that deletes it: run that before any git there. Then look at the
