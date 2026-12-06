@@ -2513,8 +2513,9 @@ async function runAgent(run: Run, parsed: Parsed, onKind?: (kind: string) => voi
   if (where === 'local' && !on(parsed.flags, 'bypass-permissions')) {
     if (named !== undefined) refuseRelativePath(pathOf(run.io.env))
     if (boardDir !== null) refuseHostFolder(boardDir, hostPaths(run, parsed), pathEntries(run))
-    // The agent may write the folder it works in: it must not hold the config folder, as a home folder does by default.
-    if (named !== undefined) refuseConfigIn(resolvePath(str(parsed.flags, 'cwd') ?? process.cwd()), { name: 'The working folder', fix: "Run from the project's own folder, --cwd <project>", byDefault: "A working folder of your home folder holds muster's config folder by default." })
+    // The agent may write the folder it works in: it must not hold the config folder, as a home folder does by default. With
+    // --task-worktree it works in its clone instead, checked below, and not in --cwd, the repository the clone comes from.
+    if (named !== undefined && !on(parsed.flags, 'task-worktree')) refuseConfigIn(resolvePath(str(parsed.flags, 'cwd') ?? process.cwd()), { name: 'The working folder', fix: "Run from the project's own folder, --cwd <project>", byDefault: "A working folder of your home folder holds muster's config folder by default." })
   }
   const planned = planTree({ on: on(parsed.flags, 'task-worktree'), cwd: resolvePath(str(parsed.flags, 'cwd') ?? process.cwd()), where, worktree: str(parsed.flags, 'worktree'), base: str(parsed.flags, 'base'), root: str(parsed.flags, 'worktree-root') ?? run.io.env.MUSTER_WORKTREE_ROOT, boardDir: boardDirOf(run) })
   // Checked before the board is asked anything: starting a sandbox needs only where the board is.

@@ -95,7 +95,8 @@ Each agent `mu run` starts gets:
   (`cwd_holds_config`). The agent may write its working folder, and with it
   the keys, `board.ts` and `workflows.json` muster keeps there. Your home
   folder holds the config folder by default, so run from the project's own
-  folder: `--cwd <project>`.
+  folder: `--cwd <project>`. With `--task-worktree`, the agent works in the
+  task's clone, so the folder the clones go in is judged instead of `--cwd`.
 
 ## How it ends
 

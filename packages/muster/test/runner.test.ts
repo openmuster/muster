@@ -404,7 +404,7 @@ describe('mu run', () => {
 
   // The stand-in agent CLI is a #!/bin/sh script started by name, which Windows can't do, the links need a privilege Windows doesn't
   // give by default, and --task-worktree runs are tested elsewhere only, as in worktrees.test.ts.
-  it.skipIf(WINDOWS)("refuses a working folder that holds muster's config folder through a link, a loop of links, and where a task's clone goes; runs one beside it, with --bypass-permissions, or a command after --", async () => {
+  it.skipIf(WINDOWS)("refuses a working folder that holds muster's config folder through a link, a loop of links, and where a task's clone goes; runs one beside it, a task worktree of a repository that holds it, with --bypass-permissions, or a command after --", async () => {
     const dir = tempDir()
     const env = fakes(dir, { codex: [`cat >/dev/null; touch ${dir}/codex.ran`, 'mu tasks complete $MUSTER_TASK "done" >/dev/null', `echo '{"type":"turn.completed","usage":{}}'`].join('\n') })
     const config = join(dir, 'config')
@@ -416,11 +416,11 @@ describe('mu run', () => {
     await cli(dir, ['tasks', 'create', 'work', 't'])
     const unconfined = 'or run with --bypass-permissions, which runs the agent unconfined.'
     // Refused before anything is made: no claim, and no claims folder.
-    const refused = async (run: Awaited<ReturnType<typeof cli>>, expected: [string, string]) => {
+    const refused = async (run: Awaited<ReturnType<typeof cli>>, expected: [string, string], at = config) => {
       const error = run.stderr ? JSON.parse(run.stderr).error : null
       expect([run.code, error?.reason, error?.message, error?.hint]).toEqual([2, 'cwd_holds_config', ...expected])
       expect(existsSync(join(dir, 'codex.ran'))).toBe(false)
-      expect(existsSync(join(config, 'claims'))).toBe(false)
+      expect(existsSync(join(at, 'claims'))).toBe(false)
       expect(await task(dir)).toMatchObject({ state: 'ready' })
     }
     const linked = await cli(dir, ['run', '1', '--agent', 'codex', '--cwd', `${dir}-link`, '--json'], { env })
@@ -446,6 +446,18 @@ describe('mu run', () => {
     expect(clones.message).toContain(` lies inside muster's config folder ${config}, `)
     expect(clones.hint).toBe(`MUSTER_CONFIG names that config folder. Put task worktrees elsewhere, --worktree-root <dir> or MUSTER_WORKTREE_ROOT, ${unconfined}`)
     expect(await task(dir)).toMatchObject({ state: 'ready' })
+    // A repository that holds the config folder: refused as the working folder, but a task worktree's agent works in its clone.
+    const proj = join(dir, 'proj')
+    mkdirSync(join(proj, 'cfg'), { recursive: true })
+    for (const args of [['init', '-q', '-b', 'main'], ['-c', 'user.email=ada@example.com', '-c', 'user.name=Ada', '-c', 'commit.gpgsign=false', 'commit', '-q', '--allow-empty', '-m', 'first']]) execFileSync('git', ['-C', proj, ...args], { stdio: 'pipe' })
+    const inProj = { ...env, MUSTER_CONFIG: join(proj, 'cfg') }
+    const plain = await cli(dir, ['run', '1', '--agent', 'codex', '--cwd', proj, '--json'], { env: inProj })
+    await refused(plain, [`The working folder ${proj} holds muster's config folder ${join(proj, 'cfg')}, which a confined agent may then write, and muster runs or trusts what it holds outside the agent's sandbox.`, `MUSTER_CONFIG names that config folder. Run from the project's own folder, --cwd <project>, ${unconfined}`], join(proj, 'cfg'))
+    const fourth = JSON.parse((await cli(dir, ['tasks', 'create', 'work', 'w', '--json'])).stdout).task.id
+    const cloned = await cli(dir, ['run', String(fourth), '--agent', 'codex', '--cwd', proj, '--task-worktree'], { env: inProj })
+    expect(cloned.code, cloned.stderr).toBe(0)
+    expect(existsSync(join(dir, 'codex.ran'))).toBe(true)
+    rmSync(join(dir, 'codex.ran'))
     // Run with --bypass-permissions, the agent may write anything already: nothing is refused.
     const bypass = await cli(dir, ['run', '1', '--agent', 'codex', '--cwd', dir, '--bypass-permissions'], { env })
     expect(bypass.code).toBe(0)
