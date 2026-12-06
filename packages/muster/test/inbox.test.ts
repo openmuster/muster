@@ -6,7 +6,7 @@ import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { board as handle, file, http, listen, mint } from '../src/index.ts'
-import { cli, cliStart, HTTP, memoryBoard, reason, tempDir } from './helpers.ts'
+import { cli, cliStart, HTTP, memoryBoard, reason, tempDir, WINDOWS } from './helpers.ts'
 
 /** What a reader sees of its inbox, as one line per event. */
 const lines = (events: Awaited<ReturnType<ReturnType<typeof memoryBoard>['team']['events']>>['events']) =>
@@ -304,7 +304,8 @@ describe('mu inbox', () => {
     }
   })
 
-  it('exits 130 on Ctrl-C while waiting, with or without --json, and prints nothing', async () => {
+  // Windows has no mkfifo, and a stop from another process can't make it exit 130.
+  it.skipIf(WINDOWS)('exits 130 on Ctrl-C while waiting, with or without --json, and prints nothing', async () => {
     const dir = tempDir()
     await cli(dir, ['post', 'work', 'here', '--as', 'lead'])
     for (const extra of [[], ['--json']]) {
