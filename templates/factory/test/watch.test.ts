@@ -8,6 +8,8 @@ import { board } from '@openmuster/muster'
 import { agentWords, brief, sandboxWords } from '../lib/wake.ts'
 
 const HERE = fileURLToPath(new URL('..', import.meta.url))
+/** Windows can't run the stand-in agents, #!/bin/sh scripts, by their paths; nor stop the host cleanly from another process. */
+const WINDOWS = process.platform === 'win32'
 
 /** Waited for, not timed: on a busy machine the host takes longer to start and to deliver. */
 async function until(done: () => boolean | Promise<boolean>, ms = 20_000) {
@@ -49,7 +51,8 @@ function runWake(dir: string, env: Record<string, string>) {
 }
 
 describe('what a wake hands on', () => {
-  it('starts an agent on this machine without the sandbox settings, even when the wake was given them', async () => {
+  // The stand-in agent is a #!/bin/sh script, which Windows can't run by its path.
+  it.skipIf(WINDOWS)('starts an agent on this machine without the sandbox settings, even when the wake was given them', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'factory-wake-'))
     const agent = standIn(dir, 'agent', 'agent-env.txt')
     expect(await runWake(dir, { ...SANDBOX_SETTINGS, FACTORY_AGENT: agent, ANTHROPIC_API_KEY: 'sk-ant-model', FACTORY_REPO: 'https://github.com/acme/web' })).toBe(0)
@@ -60,7 +63,8 @@ describe('what a wake hands on', () => {
     for (const line of ['ANTHROPIC_API_KEY=sk-ant-model', 'MUSTER_PROFILE=factory', 'MUSTER_THREAD=7', `MUSTER_DIR=${join(dir, 'board')}`]) expect(started).toContain(`${line}\n`)
   })
 
-  it("hands the sandbox settings to mu run in a sandbox, with the agent's own token", async () => {
+  // The stand-in mu is a #!/bin/sh script, which Windows can't run by its path.
+  it.skipIf(WINDOWS)("hands the sandbox settings to mu run in a sandbox, with the agent's own token", async () => {
     const dir = mkdtempSync(join(tmpdir(), 'factory-wake-'))
     standIn(dir, 'mu', 'mu-env.txt')
     expect(await runWake(dir, { ...SANDBOX_SETTINGS, FACTORY_RUNNER: 'vercel' })).toBe(0)
@@ -92,7 +96,8 @@ describe('what a wake hands on', () => {
 })
 
 describe('host.ts', () => {
-  it("wakes the agent once for a new thread, with a pointer and nothing of the host's secrets, and stops cleanly", async () => {
+  // The stand-in agent is a #!/bin/sh script, and a stop from another process ends the host at once on Windows.
+  it.skipIf(WINDOWS)("wakes the agent once for a new thread, with a pointer and nothing of the host's secrets, and stops cleanly", async () => {
     const dir = mkdtempSync(join(tmpdir(), 'factory-host-'))
     mkdirSync(join(dir, 'config'))
     // The agent: a stand-in that notes what it was told, on stdin, and the environment it started with.

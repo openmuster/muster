@@ -1,9 +1,11 @@
 import { spawn } from 'node:child_process'
-import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import type { Agent, ExitKind, Parsed, PermissionMode } from './agents.ts'
 import { idleWatch } from './idle.ts'
 import { agentLogs } from './logs.ts'
+import { WINDOWS_ENV } from '../process.ts'
+import { PROGRAM_SETTING, programFor, type ProgramRefusal } from './program.ts'
 import { addWorktree } from './worktrees.ts'
 
 export type RunRequest = {
@@ -62,7 +64,7 @@ function pruneLogs(runs: string, keepMs: number, now: number) {
   }
 }
 
-export type RunResult = { kind: ExitKind; code: number | null; signal: NodeJS.Signals | null; parsed: Parsed; stdoutPath: string; stderrPath: string; pid: number; notStarted?: boolean }
+export type RunResult = { kind: ExitKind; code: number | null; signal: NodeJS.Signals | null; parsed: Parsed; stdoutPath: string; stderrPath: string; pid: number; notStarted?: boolean; refused?: ProgramRefusal }
 
 // DO_NOT_TRACK is the opt-out every tool is asked to honour: an agent started here keeps it.
 const ALWAYS = ['PATH', 'HOME', 'USER', 'LOGNAME', 'SHELL', 'LANG', 'LC_ALL', 'TMPDIR', 'TERM', 'DO_NOT_TRACK']
@@ -74,7 +76,7 @@ const ALWAYS = ['PATH', 'HOME', 'USER', 'LOGNAME', 'SHELL', 'LANG', 'LC_ALL', 'T
  */
 export function agentEnv(agent: Agent, request: Pick<RunRequest, 'env' | 'envAllow'>, from: NodeJS.ProcessEnv = process.env): Record<string, string> {
   const env: Record<string, string> = {}
-  for (const name of [...ALWAYS, ...agent.envKeys, ...(request.envAllow ?? [])]) {
+  for (const name of [...ALWAYS, ...(process.platform === 'win32' ? WINDOWS_ENV : []), ...agent.envKeys, ...(request.envAllow ?? [])]) {
     const value = from[name]
     if (value !== undefined) env[name] = value
   }
@@ -84,7 +86,17 @@ export function agentEnv(agent: Agent, request: Pick<RunRequest, 'env' | 'envAll
 export function ensureWorktree(cwd: string, worktree: NonNullable<RunRequest['worktree']>) {
   if (existsSync(join(cwd, '.git'))) return
   mkdirSync(dirname(cwd), { recursive: true })
+  // git by its absolute path, as worktrees.ts runs it: Windows would look for a bare `git` in this process's folder first, which can be the agent's.
   addWorktree(worktree.repo, worktree.branch, cwd, worktree.from)
+}
+
+/** A run whose agent is never started, as its program would come from where the agent could have put it: the log says why. */
+function notStarted(refused: ProgramRefusal, stdoutPath: string, stderrPath: string, logs: ReturnType<typeof agentLogs>): ReturnType<typeof runLocal> {
+  const done = logs.closed().then((): RunResult => {
+    writeFileSync(stderrPath, `${refused.message}\n`)
+    return { kind: 'crash', code: null, signal: null, parsed: { terminal: false, error: refused.message }, stdoutPath, stderrPath, pid: 0, notStarted: true, refused }
+  })
+  return { pid: 0, done, stop: () => {} }
 }
 
 /** Runs an agent to its end in its own process group, and says how it ended. */
@@ -98,7 +110,10 @@ export function runLocal(request: RunRequest): { pid: number; done: Promise<RunR
   const stderrPath = join(request.logDir, 'stderr.log')
   const logs = agentLogs(stdoutPath, stderrPath)
   const { bin, args } = request.agent.command({ permissionMode: request.permissionMode ?? 'safe', ...(request.full ? { full: true } : {}), ...(request.writable ? { writable: request.writable } : {}), ...(request.resume ? { resume: request.resume } : {}), ...(request.model ? { model: request.model } : {}) })
-  const child = spawn(bin, args, { cwd: request.cwd, env: agentEnv(request.agent, request), stdio: 'pipe', detached: true })
+  // By its absolute path from this process's PATH, never from a folder the agent can write: see program.ts.
+  const program = programFor(bin, [request.cwd, ...(request.writable ?? [])], { setting: PROGRAM_SETTING[request.agent.name] })
+  if ('refused' in program) return notStarted(program.refused, stdoutPath, stderrPath, logs)
+  const child = spawn(program.path, args, { cwd: request.cwd, env: agentEnv(request.agent, request), stdio: 'pipe', detached: true })
   logs.attach(child)
   child.stdin!.on('error', () => {})
   child.stdin!.end(request.prompt)

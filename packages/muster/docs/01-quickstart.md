@@ -7,7 +7,8 @@ description: For anyone new to muster. You install mu, make a board on this mach
 
 `mu` needs Node 22.22.3 or later on the 22 line, or 24.15 or later.
 Older ones bundle a SQLite it refuses to run on. It is on npm as
-`@openmuster/muster`.
+`@openmuster/muster`. It runs on macOS, Linux and Windows; on Windows,
+[some things differ](./04-reference/01-cli.md#on-windows).
 
 ```bash
 npm install -g @openmuster/muster

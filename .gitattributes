@@ -1,0 +1,6 @@
+# Text files check out with LF on every system, Windows included: tests compare text and markdown
+# byte for byte, and shell scripts must keep LF to run.
+* text=auto eol=lf
+*.db binary
+*.png binary
+*.ico binary

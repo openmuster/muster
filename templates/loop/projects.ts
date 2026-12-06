@@ -8,7 +8,7 @@
 //
 // then restart `mu serve`. With no projects, it writes the template's workflows as they are.
 import { readFileSync, realpathSync } from 'node:fs'
-import { pathToFileURL } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 
 /**
  * A project: a repository whose cards are in `cards/<project>/`, one channel per source as the board module's
@@ -71,7 +71,7 @@ export function projectWorkflows(base: Workflow[], projects: Record<string, Proj
 
 // Run as a script, however its path was written: a symlink or a space in it still counts.
 if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
-  const [projectsPath, basePath = new URL('./workflows.json', import.meta.url).pathname] = process.argv.slice(2)
+  const [projectsPath, basePath = fileURLToPath(new URL('./workflows.json', import.meta.url))] = process.argv.slice(2)
   const projects = projectsPath ? readProjects(JSON.parse(readFileSync(projectsPath, 'utf8'))) : {}
   const base = (JSON.parse(readFileSync(basePath, 'utf8')) as { workflows: Workflow[] }).workflows
   process.stdout.write(`${JSON.stringify({ workflows: projectWorkflows(base, projects) }, null, 2)}\n`)

@@ -7,7 +7,7 @@ import type { AddressInfo } from 'node:net'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { board, env, macos, ntfy, type Watch } from '../src/index.ts'
-import { clock, tempDir } from './helpers.ts'
+import { clock, tempDir, WINDOWS } from './helpers.ts'
 
 type Got = { url: string; headers: IncomingHttpHeaders; raw: string; body: Record<string, unknown> }
 
@@ -201,7 +201,8 @@ describe('macos()', () => {
     return () => (existsSync(calls) ? readFileSync(calls, 'utf8') : '')
   }
 
-  it('shows the block in fixed wording, passed to the script as words and never as its source', async () => {
+  // The stand-in osascript is a #!/bin/sh script, which Windows can't run by its path; macos() is for macOS.
+  it.skipIf(WINDOWS)('shows the block in fixed wording, passed to the script as words and never as its source', async () => {
     const calls = fakeOsascript()
     const { team } = setUp({ desk: { tail: { channel: 'work/' }, run: macos() } })
     await team.deliver()

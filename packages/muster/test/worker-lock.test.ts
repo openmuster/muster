@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import { spawnWorker } from '../src/daemon/runs.ts'
 import { workersDir } from '../src/daemon/worker-lock.ts'
-import { cli, tempDir } from './helpers.ts'
+import { cli, tempDir, WINDOWS } from './helpers.ts'
 
 /** A process of the test's own that runs until it is told to end: what holds a lock while it runs. */
 function holder() {
@@ -81,7 +81,8 @@ describe("a run's worker lock", () => {
     }
   })
 
-  it('takes over a lock whose pid the system has given to another process since', async () => {
+  // Windows: a pid alone names a process there, so a pid given to another process since isn't told apart.
+  it.skipIf(WINDOWS)('takes over a lock whose pid the system has given to another process since', async () => {
     const next = holder()
     await next.started
     try {
@@ -97,7 +98,8 @@ describe("a run's worker lock", () => {
     }
   })
 
-  it("keeps the lock in an owner-only folder beside the board's file", async () => {
+  // Windows has no Unix file modes.
+  it.skipIf(WINDOWS)("keeps the lock in an owner-only folder beside the board's file", async () => {
     const a = holder()
     await a.started
     try {
@@ -125,7 +127,8 @@ describe("a run's worker lock", () => {
     expect(reasonOf(remote.stderr)).toBe('board_elsewhere')
   })
 
-  it("the workers the daemon started hold their run while they run, and only their own board's", async () => {
+  // The stand-in workers are #!/bin/sh scripts, which Windows can't run by their paths.
+  it.skipIf(WINDOWS)("the workers the daemon started hold their run while they run, and only their own board's", async () => {
     const dir = tempDir()
     const where = join(dir, 'board', 'main.db')
     const a = holder()

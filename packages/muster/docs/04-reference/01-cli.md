@@ -294,6 +294,58 @@ result also has the heading's `anchor` and its `score`. A topic that is no
 page is refused with `unknown_topic`, and the hint names the page you likely
 meant; a word two pages end in, such as `overview`, is `ambiguous_topic`.
 
+## On Windows
+
+`mu` runs on Windows on the same Node versions, and the test suite runs
+there on every change, all but the tests of what the list below says
+Windows lacks. A board on a file, every command that reads and
+writes it, `mu serve` and its HTTP API, the inspector, MCP, sync, inbound
+and outgoing webhooks, schedules, `mu daemon run` and a board module's
+watchers work as they do on macOS and Linux. What differs:
+
+- **A stop from another process is immediate.** Windows has no signal one
+  process sends another, so `taskkill`, Task Manager or a supervisor ends
+  `mu` at once. It can't give back a claim or a lease first, or exit 130 or
+  143: a lease is free again once it runs out. Ctrl-C in the terminal `mu`
+  runs in reaches it as on other systems.
+- **`mu daemon install` isn't there.** It writes for launchd and systemd
+  only. Run `mu daemon run` under a supervisor you have, as
+  [the daemon guide](../03-guides/09-daemon.md#run-the-daemon-under-systemd-or-another-supervisor)
+  says.
+- **Files aren't made owner-only.** muster sets Unix file modes, which
+  Windows doesn't have: a board, its keys and its logs are as private as the
+  folder they are in, and `mu doctor` doesn't check modes. Keep `~/.muster`
+  and the config folder under your user profile.
+- **`mu run --task-worktree` is tested in part.** muster's own work on a
+  task's clone (making, listing, pruning and bringing a branch in) is tested
+  on Windows; a whole run with an agent isn't yet, nor the clone folders'
+  0700 modes, which Windows doesn't have.
+- **A process is known by its pid alone.** A claim taken by `mu run` or
+  `mu tasks run`, and a lock taken by `mu workflow lock`, name their process
+  by its pid and the time it started. Windows gives neither `/proc` nor `ps`,
+  so muster sees only whether that pid is running. When `mu` ends without
+  giving these back and Windows hands its pid to a new process, the claim
+  outlives its lease while that process runs, for up to an hour after its
+  last renewal, and the lock stays held until that process ends.
+  `mu workflow unlock <channel> --pid <pid>` frees the lock by hand.
+- **Commands start without a shell.** A watcher's `command()` and `mu run`
+  start a program by its words, so they need an `.exe` on `PATH`, or `node`
+  and a script. A `#!/bin/sh` script or an npm `.cmd` file isn't started.
+  `mu run --agent` starts the agent's CLI the same way, so it needs the
+  agent installed as an `.exe`, found on `PATH` by the extensions `PATHEXT`
+  lists, and never in the folder the agent works in; `MUSTER_CLAUDE` or
+  `MUSTER_CODEX` can name it by its absolute path. The test suite doesn't
+  start a real agent CLI on Windows.
+  A command stopped at its timeout is killed alone: what it started lives
+  on, as Windows has no process groups.
+- **The shell templates need a POSIX shell.** The queue template's
+  `start.sh` and `answer.sh`, and any `.sh` a guide shows, run under WSL or
+  Git Bash, not in PowerShell. A task's check (`--verify`) runs in Git for
+  Windows' `sh.exe`, from where it installs, or in the one `MUSTER_SH` names
+  by its absolute path. It is never looked up by name, and never taken from
+  the task's folder, where the agent could have left one of its own. Without
+  one, the check fails to start. `macos()` notifications are for macOS.
+
 ## Output
 
 One line per fact, in columns. `--json` prints one JSON document; `tail --json` prints one per event. An error is `error: <what failed>` on stderr, then at most two ways out, and with `--json` one document with a `reason` to branch on.

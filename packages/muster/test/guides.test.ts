@@ -1,9 +1,9 @@
 import { execFile } from 'node:child_process'
 import { chmodSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { delimiter, join, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
-import { BIN, tempDir } from './helpers.ts'
+import { BIN, systemEnv, tempDir } from './helpers.ts'
 
 // A guide's ```bash steps blocks are what it tells a reader to type, in order, on a new board. This
 // runs them exactly as written, so a guide can't describe steps that don't work.
@@ -17,10 +17,12 @@ const pages = readdirSync(guides)
 function run(dir: string, script: string): Promise<{ code: number; output: string }> {
   const bin = join(dir, 'bin')
   mkdirSync(bin, { recursive: true })
-  writeFileSync(join(bin, 'mu'), `#!/bin/sh\nexec ${process.execPath} ${BIN} "$@"\n`)
+  // Quoted, with forward slashes, so a Windows path reaches sh (Git's, there) as it is.
+  const posix = (path: string) => `'${path.split(sep).join('/')}'`
+  writeFileSync(join(bin, 'mu'), `#!/bin/sh\nexec ${posix(process.execPath)} ${posix(BIN)} "$@"\n`)
   chmodSync(join(bin, 'mu'), 0o755)
   return new Promise((resolve) => {
-    const child = execFile('sh', ['-e', '-x', '-c', script], { cwd: dir, env: { PATH: `${bin}:${process.env.PATH}`, HOME: dir, MUSTER_DIR: join(dir, 'board'), MUSTER_CONFIG: join(dir, 'config'), USER: 'ada', LOGNAME: 'ada' } }, (error, stdout, stderr) =>
+    const child = execFile('sh', ['-e', '-x', '-c', script], { cwd: dir, env: { ...systemEnv(dir), PATH: `${bin}${delimiter}${process.env.PATH}`, HOME: dir, MUSTER_DIR: join(dir, 'board'), MUSTER_CONFIG: join(dir, 'config'), USER: 'ada', LOGNAME: 'ada' } }, (error, stdout, stderr) =>
       resolve({ code: error ? (typeof error.code === 'number' ? error.code : 1) : 0, output: `${stdout}\n${stderr}` }),
     )
     child.stdin?.end()

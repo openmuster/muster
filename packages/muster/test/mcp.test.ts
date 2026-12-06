@@ -6,34 +6,52 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { main, type Io } from '../src/cli/main.ts'
 import { answer, headerProblem, refusal } from '../src/cli/mcp.ts'
 import { file, listen } from '../src/index.ts'
-import { BIN, cli, cliStart, printed, tempDir } from './helpers.ts'
+import { BIN, cli, cliStart, printed, systemEnv, tempDir, WINDOWS } from './helpers.ts'
 import { boardKey, mint } from '../src/serve/token.ts'
 
 /** Starts `mu mcp` and speaks to it as an agent's MCP client would: one JSON message per line, answers matched by id. */
 function client(dir: string, env: Record<string, string> = {}) {
-  const child = spawn(process.execPath, [BIN, 'mcp'], { env: { PATH: process.env.PATH, HOME: dir, MUSTER_DIR: join(dir, 'board'), MUSTER_CONFIG: join(dir, 'config'), USER: 'ada', LOGNAME: 'ada', ...env }, stdio: ['pipe', 'pipe', 'pipe'] })
+  const child = spawn(process.execPath, [BIN, 'mcp'], { env: { ...systemEnv(dir), PATH: process.env.PATH, HOME: dir, MUSTER_DIR: join(dir, 'board'), MUSTER_CONFIG: join(dir, 'config'), USER: 'ada', LOGNAME: 'ada', ...env }, stdio: ['pipe', 'pipe', 'pipe'] })
   const waiting = new Map<number, (message: any) => void>()
   const notes: any[] = []
+  /** Told of each notification as it comes, and of the end. */
+  const listeners = new Set<() => void>()
+  let stderr = ''
+  let gone: string | null = null
+  child.stderr.on('data', (chunk) => (stderr += chunk))
+  child.on('exit', (code, signal) => {
+    gone = `mu mcp exited (${code ?? signal}):\n${stderr}`
+    for (const listener of listeners) listener()
+  })
   let buffer = ''
   child.stdout.on('data', (chunk) => {
     buffer += chunk
     for (let at = buffer.indexOf('\n'); at !== -1; at = buffer.indexOf('\n')) {
       const message = JSON.parse(buffer.slice(0, at))
       buffer = buffer.slice(at + 1)
-      if (message.id === undefined) notes.push(message)
-      else waiting.get(message.id)?.(message)
+      if (message.id === undefined) {
+        notes.push(message)
+        for (const listener of listeners) listener()
+      } else waiting.get(message.id)?.(message)
     }
   })
-  /** The next notification of a method, waited for up to `ms`. */
-  const note = async (method: string, ms = 5000) => {
-    const deadline = Date.now() + ms
-    for (;;) {
-      const at = notes.findIndex((each) => each.method === method)
-      if (at !== -1) return notes.splice(at, 1)[0]
-      if (Date.now() > deadline) return null
-      await new Promise((resolve) => setTimeout(resolve, 50))
-    }
-  }
+  /**
+   * The next notification of a method, as it arrives: no time limit but the test's own, and a failure with what
+   * mu printed if it exits first. With `ms`, null once that long has passed without one, to show none comes.
+   */
+  const note = (method: string, ms?: number) =>
+    new Promise<any>((resolve, reject) => {
+      let timer: ReturnType<typeof setTimeout> | undefined
+      const done = () => (listeners.delete(look), clearTimeout(timer))
+      const look = () => {
+        const at = notes.findIndex((each) => each.method === method)
+        if (at !== -1) return done(), resolve(notes.splice(at, 1)[0])
+        if (gone !== null) return done(), reject(new Error(gone))
+      }
+      listeners.add(look)
+      if (ms !== undefined) timer = setTimeout(() => (done(), resolve(null)), ms)
+      look()
+    })
   let next = 0
   const ask = (method: string, params?: object) =>
     new Promise<any>((resolve) => {
@@ -57,17 +75,19 @@ const created = async (dir: string, title: string): Promise<number> => JSON.pars
 /** Each board task's state, by ID. */
 const states = async (dir: string): Promise<Record<number, string>> => Object.fromEntries(JSON.parse((await cli(dir, ['tasks', '--state', 'all', '--json'])).stdout).tasks.map((task: any) => [task.id, task.state]))
 
-/** Reads until what it reads is what the test waits for, for up to ten seconds. */
+/** Reads until what it reads is what the test waits for: no time limit but the test's own. */
 async function until<T>(read: () => Promise<T>, ready: (value: T) => boolean): Promise<T> {
-  const deadline = Date.now() + 10_000
   for (;;) {
     const value = await read()
-    if (ready(value) || Date.now() > deadline) return value
+    if (ready(value)) return value
     await new Promise((resolve) => setTimeout(resolve, 200))
   }
 }
 
 describe('mu mcp', () => {
+  // Each test waits for what it reads, so this bounds only one that hangs.
+  const BOUND = 60_000
+
   it('introduces itself and offers one tool, with the arguments mu takes', async () => {
     const mcp = client(tempDir())
     const hello = await mcp.ask('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'test', version: '0' } })
@@ -127,10 +147,10 @@ describe('mu mcp', () => {
     const answered = new Promise<any>((resolve) => mcp.waiting.set(id, resolve))
     mcp.raw(JSON.stringify({ jsonrpc: '2.0', id, method: 'tools/call', params: { name: 'mu', arguments: { args: ['tasks', 'claim', '--ready', 'work', '--wait', '10m'] } } }))
     // While the claim waits, another call on the same connection is answered.
-    const ping = await Promise.race([mcp.ask('ping'), new Promise((resolve) => setTimeout(() => resolve('blocked'), 3000))])
-    expect(ping).toMatchObject({ result: {} })
+    expect(await mcp.ask('ping')).toMatchObject({ result: {} })
     mcp.raw(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId: id, reason: 'gave up' } }))
-    await new Promise((resolve) => setTimeout(resolve, 300))
+    // Read in order: once the ping after it is answered, the cancel has been read.
+    await mcp.ask('ping')
     await cli(dir, ['tasks', 'create', 'work', 'nobody is listening for this'])
     await new Promise((resolve) => setTimeout(resolve, 2500))
     const tasks = JSON.parse((await cli(dir, ['tasks', '--state', 'all', '--json'])).stdout).tasks
@@ -138,7 +158,7 @@ describe('mu mcp', () => {
     // A cancelled request gets no answer.
     expect(await Promise.race([answered, new Promise((resolve) => setTimeout(() => resolve('none'), 200))])).toBe('none')
     mcp.close()
-  }, 20_000)
+  }, BOUND)
 
   it('speaks protocol revision 2026-07-28: no handshake, an envelope on every request, and a version it names', async () => {
     const mcp = client(tempDir(), { MUSTER_PROFILE: 'ide-agent' })
@@ -193,7 +213,7 @@ describe('mu mcp', () => {
     expect((await poll('message.posted', null, { arguments: { colour: 'red' } })).error.code).toBe(-32602)
     expect((await poll('message.posted', 'yesterday')).error.code).toBe(-32602)
     mcp.close()
-  }, 20_000)
+  }, BOUND)
 
   it('streams events as they are written, replays from a cursor, beats while quiet, and stops when cancelled', async () => {
     const dir = tempDir()
@@ -212,16 +232,16 @@ describe('mu mcp', () => {
     await cli(dir, ['reply', '1', 'while it is open'])
     expect((await mcp.note('notifications/events/event')).params.data.message.text).toBe('while it is open')
     // Nothing happens for a heartbeat: it says it is still there, with where it has read to.
-    expect((await mcp.note('notifications/events/heartbeat', 8000)).params).toMatchObject({ cursor: expect.any(String), _meta: { 'io.modelcontextprotocol/subscriptionId': id } })
+    expect((await mcp.note('notifications/events/heartbeat')).params).toMatchObject({ cursor: expect.any(String), _meta: { 'io.modelcontextprotocol/subscriptionId': id } })
     mcp.raw(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId: id } }))
-    await new Promise((resolve) => setTimeout(resolve, 300))
+    await mcp.ask('ping')
     await cli(dir, ['post', 'general', 'after it was cancelled'])
     expect(await mcp.note('notifications/events/event', 2500)).toBeNull()
     expect(await Promise.race([ended, new Promise((resolve) => setTimeout(() => resolve('none'), 100))])).toBe('none')
     // A stream that can't start is refused before anything is sent.
     expect((await mcp.ask('events/stream', { name: 'no.such', cursor: null, _meta })).error.code).toBe(-32023)
     mcp.close()
-  }, 30_000)
+  }, BOUND)
 
   it('a call that waits is a task to a client that follows tasks: collected with tasks/get, given up with tasks/cancel', async () => {
     const dir = tempDir()
@@ -253,7 +273,7 @@ describe('mu mcp', () => {
     const plain = { 'io.modelcontextprotocol/protocolVersion': '2026-07-28', 'io.modelcontextprotocol/clientCapabilities': {} }
     expect((await mcp.ask('tasks/get', { taskId: first.taskId, _meta: plain })).error).toMatchObject({ code: -32021, data: { requiredCapabilities: { extensions: { 'io.modelcontextprotocol/tasks': {} } } } })
     mcp.close()
-  }, 30_000)
+  }, BOUND)
 
   it('a call returns within 50s, however long it asks to wait, and a task waits on past that', async () => {
     const dir = tempDir()
@@ -287,7 +307,7 @@ describe('mu mcp', () => {
     await until(() => states(dir), (now) => now[id] === 'claimed')
     await mcp.end()
     expect(await states(dir)).toEqual({ [id]: 'ready' })
-  }, 30_000)
+  }, BOUND)
 
   it('giving back a task\'s claim never touches a newer claim on the same board task', async () => {
     const dir = tempDir()
@@ -304,7 +324,7 @@ describe('mu mcp', () => {
     // The newer claim is the agent's, and settles.
     expect((await mcp.mu('tasks', 'complete', String(id), 'fixed')).isError).toBe(false)
     mcp.close()
-  }, 30_000)
+  }, BOUND)
 
   it('follows tasks with subscriptions/listen: acknowledged, then each change, then done when they finish', async () => {
     const dir = tempDir()
@@ -322,7 +342,7 @@ describe('mu mcp', () => {
     // A result pushed is a result delivered: the client keeps the claim, even when it goes away.
     await mcp.end()
     expect(await states(dir)).toEqual({ [task]: 'claimed' })
-  }, 30_000)
+  }, BOUND)
 
   it('gives no shell and no way to the machine\'s files, and answers a bad request without dying', async () => {
     expect(refusal(['tasks', 'run', '1', '--', 'sh'])).toMatch(/after "--"|starts a command/)
@@ -523,7 +543,8 @@ describe('mcp over http, on mu serve', () => {
     await board.stop()
   }, BOUND)
 
-  it('a task over http is its caller\'s alone, named by its ID in a header, and what it claimed goes back when the server stops', async () => {
+  // Windows: a stop from another process ends mu serve at once, so it can't give back what was claimed.
+  it.skipIf(WINDOWS)('a task over http is its caller\'s alone, named by its ID in a header, and what it claimed goes back when the server stops', async () => {
     const board = await serve()
     const fixer = (await cli(board.dir, ['token', 'create', '--as', 'fixer', '--can', 'work=read'])).stdout.trim()
     const send = async (token: string, method: string, params: object, name: string) =>

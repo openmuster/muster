@@ -7,7 +7,7 @@ import { describe, expect, it } from 'vitest'
 import { board, file, listen, mint } from '../src/index.ts'
 import { runDaemon } from '../src/daemon/daemon.ts'
 import { STORE_VERSION } from '../src/store/schema.ts'
-import { cliStart, tempDir } from './helpers.ts'
+import { cliStart, tempDir, WINDOWS } from './helpers.ts'
 
 /**
  * A board one step behind this muster, so opening it has a step to run and needs the write lock, held by another
@@ -102,7 +102,8 @@ describe('opening a board another process holds', () => {
     release()
   })
 
-  it('mu serve told to stop while the board is held exits cleanly', async () => {
+  // Windows: a stop from another process ends this one at once, so it can't stop cleanly or exit 130/143.
+  it.skipIf(WINDOWS)('mu serve told to stop while the board is held exits cleanly', async () => {
     const dir = tempDir()
     const release = await heldBehind(join(dir, 'board'))
     const serving = cliStart(dir, ['serve', '--port', '0', '--no-token'])

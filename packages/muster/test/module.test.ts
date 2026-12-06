@@ -3,12 +3,12 @@
 import { spawn, type ChildProcess } from 'node:child_process'
 import { cpSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { basename, join } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { afterEach, describe, expect, it } from 'vitest'
 import { board, file } from '../src/index.ts'
 import { COPY } from '../src/handle.ts'
 import { RESTART_LIMIT, begin, guardPath } from '../src/daemon/guard.ts'
-import { BIN, cli as anyCli, cliStart as anyStart, tempDir, type Ran } from './helpers.ts'
+import { BIN, cli as anyCli, cliStart as anyStart, STOPPED, systemEnv, tempDir, type Ran, WINDOWS } from './helpers.ts'
 
 const PACKAGE = realpathSync(fileURLToPath(new URL('..', import.meta.url)))
 const VERSION = (JSON.parse(readFileSync(join(PACKAGE, 'package.json'), 'utf8')) as { version: string }).version
@@ -84,7 +84,7 @@ function install(project: string, edit: (json: Record<string, unknown>) => void 
   return realpathSync(root)
 }
 
-const envOf = (dir: string, extra: Record<string, string> = {}) => ({ PATH: process.env.PATH, HOME: dir, MUSTER_CONFIG: join(dir, 'config'), USER: 'ada', LOGNAME: 'ada', ...extra })
+const envOf = (dir: string, extra: Record<string, string> = {}) => ({ ...systemEnv(dir), PATH: process.env.PATH, HOME: dir, MUSTER_CONFIG: join(dir, 'config'), USER: 'ada', LOGNAME: 'ada', ...extra })
 
 /** Starts a command with the built CLI, or with node on a file, and leaves it running. */
 function start(dir: string, args: string[], extra: Record<string, string> = {}, cwd?: string) {
@@ -143,19 +143,19 @@ describe('a board module', () => {
     const dir = folder(NOT_FOUND)
     const served = await serve(dir)
     expect(served.stdout).toContain(`module ${join(dir, 'config', 'board.ts')}  muster ${VERSION} ${PACKAGE}\n`)
-    expect([served.status, served.reason, served.said, served.code]).toEqual([404, 'not_found', 'No thread here.', 0])
+    expect([served.status, served.reason, served.said, served.code]).toEqual([404, 'not_found', 'No thread here.', STOPPED])
   }, 30_000)
 
   it('the built mu answers a bare module with its own copy too: its not_found is a 404, not a 500', async () => {
     const dir = folder(NOT_FOUND)
     const served = await serve(dir, [], { built: true })
-    expect([served.status, served.reason, served.said, served.code]).toEqual([404, 'not_found', 'No thread here.', 0])
+    expect([served.status, served.reason, served.said, served.code]).toEqual([404, 'not_found', 'No thread here.', STOPPED])
   }, 30_000)
 
   it("a module written before muster was on npm, importing 'muster', is still answered with this copy", async () => {
     const dir = folder(NOT_FOUND.replaceAll("'@openmuster/muster'", "'muster'"))
     const served = await serve(dir, [], { built: true })
-    expect([served.status, served.reason, served.said, served.code]).toEqual([404, 'not_found', 'No thread here.', 0])
+    expect([served.status, served.reason, served.said, served.code]).toEqual([404, 'not_found', 'No thread here.', STOPPED])
   }, 30_000)
 
   it('a project that installed a release tarball as node_modules/muster still runs its module on that install', async () => {
@@ -165,7 +165,7 @@ describe('a board module', () => {
     writeFileSync(join(project, 'board.ts'), NOT_FOUND.replaceAll("'@openmuster/muster'", "'muster'"))
     const served = await serve(dir, ['--module', join(project, 'board.ts')])
     expect(served.stdout).toContain(`muster ${VERSION} ${theirs}\n`)
-    expect([served.status, served.reason, served.code]).toEqual([404, 'not_found', 0])
+    expect([served.status, served.reason, served.code]).toEqual([404, 'not_found', STOPPED])
   }, 60_000)
 
   it('a module whose project has its own muster runs on that install: the same pid becomes its mu, and not_found is still a 404', async () => {
@@ -175,7 +175,7 @@ describe('a board module', () => {
     writeFileSync(join(project, 'board.ts'), NOT_FOUND)
     const served = await serve(dir, ['--module', join(project, 'board.ts')])
     // Loaded into this copy instead, its Failure is not this server's, and the answer is a 500.
-    expect([served.status, served.reason, served.said, served.code]).toEqual([404, 'not_found', 'No thread here.', 0])
+    expect([served.status, served.reason, served.said, served.code]).toEqual([404, 'not_found', 'No thread here.', STOPPED])
     expect(served.stdout).toContain(`muster ${VERSION} ${theirs}\n`)
   }, 30_000)
 
@@ -197,7 +197,7 @@ describe('a board module', () => {
   it('a board made by a second copy of muster is refused, not served with a Failure class the server does not know', async () => {
     const dir = folder()
     const vendored = install(join(dir, 'vendor'))
-    writeFileSync(join(dir, 'board.ts'), `import { board } from '${join(vendored, 'dist', 'index.js')}'\nexport default board()\n`)
+    writeFileSync(join(dir, 'board.ts'), `import { board } from '${pathToFileURL(join(vendored, 'dist', 'index.js')).href}'\nexport default board()\n`)
     const ran = await cli(dir, ['daemon', 'check', 'x', '--module', join(dir, 'board.ts'), '--json'])
     expect([ran.code, JSON.parse(ran.stderr).error.reason]).toEqual([1, 'module_two_copies'])
   }, 30_000)
@@ -277,7 +277,8 @@ describe('a board module', () => {
     expect([missing.code, missing.stderr]).toEqual([0, expect.stringMatching(/^error: board module not loaded: There is no board module at .*gone\.ts\./)])
   }, 30_000)
 
-  it("a bare ~/.config/muster/board.ts wakes a shell command: a pointer, a gate, the names it passes on, none of the daemon's secrets, and schedules sent", async () => {
+  // The gate is a #!/bin/sh script, which Windows can't run by its path.
+  it.skipIf(WINDOWS)("a bare ~/.config/muster/board.ts wakes a shell command: a pointer, a gate, the names it passes on, none of the daemon's secrets, and schedules sent", async () => {
     // The shell-only case, as in a container: one file, no project, no node_modules, and a global mu.
     const dir = folder()
     const woke = join(dir, 'woke')
@@ -305,7 +306,7 @@ export default board({
     await until(() => existsSync(woke))
     await until(async () => (await general()).includes('due now'))
     daemon.child.kill('SIGTERM')
-    expect((await daemon.done).code).toBe(0)
+    expect((await daemon.done).code).toBe(STOPPED)
     expect(readFileSync(woke, 'utf8')).toBe(`${work}\n`)
     const env = readFileSync(seen, 'utf8')
     expect(env).not.toContain('ghs_secret_value')
@@ -320,7 +321,7 @@ export default board({
     expect(served.stderr).toMatch(/^error: board module not loaded: .*board\.ts failed to load: the module blew up\n/m)
     expect(served.stderr).toContain("none of its watchers run until it is fixed and the server restarted")
     // The board itself answers: a thread that isn't there is the board's own 404.
-    expect([served.status, served.reason, served.code]).toEqual([404, 'not_found', 0])
+    expect([served.status, served.reason, served.code]).toEqual([404, 'not_found', STOPPED])
     expect(served.stdout).not.toContain('module ')
   }, 30_000)
 
@@ -343,10 +344,10 @@ export default board({
     const json = await status(dir)
     expect(json.module).toEqual({ path: join(dir, 'config', 'board.ts'), watchers: [{ name: 'intake', tail: { channel: 'features', root: true }, as: 'intake', holder: expect.stringContaining(':'), lag: expect.any(Number) }], sync: [] })
     daemon.child.kill('SIGTERM')
-    expect((await daemon.done).code).toBe(0)
+    expect((await daemon.done).code).toBe(STOPPED)
     expect(await replies(dir, feature)).toEqual(['Started'])
-    // Stopped cleanly, it let go of the watcher's lease.
-    expect((await status(dir)).module!.watchers[0]!.holder).toBeNull()
+    // Stopped cleanly, it let go of the watcher's lease. On Windows the stop ends it at once, and the lease runs out instead.
+    if (!WINDOWS) expect((await status(dir)).module!.watchers[0]!.holder).toBeNull()
   }, 60_000)
 
   it("mu serve runs the module's watchers too", async () => {
@@ -357,7 +358,7 @@ export default board({
     const feature = await post(dir, 'features', 'dark mode')
     await until(async () => (await replies(dir, feature)).includes('Started'))
     serving.child.kill('SIGTERM')
-    expect((await serving.done).code).toBe(0)
+    expect((await serving.done).code).toBe(STOPPED)
   }, 60_000)
 
   it('mu daemon check works on a module watcher, and says when it is declared but not started', async () => {
@@ -406,7 +407,7 @@ export default board({
     writeFileSync(join(dir, 'config', 'workflows.json'), JSON.stringify({ workflows: [WORKFLOW] }))
     const served = await serve(dir)
     expect(served.stderr).toContain(`error: A watcher in ${join(dir, 'config', 'board.ts')} and a workflow in ${join(dir, 'config', 'workflows.json')} are both named "intake".\n  The module's watchers don't run`)
-    expect([served.status, served.code]).toEqual([404, 0])
+    expect([served.status, served.code]).toEqual([404, STOPPED])
   }, 30_000)
 
   it("mu daemon run stays up for the module's watchers when another process ticks", async () => {
@@ -422,7 +423,7 @@ export default board({
     await until(async () => (await replies(dir, feature)).includes('Started'))
     expect(daemon.child.exitCode).toBeNull()
     daemon.child.kill('SIGTERM')
-    expect((await daemon.done).code).toBe(0)
+    expect((await daemon.done).code).toBe(STOPPED)
     other.close()
   }, 120_000)
 
@@ -436,7 +437,8 @@ export default board({
     expect([shown.code, JSON.parse(shown.stderr).error.message]).toEqual([1, said])
   }, 30_000)
 
-  it('mu daemon install records the module by its absolute path, the default one too, and the folder it was installed from', async () => {
+  // The stand-in launchctl is a #!/bin/sh script, which Windows can't run by its path; nor is there launchd.
+  it.skipIf(WINDOWS)('mu daemon install records the module by its absolute path, the default one too, and the folder it was installed from', async () => {
     const dir = folder(INTAKE)
     const fake = join(dir, 'launchctl')
     writeFileSync(fake, '#!/bin/sh\nexit 0\n', { mode: 0o755 })
@@ -468,7 +470,8 @@ function project(dir: string, source = INTAKE, edit?: (json: Record<string, unkn
 const pidOf = (holder: string | null | undefined) => Number(/:(\d+):[0-9a-f]+$/.exec(holder ?? '')?.[1])
 
 describe('a daemon on a board module, as a service', () => {
-  it('install names the service for the board the module opens, so two modules for two boards never share one', async () => {
+  // The stand-in launchctl is a #!/bin/sh script, which Windows can't run by its path; nor is there launchd.
+  it.skipIf(WINDOWS)('install names the service for the board the module opens, so two modules for two boards never share one', async () => {
     const dir = folder()
     writeFileSync(join(dir, 'a.ts'), `import { board } from '@openmuster/muster'\nexport default board({ name: 'work' })\n`)
     writeFileSync(join(dir, 'b.ts'), `import { board } from '@openmuster/muster'\nexport default board({ dir: '${join(dir, 'elsewhere')}', name: 'work' })\n`)
@@ -486,7 +489,8 @@ describe('a daemon on a board module, as a service', () => {
     expect(existsSync(join(dir, 'config', 'daemon', basename(guardPath('work', join(boardDir(dir), 'work.db')))))).toBe(true)
   }, 30_000)
 
-  it('a project whose muster crashes is a start that counts: after five, it stops restarting instead of looping under launchd', async () => {
+  // The stand-in launchctl is a #!/bin/sh script, which Windows can't run by its path; nor is there launchd.
+  it.skipIf(WINDOWS)('a project whose muster crashes is a start that counts: after five, it stops restarting instead of looping under launchd', async () => {
     const dir = folder()
     const { module } = project(dir)
     writeFileSync(join(dir, 'project', 'node_modules', '@openmuster', 'muster', 'dist', 'cli.js'), 'process.exit(1)\n')
@@ -496,7 +500,7 @@ describe('a daemon on a board module, as a service', () => {
     await sleep(500)
     expect(parked.child.exitCode).toBeNull()
     parked.child.kill('SIGTERM')
-    expect((await parked.done).code).toBe(0)
+    expect((await parked.done).code).toBe(STOPPED)
     // reset never execs into the broken install, and clears the count.
     const reset = await cli(dir, ['daemon', 'reset', '--module', module], { env: fakeLaunchctl(dir) })
     expect(reset.stdout).toMatch(/^reset {5}stopped since /)
@@ -517,7 +521,8 @@ describe('a daemon on a board module, as a service', () => {
     expect((await status(outside, ['--module', other.module])).module?.error).toMatchObject({ reason: 'module_broken_install' })
   }, 30_000)
 
-  it("install records the mu that was run, not the project's it re-exec'd into, so the service survives that install going", async () => {
+  // The stand-in launchctl is a #!/bin/sh script, which Windows can't run by its path; nor is there launchd.
+  it.skipIf(WINDOWS)("install records the mu that was run, not the project's it re-exec'd into, so the service survives that install going", async () => {
     const dir = folder()
     const { module, muster } = project(dir)
     const installed = await cli(dir, ['daemon', 'install', '--module', module, '--json'], { env: fakeLaunchctl(dir) })
@@ -540,7 +545,8 @@ describe('a daemon on a board module, as a service', () => {
     }
   }, 30_000)
 
-  it("what a re-exec'd daemon starts doesn't inherit the re-exec: its watchers see no MUSTER_REEXEC*, and it keeps its pid", async () => {
+  // Windows has no exec: a child stands in for the project's mu, with a pid of its own.
+  it.skipIf(WINDOWS)("what a re-exec'd daemon starts doesn't inherit the re-exec: its watchers see no MUSTER_REEXEC*, and it keeps its pid", async () => {
     const dir = folder()
     const marker = join(dir, 'env.json')
     const { module } = project(dir, `import { board } from '@openmuster/muster'
@@ -556,7 +562,8 @@ export default board({ watch: { seen: { tail: { channel: 'features' }, as: 'seen
     expect(JSON.parse(readFileSync(marker, 'utf8'))).toEqual([])
   }, 60_000)
 
-  it('without exec, a child stands in: signals go to it, and its death by a signal is 128 and the number', async () => {
+  // Windows: a process killed from another one exits 1, not by a signal.
+  it.skipIf(WINDOWS)('without exec, a child stands in: signals go to it, and its death by a signal is 128 and the number', async () => {
     const dir = folder()
     const { module } = project(dir)
     await post(dir, 'general', 'board exists')
@@ -633,7 +640,8 @@ export default board({ hopLimit: 0, watch: { lead: { tail: { channel: 'features'
     expect(record.event.data).toMatchObject({ seq: reply, watcher: 'lead' })
   }, 60_000)
 
-  it('daemon run stops its watchers, and lets a run in flight finish, before it closes the board', async () => {
+  // Windows: a stop from another process ends the daemon at once, so it can't finish the run in flight.
+  it.skipIf(WINDOWS)('daemon run stops its watchers, and lets a run in flight finish, before it closes the board', async () => {
     const dir = folder()
     const marker = join(dir, 'started')
     writeFileSync(join(dir, 'config', 'board.ts'), `import { board } from '@openmuster/muster'
@@ -708,10 +716,11 @@ describe('the board modules the docs show', () => {
     const feature = await post(dir, 'features', 'dark mode')
     await until(async () => (await replies(dir, feature)).includes('Started'))
     daemon.child.kill('SIGTERM')
-    expect((await daemon.done).code).toBe(0)
+    expect((await daemon.done).code).toBe(STOPPED)
   }, 60_000)
 
-  it("host.ts, run with node in a project that has muster installed, starts the watchers and stops on SIGTERM", async () => {
+  // Windows: a stop from another process ends the host at once, so it can't stop cleanly.
+  it.skipIf(WINDOWS)("host.ts, run with node in a project that has muster installed, starts the watchers and stops on SIGTERM", async () => {
     if (!existsSync(BUILT)) throw new Error('build first: pnpm build')
     const dir = folder()
     const project = join(dir, 'project')

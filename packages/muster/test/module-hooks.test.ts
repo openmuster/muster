@@ -9,7 +9,7 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, beforeAll, describe, expect, it } from 'vitest'
 import { board, env } from '../src/index.ts'
-import { BIN, cli, tempDir, type Ran } from './helpers.ts'
+import { BIN, cli, tempDir, type Ran, WINDOWS } from './helpers.ts'
 
 const KEY = 'a-secret-of-thirty-two-characters'
 const PACKAGE = realpathSync(fileURLToPath(new URL('..', import.meta.url)))
@@ -141,7 +141,8 @@ describe('board({ hooks })', () => {
 })
 
 describe('module hooks from the command line', () => {
-  it('mu daemon run sends a signed POST for each event, and a retry after a 500 keeps the order', async () => {
+  // Windows: a stop from another process ends this one at once, so it can't stop cleanly or exit 0/130.
+  it.skipIf(WINDOWS)('mu daemon run sends a signed POST for each event, and a retry after a 500 keeps the order', async () => {
     const there = await receiver()
     const { dir, module } = folder(there.url)
     await post(dir, 'general', 'board exists')
@@ -226,7 +227,8 @@ describe('module hooks from the command line', () => {
     expect(JSON.parse(unset.stderr).error).toMatchObject({ reason: 'invalid_config', message: expect.stringContaining('AUDIT_SECRET') })
   }, 30_000)
 
-  it('two hosts on one board send each event once: the hooks lease', async () => {
+  // Windows: a stop from another process ends this one at once, so it can't stop cleanly or exit 0/130.
+  it.skipIf(WINDOWS)('two hosts on one board send each event once: the hooks lease', async () => {
     // A slow receiver: two hosts sending without the lease would both send before either moved the cursor.
     const there = await receiver({ delay: 300 })
     const { dir, module } = folder(there.url)

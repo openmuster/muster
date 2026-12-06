@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto'
 import { chmodSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { createServer, type IncomingHttpHeaders } from 'node:http'
 import type { AddressInfo } from 'node:net'
-import { join } from 'node:path'
+import { delimiter, join, sep } from 'node:path'
 import { afterAll, describe, expect, it } from 'vitest'
 import { keepSecret } from '../src/config/redact.ts'
 import { board } from '../src/index.ts'
@@ -283,9 +283,11 @@ describe('mu judge as a task check', () => {
   function muOnPath(dir: string) {
     const bin = join(dir, 'bin')
     mkdirSync(bin, { recursive: true })
-    writeFileSync(join(bin, 'mu'), `#!/bin/sh\nexec ${process.execPath} ${BIN} "$@"\n`)
+    // Quoted, with forward slashes, so a Windows path reaches sh (Git's, there) as it is.
+    const posix = (path: string) => `'${path.split(sep).join('/')}'`
+    writeFileSync(join(bin, 'mu'), `#!/bin/sh\nexec ${posix(process.execPath)} ${posix(BIN)} "$@"\n`)
     chmodSync(join(bin, 'mu'), 0o755)
-    return `${bin}:${ABSOLUTE_PATH}`
+    return `${bin}${delimiter}${ABSOLUTE_PATH}`
   }
 
   it('passes a task through mu run when the model says the goal is met, and sends it back when it says not', async () => {
@@ -314,7 +316,7 @@ describe('mu judge as a task check', () => {
   })
 
   /** An agent that counts its runs in `runs`, then says the task is done. */
-  const counted = (dir: string) => `cat >/dev/null; echo run >> ${dir}/runs; mu tasks complete $MUSTER_TASK "notes in NOTES.md" >/dev/null`
+  const counted = (dir: string) => `cat >/dev/null; echo run >> '${dir.split(sep).join('/')}/runs'; mu tasks complete $MUSTER_TASK "notes in NOTES.md" >/dev/null`
   const runs = (dir: string) => readFileSync(join(dir, 'runs'), 'utf8').trim().split('\n').length
   const taskOf = async (dir: string) => JSON.parse((await cli(dir, ['tasks', '--state', 'all', '--json'])).stdout).tasks[0]
 

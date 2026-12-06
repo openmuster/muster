@@ -7,7 +7,7 @@ import { readPage } from '../src/cli/mcp-events.ts'
 import { eventAt } from '../src/daemon/runs.ts'
 import { fold, tables } from '../src/store/fold.ts'
 import { openDb } from '../src/store/sqlite.ts'
-import { cli, clock, reason, tempDir } from './helpers.ts'
+import { cli, clock, reason, tempDir, WINDOWS } from './helpers.ts'
 import { history } from './history.ts'
 
 const DAY = 86_400_000
@@ -175,7 +175,8 @@ describe('board compact', () => {
         .map((each) => JSON.parse(each) as { seq: number; data: unknown })
     const removed = [...read(first.archive!), ...read(second.archive!)]
     expect(removed).toEqual(all.filter((row) => row.seq <= second.to!).map((row) => ({ ...row, data: JSON.parse(row.data) })))
-    for (const archive of [first.archive!, second.archive!]) expect(statSync(archive).mode & 0o777).toBe(0o600)
+    // Windows has no Unix file modes to check.
+    if (!WINDOWS) for (const archive of [first.archive!, second.archive!]) expect(statSync(archive).mode & 0o777).toBe(0o600)
     team.close()
   })
 

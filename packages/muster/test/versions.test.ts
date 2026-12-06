@@ -1,5 +1,5 @@
 import { readdirSync, readFileSync, statSync } from 'node:fs'
-import { join, relative } from 'node:path'
+import { join, relative, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 
@@ -26,7 +26,7 @@ describe('the version a release names', () => {
       const path = join(ROOT, top)
       for (const file of statSync(path).isDirectory() ? files(path) : [path]) {
         const text = readFileSync(file, 'utf8')
-        for (const pin of PINS) for (const match of text.matchAll(pin)) found.push({ file: relative(ROOT, file), version: match[1]! })
+        for (const pin of PINS) for (const match of text.matchAll(pin)) found.push({ file: relative(ROOT, file).split(sep).join('/'), version: match[1]! })
       }
     }
     // The Cloudflare runner installs one release by number; a test that finds none has stopped looking.

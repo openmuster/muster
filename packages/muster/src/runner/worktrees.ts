@@ -1,8 +1,9 @@
 import { execFileSync } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
 import { appendFileSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
-import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { Failure, misuse } from '../failure.ts'
+import { programFor } from './program.ts'
 
 /**
  * The branch a task works on: `muster/<board>/<task>`, the board by the first 8 characters of its mark.
@@ -35,12 +36,24 @@ const gitEnv = (extra: Record<string, string> = {}) => ({
   GIT_TERMINAL_PROMPT: '0',
   ...extra,
 })
-const run = (args: string[], cwd: string, env: Record<string, string | undefined>) => execFileSync('git', [...SAFE, ...args], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env }).trim()
-const git = (cwd: string, args: string[]) => run(['-C', cwd, ...args], cwd, gitEnv())
+/**
+ * git by its absolute path, found on this process's own PATH and never in the folder it runs in: that folder is
+ * the repository or a task's clone, which an agent writes, and Windows would look for a bare `git` there first.
+ * `also` names more such folders: the repository, for a call in a clone. See program.ts.
+ */
+const gitIn = (within: string[]) => {
+  const found = programFor('git', within)
+  if ('refused' in found) throw new Failure(found.refused.kind, `muster won't run git from where an agent can write: ${found.refused.message}`)
+  return found.path
+}
+const run = (args: string[], cwd: string, env: Record<string, string | undefined>, also: string[] = []) => execFileSync(gitIn([cwd, ...also]), [...SAFE, ...args], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env }).trim()
+const git = (cwd: string, args: string[], also: string[] = []) => run(['-C', cwd, ...args], cwd, gitEnv(), also)
 const tryGit = (cwd: string, args: string[]): string | null => {
   try {
     return git(cwd, args)
-  } catch {
+  } catch (error) {
+    // git that wasn't run says nothing about the repository: that is said, never read as a no.
+    if (error instanceof Failure) throw error
     return null
   }
 }
@@ -51,9 +64,10 @@ const tryGit = (cwd: string, args: string[]): string | null => {
  * process's own reaches git. Nor is your global or system config read, as for task clones: `SAFE` doesn't turn off a filter it
  * names, which runs here, and it may include a file in the board's folder. A filter such as Git LFS's could also take where to
  * fetch from the branch checked out (`.lfsconfig`), which an agent may have written. So a filter set only there doesn't run.
+ * git is found as `gitIn` finds it, never in the repository or this process's own folder, either of which can be an agent's.
  */
 export function addWorktree(repo: string, branch: string, path: string, from?: string) {
-  run(['-C', repo, 'worktree', 'add', '-b', branch, path, ...(from ? [from] : [])], dirname(path), gitEnv())
+  run(['-C', repo, 'worktree', 'add', '-b', branch, path, ...(from ? [from] : [])], dirname(path), gitEnv(), [repo, process.cwd()])
 }
 
 /** The repository's git folder: `.git`, or a bare repository's own folder. */
@@ -82,9 +96,11 @@ export function treeFolder(repo: string, board: string, task: number, root = DEF
 
 /** Keeps the task folders out of the repository's status, in its own exclude file: no tracked file changes. */
 function exclude(repo: string, root: string) {
-  const inside = resolve(repo, root)
-  if (bare(repo) || !inside.startsWith(repo + '/')) return
-  const pattern = `/${inside.slice(repo.length + 1)}/`
+  // Compared as the disk spells both, and written with git's own `/`: git on Windows names the repository with
+  // `/` and its long folder names, where the root may come with `\` and a short one.
+  const inside = relative(realish(resolve(repo)), realish(resolve(repo, root)))
+  if (bare(repo) || inside === '' || inside === '..' || inside.startsWith(`..${sep}`) || isAbsolute(inside)) return
+  const pattern = `/${inside.split(sep).join('/')}/`
   const file = join(commonOf(repo), 'info', 'exclude')
   const kept = existsSync(file) ? readFileSync(file, 'utf8') : ''
   if (kept.split('\n').includes(pattern)) return
@@ -341,20 +357,21 @@ export function openTree(options: { repo: string; task: number; board: string; b
  */
 function makeClone(repo: string, path: string, branch: string, tip: string) {
   const format = tryGit(repo, ['rev-parse', '--show-object-format']) ?? 'sha1'
-  git(path, ['init', '-q', '--template=', `--object-format=${format}`, path])
+  const inClone = (args: string[]) => git(path, args, [repo])
+  inClone(['init', '-q', '--template=', `--object-format=${format}`, path])
   const gitDir = join(path, '.git')
   writeFileSync(join(gitDir, 'objects', 'info', 'alternates'), `${join(commonOf(repo), 'objects')}\n`)
   mkdirSync(join(gitDir, 'hooks'), { recursive: true })
   const at = ['--git-dir', gitDir]
-  for (const [key, value] of [['core.hooksPath', join(real(gitDir), 'hooks')], ['core.fsmonitor', 'false'], ['transfer.fsckObjects', 'true']]) git(path, [...at, 'config', key!, value!])
+  for (const [key, value] of [['core.hooksPath', join(real(gitDir), 'hooks')], ['core.fsmonitor', 'false'], ['transfer.fsckObjects', 'true']]) inClone([...at, 'config', key!, value!])
   // Who commits, as your repository says: its own config isn't the clone's.
   for (const key of ['user.name', 'user.email', 'commit.gpgsign']) {
     const value = tryGit(repo, ['config', '--local', '--get', key])
-    if (value !== null) git(path, [...at, 'config', key, value])
+    if (value !== null) inClone([...at, 'config', key, value])
   }
-  git(path, [...at, 'update-ref', `refs/heads/${branch}`, tip])
-  git(path, [...at, 'symbolic-ref', 'HEAD', `refs/heads/${branch}`])
-  git(path, [...at, '--work-tree', path, 'reset', '-q', '--hard'])
+  inClone([...at, 'update-ref', `refs/heads/${branch}`, tip])
+  inClone([...at, 'symbolic-ref', 'HEAD', `refs/heads/${branch}`])
+  inClone([...at, '--work-tree', path, 'reset', '-q', '--hard'])
 }
 
 /**
@@ -379,7 +396,7 @@ function uncommitted(gitDir: string, repo: string, path: string): string[] | nul
   const head = headOf(gitDir)
   if (!head || head.id === null) return null
   try {
-    const status = withView(repo, gitDir, {}, head.id, (env) => run(['status', '--porcelain', '--untracked-files=all', '--ignore-submodules=all', '--no-renames'], path, { ...env, GIT_WORK_TREE: path, GIT_INDEX_FILE: join(gitDir, 'index') }))
+    const status = withView(repo, gitDir, {}, head.id, (env) => run(['status', '--porcelain', '--untracked-files=all', '--ignore-submodules=all', '--no-renames'], path, { ...env, GIT_WORK_TREE: path, GIT_INDEX_FILE: join(gitDir, 'index') }, [repo]))
     return status.split('\n').filter(Boolean)
   } catch {
     return null
@@ -393,7 +410,7 @@ function unimported(gitDir: string, repo: string, branch: string): number | null
   const ours = tryGit(repo, ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`])
   if (tip === ours) return 0
   try {
-    return Number(withView(repo, gitDir, {}, tip, (env, view) => run(['rev-list', '--count', tip, ...(ours ? ['--not', ours] : [])], view, env)))
+    return Number(withView(repo, gitDir, {}, tip, (env, view) => run(['rev-list', '--count', tip, ...(ours ? ['--not', ours] : [])], view, env, [repo])))
   } catch {
     return null
   }
@@ -555,7 +572,7 @@ function realish(path: string): string {
  */
 function within(path: string, folder: string, missing = true): boolean {
   const [at, around] = [realish(resolve(path)), realish(resolve(folder))]
-  if (at === around || at.startsWith(around.endsWith('/') ? around : `${around}/`)) return true
+  if (at === around || at.startsWith(around.endsWith(sep) ? around : `${around}${sep}`)) return true
   const target = statOf(around)
   if (target === null) return missing
   for (let here = at; ; here = dirname(here)) {

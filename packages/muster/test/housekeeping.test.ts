@@ -1,10 +1,11 @@
 import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { ABSOLUTE_PATH, BIN, cli, tempDir } from './helpers.ts'
+import { ABSOLUTE_PATH, BIN, cli, tempDir, WINDOWS } from './helpers.ts'
 
+/** Fake agent CLIs, first on PATH: beside `dir`, never in it, as `mu run` won't start one from the agent's folder. */
 function fakes(dir: string, scripts: Record<string, string>) {
-  const bin = join(dir, 'bin')
+  const bin = `${dir}-bin`
   mkdirSync(bin, { recursive: true })
   for (const [name, body] of Object.entries({ mu: `exec ${process.execPath} ${BIN} "$@"`, ...scripts })) {
     writeFileSync(join(bin, name), `#!/bin/sh\n${body}\n`)
@@ -49,7 +50,8 @@ describe('housekeeping', () => {
     expect((await cli(dir, ['skills', 'install'])).code).toBe(2)
   })
 
-  it('daemon install carries the secrets you name into the service file, and refuses one that is not set', async () => {
+  // The stand-in launchctl is a #!/bin/sh script, which Windows can't run by its path; nor is there launchd.
+  it.skipIf(WINDOWS)('daemon install carries the secrets you name into the service file, and refuses one that is not set', async () => {
     const dir = tempDir()
     const fake = join(dir, 'launchctl')
     writeFileSync(fake, '#!/bin/sh\nexit 0\n')
@@ -69,7 +71,8 @@ describe('housekeeping', () => {
     expect(mode()).toBe(0o600)
   })
 
-  it('a looping worker stops at its budget, and stops at once on a usage limit', async () => {
+  // The stand-in agent CLI is a #!/bin/sh script started by name, which Windows can't do.
+  it.skipIf(WINDOWS)('a looping worker stops at its budget, and stops at once on a usage limit', async () => {
     const dir = tempDir()
     const env = fakes(dir, {
       claude: `cat >/dev/null; mu tasks complete $MUSTER_TASK ok >/dev/null; echo '{"type":"result","subtype":"success","is_error":false,"total_cost_usd":0.60}'`,
@@ -79,7 +82,7 @@ describe('housekeeping', () => {
     expect(run.stdout).toContain('stopped: spent $1.20 of a $1.00 budget after 2 tasks')
     const states = JSON.parse((await cli(dir, ['tasks', '--state', 'all', '--json'])).stdout).tasks.map((task: { state: string }) => task.state)
     expect(states).toEqual(['completed', 'completed', 'ready', 'ready', 'ready'])
-    const limited = fakes(join(dir, 'b'), { claude: `cat >/dev/null; echo '{"type":"result","subtype":"error","is_error":true,"result":"usage limit reached"}'; exit 1` })
+    const limited = fakes(`${dir}-b`, { claude: `cat >/dev/null; echo '{"type":"result","subtype":"error","is_error":true,"result":"usage limit reached"}'; exit 1` })
     const stopped = await cli(dir, ['run', '--ready', 'work', '--loop', '--agent', 'claude', '--cwd', dir], { env: limited })
     expect(stopped.code).toBe(1)
     expect(stopped.stdout).toContain('stopped: the agent hit a usage limit after 1 task')
@@ -87,7 +90,8 @@ describe('housekeeping', () => {
 })
 
 describe('budgets from the command line', () => {
-  it('mu budget sets, lists and lifts a channel\'s limit, and a looping worker stops when the board says the money is spent', async () => {
+  // The stand-in agent CLI is a #!/bin/sh script started by name, which Windows can't do.
+  it.skipIf(WINDOWS)('mu budget sets, lists and lifts a channel\'s limit, and a looping worker stops when the board says the money is spent', async () => {
     const dir = tempDir()
     const env = fakes(dir, { claude: `cat >/dev/null; mu tasks complete $MUSTER_TASK ok >/dev/null; echo '{"type":"result","subtype":"success","is_error":false,"total_cost_usd":0.75}'` })
     for (let i = 0; i < 4; i++) await cli(dir, ['tasks', 'create', 'work', `t${i}`])
@@ -101,7 +105,8 @@ describe('budgets from the command line', () => {
 })
 
 describe('an estimate before a worker starts', () => {
-  it("says how many tasks are ready and what they may cost from the channel's recent tasks, and --estimate starts none", async () => {
+  // The stand-in agent CLI is a #!/bin/sh script started by name, which Windows can't do.
+  it.skipIf(WINDOWS)("says how many tasks are ready and what they may cost from the channel's recent tasks, and --estimate starts none", async () => {
     const dir = tempDir()
     // What earlier runs recorded: two claude tasks under work, one codex task with no cost, one elsewhere.
     for (const [channel, labels] of [['work', ['agent=claude', 'cost=0.20']], ['work/api', ['agent=claude', 'cost=0.40']], ['work', ['agent=codex']], ['other', ['agent=claude', 'cost=9']]] as const) {

@@ -1,5 +1,5 @@
 import { readdirSync, readFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { join, sep } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { refusal } from '../src/cli/mcp.ts'
 import { cli, tempDir } from './helpers.ts'
@@ -72,7 +72,7 @@ describe('mu docs', () => {
     // Each result's anchor is one the page has, as the site makes them, so topic#anchor links to it.
     const many = JSON.parse((await cli(dir, ['docs', 'search', 'board', 'task', 'token', 'run', '--limit', '200', '--json'])).stdout).results as { topic: string; anchor: string }[]
     expect(many.length).toBeGreaterThan(100)
-    const byTopic = new Map(pages(DOCS).map((path) => [path.slice(DOCS.length + 1).replace(/\.md$/, '').split('/').map((part) => part.replace(/^[0-9]+-/, '')).join('/'), anchors(path)]))
+    const byTopic = new Map(pages(DOCS).map((path) => [path.slice(DOCS.length + 1).split(sep).join('/').replace(/\.md$/, '').split('/').map((part) => part.replace(/^[0-9]+-/, '')).join('/'), anchors(path)]))
     expect(many.filter((found) => found.anchor !== '' && !byTopic.get(found.topic)?.has(found.anchor))).toEqual([])
     expect((await cli(dir, ['docs', 'search', 'qqqzzzxxx'])).stdout).toBe('nothing found\n')
     const empty = await cli(dir, ['docs', 'search'])

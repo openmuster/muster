@@ -5,7 +5,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { describe, expect, it } from 'vitest'
 import { board, env, file, github, linear, slack } from '../src/index.ts'
 import { envNames, resolveSync } from '../src/sync/declare.ts'
-import { clock, tempDir, unmarked } from './helpers.ts'
+import { clock, tempDir, unmarked, WINDOWS } from './helpers.ts'
 
 const sign = (secret: string, body: string) => createHmac('sha256', secret).update(body).digest('hex')
 const SECRET = 'whsec'
@@ -949,7 +949,8 @@ describe('sync: edits, deletes, filters and catching up', () => {
     expect(sent.at(-1)).toMatchObject({ url: 'https://slack.com/api/chat.update', body: { channel: 'C123', text: 'rolling back' } })
   })
 
-  it("the operator's filter sees text on its way in: it can rewrite it, or drop the event", async () => {
+  // The filter here is a #!/bin/sh script, which Windows can't run by its path.
+  it.skipIf(WINDOWS)("the operator's filter sees text on its way in: it can rewrite it, or drop the event", async () => {
     const { backend, team } = (() => {
       const made = setup()
       return made
@@ -1042,6 +1043,7 @@ describe('sync: GitHub threads the board never saw opened', () => {
     second.close()
   })
 
+  // Many issues through a board on disk: about 35 s on a Windows runner, more on a slow one.
   it('more changes than one catch-up reads: the oldest come first, and the next start goes on from there, none twice', async () => {
     const time = clock()
     // GitHub, faked as it documents itself: `since` is inclusive, the list sorted as asked, 100 a page.
@@ -1096,7 +1098,7 @@ describe('sync: GitHub threads the board never saw opened', () => {
     // #7, and the 1050 changed while down: #1149's thread is the one its comment started.
     expect(threads).toHaveLength(1051)
     third.close()
-  })
+  }, WINDOWS ? 240_000 : undefined)
 
   /** GitHub's issue list, faked as it documents itself: `since` inclusive, sorted as asked, 100 a page. */
   function fakeGitHub(items: { number: number; updated_at: string; [key: string]: unknown }[], hooks: { onAsk?: (count: number) => void; answer?: (url: URL) => unknown } = {}) {
@@ -1139,6 +1141,7 @@ describe('sync: GitHub threads the board never saw opened', () => {
     }
   }
 
+  // 1600 issues through a board on disk: about 55 s on a Windows runner, and up to twice that on a slow one.
   it('more changes in one second than a catch-up can read: it goes past that second, says so, and does not read the same page forever', async () => {
     const second = '2026-01-01T00:20:00Z'
     const items = Array.from({ length: 1600 }, (_, index) => openIssue(100 + index, second))
@@ -1162,7 +1165,7 @@ describe('sync: GitHub threads the board never saw opened', () => {
     await backend.syncTick()
     expect(asked.length).toBe(done)
     backend.close()
-  })
+  }, WINDOWS ? 240_000 : undefined)
 
   it('a change made during a catch-up moves to the end of the list, and the page after it is not shifted past anything', async () => {
     const items = Array.from({ length: 250 }, (_, index) => openIssue(100 + index, new Date(Date.UTC(2026, 0, 1, 0, 1) + index * 1000).toISOString()))
@@ -1702,6 +1705,7 @@ describe('sync: Slack catch-up after downtime', () => {
     third.close()
   })
 
+  // A busy channel through a board on disk: about 45 s on a Windows runner, and up to three times that on a slow one.
   it('a busy channel is read over several ticks, oldest first: each goes on from where the last stopped, and nothing is skipped', async () => {
     const time = clock()
     const dir = tempDir()
@@ -1738,7 +1742,7 @@ describe('sync: Slack catch-up after downtime', () => {
     // Oldest first.
     expect(texts.slice(1, 4)).toEqual(['busy 0', 'busy 1', 'busy 2'])
     backend.close()
-  })
+  }, WINDOWS ? 240_000 : undefined)
 
   it('a moment busier than a tick can read is gone past and said to be, never read forever', async () => {
     const time = clock()

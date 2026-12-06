@@ -8,3 +8,6 @@ allowBuilds:
   esbuild: false
   # Only `wrangler dev` and the local Workers preview need this binary; a deploy doesn't.
   workerd: false
+# Run package scripts through pnpm's own POSIX-like shell on every system, so `NAME=value cmd` and
+# single quotes in them work on Windows, where pnpm would otherwise hand them to cmd.exe.
+shellEmulator: true

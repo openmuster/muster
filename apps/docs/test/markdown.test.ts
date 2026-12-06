@@ -1,12 +1,13 @@
 import { readdirSync, readFileSync } from 'node:fs'
-import { join, relative } from 'node:path'
+import { join, relative, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 import { fenceMeta, folderTitle, forAgents, remarkMuster, routeFor, slugsFor } from '../lib/markdown'
 
 const docs = fileURLToPath(new URL('../../../packages/muster/docs', import.meta.url))
 const walk = (dir: string): string[] => readdirSync(dir, { withFileTypes: true }).flatMap((entry) => (entry.isDirectory() ? walk(join(dir, entry.name)) : entry.name.endsWith('.md') ? [join(dir, entry.name)] : []))
-const pages = walk(docs).map((file) => relative(docs, file))
+// Each page as the site names it, with `/` between folders on Windows too.
+const pages = walk(docs).map((file) => relative(docs, file).split(sep).join('/'))
 
 describe('from a docs file to a site route', () => {
   it('drops the numbers that order files on disk, and the root index is the docs home', () => {

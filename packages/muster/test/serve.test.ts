@@ -6,7 +6,7 @@ import { board, boardKey, file, http, listen, mint, verify, type Permission } fr
 import { processStart } from '../src/process.ts'
 import { mintToken, TOKENS_MAX, type MintRequest } from '../src/serve/tokens.ts'
 import { ROUTES } from '../src/serve/routes.ts'
-import { cli, cliStart, clock, reason, tempDir } from './helpers.ts'
+import { cli, cliStart, clock, reason, STOPPED, tempDir, WINDOWS } from './helpers.ts'
 import { join } from 'node:path'
 import type { Backend } from '../src/backend/types.ts'
 import type { FeedTimer } from '../src/serve/feeds.ts'
@@ -557,7 +557,7 @@ describe('serve', () => {
     const denied = await cli(dir, ['post', 'general', 'x', '--json'], { env: { ...first.env, MUSTER_TOKEN: scoped } })
     expect([denied.code, JSON.parse(denied.stderr).error.reason]).toEqual([1, 'not_found'])
     first.serving.child.kill('SIGTERM')
-    expect((await first.serving.done).code).toBe(0)
+    expect((await first.serving.done).code).toBe(STOPPED)
     const down = await cli(dir, ['read', 'general', '--json'], { env: first.env })
     expect([down.code, JSON.parse(down.stderr).error.reason]).toEqual([1, 'network_error'])
     const second = await start()
@@ -977,7 +977,8 @@ describe('a wait over a URL, through an outage', () => {
     await close()
   }, 60_000)
 
-  it('a tail follows through an outage, and Ctrl-C during one stops at once, not after the pause', async () => {
+  // Windows: a stop from another process ends this one at once, so it can't stop cleanly or exit 0/130.
+  it.skipIf(WINDOWS)('a tail follows through an outage, and Ctrl-C during one stops at once, not after the pause', async () => {
     const { state, polling, ended, dir, env, close } = await behindGateway()
     const tailing = cliStart(dir, ['tail', 'work'], env)
     await polling('events')
