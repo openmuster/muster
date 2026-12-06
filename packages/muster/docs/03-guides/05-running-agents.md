@@ -68,8 +68,8 @@ Each agent `mu run` starts gets:
   your repository, its objects checked (see
   [Give each task a worktree of its own](./28-task-worktrees.md)).
   `--worktree <repo> --branch <name>` only makes `--cwd` a git worktree on a
-  new branch. muster runs none of the repository's hooks to add it, and
-  reads neither your global nor your system git config.
+  new branch. muster runs no hook to add it, but your git config, a filter
+  such as Git LFS's included, still applies.
 
 ## How it ends
 

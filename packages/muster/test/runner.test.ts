@@ -421,6 +421,34 @@ describe('mu run', () => {
     expect(existsSync(marker)).toBe(false)
   })
 
+  it('adds the --worktree worktree with your global git config, a filter it sets included, but not a hook it names', async () => {
+    const dir = tempDir()
+    const repo = join(dir, 'repo')
+    mkdirSync(repo)
+    // Your global config, in the home folder as mu runs here: a filter that capitalises what it checks out, and a hook folder.
+    const marker = join(dir, 'hook-ran')
+    mkdirSync(join(dir, 'hooks'))
+    writeFileSync(join(dir, 'hooks', 'post-checkout'), `#!/bin/sh\ntouch ${marker}\n`, { mode: 0o755 })
+    writeFileSync(join(dir, '.gitconfig'), `[filter "upper"]\n\tsmudge = tr a-z A-Z\n[core]\n\thooksPath = ${join(dir, 'hooks')}\n`)
+    const home = { ...Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith('GIT_'))), HOME: dir }
+    const git = (...args: string[]) => execFileSync('git', ['-C', repo, '-c', 'user.email=t@example.com', '-c', 'user.name=t', '-c', 'commit.gpgsign=false', ...args], { stdio: 'pipe', env: home })
+    git('init', '-q', '-b', 'main')
+    writeFileSync(join(repo, '.gitattributes'), '*.txt filter=upper\n')
+    writeFileSync(join(repo, 'note.txt'), 'hi\n')
+    git('add', '.')
+    git('commit', '-q', '-m', 'init')
+    // Adding a worktree by hand applies both.
+    git('worktree', 'add', '-q', '-b', 'probe', join(dir, 'probe'))
+    expect([readFileSync(join(dir, 'probe', 'note.txt'), 'utf8'), existsSync(marker)]).toEqual(['HI\n', true])
+    rmSync(marker)
+    const env = fakes(dir, {})
+    await cli(dir, ['tasks', 'create', 'work', 't'])
+    const tree = join(dir, 'wt-task-1')
+    const ran = await cli(dir, ['run', '1', '--cwd', tree, '--worktree', repo, '--branch', 'task-1', '--', 'sh', '-c', 'cat >/dev/null; mu tasks complete $MUSTER_TASK ok >/dev/null'], { env })
+    expect([ran.code, ran.stderr]).toEqual([0, ''])
+    expect([readFileSync(join(tree, 'note.txt'), 'utf8'), existsSync(marker)]).toEqual(['HI\n', false])
+  })
+
   it('refuses an agent it does not know, and bypass is never the default', async () => {
     const dir = tempDir()
     const env = fakes(dir, { claude: `cat >/dev/null; echo "$@" > ${dir}/args.txt` })

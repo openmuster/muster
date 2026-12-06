@@ -62,11 +62,10 @@ programs you didn't put there.
 ### Changed
 
 - `mu run --worktree` no longer runs your repository's hooks when it adds
-  the worktree, as muster already doesn't for task clones. That git runs as
-  muster's other git does: no hook or fsmonitor runs. It reads neither your
-  global or system git config nor a `GIT_*` variable of muster's own. So a
-  filter set only in your global config, such as Git LFS's, isn't applied
-  to the files it checks out.
+  the worktree, as muster already doesn't for task clones. No hook runs,
+  even one your global config names, and no fsmonitor. No `GIT_*` variable
+  of muster's own reaches that git. Your global and system config still
+  apply, so a filter such as Git LFS's still runs.
 
 ### Fixed
 
