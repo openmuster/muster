@@ -1,7 +1,7 @@
 import type { FeedEvent, ThreadSummary } from '../core/reads.ts'
 import type { Report, ReportRow } from '../core/report.ts'
 import type { Task, TaskListing } from '../core/tasks.ts'
-import type { By, Message, Untrusted } from '../model.ts'
+import { untrustedOf, type By, type Message, type Untrusted } from '../model.ts'
 import { PLAIN, type Paint } from './colour.ts'
 
 /** How long ago, or how long until, in a word: `11s`, `5m`, `3h`, `2d`. */
@@ -114,7 +114,8 @@ export function taskRow(task: TaskListing, now: number, paint: Paint = PLAIN): s
 
 export function eventLine(event: FeedEvent, now: number, paint: Paint = PLAIN): string {
   const where = event.thread !== null ? `#${event.thread}` : (event.channel ?? '')
-  const head = `${padded(paint.dim(String(event.seq)), String(event.seq), 6)}  ${event.type.padEnd(16)}  ${where.padEnd(6)}  ${who(event.by)} · ${paint.dim(span(now - Date.parse(event.at)))}`
+  const mark = untrustedOf(event)
+  const head = `${padded(paint.dim(String(event.seq)), String(event.seq), 6)}  ${event.type.padEnd(16)}  ${where.padEnd(6)}  ${who(event.by)} · ${paint.dim(span(now - Date.parse(event.at)))}${mark ? `  ${untrustedText(mark)}` : ''}`
   const data = event.data as Record<string, any>
   let detail = ''
   if (event.type === 'message.posted' || event.type === 'message.edited') detail = firstLine(String(data.text ?? ''), 70)

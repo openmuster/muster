@@ -63,10 +63,10 @@ from a request. On an edit, `null` leaves the message's mark as it was: an
 edit never clears one.
 
 Events from before store version 17 have no `untrusted`. Read their mark from
-what they already say: `origin.key` for what sync imported, with the author
-after `<key>:user:` in the principal, and an `inbound:<name>` principal with
-no profile for what an inbound webhook posted. `untrustedOf(event)` reads
-either. A thread whose first message compaction removed can't be read this
+what they already say. What sync imported has `origin.key`, and its author
+follows `<key>:user:` in the principal. What an inbound webhook posted is by
+an `inbound:<name>` principal with no profile. `untrustedOf(event)` reads
+either kind. A thread whose first message compaction removed can't be read this
 way: count it as from outside.
 
 ## Tasks

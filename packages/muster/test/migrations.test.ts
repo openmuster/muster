@@ -202,6 +202,11 @@ describe('migrations', () => {
     const thread = (await team.readChannel({ channel: 'work/general' })).threads[0]!
     expect(thread.message.text).toBe('kickoff: fix the login redirect')
     team.close()
+    // Everything on it was written on the board, by Ada and her agents: none of it is marked as from outside.
+    const db = openDb(join(dir, 'main.db'))
+    expect(db.raw.prepare('select count(*) as n, count(untrusted) as marked from messages').get()).toMatchObject({ marked: 0 })
+    expect((db.raw.prepare('select count(*) as n from messages').get() as { n: number }).n).toBeGreaterThan(3)
+    db.close()
   })
 
   /** A board written by this muster with labels, holds and a token's schedule, taken back to version 10's tables. */

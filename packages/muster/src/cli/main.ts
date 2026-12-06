@@ -12,7 +12,7 @@ import { processStart } from '../process.ts'
 import { cursor, duration, GLOBAL, id, list, on, pairs, parse, str, type Flags, type Parsed, type Spec, distance } from './args.ts'
 import { findPage, pageText, readPages, searchDocs } from './docs.ts'
 import { dropClaim, heldClaim, keepClaim, type Holder } from './claims.ts'
-import { eventLine, messageLines, outageText, reportText, shownState, span, taskRow, taskState, jsonText, terminalText, threadLines, who } from './format.ts'
+import { eventLine, messageLines, outageText, reportText, shownState, span, taskRow, taskState, jsonText, terminalText, threadLines, untrustedText, who } from './format.ts'
 import { FAILING_PAUSE, clashWithWorkflows, daemonWorkflows, runDaemon } from '../daemon/daemon.ts'
 import { keepSecret, redact } from '../config/redact.ts'
 import { leftover, refuseRetired } from '../config/retired.ts'
@@ -60,7 +60,7 @@ import { isLoopback, listen, type Authenticate } from '../serve/server.ts'
 import { boardKey, dropRetiredKeys, retiredKeys, rotateKey } from '../serve/token.ts'
 import { loadOidc } from '../serve/oidc.ts'
 import { armInbound } from '../serve/inbound.ts'
-import { actorId, fileName, INVISIBLE, parseCause, profileName, WAKE_REFUSED, type ModelUsage } from '../model.ts'
+import { actorId, fileName, INVISIBLE, parseCause, profileName, untrustedOf, WAKE_REFUSED, type ModelUsage, type Untrusted } from '../model.ts'
 import { fileURLToPath } from 'node:url'
 import { homedir } from 'node:os'
 import { delimiter, dirname, isAbsolute, join, sep } from 'node:path'
@@ -534,10 +534,11 @@ const commands: Record<string, Command> = {
           for (const event of page.events) {
             const data = event.data as Record<string, any>
             let text = event.message?.text ?? (typeof data.text === 'string' ? data.text : '')
+            let mark: Untrusted | null = event.message?.untrusted ?? untrustedOf(event)
             const thread = event.thread ?? event.message?.id ?? event.task?.id ?? event.seq
             // A task assigned later has its words on the thread's first message.
-            if (text === '' && event.for === 'assigned') text = await run.team.readThread({ id: thread }).then((found) => found.message.text, () => '')
-            const head = `${String(event.for).padEnd(8)}  #${thread}  ${event.channel ?? ''}  ${event.by.profile ?? who(event.by)}:`
+            if (text === '' && event.for === 'assigned') [text, mark] = await run.team.readThread({ id: thread }).then((found) => [found.message.text, found.message.untrusted] as const, () => ['', null] as const)
+            const head = `${String(event.for).padEnd(8)}  #${thread}  ${event.channel ?? ''}  ${event.by.profile ?? who(event.by)}${mark ? ` (${untrustedText(mark)})` : ''}:`
             const first = text.split('\n', 1)[0] ?? ''
             rows.push(first ? `${head} ${first.length > 70 ? first.slice(0, 69) + '…' : first}` : head)
           }

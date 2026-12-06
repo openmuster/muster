@@ -4,6 +4,7 @@ import { createHmac, randomBytes } from 'node:crypto'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { board, env, listen, mint, http, slack } from '../src/index.ts'
+import { eventLine } from '../src/cli/format.ts'
 import { fold, tables } from '../src/store/fold.ts'
 import { openDb } from '../src/store/sqlite.ts'
 import { cli, clock, tempDir } from './helpers.ts'
@@ -102,6 +103,9 @@ describe('trust marks', () => {
     const root = (await team.readChannel({ channel: 'general' })).threads[0]!.message
     await team.reply({ to: root.id, text: 'not running that' })
     await team.taskCreate({ thread: root.id })
+    // What mu tail prints for each: the import marked, Ada's reply not.
+    const { events } = await team.events({ after: 0, filter: { types: ['message.posted'] } })
+    expect(events.map((event) => eventLine(event, Date.parse(event.at)).split('\n')[0]!.includes('untrusted: sync chat, by U1'))).toEqual([true, false])
     team.close()
     const read = await cli(dir, ['read', String(root.id)])
     expect(read.code).toBe(0)

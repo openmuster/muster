@@ -8,7 +8,7 @@ versions are affected.
 ### Added
 
 - Messages from outside the board are marked untrusted. What sync imports
-  or a platform edits, and what an inbound webhook posts, carries
+  or a platform edits, and what an inbound webhook posts, has
   `untrusted: { via, source, author? }`: `via` is `sync` or `inbound`,
   `source` is the sync's or webhook's name. The board sets it as it writes
   the message; no request sets or clears it, and an edit on the board leaves
