@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from 'node:child_process'
-import { accessSync, closeSync, constants, existsSync, fchmodSync, fstatSync, lstatSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, watch, type FSWatcher } from 'node:fs'
+import { accessSync, chmodSync, closeSync, constants, existsSync, fchmodSync, fstatSync, lstatSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, watch, type FSWatcher } from 'node:fs'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { Failure } from '../failure.ts'
 import { PACKAGE_ROOT } from '../version.ts'
@@ -492,28 +492,45 @@ const present = (path: string) => {
 const sameOwnFolder = (info: { dev: number; ino: number; uid: number; isDirectory(): boolean }, seen: { dev: number; ino: number }) =>
   info.isDirectory() && info.dev === seen.dev && info.ino === seen.ino && (process.getuid === undefined || info.uid === process.getuid())
 
+/** A handle on a folder that needs no read bit, which `fs.constants` doesn't name: `O_SEARCH` on macOS, `O_PATH` on Linux. */
+const O_SEARCH = 0x40000000
+const O_PATH = 0o10000000
+
 /**
- * Gives a folder of this user's its owner's read, write and search bits back, when it lacks one, and says whether muster could open
- * it: through a handle opened without following a link, and only when the handle is the folder lstat saw (by device and inode) and
- * this user's. The new mode keeps the group's and others' read and search bits, and drops what an agent may have added: their write
- * bits, setuid, setgid and sticky. A folder muster can't open that way, as its read bit was taken away (`chmod 000 .git`), keeps its
- * mode: nothing is changed by its path, which could be swapped for a link between a look and the change.
+ * Gives a folder of this user's its owner's read, write and search bits back, when it lacks one: through a handle opened without
+ * following a link, and only when the handle is the folder lstat saw (by device and inode) and this user's. The new mode keeps the
+ * group's and others' read and search bits, and drops what an agent may have added: their write bits, setuid, setgid and sticky.
+ * The handle is a reading one when it opens; else, with the read bit taken away, one that needs none: `O_SEARCH` on macOS, which
+ * needs the search bit, and `O_PATH` on Linux, which needs nothing, its mode changed through `/proc/self/fd`. Whether one opened:
+ * none does on macOS with no search bit, or on another system. Nothing is ever changed by the folder's path, which could be swapped
+ * for a link between a look and the change.
  */
 function reopen(dir: string): boolean {
   const seen = kind(dir)
   if (!seen?.isDirectory()) return false
-  let fd: number | undefined
-  try {
-    fd = openSync(dir, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW)
-    const info = fstatSync(fd)
-    if (!sameOwnFolder(info, seen)) return false
-    if ((info.mode & 0o700) !== 0o700) fchmodSync(fd, (info.mode & 0o755) | 0o700)
-    return true
-  } catch {
-    return false
-  } finally {
-    if (fd !== undefined) closeSync(fd)
+  const handles: [number, (fd: number, mode: number) => void][] = [[constants.O_RDONLY, fchmodSync]]
+  if (process.platform === 'darwin') handles.push([O_SEARCH, fchmodSync])
+  if (process.platform === 'linux') handles.push([O_PATH, (fd, mode) => chmodSync(`/proc/self/fd/${fd}`, mode)])
+  for (const [flag, change] of handles) {
+    let fd: number
+    try {
+      fd = openSync(dir, flag | constants.O_DIRECTORY | constants.O_NOFOLLOW)
+    } catch (error) {
+      if ((error as { code?: string }).code === 'EACCES') continue
+      return false
+    }
+    try {
+      const info = fstatSync(fd)
+      if (!sameOwnFolder(info, seen)) return false
+      if ((info.mode & 0o700) !== 0o700) change(fd, (info.mode & 0o755) | 0o700)
+      return true
+    } catch {
+      return false
+    } finally {
+      closeSync(fd)
+    }
   }
+  return false
 }
 
 /** How deep in a `commondir` that is a folder muster gives folders their owner's bits back: what lies deeper is left, and said. */
@@ -536,28 +553,41 @@ export type Removed = { path: string; left?: string }
 
 /**
  * Removes what is at each of `paths` (a plan's `commondirs`, or one muster's git refused), as it is: a link as a link and a folder
- * whole, never resolved first. Each comes with why it is still there, when it is: then `commonByShape` in worktrees.ts refuses every
- * later run there. The paths are this machine's, never a thread's.
+ * whole, never resolved first. When it returns, each is gone, or no git can reach it: its folder has no search bit, and muster
+ * couldn't give it back. Each comes with why it is still there, when it is: then `commonByShape` in worktrees.ts refuses every later
+ * run there. The paths are this machine's, never a thread's.
  *
  * Asked only once the agent has exited, never while it runs: nothing sandboxed outlives it (Claude Code's Linux sandbox runs each
  * command under bwrap with --die-with-parent), so the tree is still. The folder each is in must be a real folder, not a link an agent
- * put in place of `.git`. It gets its owner's bits back first, when it is this user's and an agent took one away (`chmod 555 .git`),
- * and so does one that is a folder, with its own folders (see `reopen`, `reopenTree`). A folder muster can't open keeps its mode, and
- * what is in it is left, and said: `commonByShape` in worktrees.ts then refuses every later run there. Nothing wider is changed.
+ * put in place of `.git`. Each is removed first with no mode changed, which needs only the folder's write and search bits. When it is
+ * still there, the folder gets its owner's bits back (see `reopen`), and so does one that is a folder, with its own folders (see
+ * `reopenTree`), and it is removed again. Nothing wider is changed.
  */
 export function removeHostile(paths: readonly string[]): Removed[] {
   return [...new Set(paths)].filter(present).map((path) => {
-    let opened = false
-    try {
-      if (!kind(dirname(path))?.isDirectory()) return { path, left: `${dirname(path)} is a link, not a folder: muster removes nothing through it` }
-      opened = reopen(dirname(path))
-      if (kind(path)?.isDirectory()) reopenTree(path)
-      rmSync(path, { recursive: true, force: true })
-    } catch (error) {
-      const why = error instanceof Error ? error.message : String(error)
-      return { path, left: opened ? why : `${dirname(path)} isn't a folder of yours muster can open (its read bit may be gone), so muster changed nothing there: ${why}` }
+    const dir = dirname(path)
+    const parent = kind(dir)
+    if (parent?.isSymbolicLink()) return { path, left: `${dir} is a link, not a folder: muster removes nothing through it` }
+    if (!parent?.isDirectory()) return { path, left: `muster can't look at ${dir}` }
+    let why: string | undefined
+    const remove = () => {
+      try {
+        rmSync(path, { recursive: true, force: true })
+      } catch (error) {
+        why = error instanceof Error ? error.message : String(error)
+      }
     }
-    return present(path) ? { path, left: 'it is still there' } : { path }
+    remove()
+    if (present(path)) {
+      reopen(dir)
+      if (kind(path)?.isDirectory()) reopenTree(path)
+      remove()
+    }
+    if (!present(path)) return { path }
+    // Still there: say whether git can reach it, which takes the folder's search bit.
+    const now = kind(dir)
+    if (now !== undefined && (now.mode & 0o100) === 0) return { path, left: `${dir} has no search bit, which muster couldn't give back without following a link: no git can reach the file until it has one` }
+    return { path, left: why ?? 'it is still there' }
   })
 }
 

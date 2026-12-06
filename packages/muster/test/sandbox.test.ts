@@ -844,31 +844,41 @@ describe('removeHostile', () => {
     expect(existsSync(path)).toBe(false)
   })
 
-  it("gives the git folder its owner's read, write and search bits back first, when the agent took one away, and drops what it added", () => {
+  it("removes one as it is first, then gives the git folder its owner's bits back through a handle that never follows a link, and drops what the agent added", () => {
     const git = join(tempDir(), '.git')
     mkdirSync(git)
     const path = join(git, 'commondir')
-    // [the mode the agent left, the mode muster leaves]: only the group's and others' read and search bits are kept, and a folder
-    // whose owner has all three is left as it is.
-    for (const [left, after] of [[0o555, 0o755], [0o1577, 0o755], [0o777, 0o777]] as const) {
+    // [the mode the agent left, the mode muster leaves]. Write and search alone remove it with no mode changed. Then a reading handle,
+    // and, with no read bit, one that needs none: only the group's and others' read and search bits are kept.
+    const cases = [[0o777, 0o777], [0o300, 0o300], [0o555, 0o755], [0o500, 0o700], [0o600, 0o700], [0o1577, 0o755], [0o100, 0o700]] as const
+    for (const [left, after] of cases) {
+      chmodSync(git, 0o755)
       writeFileSync(path, '/elsewhere\n')
       chmodSync(git, left)
-      expect(removeHostile([path])).toEqual([{ path }])
+      try {
+        expect([left, removeHostile([path])]).toEqual([left, [{ path }]])
+        expect([left, statSync(git).mode & 0o7777]).toEqual([left, after])
+      } finally {
+        chmodSync(git, 0o755)
+      }
       expect(existsSync(path)).toBe(false)
-      expect(statSync(git).mode & 0o7777).toBe(after)
     }
-    // Not even readable, so muster can't open it without following a link: still found, nothing is changed by its path, and the file
-    // is left, and said.
-    chmodSync(git, 0o755)
+    // No bits at all. On Linux, the handle needs none, and it is removed. On macOS it needs the search bit, so the file is left, and
+    // no git can reach it either.
     writeFileSync(path, '/elsewhere\n')
     chmodSync(git, 0o000)
     try {
-      expect(removeHostile([path])).toEqual([{ path, left: expect.stringContaining("isn't a folder of yours muster can open") }])
-      expect(statSync(git).mode & 0o7777).toBe(0o000)
+      if (process.platform === 'linux') {
+        expect(removeHostile([path])).toEqual([{ path }])
+        expect(statSync(git).mode & 0o7777).toBe(0o700)
+      } else {
+        expect(removeHostile([path])).toEqual([{ path, left: expect.stringContaining('has no search bit') }])
+        expect(statSync(git).mode & 0o100).toBe(0)
+      }
     } finally {
       chmodSync(git, 0o755)
     }
-    expect(existsSync(path)).toBe(true)
+    expect(existsSync(path)).toBe(process.platform !== 'linux')
   })
 
   it('never follows a link where a folder was expected, and gives folders back no deeper than 16, leaving what is deeper and saying so', () => {

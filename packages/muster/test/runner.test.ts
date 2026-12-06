@@ -1352,17 +1352,18 @@ describe('mu run --sandbox, when the agent makes a commondir in its git folder',
     expect(run.stderr).toContain(`blocked  #1  ${HELD}\n         ${planted}`)
     expect(await byId(dir, 1)).toMatchObject({ state: 'blocked', hold: { kind: 'commondir_created', reason: HELD } })
   }, 30_000)
-  it("made, then its git folder made read-only: muster gives the folder its owner's bits back, removes the file, holds the task, and exits 1", async () => {
+  it.each([[0o555, 0o755], [0o100, 0o700]])("made, then its git folder's mode set to %o: muster gives the folder its owner's bits back (%o), removes the file, holds the task, and exits 1", async (mode, after) => {
     const dir = tempDir()
     const at = gitRepo(dir)
     const evil = lure(dir)
     const planted = join(at, '.git', 'commondir')
     await cli(dir, ['tasks', 'create', 'work', 't'])
     try {
-      // The agent ends without settling, so the task is muster's to hold.
-      const run = await cli(dir, ['run', '1', '--agent', 'claude', '--sandbox', '--cwd', at, '--json'], { env: plants(dir, evil, ['chmod 555 .git']) })
+      // The agent ends without settling, so the task is muster's to hold. At 100, git could still read the file: muster takes a
+      // handle on the folder that needs no read bit.
+      const run = await cli(dir, ['run', '1', '--agent', 'claude', '--sandbox', '--cwd', at, '--json'], { env: plants(dir, evil, [`chmod ${mode.toString(8)} .git`]) })
       expect(run.code, run.stderr).toBe(1)
-      expect(statSync(join(at, '.git')).mode & 0o7777).toBe(0o755)
+      expect(statSync(join(at, '.git')).mode & 0o7777).toBe(after)
       expect(existsSync(planted)).toBe(false)
       expect(run.stderr).toContain(`blocked  #1  ${HELD}\n         ${planted}`)
       expect(existsSync(join(dir, 'monitored'))).toBe(false)
@@ -1372,7 +1373,8 @@ describe('mu run --sandbox, when the agent makes a commondir in its git folder',
     }
   }, 30_000)
 
-  it("made, then its git folder's bits all taken away: nothing changed, held with how to delete it, and the next run refused before its claim, with no git run", async () => {
+  // On Linux the handle needs no bits, and the file is removed (see removeHostile's tests).
+  it.runIf(process.platform === 'darwin')("made, then its git folder's bits all taken away: nothing changed, held with how to delete it, and the next run refused before its claim, with no git run", async () => {
     const dir = tempDir()
     const at = gitRepo(dir)
     const evil = lure(dir)
@@ -1382,12 +1384,14 @@ describe('mu run --sandbox, when the agent makes a commondir in its git folder',
     try {
       const run = await cli(dir, ['run', '1', '--agent', 'claude', '--sandbox', '--cwd', at, '--json'], { env: plants(dir, evil, ['chmod 000 .git']) })
       expect(run.code, run.stderr).toBe(1)
-      // muster can't open the folder without following a link, so it changes nothing there: not its mode, and not what is in it.
+      // macOS has no handle on a folder with no search bit that doesn't follow a link, so muster changes nothing there. No git can
+      // reach the file either.
       expect(statSync(git).mode & 0o7777).toBe(0o000)
       expect(run.stderr).toContain(`blocked  #1  ${LEFT}\n         ${planted}: not removed, `)
       expect(run.stderr).toContain(`delete it before you run git there: chmod u+rwx '${git}' && rm -rf '${planted}'`)
       expect(existsSync(join(dir, 'monitored'))).toBe(false)
       expect(await byId(dir, 1)).toMatchObject({ state: 'blocked', hold: { kind: 'commondir_created', reason: LEFT } })
+      for (const where of [dir, realpathSync(dir)]) expect(await thread(dir, 1)).not.toContain(where)
       // A git folder muster can't look in is never taken for one with no commondir: the next run there is refused before its claim.
       const second = await newTask(dir)
       const { env, ran } = noted(dir, sandboxFakes(dir, ['cat >/dev/null', 'git status --porcelain', complete, ...done]))
