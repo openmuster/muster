@@ -1,4 +1,4 @@
-import { actorId, handleOf, type BoardEvent, type By } from '../model.ts'
+import { actorId, handleOf, untrustedOf, type BoardEvent, type By } from '../model.ts'
 import type { Db } from './sqlite.ts'
 
 /** An event before the log has given it a place. */
@@ -59,6 +59,15 @@ const json = (value: unknown) => JSON.stringify(value)
 const settled = (data: Record<string, unknown>) => json(Array.isArray(data.mentions) ? data.mentions.filter((id) => typeof id === 'string') : [])
 
 /**
+ * Where a posted or edited message's words came from, as the event says (`untrustedOf`), for its row: JSON, or
+ * null for words written on the board. An event from before the mark was written says it by its origin.
+ */
+const marked = (event: BoardEvent) => {
+  const mark = untrustedOf(event)
+  return mark === null ? null : json(mark)
+}
+
+/**
  * Takes a message out of the search index.
  *
  * Writes in this file step their statements with get(), never run(): once the search index has written
@@ -98,8 +107,8 @@ export function apply(db: Db, event: BoardEvent) {
       raw.prepare('insert or ignore into channels (path, created_seq, private) values (?, ?, 0)').get(event.channel, event.seq)
       raw
         .prepare(
-          `insert into messages (id, channel, thread, re, reply_to, principal, profile, text, labels, attachments, no_sync, at, activity, mentions)
-           values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          `insert into messages (id, channel, thread, re, reply_to, principal, profile, text, labels, attachments, no_sync, at, activity, mentions, untrusted)
+           values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .get(
           event.seq,
@@ -116,6 +125,7 @@ export function apply(db: Db, event: BoardEvent) {
           event.at,
           event.seq,
           settled(data),
+          marked(event),
         )
       raw.prepare('insert into messages_fts (rowid, text) values (?, ?)').get(event.seq, data.text)
       if (data.origin) {
@@ -129,7 +139,8 @@ export function apply(db: Db, event: BoardEvent) {
     }
 
     case 'message.edited':
-      raw.prepare('update messages set text = ?, revision = ?, edited_at = ?, mentions = ? where id = ?').get(data.text, data.revision, event.at, settled(data), data.id)
+      // An edit from outside marks the message; one written on the board leaves its mark as it was.
+      raw.prepare('update messages set text = ?, revision = ?, edited_at = ?, mentions = ?, untrusted = coalesce(?, untrusted) where id = ?').get(data.text, data.revision, event.at, settled(data), marked(event), data.id)
       unindex(db, data.id)
       raw.prepare('insert into messages_fts (rowid, text) values (?, ?)').get(data.id, data.text)
       break

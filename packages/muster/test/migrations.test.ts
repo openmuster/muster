@@ -1,13 +1,14 @@
+import { createHmac } from 'node:crypto'
 import { cpSync, mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
-import { board } from '../src/index.ts'
+import { board, slack } from '../src/index.ts'
 import { ensureSchema, migrate, MIGRATIONS, STORE_VERSION, type Migration } from '../src/store/schema.ts'
 import { fold, tables } from '../src/store/fold.ts'
 import { openDb } from '../src/store/sqlite.ts'
-import { cli, reason, tempDir } from './helpers.ts'
+import { cli, clock, reason, tempDir } from './helpers.ts'
 
 // Boards written by released versions of muster (fixtures/make-board.mjs says how): 0.1.1 wrote store
 // version 4, the first a release shipped; 0.3.1-alpha.7 wrote version 10.
@@ -55,8 +56,54 @@ async function atThirteen(path: string) {
   released(join(dir, 'main.db'), 13, ['sync_outages'])(path)
 }
 
+/**
+ * A board made by this muster, taken back to version 16: messages without their trust mark, and events that never
+ * said one, as every event before version 17 was written. On it: a Slack thread sync imported (a root by U1 and a
+ * reply by U2), Ada's reply there, which someone on Slack (U3) then edited, a delivery from an inbound webhook,
+ * and Ada's own post. With `compacted`, a month later the board is compacted first: what sync imported is then in
+ * the checkpoint, and its events are gone.
+ */
+const atSixteen = (compacted = false) => async (path: string) => {
+  const dir = join(path, '..', 'made16')
+  const time = clock()
+  const fetcher = (async () => Response.json({ ok: true, ts: '1700000000.000900' })) as unknown as typeof fetch
+  const team = board({ dir, principal: 'local:user:ada', now: time.now, alive: () => false, fetch: fetcher, sync: { chat: slack({ secret: 'whsec', token: 'xoxb', bot: 'B0BOT', channels: { C123: 'general' }, now: () => time.now().getTime() }) } })
+  let n = 0
+  const chat = async (event: Record<string, unknown>) => {
+    const body = JSON.stringify({ type: 'event_callback', event_id: `Ev${++n}`, event: { type: 'message', channel: 'C123', ...event } })
+    const stamp = String(Math.floor(time.now().getTime() / 1000))
+    await team.backend.syncReceive!('chat', { headers: { 'x-slack-request-timestamp': stamp, 'x-slack-signature': `v0=${createHmac('sha256', 'whsec').update(`v0:${stamp}:${body}`).digest('hex')}` }, body })
+    await team.backend.syncTick!()
+  }
+  await chat({ user: 'U1', text: 'kickoff', ts: '10.1' })
+  await chat({ user: 'U2', text: 'agreed', ts: '10.2', thread_ts: '10.1' })
+  const root = (await team.readChannel({ channel: 'general' })).threads[0]!.message
+  await team.reply({ to: root.id, text: 'the plan' })
+  await team.backend.syncTick!()
+  await chat({ subtype: 'message_changed', ts: '10.9', message: { user: 'U3', text: 'the plan, rewritten', ts: '1700000000.000900', thread_ts: '10.1' } })
+  await team.backend.post({ principal: 'inbound:alerts', profile: null, inbound: 'alerts', can: { 'ops/alerts': ['post'] }, meter: '' }, { channel: 'ops/alerts', text: 'Disk full' })
+  await team.post({ channel: 'dev', text: "Ada's own" })
+  if (compacted) {
+    time.advance(31 * 86_400_000)
+    await team.post({ channel: 'dev', text: 'a month on' })
+    await team.backend.syncTick!()
+    await team.backend.compact({ archive: false })
+  }
+  team.close()
+  cpSync(join(dir, 'main.db'), path)
+  const raw = new DatabaseSync(path)
+  const trigger = (raw.prepare("select sql from sqlite_master where name = 'events_no_update'").get() as { sql: string }).sql
+  raw.exec('drop trigger events_no_update')
+  raw.exec("update events set data = json_remove(data, '$.untrusted')")
+  raw.exec(trigger)
+  raw.exec("update checkpoint_rows set row = json_remove(row, '$.untrusted') where name = 'messages'")
+  raw.exec('alter table messages drop column untrusted; pragma user_version = 16')
+  raw.close()
+}
+
 /** Every board shape this muster upgrades, by the store version it says it is at. */
 const SHAPES: [string, (path: string) => void | Promise<void>][] = [
+  ['16, before trust marks', atSixteen()],
   ['13, before sync outages were kept', atThirteen],
   ['12, before cron schedules', atTwelve],
   ['10, written by 0.3.1-alpha.7', released(V10, 10)],
@@ -155,6 +202,11 @@ describe('migrations', () => {
     const thread = (await team.readChannel({ channel: 'work/general' })).threads[0]!
     expect(thread.message.text).toBe('kickoff: fix the login redirect')
     team.close()
+    // Everything on it was written on the board, by Ada and her agents: none of it is marked as from outside.
+    const db = openDb(join(dir, 'main.db'))
+    expect(db.raw.prepare('select count(*) as n, count(untrusted) as marked from messages').get()).toMatchObject({ marked: 0 })
+    expect((db.raw.prepare('select count(*) as n from messages').get() as { n: number }).n).toBeGreaterThan(3)
+    db.close()
   })
 
   /** A board written by this muster with labels, holds and a token's schedule, taken back to version 10's tables. */
@@ -199,6 +251,30 @@ describe('migrations', () => {
       expect(live.raw.prepare('select count(*) as n from tasks where updated_at is null').get()).toEqual({ n: 0 })
       expect(live.raw.prepare("select mentions from messages where mentions != '[]'").all()).toEqual([{ mentions: '["local:user:ada"]' }])
     }
+    live.close()
+    rebuilt.close()
+  })
+
+  it.each([
+    ['as it was', false],
+    ['compacted, with what sync imported only in its checkpoint', true],
+  ])('a board at store version 16 (%s) marks what sync imported and what an inbound webhook posted untrusted, as a fold of it does', async (_, compacted) => {
+    const path = await upgraded(atSixteen(compacted))
+    const live = openDb(path)
+    if (compacted) expect(live.raw.prepare("select count(*) as n from events where type = 'message.posted' and principal like 'chat:%'").get()).toEqual({ n: 0 })
+    const marks = live.raw.prepare('select text, untrusted from messages order by id').all()
+    expect(marks).toEqual([
+      { text: 'kickoff', untrusted: '{"via":"sync","source":"chat","author":"U1"}' },
+      { text: 'agreed', untrusted: '{"via":"sync","source":"chat","author":"U2"}' },
+      // Ada wrote it; someone on Slack rewrote it: an edit from outside marks it. Once compaction removed the edit,
+      // nothing says who made it, and a message sent to Slack and edited since counts as Slack's.
+      { text: 'the plan, rewritten', untrusted: compacted ? '{"via":"sync","source":"chat"}' : '{"via":"sync","source":"chat","author":"U3"}' },
+      { text: 'Disk full', untrusted: '{"via":"inbound","source":"alerts"}' },
+      { text: "Ada's own", untrusted: null },
+      ...(compacted ? [{ text: 'a month on', untrusted: null }] : []),
+    ])
+    const rebuilt = fold(live, join(tempDir(), 'fold.db'))
+    expect(tables(rebuilt).messages).toEqual(tables(live).messages)
     live.close()
     rebuilt.close()
   })

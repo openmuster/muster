@@ -467,6 +467,81 @@ create table if not exists sync_outages (
       if (!columns.includes('workspace')) raw.exec('alter table tasks add column workspace integer not null default 0')
     },
   },
+  {
+    // Where each message's words came from when nobody on the board wrote them (`untrusted`, JSON): a synced
+    // platform or an inbound webhook. Null for words written on the board. Events from now on say it in
+    // `data.untrusted`; the ones before said it by their origin, and a fold reads it from that (`untrustedOf`).
+    version: 17,
+    up: (raw) => {
+      const columns = (raw.prepare('pragma table_info(messages)').all() as { name: string }[]).map((column) => column.name)
+      if (columns.includes('untrusted')) return
+      raw.exec('alter table messages add column untrusted text')
+      // Kept here as this step first shipped, not imported, so a later change to how a mark is read never changes
+      // what this step did. What sync imported names its sync in `origin.key`, and its principal is the sync's
+      // name, or `<key>:user:<author>`; what an inbound webhook posted is by `inbound:<name>`, with no profile.
+      const mark = (type: string, principal: string, profile: string | null, data: Record<string, unknown>): string | null => {
+        const key = (data.origin as { key?: unknown } | undefined)?.key
+        if (typeof key === 'string' && key !== '') {
+          const prefix = `${key}:user:`
+          return JSON.stringify({ via: 'sync', source: key, ...(principal.startsWith(prefix) && principal.length > prefix.length ? { author: principal.slice(prefix.length) } : {}) })
+        }
+        if (type === 'message.posted' && profile === null && principal.startsWith('inbound:') && principal.length > 'inbound:'.length) return JSON.stringify({ via: 'inbound', source: principal.slice('inbound:'.length) })
+        return null
+      }
+      // What the log still holds, up to a place in it: the mark each message was posted with, and the latest an
+      // edit from outside gave it. An edit written on the board changes nothing.
+      const fromLog = (upTo: number) => {
+        const posted = new Map<number, string | null>()
+        const edited = new Map<number, string>()
+        const rows = raw.prepare("select seq, type, principal, profile, data from events where type in ('message.posted', 'message.edited') and seq <= ? order by seq").iterate(upTo) as Iterable<{ seq: number; type: string; principal: string; profile: string | null; data: string }>
+        for (const row of rows) {
+          const data = JSON.parse(row.data) as Record<string, unknown>
+          const found = mark(row.type, row.principal, row.profile, data)
+          if (row.type === 'message.posted') posted.set(row.seq, found)
+          else if (found !== null && typeof data.id === 'number') edited.set(data.id, found)
+        }
+        return { posted, edited }
+      }
+      // A message whose post compaction removed is read from its row as the checkpoint kept it: imported, when a link
+      // names it under a sync whose name its principal is, or starts `<key>:user:`, as only sync writes; posted by
+      // an inbound webhook; or sent to a platform and edited before the compaction, when the log no longer says who
+      // edited it. That last is marked as from that platform, so a doubt counts against the words, never for them.
+      const links = raw.prepare('select key from links where message = ?')
+      const fromRow = (row: { id: number; principal: string; profile: string | null; edited_at: string | null }): string | null => {
+        const keys = (links.all(row.id) as { key: string }[]).map((link) => link.key).filter((key) => !key.endsWith('/files'))
+        if (row.profile === null) {
+          for (const key of keys) if (row.principal === key || row.principal.startsWith(`${key}:user:`)) return mark('message.posted', row.principal, null, { origin: { key } })
+        }
+        const posted = mark('message.posted', row.principal, row.profile, {})
+        if (posted !== null || row.edited_at === null || keys.length === 0) return posted
+        return JSON.stringify({ via: 'sync', source: keys.sort()[0] })
+      }
+      type Row = { id: number; principal: string; profile: string | null; edited_at: string | null }
+      const markOf = (log: ReturnType<typeof fromLog>, row: Row, base: (row: Row) => string | null) => log.edited.get(row.id) ?? (log.posted.has(row.id) ? log.posted.get(row.id)! : base(row))
+      // A compacted board's checkpoint keeps each message as a row: it gets its mark as of the checkpoint's seq, so
+      // a fold from it gives the tables below.
+      const kept = new Map<number, string | null>()
+      const point = raw.prepare('select seq from checkpoints').get() as { seq: number } | undefined
+      if (point) {
+        const before = fromLog(point.seq)
+        const rows = raw.prepare("select n, row from checkpoint_rows where name = 'messages'").all() as { n: number; row: string }[]
+        const keep = raw.prepare("update checkpoint_rows set row = ? where name = 'messages' and n = ?")
+        for (const saved of rows) {
+          const row = JSON.parse(saved.row) as Record<string, unknown>
+          row.untrusted = markOf(before, { id: row.id as number, principal: row.principal as string, profile: (row.profile as string | null) ?? null, edited_at: (row.edited_at as string | null) ?? null }, fromRow)
+          kept.set(row.id as number, row.untrusted as string | null)
+          keep.get(JSON.stringify(row), saved.n)
+        }
+      }
+      // Each message as the log has it; one whose post is gone starts from its checkpoint row's mark, as a fold does.
+      const all = fromLog(Number.MAX_SAFE_INTEGER)
+      const set = raw.prepare('update messages set untrusted = ? where id = ?')
+      for (const row of raw.prepare('select id, principal, profile, edited_at from messages').all() as Row[]) {
+        const found = markOf(all, row, (gone) => (kept.has(gone.id) ? kept.get(gone.id)! : fromRow(gone)))
+        if (found !== null) set.get(found, row.id)
+      }
+    },
+  },
 ]
 
 /** The version of the tables this muster uses: the last step's. A file with a newer one is refused. */

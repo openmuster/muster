@@ -1,7 +1,7 @@
 import type { FileStore } from '../store/files.ts'
 import { createHash } from 'node:crypto'
 import { Failure, misuse } from '../failure.ts'
-import { actorId, hopsOf, inScope, LIMITS, type Attachment, type By, type Caller, type Cause, type Message, type Permission } from '../model.ts'
+import { actorId, hopsOf, inScope, LIMITS, type Attachment, type By, type Caller, type Cause, type Message, type Permission, type Untrusted } from '../model.ts'
 import { append, type Draft } from '../store/log.ts'
 import { blocksIn } from './blocks.ts'
 import { readCause } from './causes.ts'
@@ -69,6 +69,7 @@ type MessageRow = {
   edited_at: string | null
   activity: number
   mentions: string
+  untrusted: string | null
 }
 
 export const toMessage = (db: Db, row: MessageRow): Message => ({
@@ -84,6 +85,7 @@ export const toMessage = (db: Db, row: MessageRow): Message => ({
   attachments: JSON.parse(row.attachments) as Attachment[],
   blocks: row.deleted === 1 ? [] : blocksIn(db, row.text),
   mentions: JSON.parse(row.mentions) as string[],
+  untrusted: row.untrusted === null ? null : (JSON.parse(row.untrusted) as Untrusted),
   revision: row.revision,
   deleted: row.deleted === 1,
   noSync: row.no_sync === 1,

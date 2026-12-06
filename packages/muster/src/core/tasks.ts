@@ -1,6 +1,6 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
 import { Failure, misuse } from '../failure.ts'
-import { actorId, channelPath, channelScope, inScope, KIND, labelFilter, labelKey, labelValue, LIMITS, matchesLabels, messageText, MODEL_USED, modelUsage, profileName, type By, type Caller, type Message, type ModelUsage } from '../model.ts'
+import { actorId, channelPath, channelScope, inScope, KIND, labelFilter, labelKey, labelValue, LIMITS, matchesLabels, messageText, MODEL_USED, modelUsage, profileName, type By, type Caller, type Message, type ModelUsage, type Untrusted } from '../model.ts'
 import { append, type Draft } from '../store/log.ts'
 import { allowed, appendAs, authorize, byOf, findMessage, fingerprintBy, limitOf, messageFor, once, type Context, type IdempotencyMatch } from './context.ts'
 import { hooks, post, reply, type PostRequest } from './messages.ts'
@@ -1220,8 +1220,11 @@ export function setNeeds(ctx: Context, caller: Caller, request: { id: number; ne
   })
 }
 
-/** A task with its first message: what it says, who it mentions as muster settled it, its labels, who made it and when. */
-export type TaskListing = Task & { text: string; mentions: string[]; labels: Record<string, string>; by: By; at: string }
+/**
+ * A task with its first message: what it says, who it mentions as muster settled it, its labels, who made it and
+ * when, and where its words came from when nobody on the board wrote them.
+ */
+export type TaskListing = Task & { text: string; mentions: string[]; labels: Record<string, string>; by: By; at: string; untrusted: Untrusted | null }
 
 /**
  * The tasks a caller may read, the first made first. With `latest` it is the `limit` last active instead,
@@ -1254,7 +1257,7 @@ export function list(
       more = true
       break
     }
-    tasks.push({ ...task, text: root.text, mentions: root.mentions, labels, by: root.by, at: root.at })
+    tasks.push({ ...task, text: root.text, mentions: root.mentions, labels, by: root.by, at: root.at, untrusted: root.untrusted })
   }
   if (!latest) return { tasks, more }
   // IDs are given in the order things were written, so a thread's newest message is its highest ID.

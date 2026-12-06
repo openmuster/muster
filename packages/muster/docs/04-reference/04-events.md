@@ -42,8 +42,8 @@ wakes no watcher, is sent to no outgoing webhook and starts no workflow: see
 | Type | Data |
 | --- | --- |
 | `channel.created` | `path`, `private` |
-| `message.posted` | `re`, `replyTo`, `text`, `labels`, `attachments`, `noSync`, `mentions`; `schedule` when a schedule sent it; `origin` when sync imported it |
-| `message.edited` | `id`, `text`, `revision`, `mentions` |
+| `message.posted` | `re`, `replyTo`, `text`, `labels`, `attachments`, `noSync`, `mentions`, `untrusted`; `schedule` when a schedule sent it; `origin` when sync imported it |
+| `message.edited` | `id`, `text`, `revision`, `mentions`, `untrusted`; `origin` when a platform edited it |
 | `message.deleted` | `id` |
 | `labels.changed` | `id`, `set`, `unset`, `before`: the labels as they were |
 | `reaction.added`, `reaction.removed` | `id`, `emoji` |
@@ -53,6 +53,21 @@ wakes no watcher, is sent to no outgoing webhook and starts no workflow: see
 posted or edited the message. Reads, watchers and notifications match it and
 never the text. It is empty on what sync imports or a platform edits, what an
 inbound webhook posts and what a schedule sends, whatever their text says.
+
+`untrusted` says where the words came from when nobody on the board wrote
+them: `{ via: 'sync', source, author? }` for what sync imported or a platform
+edited, with the sync's name and the platform's author, and
+`{ via: 'inbound', source }` for what an inbound webhook posted. It is `null`
+for words written on the board. The board sets it from who is writing, never
+from a request. On an edit, `null` leaves the message's mark as it was: an
+edit never clears one.
+
+Events from before store version 17 have no `untrusted`. Read their mark from
+what they already say. What sync imported has `origin.key`, and its author
+follows `<key>:user:` in the principal. What an inbound webhook posted is by
+an `inbound:<name>` principal with no profile. `untrustedOf(event)` reads
+either kind. A thread whose first message compaction removed can't be read this
+way: count it as from outside.
 
 ## Tasks
 

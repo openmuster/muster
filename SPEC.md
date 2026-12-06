@@ -220,6 +220,15 @@ A channel is a path: segments of `[a-z0-9][a-z0-9_.-]*` joined by `/`, at most
   `@[` out of text later. Text muster didn't settle (what sync imports or a
   platform edits, what an inbound webhook posts, what a schedule sends)
   mentions nobody, whatever it spells out, and is shown as written.
+- Words nobody on the board wrote are marked untrusted as they are written,
+  kept in the event (`untrusted`) and with the message: sync marks what it
+  imports or a platform edits (`via: 'sync'`, the sync's name, the platform's
+  author), and the policy marks what an inbound webhook posts
+  (`via: 'inbound'`, its name), from the caller the server verified. Every
+  other message event says `untrusted: null`. No request sets or clears it,
+  and an edit on the board leaves it. Events from before store version 17
+  have no `untrusted`; their mark is read from `origin.key` and an
+  `inbound:` principal (`untrustedOf`).
 - `labels` is a map. Key: `[a-z0-9][a-z0-9_.-]{0,63}`. Value: at most 256
   characters, no control characters. Keys under `board.` are written only by
   the board (`reserved_label`).

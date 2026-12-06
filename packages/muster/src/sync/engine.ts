@@ -5,7 +5,7 @@ import { findMessage } from '../core/context.ts'
 import { readBytes } from '../core/files.ts'
 import { head } from '../core/reads.ts'
 import { holdIfEdited } from '../core/tasks.ts'
-import { LIMITS, PROGRESS, labelKey, labelValue, type By } from '../model.ts'
+import { LIMITS, PROGRESS, labelKey, labelValue, type By, type Untrusted } from '../model.ts'
 import { append, toEvent } from '../store/log.ts'
 import { FILTERED, withLines } from './files.ts'
 import { DELIVERY_ATTEMPTS, IMPORT_ATTEMPTS, OUTAGE_MS, OUTAGE_PAUSE_MS, SEND_MS, isOutage, type Delivery, type Inbound, type Provider, type Received } from './types.ts'
@@ -301,6 +301,12 @@ function changedSince(ctx: Context, message: number, name: string, at: string | 
   return latest.at !== null && Date.parse(latest.at) > Date.parse(at)
 }
 
+/**
+ * The trust mark on what sync writes: the platform's words, from the sync by this name, by its author when the
+ * platform said one. Set here, as the message is written, and never by anyone after.
+ */
+const untrustedBy = (key: string, author: string | undefined): Untrusted => ({ via: 'sync', source: key, ...(author ? { author } : {}) })
+
 /** Imports one event. Returns a line saying so when it is late, and skipped. */
 function importOne(ctx: Context, provider: Provider, key: string, event: Inbound): string | undefined {
   // The app's own writes come back as webhooks; so does what the board itself delivered.
@@ -335,7 +341,7 @@ function importOne(ctx: Context, provider: Provider, key: string, event: Inbound
     const when = ctx.now().toISOString()
     if (event.kind === 'delete') append(ctx.db, { type: 'message.deleted', by: who, channel: target.channel, thread: target.thread, data: { id: target.id, origin: { key } } }, when)
     else if (event.text !== undefined && event.text !== target.text) {
-      append(ctx.db, { type: 'message.edited', by: who, channel: target.channel, thread: target.thread, data: { id: target.id, text: event.text, revision: target.revision + 1, mentions: [], origin: { key } } }, when)
+      append(ctx.db, { type: 'message.edited', by: who, channel: target.channel, thread: target.thread, data: { id: target.id, text: event.text, revision: target.revision + 1, mentions: [], untrusted: untrustedBy(key, event.author), origin: { key } } }, when)
       // A task's brief changed from outside is instructions nobody on the board wrote: its owner looks first.
       holdIfEdited(ctx, who, target, (draft) => append(ctx.db, draft, when))
     }
@@ -362,7 +368,7 @@ function importOne(ctx: Context, provider: Provider, key: string, event: Inbound
         by: { principal: event.parent.author ? `${key}:user:${event.parent.author}` : key, profile: null },
         channel,
         thread: 'self',
-        data: { re: null, replyTo: null, text, labels: { ...taken({ source: key, ...event.parent.labels }), source: key }, attachments: [], noSync: false, mentions: [], origin: { key, external: event.thread, thread: event.thread, place: event.place } },
+        data: { re: null, replyTo: null, text, labels: { ...taken({ source: key, ...event.parent.labels }), source: key }, attachments: [], noSync: false, mentions: [], untrusted: untrustedBy(key, event.parent.author), origin: { key, external: event.thread, thread: event.thread, place: event.place } },
       },
       at,
     )
@@ -404,7 +410,7 @@ function importOne(ctx: Context, provider: Provider, key: string, event: Inbound
         by,
         channel,
         thread: 'self',
-        data: { re: null, replyTo: null, text: event.kind === 'root' ? text : (event.text ?? ''), labels: { ...taken({ source: key, ...(event.labels ?? {}) }), source: key }, attachments: event.kind === 'root' ? attachments : [], noSync: false, mentions: [], origin: { key, external: event.kind === 'root' ? event.external : event.thread, thread: event.thread, place: event.place } },
+        data: { re: null, replyTo: null, text: event.kind === 'root' ? text : (event.text ?? ''), labels: { ...taken({ source: key, ...(event.labels ?? {}) }), source: key }, attachments: event.kind === 'root' ? attachments : [], noSync: false, mentions: [], untrusted: untrustedBy(key, event.author), origin: { key, external: event.kind === 'root' ? event.external : event.thread, thread: event.thread, place: event.place } },
       },
       at,
     )
@@ -419,7 +425,7 @@ function importOne(ctx: Context, provider: Provider, key: string, event: Inbound
       by,
       channel: parent.channel,
       thread: parent.thread,
-      data: { re: parent.thread, replyTo: null, text, labels: {}, attachments, noSync: false, mentions: [], origin: { key, external: event.external, thread: event.thread, place: event.place } },
+      data: { re: parent.thread, replyTo: null, text, labels: {}, attachments, noSync: false, mentions: [], untrusted: untrustedBy(key, event.author), origin: { key, external: event.external, thread: event.thread, place: event.place } },
     },
     at,
   )
