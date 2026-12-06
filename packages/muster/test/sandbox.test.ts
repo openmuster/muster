@@ -1036,7 +1036,7 @@ describe('sandboxSupport', () => {
     }
   })
   // Links, which Windows makes only with a privilege.
-  it.skipIf(WINDOWS)("agentPath leaves out each PATH entry in a folder the agent may write, as given or through a link, and keeps the rest as given, in order", () => {
+  it.skipIf(WINDOWS)("agentPath leaves out each PATH entry in a folder the agent may write, as given or through a link, and each that isn't absolute, and keeps the rest as given, in order", () => {
     const dir = realpathSync(tempDir())
     const work = join(dir, 'work')
     const bin = join(work, 'node_modules', '.bin')
@@ -1050,9 +1050,12 @@ describe('sandboxSupport', () => {
     symlinkSync(outside, out)
     const later = join(work, 'later', 'bin')
     const path = [bin, outside, into, 'relative', '', out, later, `${outside}/`].join(delimiter)
-    expect(agentPath(path, [work, join(dir, 'board')])).toEqual({ path: [outside, 'relative', '', `${outside}/`].join(delimiter), left: [bin, into, out, later] })
-    expect(agentPath(path, [])).toEqual({ path, left: [] })
-    expect(agentPath('', [work])).toEqual({ path: '', left: [] })
+    // Relative and empty entries are left out too: `path_relative` refuses them first.
+    expect(agentPath(path, [work, join(dir, 'board')])).toEqual({ path: [outside, `${outside}/`].join(delimiter), left: [bin, into, 'relative', '', out, later] })
+    expect(agentPath(path, [])).toEqual({ path: [bin, outside, into, out, later, `${outside}/`].join(delimiter), left: ['relative', ''] })
+    // An empty PATH is one empty entry; no PATH is none.
+    expect(agentPath('', [work])).toEqual({ path: '', left: [''] })
+    expect(agentPath(undefined, [work])).toEqual({ path: '', left: [] })
   })
   it('has no sandbox elsewhere', () => {
     const r = sandboxSupport({ platform: 'win32' })

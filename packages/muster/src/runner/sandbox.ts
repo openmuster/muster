@@ -24,12 +24,16 @@ export type AgentPath = { path: string; left: string[] }
  * The PATH a sandboxed agent gets, and that muster finds what it runs for that run on: `path` without each entry that is or lies in
  * one of `folders`, the folders the agent works in or may write, as given or through its links (see `liesIn`). Claude Code looks its
  * own programs up on that PATH (git; bwrap and socat on Linux) before it enters its sandbox: one the agent left in such a folder,
- * node_modules/.bin under direnv or mise, would run outside it. The rest keep their order, as given. `left` is what was left out.
+ * node_modules/.bin under direnv or mise, would run outside it. So is each entry that isn't absolute. The rest keep their order, as
+ * given. `left` is what was left out.
  */
-export function agentPath(path: string, folders: string[]): AgentPath {
+export function agentPath(path: string | undefined, folders: string[]): AgentPath {
+  // No PATH at all names no folder, and the agent gets none.
+  if (path === undefined) return { path: '', left: [] }
   const entries = path.split(delimiter)
   const named = pathFolders(path)
-  const out = entries.map((_, i) => isAbsolute(named[i]!) && liesIn(named[i]!, folders))
+  // Not absolute (relative, or empty): a folder found from wherever a program runs. `path_relative` refuses it first.
+  const out = entries.map((_, i) => !isAbsolute(named[i]!) || liesIn(named[i]!, folders))
   return { path: entries.filter((_, i) => !out[i]).join(delimiter), left: named.filter((_, i) => out[i]) }
 }
 

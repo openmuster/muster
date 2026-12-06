@@ -2758,7 +2758,7 @@ async function runAgent(run: Run, parsed: Parsed, onKind?: (kind: string) => voi
   // up the programs it runs outside its sandbox on it, and muster finds git, the agent's CLI and bwrap on it too: one list. Made for a
   // bypassed run as well, which outside text may sandbox; an unsandboxed agent keeps the run's PATH.
   const agentFolders = [cwd, ...writable, ...(clones ? [clones] : [])]
-  const sandboxPath = agentPath(pathOf(run.io.env) ?? '', agentFolders)
+  const sandboxPath = agentPath(pathOf(run.io.env), agentFolders)
   // The git a sandbox's planning asks, found once by its absolute path, never in a folder the agent works in or writes: one the agent
   // left there on PATH (node_modules/.bin) would run outside the sandbox, on this round or the next. When that is the only git,
   // --sandbox is refused, before the claim; a bypassed run asks no git, and is held if outside text sandboxes it.
