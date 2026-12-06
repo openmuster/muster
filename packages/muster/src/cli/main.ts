@@ -52,7 +52,7 @@ import { AGENTS, generic, isSessionId } from '../runner/agents.ts'
 import { KEEP_LOGS_MS, agentEnv, runLocal } from '../runner/local.ts'
 import { CHECK_NEEDS_TRUST, CHECK_UNAVAILABLE, UNVERIFIED, UNVERIFIED_REPLY, verifyUntilDone } from '../runner/verify.ts'
 import { failIdle, idleTimeout } from '../runner/idle.ts'
-import { boardMark, closeTree, importBranch, importReason, listTrees, movedReason, movedRefs, openTreeOr, planTree, pruneTrees, refsOf, refuseWritableRoot, repoOf, type TreeRow, workspaceRoot } from '../runner/worktrees.ts'
+import { boardMark, closeTree, importBranch, importReason, listTrees, movedReason, movedRefs, openTreeOr, planTree, pruneTrees, refsOf, refuseWritableRoot, repoOf, type TreePlan, type TreeRow, workspaceRoot } from '../runner/worktrees.ts'
 import { resolve as resolvePath } from 'node:path'
 import { http } from '../backend/http.ts'
 import { openBoard, whereOf } from './open.ts'
@@ -63,7 +63,7 @@ import { armInbound } from '../serve/inbound.ts'
 import { actorId, fileName, INVISIBLE, parseCause, profileName, WAKE_REFUSED, type ModelUsage } from '../model.ts'
 import { fileURLToPath } from 'node:url'
 import { homedir } from 'node:os'
-import { dirname, join, sep } from 'node:path'
+import { delimiter, dirname, isAbsolute, join, sep } from 'node:path'
 
 export type Io = {
   out: (text: string) => void
@@ -2248,17 +2248,40 @@ function realish(path: string): string {
 }
 
 /**
- * Refuses, before anything is claimed, a confined run on a board whose folder holds what muster runs or trusts outside the agent's
- * sandbox: muster's config folder (`board.ts`, the module `mu serve` and `mu daemon` run, `workflows.json`, `keys/`), the home
- * folder, and what `also` names (the module `MUSTER_MODULE` names, and with `--task-worktree` the repository, which only muster
- * writes). The agent may write the board's folder, and so all of those.
+ * What a board's folder holds that muster runs or trusts outside a confined agent's sandbox, and the agent may then write: muster's
+ * config folder (`board.ts`, the module `mu serve` and `mu daemon` run, `workflows.json`, `keys/`), the home folder, and what `also`
+ * names (`hostPaths`). As given, so the caller can say which. None, undefined; an empty name is no name, as `chooseModule` reads
+ * an empty `MUSTER_MODULE`.
+ *
+ * A path is held when it lies in the folder as given or where its links end, the folder taken both ways too. A link in the
+ * board's folder that points out is held: the agent could point it somewhere else, and muster, or you, would follow it there.
  */
-function refuseHostFolder(boardDir: string, also: readonly (string | undefined)[]): void {
-  const folder = realish(resolvePath(boardDir))
-  const held = [configDir(), homedir(), ...also.filter((path): path is string => path !== undefined)].find((path) => {
-    const real = realish(resolvePath(path))
-    return real === folder || real.startsWith(folder.endsWith(sep) ? folder : folder + sep)
+function hostHeld(boardDir: string, also: readonly (string | undefined)[]): string | undefined {
+  const given = resolvePath(boardDir)
+  const folders = [given, realish(given)]
+  const inside = (path: string) => folders.some((folder) => path === folder || path.startsWith(folder.endsWith(sep) ? folder : folder + sep))
+  return [configDir(), homedir(), ...also.filter((path): path is string => Boolean(path))].find((path) => {
+    const at = resolvePath(path)
+    return inside(at) || inside(realish(at))
   })
+}
+
+/**
+ * What a run names that muster runs or trusts outside a confined agent, for `hostHeld`: the module `MUSTER_MODULE` names (a
+ * daemon's workers get the one it runs), with `--task-worktree` the repository and the `--cwd` it was found from (a link the
+ * agent could point at another repository), the repository `--worktree` names (`git worktree add` runs its hooks), and each
+ * `PATH` folder, where muster's git, the check and the next run's agent are found.
+ */
+function hostPaths(run: Run, parsed: Parsed, planned: TreePlan | null): (string | undefined)[] {
+  const worktree = str(parsed.flags, 'worktree')
+  // Only absolute entries: a relative one names a different folder from each working folder, so it names no one folder here.
+  const path = (run.io.env.PATH ?? '').split(delimiter).filter((entry) => isAbsolute(entry))
+  return [run.io.env.MUSTER_MODULE, ...(planned ? [planned.repo, resolvePath(str(parsed.flags, 'cwd') ?? process.cwd())] : []), worktree === undefined ? undefined : resolvePath(worktree), ...path]
+}
+
+/** Refuses, before anything is claimed, a confined run on a board whose folder holds what `hostHeld` looks for. */
+function refuseHostFolder(boardDir: string, also: readonly (string | undefined)[]): void {
+  const held = hostHeld(boardDir, also)
   if (held === undefined) return
   throw new Failure('board_folder_unsafe', `The board's folder ${boardDir} holds ${held}, which a confined agent may then write, and muster runs or trusts it outside the agent's sandbox.`, { hint: 'Keep the board in a folder of its own: --dir <dir> or MUSTER_DIR.', exit: 2 })
 }
@@ -2281,7 +2304,7 @@ async function runAgent(run: Run, parsed: Parsed, onKind?: (kind: string) => voi
   // not board.ts (the module `mu serve` and `mu daemon` run), workflows.json or keys/.
   const granted = me.mode === 'file' ? [resolvePath(me.where, '..'), join(configDir(), 'claims')] : []
   // Before the claim: a confined agent may write the board's folder, so it must not hold what muster runs or trusts outside the agent.
-  if (me.mode === 'file' && !on(parsed.flags, 'bypass-permissions')) refuseHostFolder(granted[0]!, [run.io.env.MUSTER_MODULE, planned?.repo])
+  if (me.mode === 'file' && !on(parsed.flags, 'bypass-permissions')) refuseHostFolder(granted[0]!, hostPaths(run, parsed, planned))
   for (const folder of granted) mkdirSync(folder, { recursive: true, mode: 0o700 })
   // Before the claim: a confined agent that could write where task worktrees go could change another task's.
   if (planned && !on(parsed.flags, 'bypass-permissions')) refuseWritableRoot(planned, granted)

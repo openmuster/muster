@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { describe, expect, it } from 'vitest'
@@ -144,6 +144,51 @@ describe('mu run', () => {
     // Run with --bypass-permissions, the agent may write anything already: nothing is refused.
     const bypass = await cli(dir, ['run', '1', '--agent', 'codex', '--cwd', dir, '--bypass-permissions'], { env: { ...env, MUSTER_DIR: join(dir, 'config') } })
     expect(bypass.code).toBe(0)
+    expect(existsSync(join(dir, 'codex.ran'))).toBe(true)
+  })
+
+  it("refuses, before it claims, a board's folder that holds a link pointing out, a --worktree repository or a PATH folder; an empty MUSTER_MODULE names nothing", async () => {
+    const dir = tempDir()
+    const env = fakes(dir, { codex: [`cat >/dev/null; touch ${dir}/codex.ran`, 'mu tasks complete $MUSTER_TASK "done" >/dev/null', `echo '{"type":"turn.completed","usage":{}}'`].join('\n') })
+    const repoAt = (path: string) => {
+      mkdirSync(path, { recursive: true })
+      for (const args of [['init', '-q', '-b', 'main'], ['-c', 'user.email=ada@example.com', '-c', 'user.name=Ada', '-c', 'commit.gpgsign=false', 'commit', '-q', '--allow-empty', '-m', 'first']]) execFileSync('git', ['-C', path, ...args], { stdio: 'pipe' })
+      return path
+    }
+    // The board's folder, and what lies outside it: a module, a config folder and a repository, each reached through a link in
+    // the board's folder that the agent could point somewhere else. Each link's target is there, so it is followed.
+    const team = join(dir, 'team')
+    const outside = join(dir, 'outside')
+    mkdirSync(join(outside, 'muster'), { recursive: true })
+    mkdirSync(team)
+    writeFileSync(join(outside, 'board.ts'), 'export default {}\n')
+    symlinkSync(join(outside, 'board.ts'), join(team, 'board.ts'))
+    symlinkSync(join(outside, 'muster'), join(team, 'config'))
+    symlinkSync(repoAt(join(outside, 'web')), join(team, 'web'))
+    // In the board's folder itself: a repository that --worktree names, and a folder on PATH.
+    const api = repoAt(join(team, 'api'))
+    mkdirSync(join(team, 'bin'))
+    await cli(dir, ['tasks', 'create', 'work', 't'], { env: { ...env, MUSTER_DIR: team } })
+    const cases: [Record<string, string>, string[], string][] = [
+      [{ MUSTER_MODULE: join(team, 'board.ts') }, ['--cwd', dir], join(team, 'board.ts')],
+      [{ MUSTER_CONFIG: join(team, 'config') }, ['--cwd', dir], join(team, 'config')],
+      [{}, ['--cwd', join(team, 'web'), '--task-worktree'], join(team, 'web')],
+      [{}, ['--cwd', join(dir, 'wt'), '--worktree', api], api],
+      [{ PATH: `${join(team, 'bin')}:${env.PATH}` }, ['--cwd', dir], join(team, 'bin')],
+    ]
+    for (const [extra, args, held] of cases) {
+      const at = { ...env, MUSTER_DIR: team, ...extra }
+      const run = await cli(dir, ['run', '1', '--agent', 'codex', ...args, '--json'], { env: at })
+      const error = run.stderr ? JSON.parse(run.stderr).error : null
+      expect([run.code, error?.reason, error?.message], held).toEqual([2, 'board_folder_unsafe', `The board's folder ${team} holds ${held}, which a confined agent may then write, and muster runs or trusts it outside the agent's sandbox.`])
+      // Refused before anything is made: no claim, and no claims folder.
+      expect(existsSync(join(dir, 'codex.ran'))).toBe(false)
+      expect(existsSync(join(extra.MUSTER_CONFIG ?? join(dir, 'config'), 'claims')), held).toBe(false)
+      expect(JSON.parse((await cli(dir, ['tasks', '--state', 'all', '--json'], { env: at })).stdout).tasks[0]).toMatchObject({ state: 'ready' })
+    }
+    // An empty MUSTER_MODULE is no module, as the daemon reads it: not the folder `mu run` is started in, here the board's.
+    const run = await cli(dir, ['run', '1', '--agent', 'codex', '--cwd', dir], { env: { ...env, MUSTER_DIR: team, MUSTER_MODULE: '' }, cwd: team })
+    expect([run.code, run.stderr]).toEqual([0, ''])
     expect(existsSync(join(dir, 'codex.ran'))).toBe(true)
   })
 
