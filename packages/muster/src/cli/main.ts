@@ -2343,10 +2343,12 @@ function gitFolders(path: string): string[] {
  * hooks), and each `PATH` folder, where muster's git, the check and the next run's agent are found.
  */
 function hostPaths(run: Run, parsed: Parsed, planned: TreePlan | null): (string | undefined)[] {
+  const cwd = resolvePath(str(parsed.flags, 'cwd') ?? process.cwd())
   const worktree = str(parsed.flags, 'worktree')
-  // Only absolute entries: a relative one names a different folder from each working folder, so it names no one folder here.
-  const path = (run.io.env.PATH ?? '').split(delimiter).filter((entry) => isAbsolute(entry))
-  return [run.io.env.MUSTER_MODULE, ...(planned ? [planned.repo, resolvePath(str(parsed.flags, 'cwd') ?? process.cwd())] : []), ...(worktree === undefined ? [] : [resolvePath(worktree), ...gitFolders(worktree)]), ...path]
+  // A relative entry is found from the folder a program runs in: the run's, and this process's. An empty one is that folder.
+  const from = (base: string, entry: string) => (entry === '' || entry === '.' ? base : `${base}${sep}${entry}`)
+  const path = run.io.env.PATH === undefined ? [] : run.io.env.PATH.split(delimiter).flatMap((entry) => (isAbsolute(entry) ? [entry] : [from(cwd, entry), from(process.cwd(), entry)]))
+  return [run.io.env.MUSTER_MODULE, ...(planned ? [planned.repo, cwd] : []), ...(worktree === undefined ? [] : [resolvePath(worktree), ...gitFolders(worktree)]), ...path]
 }
 
 /** Refuses, before anything is claimed, a confined run on a board whose folder holds what `hostHeld` looks for. */

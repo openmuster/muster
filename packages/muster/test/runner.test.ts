@@ -173,12 +173,13 @@ describe('mu run', () => {
     // A loop of links, which no one can say where it leads.
     symlinkSync(join(outside, 'loop-b'), join(outside, 'loop-a'))
     symlinkSync(join(outside, 'loop-a'), join(outside, 'loop-b'))
-    // In the board's folder itself: a repository that --worktree names and a folder on PATH. The repository's
+    // In the board's folder itself: a repository that --worktree names, a folder on PATH, and a working folder. The repository's
     // linked worktree is outside it, and runs the repository's hooks.
     const api = repoAt(join(team, 'api'))
     const linked = join(outside, 'api-wt')
     execFileSync('git', ['-C', api, 'worktree', 'add', '-q', linked], { stdio: 'pipe' })
     mkdirSync(join(team, 'bin'))
+    mkdirSync(join(team, 'work'))
     await cli(dir, ['tasks', 'create', 'work', 't'], { env: { ...env, MUSTER_DIR: team } })
     const cases: [Record<string, string>, string[], string][] = [
       [{ MUSTER_MODULE: join(team, 'board.ts') }, ['--cwd', dir], join(team, 'board.ts')],
@@ -189,6 +190,9 @@ describe('mu run', () => {
       [{}, ['--cwd', join(dir, 'wt'), '--worktree', api], api],
       [{}, ['--cwd', join(dir, 'wt'), '--worktree', linked], realpathSync(api)],
       [{ PATH: `${join(team, 'bin')}:${env.PATH}` }, ['--cwd', dir], join(team, 'bin')],
+      // A relative PATH entry is found from the run's working folder; an empty one is that folder.
+      [{ PATH: `.:${env.PATH}` }, ['--cwd', join(team, 'work')], join(team, 'work')],
+      [{ PATH: `:${env.PATH}` }, ['--cwd', join(team, 'work')], join(team, 'work')],
       // On a disk that ignores case, the module's link reached in another case is the same link.
       ...(existsSync(join(dir, 'TEAM')) ? [[{ MUSTER_MODULE: join(dir, 'TEAM', 'board.ts') }, ['--cwd', dir], join(dir, 'TEAM', 'board.ts')] as [Record<string, string>, string[], string]] : []),
     ]
@@ -202,8 +206,10 @@ describe('mu run', () => {
       expect(existsSync(join(extra.MUSTER_CONFIG ?? join(dir, 'config'), 'claims')), held).toBe(false)
       expect(JSON.parse((await cli(dir, ['tasks', '--state', 'all', '--json'], { env: at })).stdout).tasks[0]).toMatchObject({ state: 'ready' })
     }
-    // An empty MUSTER_MODULE is no module, as the daemon reads it: not the folder `mu run` is started in, here the board's.
-    const run = await cli(dir, ['run', '1', '--agent', 'codex', '--cwd', dir], { env: { ...env, MUSTER_DIR: team, MUSTER_MODULE: '' }, cwd: team })
+    // An empty MUSTER_MODULE is no module, as the daemon reads it: not the folder `mu run` is started in, here the board's. Its PATH
+    // has no relative entry, which would be found from that folder too.
+    const absolute = env.PATH.split(':').filter((entry) => entry.startsWith('/')).join(':')
+    const run = await cli(dir, ['run', '1', '--agent', 'codex', '--cwd', dir], { env: { ...env, PATH: absolute, MUSTER_DIR: team, MUSTER_MODULE: '' }, cwd: team })
     expect([run.code, run.stderr]).toEqual([0, ''])
     expect(existsSync(join(dir, 'codex.ran'))).toBe(true)
   })
