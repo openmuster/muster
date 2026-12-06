@@ -3,7 +3,7 @@ import { randomBytes } from 'node:crypto'
 import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { boardMark, closeTree, defaultRoot, importBranch, listTrees, movedRefs, openTree, planTree, pruneTrees, refsOf, refuseWritableRoot, removeTree, repoOf, treeFolder, unpushed, workspaceRoot } from '../src/runner/worktrees.ts'
+import { boardMark, closeTree, commonByShape, defaultRoot, gitFolders, importBranch, listTrees, movedRefs, openTree, planTree, pruneTrees, refsOf, refuseWritableRoot, removeTree, repoOf, treeFolder, unpushed, workspaceRoot } from '../src/runner/worktrees.ts'
 import { board, file } from '../src/index.ts'
 import { fold, tables } from '../src/store/fold.ts'
 import { openDb } from '../src/store/sqlite.ts'
@@ -235,41 +235,94 @@ describe('task worktrees', () => {
     expect(movedRefs(at, before)).toEqual([`refs/heads/muster/${M}/1`, `refs/heads/muster/${M}/2`, 'refs/tags/v9'])
   })
 
-  it("muster's own git in a repository a run planned is pinned to its git folder: a commondir written there later gets it no config, objects or lock of its own, and the refs check and import fail closed", () => {
+  /** A repository with refs, config and objects of its own, as a `commondir` planted in the repository's `.git` could name it. */
+  const lure = (at: string) => {
+    const evil = join(dirname(at), 'evil')
+    git(dirname(at), 'init', '-q', '--bare', evil)
+    return evil
+  }
+  /** Nothing of muster's is in `evil`: no lock or view, no ref, no object. */
+  const untouched = (evil: string) => {
+    expect(existsSync(join(evil, 'muster'))).toBe(false)
+    expect(git(evil, 'for-each-ref')).toBe('')
+    expect(git(evil, 'count-objects')).toBe('0 objects, 0 kilobytes')
+  }
+  /**
+   * Runs `body` with a `git` first on PATH that does `script` and then runs the real git: what muster runs, as a person can't see
+   * it. `script` sees the arguments as "$@".
+   */
+  const shimmed = <T,>(script: string, body: () => T): T => {
+    const real = execFileSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim()
+    const bin = join(tempDir(), 'bin')
+    mkdirSync(bin)
+    writeFileSync(join(bin, 'git'), `#!/bin/sh\n${script}\nexec ${real} "$@"\n`)
+    chmodSync(join(bin, 'git'), 0o755)
+    const path = process.env.PATH
+    process.env.PATH = `${bin}:${path}`
+    try {
+      return body()
+    } finally {
+      process.env.PATH = path
+    }
+  }
+  const unsafeAt = (file: string) => expect.objectContaining({ reason: 'commondir_unsafe', exit: 2, data: { path: file } })
+
+  it("a commondir in the repository's .git refuses muster's git there before any runs: the plan, the refs check and the import throw, and nothing is written where it points", () => {
     const at = repo()
-    expect(planTree({ on: true, cwd: at, where: 'local' })?.repo).toBe(at)
+    const tree = openTree({ repo: at, board: B, task: 1, base: 'main' })
+    const before = refsOf(at)
+    commit(tree.path, 'one.txt', '1\n')
+    const made = git(at, 'rev-parse', `refs/heads/${tree.branch}`)
+    const evil = lure(at)
+    // Its config says the task's branch was last set to the clone's commit, which would let the import through.
+    git(evil, 'config', `branch.${tree.branch}.musterTip`, git(tree.path, 'rev-parse', 'HEAD'))
+    const planted = join(at, '.git', 'commondir')
+    writeFileSync(planted, `${evil}\n`)
+    const ran = join(dirname(at), 'ran')
+    try {
+      shimmed(`echo "$*" >> ${ran}`, () => {
+        for (const step of [() => planTree({ on: true, cwd: at, where: 'local' }), () => repoOf(at), () => refsOf(at), () => movedRefs(at, before), () => importBranch(at, tree)]) expect(step).toThrow(unsafeAt(planted))
+      })
+      // No git ran at all: each look was made on the filesystem.
+      expect(existsSync(ran)).toBe(false)
+    } finally {
+      rmSync(planted)
+    }
+    untouched(evil)
+    // The repository is as it was, and once the file is gone muster goes on as before.
+    expect(git(at, 'rev-parse', `refs/heads/${tree.branch}`)).toBe(made)
+    expect(movedRefs(at, before)).toEqual([])
+    bring(at, tree)
+  })
+
+  it("a commondir made between muster's look and git's own read is never followed: the import's fetch at that instant writes nothing where it points, and the branch lands in the repository or the refs check holds it", () => {
+    const at = repo()
     const tree = openTree({ repo: at, board: B, task: 1, base: 'main' })
     const before = refsOf(at)
     commit(tree.path, 'one.txt', '1\n')
     const tip = git(tree.path, 'rev-parse', 'HEAD')
-    const made = git(at, 'rev-parse', `refs/heads/${tree.branch}`)
-    // A repository with refs, config and objects of its own, named by a commondir as a sandboxed agent on Linux could write it.
-    // Its config says the task's branch was last set to the clone's commit, which would let the import through.
-    const evil = join(dirname(at), 'evil')
-    git(dirname(at), 'init', '-q', '--bare', evil)
-    git(evil, 'config', `branch.${tree.branch}.musterTip`, tip)
-    writeFileSync(join(at, '.git', 'commondir'), `${evil}\n`)
+    const evil = lure(at)
+    const planted = join(at, '.git', 'commondir')
+    // The git that fetches makes the file just before it starts: after muster looked, before git reads its git folder.
+    let threw: unknown
     try {
-      // Git that isn't pinned follows it, for its config and its refs.
-      expect(git(at, 'config', '--get', `branch.${tree.branch}.musterTip`)).toBe(tip)
-      expect(git(at, 'for-each-ref')).toBe('')
-      // git's files ref store reads the commondir file whatever GIT_COMMON_DIR says, so muster's reads of the refs go there too:
-      // the refs check sees every ref moved, which holds the task, and the import is refused, as the branch isn't where the
-      // repository's own config says muster last set it.
-      expect(movedRefs(at, before)).toEqual(['refs/heads/main', `refs/heads/${tree.branch}`])
-      expect(importBranch(at, tree)).toEqual({ imported: false, why: `${tree.branch} in the repository was changed since muster last set it` })
+      shimmed(`case "$*" in *" fetch "*) printf '%s\\n' ${evil} > ${planted};; esac`, () => {
+        try {
+          importBranch(at, tree)
+        } catch (error) {
+          threw = error
+        }
+      })
     } finally {
-      rmSync(join(at, '.git', 'commondir'))
+      rmSync(planted, { force: true })
     }
-    // Nothing was written there: no lock or view of muster's, no ref, no object.
-    expect(existsSync(join(evil, 'muster'))).toBe(false)
-    expect(git(evil, 'for-each-ref')).toBe('')
-    expect(git(evil, 'count-objects')).toBe('0 objects, 0 kilobytes')
-    // And the repository is as it was: the branch where muster made it, the clone's commit not brought in.
-    expect(git(at, 'rev-parse', `refs/heads/${tree.branch}`)).toBe(made)
-    expect(movedRefs(at, before)).toEqual([])
-    bring(at, tree)
+    // muster's next look found it, so the import didn't say it was done.
+    expect(threw).toEqual(unsafeAt(planted))
+    untouched(evil)
+    // The fetch took git's folder from muster's view, not from the file: the branch is in the repository. muster recorded no new tip
+    // for it, so the refs check names it, and a run holds the task.
     expect(git(at, 'rev-parse', `refs/heads/${tree.branch}`)).toBe(tip)
+    expect(movedRefs(at, before)).toEqual([`refs/heads/${tree.branch}`])
   })
 
   it("the default folder is .muster/worktrees, or .muster-worktrees beside it when the board's folder would hold that", () => {
@@ -573,6 +626,76 @@ describe('task worktrees', () => {
 })
 
 const verifier = () => randomBytes(24).toString('base64url')
+
+describe("a git folder's commondir, judged by its shape", () => {
+  const unsafeAt = (file: string) => expect.objectContaining({ reason: 'commondir_unsafe', exit: 2, data: { path: file } })
+
+  it('takes the commondir git makes, in a linked worktree of a repository, of a bare one, and of a submodule', () => {
+    const at = repo()
+    const main = join(at, '.git')
+    // git worktree add writes `../..` in `<common>/worktrees/<id>/commondir`, relative paths asked for or not.
+    git(at, 'worktree', 'add', '-q', join(dirname(at), 'wt'), '-b', 'wt')
+    git(at, '-c', 'worktree.useRelativePaths=true', 'worktree', 'add', '-q', join(dirname(at), 'rel'), '-b', 'rel')
+    for (const tree of ['wt', 'rel']) expect(gitFolders(join(dirname(at), tree))).toEqual({ gitDir: join(main, 'worktrees', tree), common: join(main, 'worktrees', tree, '..', '..') })
+    expect(commonByShape(join(main, 'worktrees', 'wt'))).toBe(join(main, 'worktrees', 'wt', '..', '..'))
+    expect(gitFolders(at)).toEqual({ gitDir: main, common: main })
+    expect(gitFolders(join(main, 'refs'))).toEqual({ gitDir: main, common: main })
+    const bare = join(dirname(at), 'bare.git')
+    git(dirname(at), 'clone', '-q', '--bare', at, bare)
+    git(bare, 'worktree', 'add', '-q', join(dirname(at), 'bwt'), 'main')
+    expect(gitFolders(bare)).toEqual({ gitDir: bare, common: bare })
+    expect(realpathSync(gitFolders(join(dirname(at), 'bwt'))!.common)).toBe(realpathSync(bare))
+    expect(gitFolders(dirname(dirname(at)))).toBeUndefined()
+  })
+
+  it("refuses one anywhere git doesn't make one, or naming another folder, as a file, a folder or a link, before git runs", () => {
+    const at = repo()
+    const main = join(at, '.git')
+    git(at, 'worktree', 'add', '-q', join(dirname(at), 'wt'), '-b', 'wt')
+    const evil = join(dirname(at), 'evil')
+    git(dirname(at), 'init', '-q', '--bare', evil)
+    const own = join(main, 'worktrees', 'wt', 'commondir')
+    const cases: [string, () => void][] = [
+      // In a repository's .git, even one naming the repository's own folder, and as git would write it.
+      [join(main, 'commondir'), () => writeFileSync(join(main, 'commondir'), `${evil}\n`)],
+      [join(main, 'commondir'), () => writeFileSync(join(main, 'commondir'), '.\n')],
+      [join(main, 'commondir'), () => mkdirSync(join(main, 'commondir'))],
+      [join(main, 'commondir'), () => symlinkSync(join(evil, 'HEAD'), join(main, 'commondir'))],
+      // In a linked worktree's folder: naming another folder, as a folder, as a link, or empty.
+      [own, () => writeFileSync(own, `${evil}\n`)],
+      [own, () => (rmSync(own), mkdirSync(own))],
+      [own, () => (rmSync(own), symlinkSync(join(main, 'HEAD'), own))],
+      [own, () => writeFileSync(own, '\n')],
+    ]
+    for (const [file, plant] of cases) {
+      const kept = existsSync(own) && lstatSync(own).isFile() ? readFileSync(own, 'utf8') : '../..\n'
+      plant()
+      try {
+        expect(() => gitFolders(file === own ? join(dirname(at), 'wt') : at)).toThrow(unsafeAt(file))
+      } finally {
+        rmSync(file, { recursive: true, force: true })
+        if (file === own) writeFileSync(own, kept)
+      }
+    }
+    expect(gitFolders(join(dirname(at), 'wt'))?.gitDir).toBe(join(main, 'worktrees', 'wt'))
+  })
+
+  it("refuses a .git that is a git folder only through its commondir, and one in a task clone's .git", () => {
+    const dir = tempDir()
+    const evil = join(dir, 'evil')
+    git(dir, 'init', '-q', '--bare', evil)
+    // A HEAD and a commondir, and no objects or refs of its own: to git a git folder, whose config and refs are evil's.
+    const top = join(dir, 'top')
+    mkdirSync(join(top, '.git'), { recursive: true })
+    writeFileSync(join(top, '.git', 'HEAD'), 'ref: refs/heads/main\n')
+    writeFileSync(join(top, '.git', 'commondir'), `${evil}\n`)
+    expect(() => gitFolders(join(top))).toThrow(unsafeAt(join(top, '.git', 'commondir')))
+    const at = repo()
+    const tree = openTree({ repo: at, board: B, task: 1, base: 'main' })
+    writeFileSync(join(tree.path, '.git', 'commondir'), '../..\n')
+    expect(() => gitFolders(tree.path)).toThrow(unsafeAt(join(tree.path, '.git', 'commondir')))
+  })
+})
 
 describe('a task worked in a task workspace', () => {
   /** A task claimed as `mu run --task-worktree` claims it: with a verifier, for a workspace. */

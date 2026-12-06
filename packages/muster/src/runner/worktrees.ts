@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
-import { appendFileSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { accessSync, appendFileSync, closeSync, constants, existsSync, fstatSync, linkSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import { Failure, misuse } from '../failure.ts'
 
@@ -18,12 +18,15 @@ export const SIBLING_ROOT = '.muster-worktrees'
 
 /**
  * Git as muster runs it. A task's agent writes all of its clone, `.git` included, so nothing it could have
- * set runs code here: hooks, fsmonitor, an ssh command, an external diff and a pager are turned off for each
- * call, no config but the repository's own is read (not the machine's, not the user's global one), no
- * replace ref is honoured, nothing is fetched lazily, and no `GIT_*` variable of this process's own reaches
- * git. muster never runs git with a clone's own `.git` as its git folder: see `withView`.
+ * set runs code here: hooks, fsmonitor, an ssh command, an external diff, a pager and an alternate's refs
+ * command are turned off for each call, no config but the repository's own is read (not the machine's, not
+ * the user's global one), no replace ref is honoured, nothing is fetched lazily, and no `GIT_*` variable of
+ * this process's own reaches git. Those keys are depth, not the control: no list of keys can be complete, so
+ * muster's git must never take config from a folder an agent writes. It never runs with a clone's own `.git`
+ * as its git folder (see `withView`), nor where a `commondir` would point it elsewhere (see `commonByShape`),
+ * and reaches the repository through a git folder of its own (see `repoGit`).
  */
-const SAFE = ['-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false', '-c', 'core.sshCommand=', '-c', 'diff.external=', '-c', 'core.pager=cat', '-c', 'core.askPass=', '-c', 'credential.helper=']
+const SAFE = ['-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false', '-c', 'core.sshCommand=', '-c', 'diff.external=', '-c', 'core.pager=cat', '-c', 'core.askPass=', '-c', 'credential.helper=', '-c', 'core.alternateRefsCommand=', '-c', 'core.alternateRefsPrefixes=']
 const gitEnv = (extra: Record<string, string> = {}) => ({
   ...Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith('GIT_'))),
   // A replace ref would swap one object for another in what muster reads.
@@ -35,33 +38,205 @@ const gitEnv = (extra: Record<string, string> = {}) => ({
   GIT_TERMINAL_PROMPT: '0',
   ...extra,
 })
-const run = (args: string[], cwd: string, env: Record<string, string | undefined>) => execFileSync('git', [...SAFE, ...args], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env }).trim()
-
 /**
- * Each repository's git folder as `planTree` found it, before the run's agent started. muster's own git in that repository is
- * pinned to it: GIT_DIR and GIT_COMMON_DIR name it, and GIT_WORK_TREE the checkout when it has one. git reads GIT_COMMON_DIR before
- * a `commondir` file for config and objects, so one written there later (by a sandboxed agent on Linux, see `watchAbsent`) can't
- * send muster's config, objects, lock or views to a folder someone else chose. GIT_COMMON_DIR doesn't pin refs: git's files ref
- * store reads `<GIT_DIR>/commondir` itself. So what guards the refs check and the import is the look muster takes right before
- * each step, for the run's own git folder (`heldCommondir` in main.ts, through `removeAbsent`). A task's check never runs this way:
- * it is the task's own, and may make repositories of its own.
+ * The one way muster runs git. Before each call, every git folder the call uses is judged by its shape (`commonByShape`), read from
+ * the filesystem: the one `GIT_DIR` or `--git-dir` names, a view's common folder, or the one git would find from where it runs. A
+ * hostile `commondir` there throws `commondir_unsafe`, and no git runs.
  */
-const pinned = new Map<string, string>()
-const pinOf = (cwd: string): Record<string, string> => {
-  const dir = pinned.get(cwd)
-  return dir === undefined ? {} : { GIT_DIR: dir, GIT_COMMON_DIR: dir, ...(dir === cwd ? {} : { GIT_WORK_TREE: cwd }) }
+function run(args: string[], cwd: string, env: Record<string, string | undefined>): string {
+  const named = args.indexOf('--git-dir')
+  if (env.GIT_COMMON_DIR !== undefined) ownCommon(env.GIT_COMMON_DIR)
+  else if (env.GIT_DIR !== undefined) commonByShape(env.GIT_DIR)
+  else if (named >= 0) commonByShape(resolve(cwd, args[named + 1]!))
+  else gitFolders(args[0] === '-C' ? args[1]! : cwd)
+  return execFileSync('git', [...SAFE, ...args], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env }).trim()
 }
-const git = (cwd: string, args: string[]) => run(['-C', cwd, ...args], cwd, gitEnv(pinOf(cwd)))
+const git = (cwd: string, args: string[]) => run(['-C', cwd, ...args], cwd, gitEnv())
+/** `git`, or null when git fails. A hostile `commondir` is never a null: it throws, so the caller holds or refuses. */
 const tryGit = (cwd: string, args: string[]): string | null => {
   try {
     return git(cwd, args)
-  } catch {
+  } catch (error) {
+    if (error instanceof Failure) throw error
     return null
   }
 }
 
-/** The repository's git folder: `.git`, or a bare repository's own folder. */
-const commonOf = (repo: string) => real(git(repo, ['rev-parse', '--path-format=absolute', '--git-common-dir']))
+/** The longest `commondir`, gitfile or HEAD muster reads: git writes a short path or a ref. */
+const SMALL = 4096
+
+/** Why muster runs no git where a `commondir` would point it elsewhere: see `commonByShape`. */
+export const COMMONDIR_UNSAFE = 'commondir_unsafe'
+
+/** What deletes a hostile `commondir` (a file, a folder or a link), its folder's write bit given back first: for this machine alone. */
+export const deleteCommand = (file: string) => `chmod u+w ${quoted(dirname(file))} && rm -rf ${quoted(file)}`
+const quoted = (path: string) => `'${path.replaceAll("'", `'\\''`)}'`
+const unsafe = (file: string) =>
+  new Failure(COMMONDIR_UNSAFE, `${file} is a commondir file where git never makes one, or one muster can't read: it would point git at the config and hooks of a folder someone chose, so muster runs no git there.`, {
+    hint: `Delete it, then run again: ${deleteCommand(file)}`,
+    exit: 2,
+    data: { path: file },
+  })
+
+/** A path's lstat, null when nothing is there; anything else that stops muster looking fails closed. */
+const lstatOr = (file: string) => {
+  try {
+    return lstatSync(file)
+  } catch (error) {
+    if (['ENOENT', 'ENOTDIR'].includes((error as { code?: string }).code ?? '')) return null
+    throw unsafe(file)
+  }
+}
+
+/** A small plain file's text, never through a link and never waiting on a writer (a FIFO); null when it isn't one. */
+function small(file: string): string | null {
+  let fd: number | undefined
+  try {
+    fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+    const info = fstatSync(fd)
+    if (!info.isFile() || info.size > SMALL) return null
+    return readFileSync(fd, 'utf8')
+  } catch {
+    return null
+  } finally {
+    if (fd !== undefined) closeSync(fd)
+  }
+}
+
+/**
+ * The common folder of the git folder `gitDir`, where git keeps its config, hooks, objects and refs, judged by the folder's shape
+ * and read from the filesystem, never by asking git: git's answer already follows what is being judged. git makes a `commondir`
+ * in one place only, a linked worktree's own folder `<common>/worktrees/<id>/`, and it names that `<common>`: `git worktree add`
+ * (with `worktree.useRelativePaths` too), `move` and `repair` write `../..`, also for a bare repository's worktree and a
+ * submodule's (`.git/modules/<name>/worktrees/<id>`), while `init`, `clone`, `--separate-git-dir` and a submodule itself make
+ * none. Any other `commondir` is hostile, however and whenever it got there: one in a `.git` folder, in a task clone's, in a
+ * common folder, or in a `worktrees/<id>` folder that names another folder. It throws `commondir_unsafe`, and muster runs no git
+ * there. A sandboxed agent on Linux can make one in the git folder it writes (see `watchHostile` in sandbox.ts).
+ *
+ * Where this stops: muster defends against what one confined agent can do alone. What takes a second run in the same checkout
+ * within an instant (its agent making one between this look and the git after it), or a layout git doesn't make, is in the docs,
+ * not in code.
+ */
+export function commonByShape(gitDir: string): string {
+  const file = join(gitDir, 'commondir')
+  const found = lstatOr(file)
+  if (found === null) return ownCommon(gitDir)
+  const worktrees = dirname(gitDir)
+  if (!found.isFile() || basename(worktrees) !== 'worktrees') throw unsafe(file)
+  const named = small(file)
+  // git takes the file's text without its line ends, relative to the folder it is in.
+  const path = named?.replace(/[\r\n]+$/, '')
+  if (!path || !sameFolder(resolve(gitDir, path), dirname(worktrees))) throw unsafe(file)
+  return ownCommon(dirname(worktrees))
+}
+/** A common folder, which never has a `commondir` of its own. */
+function ownCommon(common: string): string {
+  const file = join(common, 'commondir')
+  if (lstatOr(file) !== null) throw unsafe(file)
+  return common
+}
+const sameFolder = (a: string, b: string) => {
+  try {
+    return realpathSync(a) === realpathSync(b)
+  } catch {
+    return false
+  }
+}
+
+/** Whether `dir` has a HEAD git takes as one, as git asks before it reads a `commondir`: a ref, a commit's ID, or a link into refs. */
+function headIn(dir: string): boolean {
+  const head = join(dir, 'HEAD')
+  try {
+    if (lstatSync(head).isSymbolicLink()) return readlinkSync(head).startsWith('refs/')
+  } catch {
+    return false
+  }
+  const text = small(head) ?? ''
+  return /^ref:\s*refs\//.test(text) || /^[0-9a-f]{40}(?:[0-9a-f]{24})?(?:\s|$)/.test(text)
+}
+
+/** Whether a common folder has what git looks for in one: objects and refs it can enter. */
+const complete = (common: string) => ['objects', 'refs'].every((name) => {
+  try {
+    accessSync(join(common, name), constants.X_OK)
+    return true
+  } catch {
+    return false
+  }
+})
+
+/**
+ * The git folder git would use in `cwd`, and its common folder, found as git finds them and read from the filesystem: from `cwd`
+ * up, the first `.git` that is a git folder or a file naming one, else the level itself when it is a git folder (a bare
+ * repository). Each `commondir` met on the way is judged (`commonByShape`) before anything else, as git would follow it. Undefined
+ * when `cwd` is in no repository, or isn't a folder.
+ */
+export function gitFolders(cwd: string): { gitDir: string; common: string } | undefined {
+  let at = resolve(cwd)
+  if (statOf(at)?.isDirectory() !== true) return undefined
+  for (;;) {
+    const dotGit = join(at, '.git')
+    const kind = statOf(dotGit)
+    if (kind?.isFile()) {
+      // A file names the git folder, as a linked worktree's or a submodule's does. git fails, and looks no higher, when it names none.
+      const named = /^gitdir: (.+?)\s*$/m.exec(small(dotGit) ?? '')?.[1]
+      const dir = named === undefined ? undefined : resolve(at, named)
+      if (dir === undefined || !headIn(dir)) return undefined
+      const common = commonByShape(dir)
+      return complete(common) ? { gitDir: dir, common } : undefined
+    }
+    // A `.git` folder is never a linked worktree's, so any `commondir` in it is hostile, whatever else it holds: with a HEAD, git
+    // would take it for a git folder and follow it.
+    if (kind?.isDirectory() && headIn(ownCommon(dotGit)) && complete(dotGit)) return { gitDir: dotGit, common: dotGit }
+    if (headIn(at)) {
+      const common = commonByShape(at)
+      if (complete(common)) return { gitDir: at, common }
+    }
+    const up = dirname(at)
+    if (up === at) return undefined
+    at = up
+  }
+}
+
+/**
+ * The repository's git folder: `.git`, or a bare repository's own folder, read from the filesystem and judged by its shape (see
+ * `gitFolders`). Refused when `repo` is in no repository.
+ */
+function commonOf(repo: string): string {
+  const folders = gitFolders(repo)
+  if (folders === undefined) throw new Failure('not_a_repo', `${repo} isn't in a git repository.`, { hint: 'Give --cwd a folder in the repository.' })
+  return real(folders.common)
+}
+
+/**
+ * Runs git in the repository `repo` through a git folder muster makes for the call, in the repository's own folder `muster` (which
+ * no agent is given): `GIT_COMMON_DIR` names the repository's git folder, judged by its shape, and the view's `commondir` names it
+ * too. git takes config, objects and refs from there, and never reads a `commondir` in the repository's `.git`, which a sandboxed
+ * agent on Linux could make between muster's look and git's. The view has a copy of HEAD, so git takes it as a git folder; the
+ * checkout's HEAD is `main-worktree/HEAD` through it, which holds for a repository whose refs are in a reftable too. Removed after.
+ */
+function repoGit(repo: string, args: string[]): string {
+  const common = commonOf(repo)
+  const views = join(common, 'muster')
+  mkdirSync(views, { recursive: true, mode: 0o700 })
+  const view = mkdtempSync(join(views, 'git-'))
+  try {
+    writeFileSync(join(view, 'commondir'), `${common}\n`)
+    writeFileSync(join(view, 'HEAD'), small(join(common, 'HEAD')) ?? 'ref: refs/heads/main\n')
+    return run(['-C', repo, ...args], repo, gitEnv({ GIT_DIR: view, GIT_COMMON_DIR: common }))
+  } finally {
+    rmSync(view, { recursive: true, force: true })
+  }
+}
+/** `repoGit`, or null when git fails. A hostile `commondir` throws, as for `tryGit`. */
+const tryRepoGit = (repo: string, args: string[]): string | null => {
+  try {
+    return repoGit(repo, args)
+  } catch (error) {
+    if (error instanceof Failure) throw error
+    return null
+  }
+}
 
 /**
  * The repository a folder is in, whichever of its worktrees the folder is in: its main checkout's top
@@ -72,14 +247,16 @@ export function repoOf(cwd: string): string {
   return found(cwd).repo
 }
 
-/** The repository a folder is in (see `repoOf`), and that repository's git folder. */
+/** The repository a folder is in (see `repoOf`), and that repository's git folder, read from the filesystem (see `gitFolders`). */
 function found(cwd: string): { repo: string; common: string } {
-  const common = tryGit(cwd, ['rev-parse', '--path-format=absolute', '--git-common-dir'])
-  if (common === null) throw new Failure('not_a_repo', `${cwd} isn't in a git repository.`, { hint: 'Give --cwd a folder in the repository.' })
+  const folders = gitFolders(cwd)
+  if (folders === undefined) throw new Failure('not_a_repo', `${cwd} isn't in a git repository.`, { hint: 'Give --cwd a folder in the repository.' })
+  const common = real(folders.common)
   return { repo: bare(common) ? common : dirname(common), common }
 }
 
-const bare = (repo: string) => tryGit(repo, ['rev-parse', '--is-bare-repository']) === 'true'
+/** Whether a repository is bare, as its config says: through a view, git takes any repository for a worktree of one. */
+const bare = (repo: string) => tryRepoGit(repo, ['config', '--bool', 'core.bare']) === 'true'
 
 /** Where a relative root is taken from: the main checkout, or beside a bare repository's folder, as it has none. */
 const home = (repo: string) => (bare(repo) ? dirname(repo) : repo)
@@ -118,7 +295,7 @@ export type Tree = { path: string; branch: string; base: string; writable: strin
  * What muster records of a task's branch, in the repository's config, which no agent is given: the board it
  * is for, the commit it started from, the clone it is worked in, and the commit muster last set it to.
  */
-const record = (repo: string, branch: string, key: 'musterBoard' | 'musterBase' | 'musterClone' | 'musterTip') => tryGit(repo, ['config', '--local', '--get', `branch.${branch}.${key}`])
+const record = (repo: string, branch: string, key: 'musterBoard' | 'musterBase' | 'musterClone' | 'musterTip') => tryRepoGit(repo, ['config', '--local', '--get', `branch.${branch}.${key}`])
 
 /** Why a folder on the way to a clone is refused: fixed, as it can reach a hold's reason. */
 const LINKED = "is a link, or isn't a folder of this user's, so muster won't make or read a task worktree through it"
@@ -215,7 +392,7 @@ function withView<T>(repo: string, gitDir: string, refs: Record<string, string>,
       writeFileSync(join(view, name), `${id}\n`)
     }
     writeFileSync(join(view, 'HEAD'), `${head}\n`)
-    const sha256 = tryGit(repo, ['rev-parse', '--show-object-format']) === 'sha256'
+    const sha256 = tryRepoGit(repo, ['rev-parse', '--show-object-format']) === 'sha256'
     writeFileSync(join(view, 'config'), `[core]\n\trepositoryformatversion = ${sha256 ? 1 : 0}\n\tbare = true\n\tcommitGraph = false\n\tmultiPackIndex = false\n${sha256 ? '[extensions]\n\tobjectFormat = sha256\n' : ''}`)
     writeFileSync(join(view, 'objects', 'info', 'alternates'), `${join(gitDir, 'objects')}\n${join(common, 'objects')}\n`)
     return call(gitEnv({ GIT_DIR: view, GIT_OPTIONAL_LOCKS: '0' }), view)
@@ -285,7 +462,7 @@ const alive = (pid: number) => {
 
 /** Sets a task's branch in the repository and records what muster set it to: the refs check reads that. */
 function recordTip(repo: string, branch: string, id: string) {
-  git(repo, ['config', '--local', `branch.${branch}.musterTip`, id])
+  repoGit(repo, ['config', '--local', `branch.${branch}.musterTip`, id])
 }
 
 /**
@@ -301,7 +478,7 @@ export function openTree(options: { repo: string; task: number; board: string; b
   const root = workspaceRoot({ repo, boardDir: null, root: options.root ?? DEFAULT_ROOT })
   const path = treeFolder(repo, board, task, options.root)
   const base = options.base ?? 'HEAD'
-  if (tryGit(repo, ['rev-parse', '--verify', '--quiet', `${base}^{commit}`]) === null) throw new Failure('unknown_base', `There is no "${base}" in ${repo} to start the task's branch from.`, { hint: 'Name a branch, tag or commit: --base main.' })
+  if (tryRepoGit(repo, ['rev-parse', '--verify', '--quiet', `${base}^{commit}`]) === null) throw new Failure('unknown_base', `There is no "${base}" in ${repo} to start the task's branch from.`, { hint: 'Name a branch, tag or commit: --base main.' })
   const walked = walk(root, [short(board), String(task)], true)
   if (typeof walked !== 'string') throw new Failure('worktree_taken', walked.refused, { hint: 'Move it away, then run again.' })
   if (lstatOf(path) !== null) {
@@ -313,19 +490,19 @@ export function openTree(options: { repo: string; task: number; board: string; b
   }
   if (options.root === undefined || !isAbsolute(options.root)) exclude(repo, options.root ?? DEFAULT_ROOT)
   const tip = locked(repo, () => {
-    const had = tryGit(repo, ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}^{commit}`])
+    const had = tryRepoGit(repo, ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}^{commit}`])
     if (had !== null) {
       claimedBranch(repo, branch, board, options.explicit ? base : null)
       // The new clone starts from the branch as it is: that is what muster brings its work in on top of.
       recordTip(repo, branch, had)
       return had
     }
-    const id = git(repo, ['rev-parse', `${base}^{commit}`])
+    const id = repoGit(repo, ['rev-parse', `${base}^{commit}`])
     // Made only when no branch of that name is there: never one moved under it.
-    git(repo, ['update-ref', `refs/heads/${branch}`, id, ''])
+    repoGit(repo, ['update-ref', `refs/heads/${branch}`, id, ''])
     // Who the branch is for and where it started, in the repository's config, which an agent can't write.
-    git(repo, ['config', '--local', `branch.${branch}.musterBoard`, board])
-    git(repo, ['config', '--local', `branch.${branch}.musterBase`, id])
+    repoGit(repo, ['config', '--local', `branch.${branch}.musterBoard`, board])
+    repoGit(repo, ['config', '--local', `branch.${branch}.musterBase`, id])
     recordTip(repo, branch, id)
     return id
   })
@@ -337,7 +514,7 @@ export function openTree(options: { repo: string; task: number; board: string; b
     rmSync(path, { recursive: true, force: true })
     throw error
   }
-  locked(repo, () => git(repo, ['config', '--local', `branch.${branch}.musterClone`, real(path)]))
+  locked(repo, () => repoGit(repo, ['config', '--local', `branch.${branch}.musterClone`, real(path)]))
   return { path, branch, base, writable: writable(path), made: true }
 }
 
@@ -349,7 +526,7 @@ export function openTree(options: { repo: string; task: number; board: string; b
  * global config doesn't run in the agent's git either; and what it fetches is checked.
  */
 function makeClone(repo: string, path: string, branch: string, tip: string) {
-  const format = tryGit(repo, ['rev-parse', '--show-object-format']) ?? 'sha1'
+  const format = tryRepoGit(repo, ['rev-parse', '--show-object-format']) ?? 'sha1'
   git(path, ['init', '-q', '--template=', `--object-format=${format}`, path])
   const gitDir = join(path, '.git')
   writeFileSync(join(gitDir, 'objects', 'info', 'alternates'), `${join(commonOf(repo), 'objects')}\n`)
@@ -358,7 +535,7 @@ function makeClone(repo: string, path: string, branch: string, tip: string) {
   for (const [key, value] of [['core.hooksPath', join(real(gitDir), 'hooks')], ['core.fsmonitor', 'false'], ['transfer.fsckObjects', 'true']]) git(path, [...at, 'config', key!, value!])
   // Who commits, as your repository says: its own config isn't the clone's.
   for (const key of ['user.name', 'user.email', 'commit.gpgsign']) {
-    const value = tryGit(repo, ['config', '--local', '--get', key])
+    const value = tryRepoGit(repo, ['config', '--local', '--get', key])
     if (value !== null) git(path, [...at, 'config', key, value])
   }
   git(path, [...at, 'update-ref', `refs/heads/${branch}`, tip])
@@ -374,7 +551,7 @@ function makeClone(repo: string, path: string, branch: string, tip: string) {
 function claimedBranch(repo: string, branch: string, board: string, base: string | null) {
   const owner = record(repo, branch, 'musterBoard')
   const from = base ?? record(repo, branch, 'musterBase')
-  const descends = from !== null && tryGit(repo, ['merge-base', '--is-ancestor', from, `refs/heads/${branch}`]) !== null
+  const descends = from !== null && tryRepoGit(repo, ['merge-base', '--is-ancestor', from, `refs/heads/${branch}`]) !== null
   if (owner !== board || !descends) {
     throw new Failure('worktree_taken', `There is a branch ${branch} already that muster didn't make for this board's task, or that doesn't start from ${base ?? 'where it was made'}, so muster won't work on it.`, { hint: 'Rename or delete that branch, or name the --base it starts from.' })
   }
@@ -399,7 +576,7 @@ function uncommitted(gitDir: string, repo: string, path: string): string[] | nul
 function unimported(gitDir: string, repo: string, branch: string): number | null {
   const tip = idIn(gitDir, `refs/heads/${branch}`)
   if (tip === null) return null
-  const ours = tryGit(repo, ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`])
+  const ours = tryRepoGit(repo, ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`])
   if (tip === ours) return 0
   try {
     return Number(withView(repo, gitDir, {}, tip, (env, view) => run(['rev-list', '--count', tip, ...(ours ? ['--not', ours] : [])], view, env)))
@@ -410,13 +587,13 @@ function unimported(gitDir: string, repo: string, branch: string): number | null
 
 /** Commits only this branch has, on no remote and no other branch: what deleting it would lose. */
 export function unpushed(repo: string, branch: string): number {
-  const out = tryGit(repo, ['rev-list', '--count', `refs/heads/${branch}`, '--not', `--exclude=${branch}`, '--branches', '--remotes'])
+  const out = tryRepoGit(repo, ['rev-list', '--count', `refs/heads/${branch}`, '--not', `--exclude=${branch}`, '--branches', '--remotes'])
   return out === null ? 0 : Number(out)
 }
 
 /** `git diff --stat` of the branch against the commit it started from, in the repository, never the clone. */
 export function diffStat(repo: string, branch: string, base: string): string {
-  return tryGit(repo, ['diff', '--no-ext-diff', '--no-textconv', '--stat', `${base}...${branch}`]) ?? ''
+  return tryRepoGit(repo, ['diff', '--no-ext-diff', '--no-textconv', '--stat', `${base}...${branch}`]) ?? ''
 }
 
 /** The parts of a task's clone muster checks before it reads or removes it, or why it won't. */
@@ -445,22 +622,24 @@ export function importBranch(repo: string, tree: { path: string; branch: string 
   const tip = idIn(clone.gitDir, `refs/heads/${tree.branch}`)
   if (tip === null) return { imported: false, why: `its clone has no branch ${tree.branch} muster can read` }
   return locked(repo, () => {
-    const now = tryGit(repo, ['rev-parse', '--verify', '--quiet', `refs/heads/${tree.branch}`])
+    const now = tryRepoGit(repo, ['rev-parse', '--verify', '--quiet', `refs/heads/${tree.branch}`])
     if (now !== record(repo, tree.branch, 'musterTip')) return { imported: false, why: `${tree.branch} in the repository was changed since muster last set it` }
     if (now === tip) return { imported: true }
     const ref = `refs/heads/${tree.branch}`
     // A branch checked out in one of your worktrees is never moved under it: its files would no longer match.
-    if ((tryGit(repo, ['worktree', 'list', '--porcelain']) ?? '').split('\n').includes(`branch ${ref}`)) return { imported: false, why: `${tree.branch} is checked out in a worktree of the repository` }
+    if ((tryRepoGit(repo, ['worktree', 'list', '--porcelain']) ?? '').split('\n').includes(`branch ${ref}`)) return { imported: false, why: `${tree.branch} is checked out in a worktree of the repository` }
     try {
       withView(repo, clone.gitDir, { [ref]: tip }, `ref: ${ref}`, (_, view) =>
-        git(repo, ['-c', 'transfer.fsckObjects=true', '-c', 'fetch.fsckObjects=true', 'fetch', '--quiet', '--no-tags', '--no-prune', '--no-write-fetch-head', '--no-recurse-submodules', '--no-auto-maintenance', view, `+${ref}:${ref}`]),
+        repoGit(repo, ['-c', 'transfer.fsckObjects=true', '-c', 'fetch.fsckObjects=true', 'fetch', '--quiet', '--no-tags', '--no-prune', '--no-write-fetch-head', '--no-recurse-submodules', '--no-auto-maintenance', view, `+${ref}:${ref}`]),
       )
     } catch (error) {
+      // A hostile `commondir` is the caller's to hold the task for, never a refusal of the branch.
+      if (error instanceof Failure) throw error
       const detail = String((error as { stderr?: unknown }).stderr ?? error).trim()
       const failedChecks = /expected object|index-pack|fsck|did not send all necessary objects|bad object|corrupt|hash mismatch|error in (commit|tree|blob|tag)|missing (commit|tree|blob|tag)/i.test(detail)
       return { imported: false, why: failedChecks ? "its commits didn't pass git's checks, so none were taken into the repository" : "git couldn't bring it in", detail }
     }
-    if (tryGit(repo, ['rev-parse', '--verify', '--quiet', ref]) !== tip) return { imported: false, why: `git didn't set ${tree.branch} to the clone's commit` }
+    if (tryRepoGit(repo, ['rev-parse', '--verify', '--quiet', ref]) !== tip) return { imported: false, why: `git didn't set ${tree.branch} to the clone's commit` }
     recordTip(repo, tree.branch, tip)
     return { imported: true }
   })
@@ -489,7 +668,7 @@ export function removeTree(repo: string, path: string, force = false): { removed
   } catch (error) {
     return { removed: false, why: "some of its files couldn't be removed", detail: String((error as { message?: unknown }).message ?? error) }
   }
-  locked(repo, () => tryGit(repo, ['config', '--local', '--unset', `branch.${clone.branch}.musterClone`]))
+  locked(repo, () => tryRepoGit(repo, ['config', '--local', '--unset', `branch.${clone.branch}.musterClone`]))
   return { removed: true }
 }
 
@@ -630,29 +809,29 @@ export function planTree(options: { on: boolean; cwd: string; where: string; wor
   }
   if (options.where !== 'local') throw misuse('unknown_flag', `--task-worktree is for a run on this machine, and this run is on ${options.where}.`, 'A cloud run clones the repository in its sandbox: leave --task-worktree out.')
   if (options.worktree !== undefined) throw misuse('invalid_args', '--task-worktree makes the worktree itself: leave out --worktree and --branch.')
-  const { repo, common } = found(options.cwd)
-  // From here on muster's own git in the repository goes to this git folder (see `pinned`): found before the claim, and so before
-  // any agent of the run. The first found stays, as the repository's git folder doesn't move under a run.
-  if (!pinned.has(repo)) pinned.set(repo, common)
+  // Read from the filesystem, before muster runs any git there: a hostile `commondir` refuses the run before the claim.
+  const { repo } = found(options.cwd)
   const base = options.base ?? tryGit(options.cwd, ['rev-parse', '--short', 'HEAD']) ?? 'HEAD'
-  if (tryGit(repo, ['rev-parse', '--verify', '--quiet', `${base}^{commit}`]) === null) throw new Failure('unknown_base', `There is no "${base}" in ${repo} to start a task's branch from.`, { hint: 'Name a branch, tag or commit: --base main.', exit: 2 })
+  if (tryRepoGit(repo, ['rev-parse', '--verify', '--quiet', `${base}^{commit}`]) === null) throw new Failure('unknown_base', `There is no "${base}" in ${repo} to start a task's branch from.`, { hint: 'Name a branch, tag or commit: --base main.', exit: 2 })
   return { repo, base, explicit: options.base !== undefined, root: options.root ?? defaultRoot(repo, options.boardDir ?? null) }
 }
 
 /**
- * The repository's refs, every one (branches, tags, remotes, notes, replace refs, stash), and what its own
- * checkout has out: what a task's run must leave as it was. Read by name and ID alone, under muster's lock.
+ * The repository's refs, every one it shares between its worktrees (branches, tags, remotes, notes, replace
+ * refs, stash), and what its own checkout has out: what a task's run must leave as it was. Read by name and ID
+ * alone, under muster's lock, through a view (`repoGit`), which leaves out the checkout's own refs that no
+ * worktree shares (`refs/bisect`, `refs/worktree`, `refs/rewritten`).
  */
 export function refsOf(repo: string): Map<string, string> {
   return locked(repo, () => readRefs(repo))
 }
 function readRefs(repo: string): Map<string, string> {
   const refs = new Map<string, string>()
-  for (const line of (tryGit(repo, ['for-each-ref', '--format=%(refname) %(objectname)']) ?? '').split('\n')) {
+  for (const line of (tryRepoGit(repo, ['for-each-ref', '--format=%(refname) %(objectname)']) ?? '').split('\n')) {
     const [name, id] = line.split(' ')
     if (name && id) refs.set(name, id)
   }
-  refs.set('HEAD', tryGit(repo, ['symbolic-ref', '--quiet', 'HEAD']) ?? tryGit(repo, ['rev-parse', '--verify', '--quiet', 'HEAD']) ?? '')
+  refs.set('HEAD', tryRepoGit(repo, ['symbolic-ref', '--quiet', 'main-worktree/HEAD']) ?? tryRepoGit(repo, ['rev-parse', '--verify', '--quiet', 'main-worktree/HEAD']) ?? '')
   return refs
 }
 
@@ -665,7 +844,7 @@ export function movedRefs(repo: string, before: Map<string, string>): string[] {
   return locked(repo, () => {
     const after = readRefs(repo)
     const set = new Map<string, string>()
-    for (const line of (tryGit(repo, ['config', '--local', '--get-regexp', '^branch\\..*\\.mustertip$']) ?? '').split('\n')) {
+    for (const line of (tryRepoGit(repo, ['config', '--local', '--get-regexp', '^branch\\..*\\.mustertip$']) ?? '').split('\n')) {
       const match = /^branch\.(.+)\.mustertip (\S+)$/.exec(line)
       if (match) set.set(`refs/heads/${match[1]}`, match[2]!)
     }
@@ -693,12 +872,14 @@ export const TAKEN = "its worktree or branch on the runner's machine is taken, s
  * Opens the task's clone. One that is taken (`worktree_taken`) is the task's own trouble, which the next
  * run would meet too: the task is held (`hold`, with git's side of it, which names folders, for this machine
  * alone) and this gives false, so a worker goes on to the next task.
+ * A hostile `commondir` (`commondir_unsafe`) throws with the claim still held, for the caller to hold the task.
  * Anything else gives the claim back (`release`) and throws: a run that can't make its folder does no work.
  */
 export async function openTreeOr(plan: TreePlan, task: number, board: string, on: { hold: (reason: string, detail: string) => Promise<unknown>; release: () => Promise<unknown> }) {
   try {
     return openTree({ repo: plan.repo, task, board: boardMark(board), base: plan.base, explicit: plan.explicit, root: plan.root })
   } catch (error) {
+    if (error instanceof Failure && error.reason === COMMONDIR_UNSAFE) throw error
     if (error instanceof Failure && error.reason === 'worktree_taken') {
       await on.hold(TAKEN, error.message).catch(() => {})
       return false
