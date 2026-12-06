@@ -1416,7 +1416,8 @@ describe('mu run --sandbox, when the agent makes a commondir in its git folder',
     }
   }, 30_000)
 
-  it.runIf(process.platform === 'darwin')("one muster can't remove (here flagged immutable): held with how to delete it, and every later run there refused before its claim, with no git run", async () => {
+  // Retried: chflags runs as a second command after the plant, and the watcher can kill the agent in between.
+  it.runIf(process.platform === 'darwin')("one muster can't remove (here flagged immutable): held with how to delete it, and every later run there refused before its claim, with no git run", { retry: 2, timeout: 30_000 }, async () => {
     const dir = tempDir()
     const at = gitRepo(dir)
     const evil = lure(dir)
@@ -1440,7 +1441,7 @@ describe('mu run --sandbox, when the agent makes a commondir in its git folder',
     } finally {
       execFileSync('chflags', ['nouchg', planted])
     }
-  }, 30_000)
+  })
 
   it('there before the run: refused before the claim with exit 2 and how to delete it, and no git, agent or check run there', async () => {
     const dir = tempDir()
