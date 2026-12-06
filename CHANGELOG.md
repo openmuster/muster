@@ -7,9 +7,11 @@ versions are affected.
 
 ### Security
 
-Affects every release up to 0.3.1-alpha.8, for a board in a file, with Codex
-run by `mu run` without `--bypass-permissions`. That includes the workflow
-workers `mu daemon` and `mu serve` start, and a `mu run` their watchers start.
+Affects every release up to 0.3.1-alpha.8, for a board in a file, with an
+agent run by `mu run` without `--bypass-permissions`. That agent is Codex, or
+Claude Code when your own Claude settings let it edit files in the board's
+folder. It includes the workflow workers `mu daemon` and `mu serve` start,
+and a `mu run` their watchers start.
 The agent may write the board's folder, and muster runs or trusts some of what
 it holds outside the agent. Before 0.3.1-alpha.8, `mu run` refused no board
 for what its folder held. 0.3.1-alpha.8 refused one, but missed these cases:
