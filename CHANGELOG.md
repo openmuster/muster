@@ -24,6 +24,10 @@ where `PATH` holds `.` or a folder inside the one the agent works in.
   git muster runs on a task worktree, in the repository or in the task's
   clone, are found the same way, never inside either; a git found only
   there is refused with `program_in_tree`.
+
+Affects every release up to 0.3.1-alpha.9 on Windows, for a board in a file
+with an agent run by `mu run` without `--bypass-permissions`.
+
 - On Windows, the board-folder check (`board_folder_unsafe`) read each path
   from `\` rather than from its drive, so it followed no link or junction. A
   junction in the board's folder on the way to what muster runs wasn't
