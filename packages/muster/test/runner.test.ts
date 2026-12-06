@@ -33,7 +33,7 @@ describe('agent descriptors', () => {
       'not json',
       JSON.stringify({ type: 'result', subtype: 'success', is_error: false, session_id: 's-1', total_cost_usd: 0.4211, usage: { input_tokens: 10, output_tokens: 5 }, modelUsage: { opus: { inputTokens: 100, cacheReadInputTokens: 900, outputTokens: 50 }, haiku: { inputTokens: 20, outputTokens: 5 } } }),
     ].join('\n')
-    expect(claude.parse(out)).toEqual({ terminal: true, sessionId: 's-1', costUsd: 0.4211, usage: { input: 1020, output: 55 } })
+    expect(claude.parse(out)).toEqual({ terminal: true, sessionId: 's-1', costUsd: 0.4211, usage: { input: 1020, output: 55 }, models: [{ model: 'opus', input: 1000, output: 50 }, { model: 'haiku', input: 20, output: 5 }] })
     expect(claude.parse('')).toEqual({ terminal: false })
   })
 

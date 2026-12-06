@@ -1,10 +1,13 @@
-import { existsSync } from 'node:fs'
+import { existsSync, mkdtempSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { chromium, type Browser, type BrowserContextOptions, type Page } from 'playwright'
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
 import { randomBytes } from 'node:crypto'
 import { board, file, http, listen, mint } from '../src/index.ts'
 import { inspect } from '../src/inspect/server.ts'
+import { runLogFolder } from '../src/runner/transcripts.ts'
 import { ACTIONS, FIRST_RUN, GLYPH } from '../src/inspect/app/store.ts'
 import type { TaskState } from '../src/core/tasks.ts'
 
@@ -25,7 +28,7 @@ afterAll(async () => {
 })
 
 /** A board with a little on it, the real inspector server in front, and the built page open in a browser. */
-async function open(path = '/', options: { context?: BrowserContextOptions; channels?: string[]; hold?: string[]; down?: boolean; noTasks?: boolean; can?: Record<string, ('read' | 'post' | 'react' | 'label' | 'manage')[]> } = {}) {
+async function open(path = '/', options: { context?: BrowserContextOptions; channels?: string[]; hold?: string[]; down?: boolean; noTasks?: boolean; can?: Record<string, ('read' | 'post' | 'react' | 'label' | 'manage')[]>; transcript?: string } = {}) {
   const backend = file({ memory: true, principal: 'local:user:ada' })
   const team = board({ backend })
   const kickoff = await team.as('lead').post({ channel: 'general', text: 'kickoff: fix the login redirect' })
@@ -44,7 +47,15 @@ async function open(path = '/', options: { context?: BrowserContextOptions; chan
     served = server
     through = http({ url: server.url, token: mint(key, { sub: 'eve', profile: null, can: options.can, exp: Math.floor(Date.now() / 1000) + 3600 }) }) as unknown as typeof backend
   }
-  const serving = await inspect({ backend: through })
+  // With `transcript`, what an agent printed in a run of the ready task, logged on this machine as `mu run` logs it.
+  let runs: string | undefined
+  if (options.transcript !== undefined) {
+    runs = join(mkdtempSync(join(tmpdir(), 'muster-runs-')), 'runs')
+    const folder = runLogFolder(runs, { task: ready.id, board: through.where, agent: 'claude' })
+    writeFileSync(join(folder, 'stdout.log'), options.transcript)
+    writeFileSync(join(folder, 'stderr.log'), '')
+  }
+  const serving = await inspect({ backend: through, ...(runs ? { runs } : {}) })
   const context = await browser.newContext(options.context)
   await context.addInitScript(SHIFTS)
   const page = await context.newPage()
@@ -252,6 +263,38 @@ describe('the inspector, in a browser', () => {
     expect(await page.evaluate(() => (window as { __ran?: number }).__ran)).toBeUndefined()
     expect(await page.locator('.rows img, .pane img').count()).toBe(0)
     expect(errors).toEqual([])
+  })
+
+  it("shows a run's transcript under its task's thread, collapsed, as text: markup in it is never run, and a long one says it shows its end", async () => {
+    const markup = '<img src=x onerror="window.__ran = 1"><script>window.__ran = 1</script>'
+    const result = JSON.stringify({ type: 'result', subtype: 'success', modelUsage: { 'claude-opus-4-5': { inputTokens: 10, outputTokens: 5 } } })
+    const transcript = `${'an early line nobody needs\n'.repeat(4000)}${markup}\n${result}\n`
+    for (const context of [DESKTOP, PHONE]) {
+      const { page, errors, taken } = await open('/', { context, transcript })
+      await page.locator('.rows .row', { hasText: 'Follow only same-origin paths' }).click()
+      const shown = page.locator('.pane .transcript')
+      await shown.waitFor()
+      expect(await shown.evaluate((el) => (el as HTMLDetailsElement).open)).toBe(false)
+      expect(await shown.locator('summary').innerText()).toMatch(/^transcript · claude · claude-opus-4-5 · /)
+      expect(await shown.locator('pre').isVisible()).toBe(false)
+      await page.waitForTimeout(300)
+      await page.evaluate(() => ((window as unknown as { shifts: unknown[] }).shifts.length = 0))
+      await shown.locator('summary').click()
+      await expect.poll(() => shown.locator('pre').first().isVisible()).toBe(true)
+      expect(await shown.locator('.note').first().innerText()).toBe(`showing the last 64 KB of ${Math.ceil(Buffer.byteLength(transcript) / 1024)} KB`)
+      expect(await shown.locator('pre').first().innerText()).toContain(markup)
+      expect(await page.locator('.pane img, .pane script').count()).toBe(0)
+      expect(await page.evaluate(() => (window as { __ran?: number }).__ran)).toBeUndefined()
+      // It wraps: the thread never scrolls sideways.
+      expect(await page.locator('.pane .messages').evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true)
+      expect(await shifts(page), `opening a transcript, ${context.viewport!.width}px`).toEqual([])
+      // A task this machine has no log of shows none. On a phone the thread covers the list: it is opened by its link.
+      await page.goto(`${new URL(page.url()).origin}/?thread=${taken.id}`)
+      await expect.poll(() => page.locator('.pane .by').first().isVisible()).toBe(true)
+      await page.waitForTimeout(300)
+      expect(await page.locator('.pane .transcript').count()).toBe(0)
+      expect(errors).toEqual([])
+    }
   })
 
   it('shows a mention in a thread by the name people type, tells a screen reader that name, and never a forged one or markup', async () => {
