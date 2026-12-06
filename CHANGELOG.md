@@ -3,6 +3,49 @@
 What changed for people who use muster, newest first. Security fixes say which
 versions are affected.
 
+## Unreleased
+
+### Security
+
+Affects every release up to 0.3.1-alpha.8, for a board in a file, with Codex
+run by `mu run` without `--bypass-permissions`. That includes the workflow
+workers `mu daemon` and `mu serve` start. The agent may write the board's
+folder, and muster runs or trusts some of what it holds outside the agent.
+Before 0.3.1-alpha.8, `mu run` refused no board for what its folder held.
+0.3.1-alpha.8 refused one, but missed these cases:
+
+- A link in the board's folder that points out wasn't refused. muster judged
+  only where the link ended, which was outside. The agent could point the
+  link at a module, config folder or repository of its own, and muster, or
+  you, would follow it later. A path now counts as given and where its links
+  end. With `--task-worktree`, the `--cwd` you gave counts too.
+- `mu daemon --module` and `mu serve --module` didn't tell their workflow
+  workers which module they run, so a worker never checked it. Its agent
+  could change the module the next start runs. Workers now get it as
+  `MUSTER_MODULE`. Any other `mu run`, one you start or one a watcher's
+  command starts, still knows only `MUSTER_MODULE`.
+- The repository `--worktree` names wasn't checked. muster runs
+  `git worktree add` there, with its hooks. Nor was a folder on `PATH`, where
+  muster finds git, the check and the next run's agent. Both now count, for
+  each absolute `PATH` folder.
+
+When a daemon's module is in the board's folder, each of its workers now
+refuses before it claims a task. The daemon discards a worker's output, so
+nothing says why on the board. Move the module out of the board's folder.
+
+If you ran Codex this way, check whether a link in the board's folder points
+somewhere you didn't set. Then check the module and the other files such a
+link pointed at for changes you didn't make: `board.ts`, `workflows.json`,
+`keys/`, a repository's `.git/hooks` and `.git/config`, and the programs in a
+folder on `PATH`. If your daemon or server ran a module kept in the board's
+folder, check that module for changes you didn't make too.
+
+### Fixed
+
+- An empty `MUSTER_MODULE` names no module for `mu run`, as for `mu daemon`.
+  Before, `mu run` took it for the folder it started in, and could refuse a
+  board for holding that folder.
+
 ## 0.3.1-alpha.8
 
 ### Security
