@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { describe, expect, it } from 'vitest'
@@ -212,6 +212,49 @@ describe('mu run', () => {
     const run = await cli(dir, ['run', '1', '--agent', 'codex', '--cwd', dir], { env: { ...env, PATH: absolute, MUSTER_DIR: team, MUSTER_MODULE: '' }, cwd: team })
     expect([run.code, run.stderr]).toEqual([0, ''])
     expect(existsSync(join(dir, 'codex.ran'))).toBe(true)
+  })
+
+  it("runs no git before it refuses a --cwd link in the board's folder, and the git it runs to find a repository runs nothing the repository's config names", async () => {
+    const dir = tempDir()
+    const env = fakes(dir, { codex: [`cat >/dev/null; touch ${dir}/codex.ran`, 'mu tasks complete $MUSTER_TASK "done" >/dev/null', `echo '{"type":"turn.completed","usage":{}}'`].join('\n') })
+    const repoAt = (path: string) => {
+      mkdirSync(path, { recursive: true })
+      for (const args of [['init', '-q', '-b', 'main'], ['-c', 'user.email=ada@example.com', '-c', 'user.name=Ada', '-c', 'commit.gpgsign=false', 'commit', '-q', '--allow-empty', '-m', 'first']]) execFileSync('git', ['-C', path, ...args], { stdio: 'pipe' })
+      return path
+    }
+    // git, stood in for on PATH: it notes each call muster makes, then runs the real one.
+    const real = execFileSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim()
+    mkdirSync(join(dir, 'git-bin'))
+    writeFileSync(join(dir, 'git-bin', 'git'), `#!/bin/sh\nprintf '%s\\n' "$*" >> ${dir}/git.log\nexec ${real} "$@"\n`)
+    chmodSync(join(dir, 'git-bin', 'git'), 0o755)
+    const calls = () => (existsSync(join(dir, 'git.log')) ? readFileSync(join(dir, 'git.log'), 'utf8').split('\n').filter(Boolean) : [])
+    const team = join(dir, 'team')
+    mkdirSync(team)
+    const at = { ...env, PATH: `${join(dir, 'git-bin')}:${env.PATH}`, MUSTER_DIR: team }
+    await cli(dir, ['tasks', 'create', 'work', 't'], { env: at })
+    // A --cwd that is a link in the board's folder is refused before git runs anywhere: the agent could have pointed it anywhere.
+    symlinkSync(repoAt(join(dir, 'web')), join(team, 'web'))
+    const linked = await cli(dir, ['run', '1', '--agent', 'codex', '--cwd', join(team, 'web'), '--task-worktree', '--json'], { env: at })
+    expect([linked.code, JSON.parse(linked.stderr).error.reason]).toEqual([2, 'board_folder_unsafe'])
+    expect(calls()).toEqual([])
+    // A repository outside the board's folder whose config names programs to run: its fsmonitor, its hooks and its pager.
+    const hostile = repoAt(join(dir, 'hostile'))
+    writeFileSync(join(dir, 'mark'), `#!/bin/sh\ntouch ${dir}/ran\n`)
+    chmodSync(join(dir, 'mark'), 0o755)
+    mkdirSync(join(dir, 'hooks'))
+    for (const hook of ['pre-commit', 'post-commit', 'post-checkout', 'reference-transaction', 'post-index-change']) writeFileSync(join(dir, 'hooks', hook), `#!/bin/sh\ntouch ${dir}/ran\n`, { mode: 0o755 })
+    for (const [key, value] of [['core.fsmonitor', join(dir, 'mark')], ['core.hooksPath', join(dir, 'hooks')], ['core.pager', join(dir, 'mark')]] as const) execFileSync('git', ['-C', hostile, 'config', key, value])
+    // The config does run them, for the commands that use them.
+    execFileSync('git', ['-C', hostile, 'status'], { stdio: 'pipe' })
+    expect(existsSync(join(dir, 'ran'))).toBe(true)
+    rmSync(join(dir, 'ran'))
+    // Found with rev-parse alone before the run is refused: it puts its task worktrees in the board's folder.
+    const found = await cli(dir, ['run', '1', '--agent', 'codex', '--cwd', hostile, '--task-worktree', '--worktree-root', join(team, 'trees'), '--json'], { env: at })
+    expect([found.code, JSON.parse(found.stderr).error.reason]).toEqual([2, 'worktree_root_writable'])
+    expect(calls().length).toBeGreaterThan(0)
+    expect(calls().filter((call) => !/ rev-parse /.test(call))).toEqual([])
+    expect(existsSync(join(dir, 'ran'))).toBe(false)
+    expect(existsSync(join(dir, 'codex.ran'))).toBe(false)
   })
 
   it('the agent\'s environment is clean, plus what a runner names for the place it runs in', async () => {

@@ -2337,18 +2337,26 @@ function gitFolders(path: string): string[] {
 }
 
 /**
- * What a run names that muster runs or trusts outside a confined agent, for `hostHeld`: the module `MUSTER_MODULE` names (a
- * daemon's workers get the one it runs), with `--task-worktree` the repository and the `--cwd` it was found from (a link the
- * agent could point at another repository), the repository `--worktree` names and its git folders (`git worktree add` runs its
- * hooks), and each `PATH` folder, where muster's git, the check and the next run's agent are found.
+ * What a run names that muster runs or trusts outside a confined agent, for `hostHeld`:
+ * - the module `MUSTER_MODULE` names, which `mu daemon` and `mu serve` set to the one they run for their workers and watchers;
+ * - with `--task-worktree`, the `--cwd` given (git runs there to find the repository, so it is checked before git is) and, once
+ *   `planned` has it, the repository;
+ * - the repository `--worktree` names, and its git folders (`git worktree add` runs its hooks);
+ * - each `PATH` folder, where muster's git, the check and the next run's agent are found.
  */
-function hostPaths(run: Run, parsed: Parsed, planned: TreePlan | null): (string | undefined)[] {
+function hostPaths(run: Run, parsed: Parsed, planned?: TreePlan | null): (string | undefined)[] {
   const cwd = resolvePath(str(parsed.flags, 'cwd') ?? process.cwd())
   const worktree = str(parsed.flags, 'worktree')
   // A relative entry is found from the folder a program runs in: the run's, and this process's. An empty one is that folder.
   const from = (base: string, entry: string) => (entry === '' || entry === '.' ? base : `${base}${sep}${entry}`)
   const path = run.io.env.PATH === undefined ? [] : run.io.env.PATH.split(delimiter).flatMap((entry) => (isAbsolute(entry) ? [entry] : [from(cwd, entry), from(process.cwd(), entry)]))
-  return [run.io.env.MUSTER_MODULE, ...(planned ? [planned.repo, cwd] : []), ...(worktree === undefined ? [] : [resolvePath(worktree), ...gitFolders(worktree)]), ...path]
+  return [
+    run.io.env.MUSTER_MODULE,
+    ...(on(parsed.flags, 'task-worktree') ? [cwd] : []),
+    planned?.repo,
+    ...(worktree === undefined ? [] : [resolvePath(worktree), ...gitFolders(worktree)]),
+    ...path,
+  ]
 }
 
 /** Refuses, before anything is claimed, a confined run on a board whose folder holds what `hostHeld` looks for. */
@@ -2365,6 +2373,10 @@ async function runAgent(run: Run, parsed: Parsed, onKind?: (kind: string) => voi
   if (!agent) throw misuse('unknown_agent', named ? `No agent "${named}".` : 'Name an agent: --agent claude, --agent codex, or a command after "--".', `Known agents: ${Object.keys(AGENTS).join(', ')}.`)
   const where = str(parsed.flags, 'runner') ?? 'local'
   const idleMs = idleTimeout(str(parsed.flags, 'idle-timeout'), run.io.env.MUSTER_IDLE_TIMEOUT, agent, where)
+  // Before the first git call, which planTree makes in --cwd: what the run names must not lead into the board's folder, which a
+  // confined agent may write, through a link it could point at another repository. The repository git finds is checked below.
+  const boardDir = boardDirOf(run)
+  if (where === 'local' && boardDir !== null && !on(parsed.flags, 'bypass-permissions')) refuseHostFolder(boardDir, hostPaths(run, parsed))
   const planned = planTree({ on: on(parsed.flags, 'task-worktree'), cwd: resolvePath(str(parsed.flags, 'cwd') ?? process.cwd()), where, worktree: str(parsed.flags, 'worktree'), base: str(parsed.flags, 'base'), root: str(parsed.flags, 'worktree-root') ?? run.io.env.MUSTER_WORKTREE_ROOT, boardDir: boardDirOf(run) })
   // Checked before the board is asked anything: starting a sandbox needs only where the board is.
   if (where !== 'local') return runInCloud(run, parsed, where, agent)
