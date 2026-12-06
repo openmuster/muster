@@ -242,7 +242,11 @@ describe('mu run', () => {
       const at = { ...env, MUSTER_DIR: team, ...extra }
       const run = await cli(dir, ['run', '1', '--agent', 'codex', ...args, '--json'], { env: at })
       const error = run.stderr ? JSON.parse(run.stderr).error : null
-      const message = why ? `${held} can't be judged against the board's folder ${team}: ${why}.` : `The board's folder ${team} holds ${held}, which a confined agent may then write, and muster runs or trusts it outside the agent's sandbox.`
+      // A PATH entry is named as one, so the person knows where to look.
+      const entry = extra.PATH?.split(':').includes(held)
+      const message = why
+        ? `${entry ? `A PATH entry, ${held},` : held} can't be judged against the board's folder ${team}: ${why}.`
+        : `The board's folder ${team} holds ${entry ? `a PATH entry, ${held}` : held}, which a confined agent may then write, and muster runs or trusts it outside the agent's sandbox.`
       expect([run.code, error?.reason, error?.message], held).toEqual([2, 'board_folder_unsafe', message])
       if (why) expect(error?.hint, held).toBe('Name that path another way, or run with --bypass-permissions, which runs the agent unconfined.')
       // Refused before anything is made: no claim, and no claims folder.
