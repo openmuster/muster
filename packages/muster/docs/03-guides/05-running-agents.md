@@ -485,7 +485,8 @@ board folder (`~/.muster`, or the folder `MUSTER_DIR` names).
     board's;
   - `PATH` has a relative or empty entry;
   - the working folder, or the folder task worktrees go in, is muster's
-    config folder, holds it or lies inside it.
+    config folder, holds it or lies inside it;
+  - the only git on `PATH` is in a folder the agent may write.
 
   With `--task-worktree`, the folder checked for secrets is the one its
   worktree would go in, and every check comes before the worktree is made.
@@ -494,6 +495,8 @@ board folder (`~/.muster`, or the folder `MUSTER_DIR` names).
   and this machine can't sandbox claude:` and the cause. A relative or
   empty `PATH` entry blocks it as `path_relative` instead, and a folder
   that holds the config folder, or lies inside it, as `cwd_holds_config`.
+  The only git in a folder the agent may write blocks it as
+  `program_in_tree`.
   A check you didn't trust with `--trust-check` blocks it as
   `check_needs_trust`. `mu run` names the folder on stderr alone. A
   blocked task can't be claimed. Unblock it with `mu tasks unblock <id>`,
@@ -543,6 +546,11 @@ Expect these:
   `sandbox_and_full`.
 - **Commits aren't signed.** The agent can't reach your signing key. Sign
   them yourself when you merge.
+- **A program the agent writes on your `PATH` runs in your shell.** muster
+  finds the git, Claude Code and bwrap it runs outside the folders the
+  agent may write, so it never runs one the agent left there. A program the
+  agent writes in a `PATH` folder inside the working folder, such as
+  `node_modules/.bin`, still runs when you run that name there yourself.
 - **Each run gets a fresh npm cache.** It is removed when the run ends, so
   a repeated `npm install` downloads again. Only npm's cache is moved into
   it: see [What goes wrong](#what-goes-wrong) for the others.

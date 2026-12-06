@@ -1,12 +1,15 @@
 import { execFileSync, spawnSync } from 'node:child_process'
 import { appendFileSync, chmodSync, existsSync, linkSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { userInfo } from 'node:os'
-import { dirname, join, relative } from 'node:path'
+import { delimiter, dirname, join, relative } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { boardHost, claude, claudeSettings, codex, generic, runLocal, sandboxPlan, sandboxSupport, secretIn, type Agent, type SandboxPlan } from '../src/index.ts'
 import { reason, tempDir, WINDOWS } from './helpers.ts'
-import { clonesOf, objectsOf, originsOf, removeHostile, watchHostile, worktreesOf } from '../src/runner/sandbox.ts'
+import { clonesOf, hostGit, objectsOf, originsOf, removeHostile, watchHostile, worktreesOf } from '../src/runner/sandbox.ts'
 import { openTree } from '../src/runner/worktrees.ts'
+
+/** This machine's git, as a sandbox's planning finds it: the lookups below are given it. */
+const GIT = (hostGit([]) as { git: string }).git
 
 const base = { cwd: '/home/ada/dev/app', home: '/home/ada', path: '/usr/bin', config: '/home/ada/.config/muster', writable: ['/home/ada/board'], cache: '/tmp/c' }
 const git = (cwd: string, ...args: string[]) => execFileSync('git', ['-C', cwd, '-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], { stdio: 'pipe' })
@@ -188,7 +191,7 @@ describe.skipIf(WINDOWS)('sandboxPlan', () => {
         expect(() => sandboxPlan({ ...base, home, cwd: wt, platform })).toThrow(unsafeAt(planted))
       }
       // Each lookup throws, never reads as nothing found: that would leave folders out of the locks.
-      for (const lookup of [() => worktreesOf(repo), () => clonesOf(repo), () => objectsOf(repo), () => originsOf(join(repo, 'sub'), repo, [])]) expect(lookup).toThrow(unsafeAt(planted))
+      for (const lookup of [() => worktreesOf(repo, GIT), () => clonesOf(repo, GIT), () => objectsOf(repo), () => originsOf(join(repo, 'sub'), repo, [], GIT)]) expect(lookup).toThrow(unsafeAt(planted))
     } finally {
       rmSync(planted)
     }
@@ -223,16 +226,16 @@ describe.skipIf(WINDOWS)('sandboxPlan', () => {
       const dir = realpathSync(tempDir())
       const repo = repoIn(dir, 'repo')
       const tree = openTree({ repo, board: BOARD, task: 1 })
-      expect(originsOf(tree.path, tree.path, [])).toEqual([join(repo, '.git')])
+      expect(originsOf(tree.path, tree.path, [], GIT)).toEqual([join(repo, '.git')])
       rmSync(alternatesOf(tree.path))
-      expect(originsOf(tree.path, tree.path, [])).toEqual([join(repo, '.git')])
+      expect(originsOf(tree.path, tree.path, [], GIT)).toEqual([join(repo, '.git')])
       // Rewritten to name another repository's objects, one with a clone of its own and no record of this one: not taken.
       const other = repoIn(dir, 'other')
       openTree({ repo: other, board: BOARD, task: 2 })
       writeFileSync(alternatesOf(tree.path), `${join(other, '.git', 'objects')}\n`)
-      expect(originsOf(tree.path, tree.path, [])).toEqual([join(repo, '.git')])
+      expect(originsOf(tree.path, tree.path, [], GIT)).toEqual([join(repo, '.git')])
       // A repository that is no task's clone has none.
-      expect(originsOf(repo, repo, [])).toEqual([])
+      expect(originsOf(repo, repo, [], GIT)).toEqual([])
     })
 
     it('is never one the clone could have made: a repository nested in it, its own git folder, or one in a folder the run writes, each recording it', () => {
@@ -243,7 +246,7 @@ describe.skipIf(WINDOWS)('sandboxPlan', () => {
       const forged = (git: string) => {
         execFileSync('git', ['-C', git, 'config', `branch.muster/${BOARD.slice(0, 8)}/9.musterClone`, tree.path], { stdio: 'pipe' })
         writeFileSync(alternatesOf(tree.path), `${join(git, 'objects')}\n`)
-        return originsOf(tree.path, tree.path, [board])
+        return originsOf(tree.path, tree.path, [board], GIT)
       }
       mkdirSync(board)
       // Each records the clone and is named by its alternates: only the repository that holds it is taken.
@@ -261,11 +264,11 @@ describe.skipIf(WINDOWS)('sandboxPlan', () => {
       const tree = openTree({ repo: bare, board: BOARD, task: 1 })
       expect(tree.path.startsWith(join(x, '.muster', 'worktrees') + '/')).toBe(true)
       // No .git in x: the folder that holds the clone is in no repository, and the alternates name it.
-      expect(originsOf(tree.path, tree.path, [])).toEqual([bare])
+      expect(originsOf(tree.path, tree.path, [], GIT)).toEqual([bare])
       // With x/.git naming it, the folder that holds the clone finds it, alternates or not.
       writeFileSync(join(x, '.git'), 'gitdir: ./.bare\n')
       rmSync(alternatesOf(tree.path))
-      expect(originsOf(tree.path, tree.path, [])).toEqual([bare])
+      expect(originsOf(tree.path, tree.path, [], GIT)).toEqual([bare])
     })
 
     it("is locked where the run writes: a confined agent can't change which objects its clone borrows, on either system", () => {
@@ -1001,6 +1004,30 @@ describe('sandboxSupport', () => {
     expect(r.ok).toBe(false)
     expect(r.ok === false && r.fix).toContain('AppArmor')
     expect(r.ok === false && r.fix).not.toContain('sysctl')
+  })
+  // The stand-ins are found as programs on PATH, by their modes, which Windows doesn't keep.
+  it.skipIf(WINDOWS)('on Linux never takes bwrap or socat from `within`, a folder the agent writes, and probes the bwrap it found by its path', () => {
+    const dir = realpathSync(tempDir())
+    const tree = join(dir, 'tree')
+    const planted = join(tree, 'node_modules', '.bin')
+    const tools = join(dir, 'tools')
+    for (const folder of [planted, tools]) {
+      mkdirSync(folder, { recursive: true })
+      for (const name of ['bwrap', 'socat']) writeFileSync(join(folder, name), '#!/bin/sh\nexit 0\n', { mode: 0o755 })
+    }
+    const before = process.env.PATH
+    process.env.PATH = [planted, tools].join(delimiter)
+    try {
+      const probed: string[] = []
+      const probe = (bwrap: string) => probed.push(bwrap) > 0
+      expect(sandboxSupport({ platform: 'linux', within: [tree], probe })).toEqual({ ok: true, detail: 'bwrap and socat' })
+      expect(probed).toEqual([join(tools, 'bwrap')])
+      // Found only there, one is missing.
+      rmSync(join(tools, 'socat'))
+      expect(sandboxSupport({ platform: 'linux', within: [tree], probe })).toMatchObject({ ok: false, detail: 'missing socat' })
+    } finally {
+      process.env.PATH = before
+    }
   })
   it('has no sandbox elsewhere', () => {
     const r = sandboxSupport({ platform: 'win32' })

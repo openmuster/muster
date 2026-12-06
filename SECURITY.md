@@ -333,6 +333,10 @@ Replace it anyway. Where everything muster keeps lives is on
   - A `core.hooksPath` set only in an include git doesn't read now, such as
     an `includeIf` for another branch, names a hooks folder that isn't
     locked.
+  - A program the agent writes in a `PATH` folder inside the working folder,
+    such as `node_modules/.bin`, runs when you run that name there yourself.
+    muster finds the git, Claude Code and bwrap it runs outside the folders
+    the agent may write.
   - git config that names a program in the working folder runs what the
     agent wrote there: `core.fsmonitor`, filters, diff and merge drivers,
     and `!` aliases. Check what your config names with

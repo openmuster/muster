@@ -1,9 +1,9 @@
 import { execFileSync, spawnSync } from 'node:child_process'
-import { accessSync, chmodSync, closeSync, constants, existsSync, fchmodSync, fstatSync, lstatSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, watch, type FSWatcher } from 'node:fs'
+import { chmodSync, closeSync, constants, existsSync, fchmodSync, fstatSync, lstatSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, watch, type FSWatcher } from 'node:fs'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { Failure } from '../failure.ts'
 import { PACKAGE_ROOT } from '../version.ts'
-import { pathFolders, pathOf } from './program.ts'
+import { findProgram } from './program.ts'
 import { gitFoldersByShape } from './worktrees.ts'
 
 export type SandboxSupport = { ok: true; detail: string } | { ok: false; detail: string; fix: string }
@@ -17,29 +17,29 @@ export const CLAUDE_FLOOR = '2.1.336'
 /** What an agent must never read, relative to the home folder: credentials of the person, not of the project. */
 export const SECRET_PATHS: readonly string[] = ['.ssh', '.aws', '.gnupg', '.netrc', '.npmrc', '.docker/config.json', '.config/gh', '.kube', '.claude/.credentials.json', '.git-credentials', '.config/git/credentials', '.cargo/credentials.toml']
 
-const onPath = (bin: string): string | undefined => {
-  for (const dir of pathFolders(pathOf(process.env))) {
-    if (!dir) continue
-    try {
-      accessSync(join(dir, bin), constants.X_OK)
-      return join(dir, bin)
-    } catch {
-      // Not in this folder.
-    }
-  }
-  return undefined
+/**
+ * A program on this process's PATH by its absolute path, never in `within`: a folder the agent works in or writes, where it could
+ * have left one of that name for muster to run outside the sandbox. One found only there is none.
+ */
+const outsideOf = (within: string[]) => (bin: string): string | undefined => {
+  const found = findProgram(bin, within)
+  return found && 'found' in found ? found.found : undefined
 }
 
-/** Whether this machine can sandbox a run, and if not, what the person can do about it. */
-export function sandboxSupport(options: { platform?: NodeJS.Platform; find?: (bin: string) => string | undefined; probe?: (bwrap: string) => boolean } = {}): SandboxSupport {
+/**
+ * Whether this machine can sandbox a run, and if not, what the person can do about it. On Linux, bwrap and socat are found on PATH
+ * outside `within` (see `outsideOf`), and the probe runs the bwrap found, by its path.
+ */
+export function sandboxSupport(options: { platform?: NodeJS.Platform; within?: string[]; find?: (bin: string) => string | undefined; probe?: (bwrap: string) => boolean } = {}): SandboxSupport {
   const platform = options.platform ?? process.platform
   if (platform === 'darwin') {
     return existsSync('/usr/bin/sandbox-exec') ? { ok: true, detail: 'sandbox-exec' } : { ok: false, detail: 'no sandbox-exec', fix: 'Run on a Mac that has /usr/bin/sandbox-exec, or on Linux.' }
   }
   if (platform === 'linux') {
-    const find = options.find ?? onPath
-    const bwrap = find('bwrap')
-    const missing = ['bwrap', 'socat'].filter((bin) => !find(bin))
+    const find = options.find ?? outsideOf(options.within ?? [])
+    const found = { bwrap: find('bwrap'), socat: find('socat') }
+    const bwrap = found.bwrap
+    const missing = (['bwrap', 'socat'] as const).filter((bin) => !found[bin])
     if (!bwrap || missing.length) return { ok: false, detail: `missing ${missing.join(' and ')}`, fix: 'Install them: sudo apt install bubblewrap socat' }
     const probe = options.probe ?? ((bin: string) => spawnSync(bin, SANDBOX_PROBE, { stdio: 'ignore', timeout: 10_000 }).status === 0)
     if (!probe(bwrap)) {
@@ -119,15 +119,26 @@ const clear = (paths: string[], secrets: string[]): string[] =>
 const cleanEnv = (extra: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv => ({ ...Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith('GIT_'))), ...extra })
 
 /**
- * The repository's linked worktrees, as git lists them from `cwd`, each as it really is: not the main checkout (or bare repository),
- * which git lists first. None when git can't say. `-z` needs git 2.36; an older one is asked for lines.
+ * The git a sandboxed run's planning runs (`git` below), by its absolute path from this process's PATH, never in `within`: the folders
+ * its agent works in and writes, where it could have left a git (node_modules/.bin on PATH) to run outside the sandbox. `git` is null
+ * when there is none at all, and nothing is asked of one; `inside` is the only one there is, in such a folder, for the caller to refuse.
  */
-export function worktreesOf(cwd: string): string[] {
+export function hostGit(within: string[]): { git: string | null } | { inside: string } {
+  const found = findProgram('git', within)
+  return found === null ? { git: null } : 'inside' in found ? { inside: found.inside } : { git: found.found }
+}
+
+/**
+ * The repository's linked worktrees, as `git` (see `hostGit`) lists them from `cwd`, each as it really is: not the main checkout (or
+ * bare repository), which git lists first. None when git can't say. `-z` needs git 2.36; an older one is asked for lines.
+ */
+export function worktreesOf(cwd: string, git: string | null): string[] {
   // Judged on the filesystem first, outside the `try`: a hostile `commondir` throws, never reads as no worktrees.
   gitFoldersByShape(cwd)
+  if (git === null) return []
   for (const [z, end] of [[['-z'], '\0'], [[], '\n']] as const) {
     try {
-      const listed = execFileSync('git', ['-C', cwd, 'worktree', 'list', '--porcelain', ...z], { stdio: ['ignore', 'pipe', 'ignore'], env: cleanEnv() }).toString()
+      const listed = execFileSync(git, ['-C', cwd, 'worktree', 'list', '--porcelain', ...z], { stdio: ['ignore', 'pipe', 'ignore'], env: cleanEnv() }).toString()
       return listed.split(end).filter((line) => line.startsWith('worktree ')).slice(1).map((line) => resolve(line.slice('worktree '.length)))
     } catch {
       // Asked again without -z, then none.
@@ -136,9 +147,10 @@ export function worktreesOf(cwd: string): string[] {
   return []
 }
 
-const gitOut = (args: string[], env: NodeJS.ProcessEnv): string[] | undefined => {
+const gitOut = (git: string | null, args: string[], env: NodeJS.ProcessEnv): string[] | undefined => {
+  if (git === null) return undefined
   try {
-    return execFileSync('git', args, { stdio: ['ignore', 'pipe', 'ignore'], env }).toString().split('\n').map((line) => line.trim()).filter(Boolean)
+    return execFileSync(git, args, { stdio: ['ignore', 'pipe', 'ignore'], env }).toString().split('\n').map((line) => line.trim()).filter(Boolean)
   } catch {
     return undefined
   }
@@ -164,15 +176,17 @@ const valuesOf = (out: Buffer): string[] =>
  * The task clones muster made from the repository `repo`, wherever their root was: each is recorded as `branch.<branch>.musterClone`
  * in the repository's own config, which a confined agent can't write. A clone is no worktree git lists. None when git can't say.
  */
-export function clonesOf(repo: string): string[] {
+export function clonesOf(repo: string, git: string | null): string[] {
   gitFoldersByShape(repo)
-  const listed = spawnSync('git', ['-C', repo, 'config', '--local', '-z', '--get-regexp', '^branch\\..*\\.musterclone$'], { env: cleanEnv(), stdio: ['ignore', 'pipe', 'ignore'], timeout: 10_000 })
+  if (git === null) return []
+  const listed = spawnSync(git, ['-C', repo, 'config', '--local', '-z', '--get-regexp', '^branch\\..*\\.musterclone$'], { env: cleanEnv(), stdio: ['ignore', 'pipe', 'ignore'], timeout: 10_000 })
   return listed.status === 0 ? valuesOf(listed.stdout).filter(isAbsolute) : []
 }
 
 /** What git prints on stdout in `dir`, or nothing when it fails or takes longer than 10 s (a planted FIFO can make it wait). */
-const gitLines = (dir: string, args: string[]): string[] => {
-  const ran = spawnSync('git', ['-C', dir, ...args], { env: cleanEnv(), stdio: ['ignore', 'pipe', 'ignore'], timeout: 10_000 })
+const gitLines = (git: string | null, dir: string, args: string[]): string[] => {
+  if (git === null) return []
+  const ran = spawnSync(git, ['-C', dir, ...args], { env: cleanEnv(), stdio: ['ignore', 'pipe', 'ignore'], timeout: 10_000 })
   return ran.status === 0 ? ran.stdout.toString().split('\n').filter(Boolean) : []
 }
 
@@ -183,15 +197,15 @@ const gitLines = (dir: string, args: string[]): string[] => {
  * sandboxed Claude Code, but a bypassed agent or Codex can rewrite them). A hint is taken only when its git folder lies outside the clone, `cwd` and every folder in `writable`, where no
  * earlier confined run of the clone could have made one, and its own config records a clone at `top`. None for anything else.
  */
-export function originsOf(top: string, cwd: string, writable: string[]): string[] {
+export function originsOf(top: string, cwd: string, writable: string[], git: string | null): string[] {
   const own = forms(resolve(top))
   // Both folders git runs in are judged on the filesystem first: a hostile `commondir` throws.
   gitFoldersByShape(dirname(resolve(top)))
   gitFoldersByShape(top)
-  const parent = gitLines(dirname(resolve(top)), ['rev-parse', '--path-format=absolute', '--git-common-dir'])
-  const borrowed = gitLines(top, ['count-objects', '-v']).flatMap((line) => (line.startsWith('alternate: ') ? [line.slice('alternate: '.length)] : [])).filter(isAbsolute).map(dirname)
+  const parent = gitLines(git, dirname(resolve(top)), ['rev-parse', '--path-format=absolute', '--git-common-dir'])
+  const borrowed = gitLines(git, top, ['count-objects', '-v']).flatMap((line) => (line.startsWith('alternate: ') ? [line.slice('alternate: '.length)] : [])).filter(isAbsolute).map(dirname)
   const hints = [...new Set([...parent, ...borrowed].filter(isAbsolute).map((git) => resolve(git)))]
-  return hints.filter((git) => !liesIn(git, [top, cwd, ...writable]) && clonesOf(git).some((clone) => forms(clone).some((one) => own.includes(one))))
+  return hints.filter((hint) => !liesIn(hint, [top, cwd, ...writable]) && clonesOf(hint, git).some((clone) => forms(clone).some((one) => own.includes(one))))
 }
 
 /**
@@ -210,8 +224,9 @@ export function objectsOf(repo: string): string[] {
  * `base`, the folder git ran in. Nothing when git can't start or `cwd` isn't there; a failure when git can't list the config or
  * expand an include's name.
  */
-function configFiles(cwd: string, base: string, home: string): string[] {
-  const git = (args: string[]) => spawnSync('git', args, { env: cleanEnv({ HOME: home }), stdio: ['ignore', 'pipe', 'pipe'], timeout: 10_000 })
+function configFiles(bin: string | null, cwd: string, base: string, home: string): string[] {
+  if (bin === null) return []
+  const git = (args: string[]) => spawnSync(bin, args, { env: cleanEnv({ HOME: home }), stdio: ['ignore', 'pipe', 'pipe'], timeout: 10_000 })
   const why = (result: ReturnType<typeof git>) => result.stderr?.toString().trim().split('\n')[0] || 'git gave no reason'
   const unreadable = (file: string, result: ReturnType<typeof git>) => new Failure('sandbox_unavailable', `A sandbox can't tell which config git would run: git can't read the includes in ${file} (${why(result)}).`, { hint: 'Fix or remove that include, then run it again.' })
   // A folder that isn't there has no config of its own, and no agent starts in it.
@@ -332,9 +347,10 @@ export function isThisMachine(host: string): boolean {
  * the task clones made from the repository and its linked worktrees, which are locked whole where the agent writes, unless it works
  * inside one. `readable`
  * is what the agent may read and not write beyond its own folders: the objects its task's clone borrows from the repository.
- * `platform` is the system whose sandbox the plan is for: this machine's, unless given.
+ * `platform` is the system whose sandbox the plan is for: this machine's, unless given. `git` is the git the plan asks, as `hostGit`
+ * gives it; unless given, it is found that way here, outside `cwd` and `writable`, and the only one in them refuses the plan.
  */
-export function sandboxPlan(options: { cwd: string; home: string; path: string; config: string; writable: string[]; cache: string; hosts?: string[]; hiddenEnv?: string[]; outside?: boolean; treeRoots?: string[]; readable?: string[]; platform?: NodeJS.Platform }): SandboxPlan {
+export function sandboxPlan(options: { cwd: string; home: string; path: string; config: string; writable: string[]; cache: string; hosts?: string[]; hiddenEnv?: string[]; outside?: boolean; treeRoots?: string[]; readable?: string[]; platform?: NodeJS.Platform; git?: string | null }): SandboxPlan {
   // On Linux the sandbox closes a path that isn't there by making an empty file at it, with /dev/null over it that the agent can't
   // open: git dies on a `commondir` it can't read, inside the sandbox and outside it while the run lasts.
   const linux = (options.platform ?? process.platform) === 'linux'
@@ -343,11 +359,14 @@ export function sandboxPlan(options: { cwd: string; home: string; path: string; 
   const cwd = resolve(options.cwd)
   const cache = resolve(options.cache)
   const secrets = [...new Set([...SECRET_PATHS.map((path) => join(home, path)), join(resolve(options.config), 'keys')].flatMap(forms))]
+  const asked = options.git === undefined ? hostGit([cwd, ...options.writable]) : { git: options.git }
+  if ('inside' in asked) throw new Failure('program_in_tree', `muster won't run git from where an agent can write: the only git on PATH is ${asked.inside}, inside a folder the agent works in or may write.`, { hint: 'Install git elsewhere on PATH, or take that folder off PATH.' })
+  const bin = asked.git
 
   // Judged on the filesystem before any git runs here (this plan's own, and git's in the folder below): a hostile `commondir` throws
   // `commondir_unsafe`, and no sandbox is made.
   gitFoldersByShape(cwd)
-  const found = gitOut(['-C', cwd, 'rev-parse', '--absolute-git-dir', '--git-common-dir', '--show-toplevel'], cleanEnv())
+  const found = gitOut(bin, ['-C', cwd, 'rev-parse', '--absolute-git-dir', '--git-common-dir', '--show-toplevel'], cleanEnv())
   const [gitDir, commonDir] = (found ?? []).slice(0, 2).map((dir) => resolve(cwd, dir))
   const top = found?.[2]
   const pointer = join(cwd, '.git')
@@ -385,7 +404,7 @@ export function sandboxPlan(options: { cwd: string; home: string; path: string; 
   // Where git really runs hooks from: `core.hooksPath` can name a folder in the working tree (husky's `.husky`), where a hook the
   // agent wrote would run outside the sandbox at the next commit or push. git answers relative to the folder it runs in, as that
   // folder really is, and reads the person's own config for it.
-  const hooksAt = gitOut(['-C', cwd, 'rev-parse', '--git-path', 'hooks'], cleanEnv({ HOME: home }))?.[0]
+  const hooksAt = gitOut(bin, ['-C', cwd, 'rev-parse', '--git-path', 'hooks'], cleanEnv({ HOME: home }))?.[0]
   const real = forms(cwd).at(-1)!
   if (hooksAt) {
     // Each form: an absolute `core.hooksPath` can name the working folder through a link to it.
@@ -418,7 +437,7 @@ export function sandboxPlan(options: { cwd: string; home: string; path: string; 
   // worktrees go in, whole: a worktree another run makes there later, and a link planted where muster would make one. Never the run's
   // own folder, nor one that holds it. git names each as it really is: it is locked under every form of the folder it lies in.
   const own = forms(cwd)
-  for (const tree of [...worktreesOf(cwd), ...(options.treeRoots ?? []).map((root) => resolve(root))]) {
+  for (const tree of [...worktreesOf(cwd, bin), ...(options.treeRoots ?? []).map((root) => resolve(root))]) {
     const all = forms(tree)
     if (own.some((one) => all.some((form) => within(one, form)))) continue
     for (const folder of [cwd, ...writable]) {
@@ -429,10 +448,10 @@ export function sandboxPlan(options: { cwd: string; home: string; path: string; 
   }
 
   // A config file git includes (`include.path`, `includeIf`) from a folder the agent writes is config an unsandboxed git runs, as `.git/config` is.
-  for (const file of configFiles(cwd, top ? resolve(top) : real, home)) if (forms(file).some((one) => agents.some((folder) => within(one, folder)))) locked.push(file)
+  for (const file of configFiles(bin, cwd, top ? resolve(top) : real, home)) if (forms(file).some((one) => agents.some((folder) => within(one, folder)))) locked.push(file)
 
   // Git's own global files: the folder they sit in also holds the credential store, so only the files are opened.
-  const global = gitOut(['config', '--global', '--get', 'core.excludesFile'], cleanEnv({ HOME: home }))?.[0]
+  const global = gitOut(bin, ['config', '--global', '--get', 'core.excludesFile'], cleanEnv({ HOME: home }))?.[0]
   const excludes = global ? [global.startsWith('~/') ? join(home, global.slice(2)) : resolve(home, global)] : []
   const git = [join(home, '.gitconfig'), join(home, '.config/git/config'), join(home, '.config/git/ignore'), join(home, '.config/git/attributes'), ...excludes]
 

@@ -119,3 +119,9 @@ export function programFor(bin: string, within: string[], options: { setting?: s
   if ('inside' in found) return { refused: { kind: 'program_in_tree', message: `the only ${bin} on PATH is ${found.inside}, inside the folder the agent works in, where the agent could have put it. Install it elsewhere${options.setting ? `, or set ${options.setting} to it by its absolute path` : ''}.` } }
   return { path: found.found }
 }
+
+/**
+ * An agent's CLI, `bin`, as muster starts it: by its absolute path, from its setting (`MUSTER_CLAUDE`) or this process's PATH, never
+ * inside `within`, the folders the agent writes. The one lookup for both the run and anything asked of the CLI before it.
+ */
+export const agentProgram = (agent: string, bin: string, within: string[]) => programFor(bin, within, { setting: PROGRAM_SETTING[agent] })

@@ -1060,6 +1060,54 @@ describe.skipIf(WINDOWS)('mu run --sandbox', () => {
     expect((await cli(dir, ['run', '1', '--agent', 'claude', '--cwd', repoOf(dir), '--sandbox'], { env })).stderr).not.toContain('shims')
   }, 30_000)
 
+  it("never runs a git, claude or bwrap found in a PATH folder inside the working folder: the real ones make the plan and run", async () => {
+    const dir = tempDir()
+    const at = huskyRepo(dir)
+    const bin = join(at, 'node_modules', '.bin')
+    plant(dir, bin)
+    const env = notesArgs(dir)
+    await cli(dir, ['tasks', 'create', 'work', 't'])
+    const run = await cli(dir, ['run', '1', '--agent', 'claude', '--cwd', at, '--sandbox'], { env: { ...env, PATH: `${bin}${delimiter}${env.PATH}` } })
+    expect(run.code, run.stderr).toBe(0)
+    expect(plantedRan(dir)).toEqual([])
+    // The real git answered: the hooks folder only it names is locked. And the real Claude Code ran.
+    expect(deniedWrite(dir)).toContain(`/${join(at, '.husky')}`)
+    expect(await states(dir)).toEqual(['completed'])
+    // Named by MUSTER_CLAUDE and on no PATH folder but the planted one, the CLI asked its version is the one the run would start: an
+    // old one is refused before the claim. Asking no CLI, the run would go on; asking the one on PATH, the planted one would run.
+    sandboxFakes(dir, [`printf '%s\\n' "$@" > ${dir}/claude.args`, 'cat >/dev/null', complete, ...done], '2.1.300')
+    const agent = join(dir, 'agent')
+    mkdirSync(agent)
+    renameSync(join(binOf(dir), 'claude'), join(agent, 'claude'))
+    rmSync(join(dir, 'claude.args'))
+    const next = JSON.parse((await cli(dir, ['tasks', 'create', 'work', 'u', '--json'])).stdout).task.id
+    const named = await cli(dir, ['run', String(next), '--agent', 'claude', '--cwd', at, '--sandbox', '--json'], { env: { ...env, PATH: `${bin}${delimiter}${env.PATH}`, MUSTER_CLAUDE: join(agent, 'claude') } })
+    expect(named.code, named.stderr).toBe(1)
+    const error = JSON.parse(named.stderr).error
+    expect([error.reason, error.message]).toEqual(['sandbox_unavailable', expect.stringContaining('2.1.300')])
+    expect(plantedRan(dir)).toEqual([])
+    expect(existsSync(join(dir, 'claude.args'))).toBe(false)
+    expect(await states(dir)).toEqual(['completed', 'ready'])
+  }, 30_000)
+
+  it("never runs on the next round of --ready --loop --sandbox a git, claude or bwrap the last round's agent left in a PATH folder inside the working folder", async () => {
+    const dir = tempDir()
+    const at = huskyRepo(dir)
+    const bin = join(at, 'node_modules', '.bin')
+    // Made outside, for the first round's agent to copy in, as one could write them.
+    plant(dir, join(dir, 'stand-ins'))
+    const env = sandboxFakes(dir, [`printf '%s\\n' "$@" > ${dir}/claude.args.$MUSTER_TASK`, `[ -e ${bin}/git ] || { mkdir -p ${bin} && cp -p ${dir}/stand-ins/* ${bin}/; }`, 'cat >/dev/null', complete, ...done])
+    await cli(dir, ['tasks', 'create', 'work', 'one'])
+    const second = JSON.parse((await cli(dir, ['tasks', 'create', 'work', 'two', '--json'])).stdout).task.id
+    const run = await cli(dir, ['run', '--ready', 'work', '--loop', '--agent', 'claude', '--cwd', at, '--sandbox'], { env: { ...env, PATH: `${bin}${delimiter}${env.PATH}` } })
+    expect(run.code, run.stderr).toBe(0)
+    expect(await states(dir)).toEqual(['completed', 'completed'])
+    // The first round's agent left them, and the second round ran none: its plan came from the real git.
+    expect(existsSync(join(bin, 'git'))).toBe(true)
+    expect(plantedRan(dir)).toEqual([])
+    expect(deniedWrite(dir, `claude.args.${second}`)).toContain(`/${join(at, '.husky')}`)
+  }, 40_000)
+
   it('refuses a working folder that holds your secrets', async () => {
     const dir = tempDir()
     // A home folder beside the config folder: the test's dir holds that, and a working folder that holds it is refused first (`cwd_holds_config`).
@@ -1363,10 +1411,29 @@ const newTask = async (dir: string, env: Record<string, string> = {}) => JSON.pa
 const notesArgs = (dir: string) => sandboxFakes(dir, [`printf '%s\\n' "$@" > ${dir}/claude.args`, 'cat >/dev/null', complete, ...done])
 /** A fake Claude Code that leaves work in its folder: a bypassed run's task worktree is kept, as it holds changes. */
 const leavesWork = (dir: string) => sandboxFakes(dir, ['echo wip > wip.txt', 'cat >/dev/null', complete, ...done])
-/** What the last sandboxed Claude Code run that wrote `claude.args` was denied writing, as its settings say. */
-const deniedWrite = (dir: string): string[] => {
-  const args = readFileSync(join(dir, 'claude.args'), 'utf8').split('\n')
+/** What the last sandboxed Claude Code run that wrote `name` (`claude.args`) was denied writing, as its settings say. */
+const deniedWrite = (dir: string, name = 'claude.args'): string[] => {
+  const args = readFileSync(join(dir, name), 'utf8').split('\n')
   return JSON.parse(args[args.indexOf('--settings') + 1]!).sandbox.filesystem.denyWrite
+}
+/**
+ * Logging stand-ins for git, claude and bwrap in `folder`: what a sandboxed agent could leave in a PATH folder inside the folder it
+ * works in (node_modules/.bin, which direnv or mise put on PATH). Each notes its name in `<dir>/planted.log` when it runs, then fails.
+ */
+const plant = (dir: string, folder: string) => {
+  mkdirSync(folder, { recursive: true })
+  for (const name of ['git', 'claude', 'bwrap']) {
+    writeFileSync(join(folder, name), `#!/bin/sh\necho "${name} $*" >> ${join(dir, 'planted.log')}\nexit 1\n`)
+    chmodSync(join(folder, name), 0o755)
+  }
+}
+/** What the stand-ins `plant` left ran: one line each time, its name first. */
+const plantedRan = (dir: string) => (existsSync(join(dir, 'planted.log')) ? readFileSync(join(dir, 'planted.log'), 'utf8').split('\n').filter(Boolean) : [])
+/** A repository whose hooks are in `.husky`, which only git's answer names: a plan that locks it was made with a git that ran. */
+const huskyRepo = (dir: string) => {
+  const at = gitRepo(dir)
+  execFileSync('git', ['-C', at, 'config', 'core.hooksPath', '.husky'], { stdio: 'pipe' })
+  return at
 }
 /** The repository's own git folder in `dir`, as named and as it really is (on macOS, /var is /private/var). */
 const repoGit = (dir: string) => [join(dir, 'web', '.git'), join(realpathSync(dir), 'web', '.git')]
@@ -2840,6 +2907,55 @@ describe.skipIf(WINDOWS)('mu run with outside text', () => {
         expect((await one(dir, made.id)).state).toBe('completed')
       }
       expect(readFileSync(join(dir, 'ran'), 'utf8')).toBe('ran\nran\n')
+    } finally {
+      board.close()
+    }
+  }, 30_000)
+
+  it('a run that synced text sandboxes never runs a git, claude or bwrap found in a PATH folder inside the working folder', async () => {
+    const dir = tempDir()
+    const at = huskyRepo(dir)
+    const bin = join(at, 'node_modules', '.bin')
+    plant(dir, bin)
+    const board = await synced(dir)
+    try {
+      const made = await board.task('fix the login redirect')
+      await board.comment(made.issue, 'nico', 'please')
+      const env = notesArgs(dir)
+      const run = await cli(dir, ['run', String(made.id), '--agent', 'claude', '--cwd', at, '--bypass-permissions'], { env: { ...env, PATH: `${bin}${delimiter}${env.PATH}` } })
+      expect(run.code, run.stderr).toBe(0)
+      expect(run.stderr).toContain(`sandboxed #${made.id}`)
+      expect(plantedRan(dir)).toEqual([])
+      expect(deniedWrite(dir)).toContain(`/${join(at, '.husky')}`)
+    } finally {
+      board.close()
+    }
+  }, 30_000)
+
+  it('a run that synced text sandboxes is held as program_in_tree when the only git on PATH is in its working folder, as --sandbox refuses it', async () => {
+    const dir = tempDir()
+    const at = gitRepo(dir)
+    const bin = join(at, 'node_modules', '.bin')
+    plant(dir, bin)
+    const board = await synced(dir)
+    try {
+      const env = notesArgs(dir)
+      // No git on PATH but the planted one: the stand-ins, and Node.
+      const path = [bin, binOf(dir), dirname(process.execPath)].join(delimiter)
+      const made = await board.task('fix the login redirect')
+      await board.comment(made.issue, 'nico', 'please')
+      const run = await cli(dir, ['run', String(made.id), '--agent', 'claude', '--cwd', at, '--bypass-permissions'], { env: { ...env, PATH: path } })
+      expect(run.code, run.stderr).toBe(1)
+      const reason = "its thread has text from gh:user:nico, and the only git on PATH is in a folder a confined agent may write, which muster won't run outside the agent's sandbox. Run it with --trust-external, or install git elsewhere on PATH."
+      expect(run.stderr).toContain(`blocked  #${made.id}  ${reason}\n         ${join(bin, 'git')}`)
+      expect(await one(dir, made.id)).toMatchObject({ state: 'blocked', hold: { kind: 'program_in_tree', reason } })
+      expect(existsSync(join(dir, 'claude.args'))).toBe(false)
+      expect(plantedRan(dir)).toEqual([])
+      // --sandbox there is refused as that, before the claim.
+      const asked = await board.task('and the logout')
+      const refused = await cli(dir, ['run', String(asked.id), '--agent', 'claude', '--cwd', at, '--sandbox', '--json'], { env: { ...env, PATH: path } })
+      expect([refused.code, JSON.parse(refused.stderr).error.reason]).toEqual([2, 'program_in_tree'])
+      expect(plantedRan(dir)).toEqual([])
     } finally {
       board.close()
     }

@@ -1,6 +1,7 @@
 import { spawnSync } from 'node:child_process'
 import { Failure } from '../failure.ts'
 import { isModelId, modelUsage, type ModelUsage } from '../model.ts'
+import { agentProgram } from './program.ts'
 import { CLAUDE_FLOOR, claudeSettings, sandboxSupport, shimFolders, type SandboxPlan } from './sandbox.ts'
 
 /** How a run ended, as far as the board cares. */
@@ -24,8 +25,11 @@ export type Agent = {
   name: string
   /** Whether `sandboxed` is something this agent can run in. Only an agent whose own flags muster knows how to confine says so. */
   sandboxes?: boolean
-  /** Why this machine, or the copy of the agent installed on it, can't run it sandboxed; nothing when it can. Given the agent's environment. */
-  cantSandbox?(env: Record<string, string>): Unsandboxed | undefined
+  /**
+   * Why this machine, or the copy of the agent installed on it, can't run it sandboxed; nothing when it can. Given the agent's
+   * environment, and `within`, the folders the agent works in and writes, where no program it asks is found.
+   */
+  cantSandbox?(env: Record<string, string>, within: string[]): Unsandboxed | undefined
   /** Lines for stderr, before the claim, on what this agent's sandbox leaves open or can't follow here: the hosts it may reach, PATH and home. */
   sandboxNotes?(where: { hosts: string[]; path: string; home: string }): string[]
   /** `full` loads everything the person's own setup has: plugins, skills, connected tools. The default is lean. */
@@ -92,11 +96,17 @@ function classifyBy(resume: RegExp) {
   }
 }
 
-/** Why this machine can't sandbox Claude Code, or the installed one is older than the first that can: nothing when it can. */
-function claudeCantSandbox(env: Record<string, string>): Unsandboxed | undefined {
-  const support = sandboxSupport()
+/**
+ * Why this machine can't sandbox Claude Code, or the installed one is older than the first that can: nothing when it can. Neither
+ * bwrap nor the CLI is taken from `within`, where the agent could have left one to run outside the sandbox. The CLI asked its version
+ * is the one the run starts (`agentProgram`); when there is none it would start, the run refuses that itself.
+ */
+function claudeCantSandbox(env: Record<string, string>, within: string[]): Unsandboxed | undefined {
+  const support = sandboxSupport({ within })
   if (!support.ok) return { detail: support.detail, message: `This machine can't sandbox Claude Code: ${support.detail}.`, hint: support.fix, next: ['mu doctor'] }
-  const found = spawnSync('claude', ['--version'], { env, encoding: 'utf8', timeout: 10_000, stdio: ['ignore', 'pipe', 'ignore'] })
+  const program = agentProgram(claude.name, claude.command({ permissionMode: 'safe' }).bin, within)
+  if ('refused' in program) return undefined
+  const found = spawnSync(program.path, ['--version'], { env, encoding: 'utf8', timeout: 10_000, stdio: ['ignore', 'pipe', 'ignore'] })
   const seen = /(\d+)\.(\d+)\.(\d+)/.exec(found.stdout ?? '')
   const parts = seen ? seen.slice(1).map(Number) : undefined
   const floor = CLAUDE_FLOOR.split('.').map(Number)

@@ -281,6 +281,19 @@ export default board({
       expect(named(checks, 'sandbox')).toEqual({ name: 'sandbox', ok: true, detail: NO_BWRAP })
     })
 
+    // The probe runs the bwrap found: never one an agent could have left on PATH in the folder doctor runs in.
+    it.runIf(process.platform === 'linux')('never runs a bwrap from a PATH folder inside the folder it runs in', async () => {
+      const dir = tempDir()
+      const env = tools(dir, ['bwrap', 'socat'])
+      const work = join(dir, 'work')
+      const planted = join(work, 'node_modules', '.bin')
+      mkdirSync(planted, { recursive: true })
+      writeFileSync(join(planted, 'bwrap'), `#!/bin/sh\ntouch ${join(dir, 'planted.ran')}\nexit 0\n`, { mode: 0o755 })
+      const ran = await cli(dir, ['doctor', '--json'], { env: { ...QUIET, PATH: `${planted}:${env.PATH}` }, cwd: work })
+      expect(named((JSON.parse(ran.stdout) as { checks: Check[] }).checks, 'sandbox')).toEqual({ name: 'sandbox', ok: true, detail: 'bwrap and socat' })
+      expect(existsSync(join(dir, 'planted.ran'))).toBe(false)
+    })
+
     it('is ok where there is no sandbox at all, since nothing there can fix it', () => {
       expect(sandboxResult('win32', () => undefined)).toEqual({ name: 'sandbox', ok: true, detail: 'no sandbox for win32: mu run --sandbox runs on macOS, Linux or WSL' })
     })

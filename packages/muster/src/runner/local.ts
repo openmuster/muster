@@ -7,7 +7,7 @@ import type { Agent, ExitKind, Parsed, PermissionMode } from './agents.ts'
 import { idleWatch } from './idle.ts'
 import { agentLogs } from './logs.ts'
 import { WINDOWS_ENV } from '../process.ts'
-import { PROGRAM_SETTING, programFor, type ProgramRefusal } from './program.ts'
+import { agentProgram, type ProgramRefusal } from './program.ts'
 import { addWorktree } from './worktrees.ts'
 
 export type RunRequest = {
@@ -125,7 +125,7 @@ export function runLocal(request: RunRequest): { pid: number; done: Promise<RunR
   const logs = agentLogs(stdoutPath, stderrPath)
   const { bin, args } = request.agent.command({ permissionMode: request.permissionMode ?? 'safe', ...(request.full ? { full: true } : {}), ...(request.writable ? { writable: request.writable } : {}), ...(request.sandbox ? { sandbox: request.sandbox } : {}), ...(request.resume ? { resume: request.resume } : {}), ...(request.model ? { model: request.model } : {}) })
   // By its absolute path from this process's PATH, never from a folder the agent can write: see program.ts.
-  const program = programFor(bin, [request.cwd, ...(request.writable ?? [])], { setting: PROGRAM_SETTING[request.agent.name] })
+  const program = agentProgram(request.agent.name, bin, [request.cwd, ...(request.writable ?? [])])
   if ('refused' in program) return notStarted(program.refused, stdoutPath, stderrPath, logs)
   const child = spawn(program.path, args, { cwd: request.cwd, env: sandboxed ? sandboxEnv(agentEnv(request.agent, request), request.sandbox!) : agentEnv(request.agent, request), stdio: 'pipe', detached: true })
   logs.attach(child)

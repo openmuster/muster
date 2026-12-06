@@ -11,6 +11,7 @@ import { ROOT, type Board } from '../handle.ts'
 import { hopsText, WAKE_REFUSED } from '../model.ts'
 import { AGENTS } from '../runner/agents.ts'
 import { bare } from '../runner/cloud.ts'
+import { findProgram } from '../runner/program.ts'
 import { sandboxSupport } from '../runner/sandbox.ts'
 import { MIN_SECRET } from '../serve/inbound.ts'
 import { loadOidc, oidcPath } from '../serve/oidc.ts'
@@ -243,7 +244,12 @@ export function sandboxResult(platform: NodeJS.Platform, find: (bin: string) => 
   return ok('sandbox', found.ok ? found.detail : `${found.detail}, so mu run --sandbox can't run here. ${found.fix}`)
 }
 
-const sandbox: Check = (context) => sandboxResult(process.platform, (bin) => onPath(bin, context.env) ?? undefined)
+// bwrap is found as a run finds it, never in the folder doctor runs in, which an agent may work in: the probe runs what is found.
+const sandbox: Check = (context) =>
+  sandboxResult(process.platform, (bin) => {
+    const found = findProgram(bin, [process.cwd()], context.env)
+    return found && 'found' in found ? found.found : undefined
+  })
 
 const daemon: Check = async (context) => {
   const found = await context.found()
