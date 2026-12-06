@@ -1217,6 +1217,8 @@ describe('mu run --sandbox, when the agent makes a commondir in its git folder',
     expect(Date.now() - started).toBeLessThan(15_000)
     const planted = join(treeFolder(at, mark, 1), '.git', 'commondir')
     expect(run.code, run.stderr).toBe(1)
+    // Its agent was stopped for the file, which is what the run says it ended on, not a stop a person asked for.
+    expect(JSON.parse(run.stdout)).toMatchObject({ outcome: 'blocked', kind: 'commondir_created' })
     expect(existsSync(planted)).toBe(false)
     expect(run.stderr).toContain(`blocked  #1  ${HELD}\n         ${planted}`)
     expect(existsSync(join(dir, 'monitored'))).toBe(false)
@@ -1235,6 +1237,25 @@ describe('mu run --sandbox, when the agent makes a commondir in its git folder',
     expect(existsSync(join(dir, 'survived'))).toBe(false)
     expect(existsSync(join(at, '.git', 'commondir'))).toBe(false)
     expect(run.stderr).toContain(`blocked  #1  ${HELD}\n         ${join(at, '.git', 'commondir')}`)
+    expect(await byId(dir, 1)).toMatchObject({ state: 'blocked', hold: { kind: 'commondir_created', reason: HELD } })
+  }, 30_000)
+
+  it('stopped by a person as well: the run keeps the exit code of the stop they asked for, and the task is still held', async () => {
+    const dir = tempDir()
+    const at = gitRepo(dir)
+    const evil = lure(dir)
+    const planted = join(at, '.git', 'commondir')
+    // The check makes one, says so, and runs on until it is stopped.
+    await cli(dir, ['tasks', 'create', 'work', 't', '--verify', `printf '%s\\n' ${evil} > .git/commondir; touch ${join(dir, 'made')}; sleep 30`])
+    const running = cliStart(dir, ['run', '1', '--agent', 'claude', '--sandbox', '--trust-check', '--cwd', at, '--json'], sandboxFakes(dir, ['cat >/dev/null', complete, ...done]))
+    for (let i = 0; i < 300 && !(existsSync(join(dir, 'made')) && !existsSync(planted)); i++) await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(existsSync(join(dir, 'made'))).toBe(true)
+    expect(existsSync(planted)).toBe(false)
+    running.child.kill('SIGTERM')
+    const run = await running.done
+    expect(run.code, run.stderr).toBe(143)
+    expect(JSON.parse(run.stdout)).toMatchObject({ outcome: 'blocked', kind: 'stopped' })
+    expect(run.stderr).toContain(`blocked  #1  ${HELD}\n         ${planted}`)
     expect(await byId(dir, 1)).toMatchObject({ state: 'blocked', hold: { kind: 'commondir_created', reason: HELD } })
   }, 30_000)
 })

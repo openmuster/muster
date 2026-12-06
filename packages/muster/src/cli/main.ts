@@ -2658,7 +2658,9 @@ async function runClaimed(run: Run, parsed: Parsed, agent: Agent, me: Holder, cw
     if (tree && !checked.stopped && claimed.task.check === null) passed ||= await passImport(run, task, token, verifier, claimed.task.claim!.epoch, refsMoved)
     await refsMoved()
     clearInterval(renewing)
-    onKind?.(checked.hold ?? result.kind)
+    // How the agent's run ended, as told: one muster stopped for a `commondir` it made is that, not a stop a person asked for.
+    const kind: string = result.kind === 'stopped' && planted && !run.io.stop.aborted ? COMMONDIR_CREATED : result.kind
+    onKind?.(checked.hold ?? kind)
     if (result.parsed.costUsd !== undefined) onCost?.(result.parsed.costUsd)
     // What the judge's model used is the task's spend too: its tokens always, its dollars when the judge knew them.
     const judged = spendOf(checked.used)
@@ -2677,13 +2679,13 @@ async function runClaimed(run: Run, parsed: Parsed, agent: Agent, me: Holder, cw
       const settle = async () => {
         // An agent that never started did no work: the task goes back, and nothing counts against it.
         if (result.notStarted) return run.team.taskRelease({ id: task, token }).then(() => 'released')
-        // One muster stopped for a `commondir` it made, whose hold didn't land, is failed, never given back as if a person stopped it.
-        if (result.kind === 'stopped' && !planted) return run.team.taskRelease({ id: task, token }).then(() => 'released')
+        // A stopped one goes back. One muster stopped for a `commondir` it made, whose hold didn't land, is failed below: its kind says so.
+        if (kind === 'stopped') return run.team.taskRelease({ id: task, token }).then(() => 'released')
         if (result.kind === 'idle_timeout') return failIdle(run.team, task, token, idleMs!).then(() => 'failed')
         if (result.kind === 'quota' || result.kind === 'auth') {
           return run.team.taskFail({ id: task, token, reason: `the agent stopped on ${result.kind === 'quota' ? 'a usage limit' : 'a sign-in error'}: ${result.parsed.error ?? 'see its log'}`.slice(0, 900), counts: false }).then(() => 'failed')
         }
-        const why = result.kind === 'timeout' ? 'the agent ran out of time' : result.kind === 'ok' ? 'the agent ended without settling the task' : `the agent ended early (${result.kind}${result.code !== null ? `, exit ${result.code}` : ''})`
+        const why = result.kind === 'timeout' ? 'the agent ran out of time' : result.kind === 'ok' ? 'the agent ended without settling the task' : `the agent ended early (${kind}${result.code !== null ? `, exit ${result.code}` : ''})`
         return run.team.taskFail({ id: task, token, reason: why }).then(() => 'failed')
       }
       outcome = await settle().catch(() => 'unsettled')
@@ -2709,11 +2711,13 @@ async function runClaimed(run: Run, parsed: Parsed, agent: Agent, me: Holder, cw
     // A session the agent no longer has is forgotten, so the next run starts fresh instead of failing the same way.
     if (result.kind === 'bad_resume') await run.team.label({ id: task, unset: ['session', 'agent'] }).catch(() => {})
     if (Object.keys(labels).length) await run.team.label({ id: task, set: labels }).catch(() => {})
-    const document = { task, outcome, kind: result.kind, code: result.code, ...(result.parsed.sessionId ? { session: result.parsed.sessionId } : {}), ...(result.parsed.costUsd !== undefined ? { cost: result.parsed.costUsd } : {}), ...(result.parsed.usage ? { tokens: result.parsed.usage } : {}), ...(checked.used.length ? { judge: checked.used } : {}), log: result.stdoutPath, ...(lost ? { lost: true } : {}) }
-    print(run, document, () => [`${outcome}  #${task}  ${agent.name} ${result.kind}`, ...(spend.cost !== undefined ? [`cost   $${spend.cost.toFixed(4)}`] : []), `log    ${result.stdoutPath}`].join('\n'))
-    // A run muster stopped for a `commondir` it made fails as one that made it and exited.
+    const document = { task, outcome, kind, code: result.code, ...(result.parsed.sessionId ? { session: result.parsed.sessionId } : {}), ...(result.parsed.costUsd !== undefined ? { cost: result.parsed.costUsd } : {}), ...(result.parsed.usage ? { tokens: result.parsed.usage } : {}), ...(checked.used.length ? { judge: checked.used } : {}), log: result.stdoutPath, ...(lost ? { lost: true } : {}) }
+    print(run, document, () => [`${outcome}  #${task}  ${agent.name} ${kind}`, ...(spend.cost !== undefined ? [`cost   $${spend.cost.toFixed(4)}`] : []), `log    ${result.stdoutPath}`].join('\n'))
+    // A stop a person asked for (Ctrl-C, or SIGTERM) keeps its exit code, so --loop stops as they asked, even with a `commondir`
+    // seen as well: its hold stands.
+    if (kind === 'stopped') return stopCode(run.io.stop)
+    // A run that made a `commondir` fails, whether muster stopped its agent for it or the agent had exited.
     if (planted) return 1
-    if (result.kind === 'stopped') return stopCode(run.io.stop)
     return outcome === 'completed' ? 0 : 1
   } finally {
     // Nothing sandboxed outlives the agent to make one later: Claude Code's Linux sandbox runs each command under bwrap with
