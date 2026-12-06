@@ -707,6 +707,24 @@ describe("a git folder's commondir, judged by its shape", () => {
     expect(gitFoldersByShape(wt)?.gitDir).toBe(own)
   })
 
+  it("refuses the commondir git made in a linked worktree's own folder when it can't read it, and deletes nothing: the file gets its read bit back", () => {
+    const at = repo()
+    const wt = join(dirname(at), 'wt')
+    git(at, 'worktree', 'add', '-q', wt, '-b', 'wt')
+    const own = join(at, '.git', 'worktrees', 'wt', 'commondir')
+    chmodSync(own, 0o000)
+    try {
+      const hint = `Give the file its owner's read bit back, then run again so muster can judge the file: chmod u+r '${own}'`
+      expect(() => gitFoldersByShape(wt)).toThrow(expect.objectContaining({ reason: 'commondir_unsafe', exit: 2, data: { path: own, unseen: true }, hint }))
+      expect(() => gitFoldersByShape(wt)).toThrow(expect.objectContaining({ hint: expect.not.stringContaining('rm -rf') }))
+      // The command it gives is all it takes: the next look judges the file git made, and takes it.
+      execFileSync('sh', ['-c', `chmod u+r '${own}'`])
+      expect(gitFoldersByShape(wt)?.gitDir).toBe(dirname(own))
+    } finally {
+      chmodSync(own, 0o644)
+    }
+  })
+
   it("refuses a .git that is a git folder only through its commondir, and one in a task clone's .git", () => {
     const dir = tempDir()
     const evil = join(dir, 'evil')

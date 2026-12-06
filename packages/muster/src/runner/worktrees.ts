@@ -78,20 +78,27 @@ export function howToDelete(file: string): { command: string } | { why: string }
   return throughFolders(dirname(file), gitFolderOf(file), `chmod u+rwx ${quoted(dirname(file))} && rm -rf ${quoted(file)}`)
 }
 /**
- * How a person lets muster look for a `commondir` where it couldn't (see `lstatOr`), for this machine's stderr alone: the owner's
- * bits given back to the folder it couldn't look in, the nearest above `file` that lstat sees, and nothing removed, as muster
- * can't tell whether the file there is git's own. A command only through real folders, as `howToDelete`.
+ * How a person lets muster look for a `commondir` where it couldn't (see `unseen`), for this machine's stderr alone, and nothing
+ * removed, as muster can't tell whether the file there is git's own: what to `give` back and the command that does it. A plain file
+ * lstat sees gets its owner's read bit back; else the folder muster couldn't look in, the nearest above `file` that lstat sees, its
+ * owner's bits. A command only through real folders, as `howToDelete`.
  */
-export function howToLook(file: string): { command: string } | { why: string } {
+export function howToLook(file: string): { command: string; give: string } | { why: string } {
+  const top = gitFolderOf(file)
+  if (seen(file)?.isFile()) {
+    const how = throughFolders(dirname(file), top, `chmod u+r ${quoted(file)}`)
+    return 'command' in how ? { ...how, give: "give the file its owner's read bit back" } : how
+  }
   let dir = dirname(file)
   while (!seen(dir) && dirname(dir) !== dir) dir = dirname(dir)
-  return throughFolders(dir, gitFolderOf(file), `chmod u+rwx ${quoted(dir)}`)
+  const how = throughFolders(dir, top, `chmod u+rwx ${quoted(dir)}`)
+  return 'command' in how ? { ...how, give: "give the folder muster can't look in its owner's bits back" } : how
 }
-const seen = (dir: string) => {
+const seen = (path: string) => {
   try {
-    return Boolean(lstatSync(dir))
+    return lstatSync(path)
   } catch {
-    return false
+    return undefined
   }
 }
 /** `command`, when `from` and each folder above it up to `top` are real folders as lstat sees them; else the one that isn't, as found. */
@@ -115,24 +122,25 @@ const gitFolderOf = (file: string) => {
   return basename(dirname(own)) === 'worktrees' ? dirname(dirname(own)) : own
 }
 const quoted = (path: string) => `'${path.replaceAll("'", `'\\''`)}'`
-/**
- * The refusal of a hostile `commondir` at `file`, or, `unseen`, of one muster couldn't look for: then its hint deletes nothing, as the
- * file may be git's own, and gives only the owner's bits back (`howToLook`), so the next run can judge it.
- */
-const unsafe = (file: string, unseen = false) => {
-  if (unseen) {
-    const how = howToLook(file)
-    return new Failure(COMMONDIR_UNSAFE, `muster can't look for a commondir file at ${file}, so it can't tell whether one there is git's own or one that would point git at the config and hooks of a folder someone chose: muster runs no git there.`, {
-      hint: 'command' in how ? `Give the folder muster can't look in its owner's bits back, then run again so muster can judge the file: ${how.command}` : `${how.why}. Then run again.`,
-      exit: 2,
-      data: { path: file, unseen: true },
-    })
-  }
+/** The refusal of a hostile `commondir` at `file`, judged by its shape: its hint deletes it (`howToDelete`). */
+const unsafe = (file: string) => {
   const how = howToDelete(file)
-  return new Failure(COMMONDIR_UNSAFE, `${file} is a commondir file where git never makes one, or one muster can't read: it would point git at the config and hooks of a folder someone chose, so muster runs no git there.`, {
+  return new Failure(COMMONDIR_UNSAFE, `${file} is a commondir file git would never make: it would point git at the config and hooks of a folder someone chose, so muster runs no git there.`, {
     hint: 'command' in how ? `Delete it, then run again: ${how.command}` : `${how.why}. Then run again.`,
     exit: 2,
     data: { path: file },
+  })
+}
+/**
+ * The refusal of a `commondir` at `file` that muster may not look for, or may not read: its hint deletes nothing, as the file may be
+ * git's own, and gives only the owner's bits back (`howToLook`), so the next run can judge it.
+ */
+const unseen = (file: string) => {
+  const how = howToLook(file)
+  return new Failure(COMMONDIR_UNSAFE, `muster may not look for, or read, a commondir file at ${file}, so it can't tell whether it is git's own or one that would point git at the config and hooks of a folder someone chose: muster runs no git there.`, {
+    hint: 'command' in how ? `${how.give[0]!.toUpperCase()}${how.give.slice(1)}, then run again so muster can judge the file: ${how.command}` : `${how.why}. Then run again.`,
+    exit: 2,
+    data: { path: file, unseen: true },
   })
 }
 
@@ -142,20 +150,25 @@ const lstatOr = (file: string) => {
     return lstatSync(file)
   } catch (error) {
     if (['ENOENT', 'ENOTDIR'].includes((error as { code?: string }).code ?? '')) return null
-    throw unsafe(file, true)
+    throw unseen(file)
   }
 }
 
 /** A small plain file's text, never through a link and never waiting on a writer (a FIFO); null when it isn't one. */
 function small(file: string): string | null {
+  const read = smallOr(file)
+  return typeof read === 'string' ? read : null
+}
+/** `small`, or, when muster may not open the file, `denied`. */
+function smallOr(file: string): string | null | 'denied' {
   let fd: number | undefined
   try {
     fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
     const info = fstatSync(fd)
     if (!info.isFile() || info.size > SMALL) return null
     return readFileSync(fd, 'utf8')
-  } catch {
-    return null
+  } catch (error) {
+    return fd === undefined && (error as { code?: string }).code === 'EACCES' ? 'denied' : null
   } finally {
     if (fd !== undefined) closeSync(fd)
   }
@@ -181,7 +194,9 @@ export function commonByShape(gitDir: string): string {
   if (found === null) return ownCommon(gitDir)
   const worktrees = dirname(gitDir)
   if (!found.isFile() || basename(worktrees) !== 'worktrees') throw unsafe(file)
-  const named = small(file)
+  // One muster may not read, in the one place git makes one, may be git's own: nothing to delete there.
+  const named = smallOr(file)
+  if (named === 'denied') throw unseen(file)
   // git takes the file's text without its line ends, relative to the folder it is in.
   const path = named?.replace(/[\r\n]+$/, '')
   if (!path || !sameFolder(resolve(gitDir, path), dirname(worktrees))) throw unsafe(file)

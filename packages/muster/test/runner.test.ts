@@ -1558,7 +1558,7 @@ describe('mu run --sandbox, when the agent makes a commondir in its git folder',
       expect(run.stderr).toContain(`\n         ${join(git, 'commondir')}\n         give the folder muster can't look in its owner's bits back, then unblock the task and run mu run again, so muster can judge the file: chmod u+rwx '${git}'`)
       expect(run.stderr).not.toContain('rm -rf')
       expect(run.stderr).not.toContain('delete that file')
-      expect(await byId(dir, 1)).toMatchObject({ state: 'blocked', hold: { kind: 'commondir_unsafe', reason: expect.stringContaining("give that folder its owner's bits back") } })
+      expect(await byId(dir, 1)).toMatchObject({ state: 'blocked', hold: { kind: 'commondir_unsafe', reason: expect.stringContaining("give it its owner's bits back (mu run's stderr on that machine says how)") } })
       for (const where of [dir, realpathSync(dir)]) expect(await thread(dir, 1)).not.toContain(where)
     } finally {
       chmodSync(git, 0o755)

@@ -2195,15 +2195,15 @@ async function heldCommondir(run: Run, me: Holder, task: number, token: string, 
 /** Why a task is held as `commondir_unsafe`: one was in its folders before its agent started. A fixed phrase that names no folder. */
 const UNSAFE_REASON =
   "its worktree or repository on the runner's machine has a commondir file in a git folder, where git never makes one: it would point git at the config and hooks of a folder someone chose. muster ran no agent, no git and no check there: delete that file (mu run's stderr on that machine names it), then unblock it"
-/** Why, when it was a git folder muster couldn't look in: nothing to delete, as the file there may be git's own. */
+/** Why, when it was a git folder muster couldn't look in, or a `commondir` it couldn't read: nothing to delete, as it may be git's own. */
 const UNSEEN_REASON =
-  "its worktree or repository on the runner's machine has a git folder muster can't look in, so it can't tell whether a commondir file there is git's own or one that would point git at the config and hooks of a folder someone chose. muster ran no agent, no git and no check there: give that folder its owner's bits back (mu run's stderr on that machine says how), then unblock it"
+  "its worktree or repository on the runner's machine has a git folder muster can't look in, or a commondir file there it can't read, so it can't tell whether that file is git's own or one that would point git at the config and hooks of a folder someone chose. muster ran no agent, no git and no check there: give it its owner's bits back (mu run's stderr on that machine says how), then unblock it"
 
 /** How this machine's stderr says to let muster look where it couldn't (see `howToLook`): no command that deletes. */
 const lookLine = (path: string) => {
   const how = howToLook(path)
   const then = 'unblock the task and run mu run again, so muster can judge the file'
-  return 'command' in how ? `give the folder muster can't look in its owner's bits back, then ${then}: ${how.command}` : `${how.why}. Then ${then}.`
+  return 'command' in how ? `${how.give}, then ${then}: ${how.command}` : `${how.why}. Then ${then}.`
 }
 
 /**
