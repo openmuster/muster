@@ -562,7 +562,8 @@ export type Removed = { path: string; left?: string }
  * put in place of `.git`. Each is removed first with no mode changed, which needs only the folder's write and search bits. When it is
  * still there, the folder gets its owner's bits back (see `reopen`), and so does one that is a folder, with its own folders (see
  * `reopenTree`), and it is removed again. Nothing wider is changed. A folder's name proves nothing (a main git folder made with
- * `--separate-git-dir` can sit at `<x>/worktrees/<id>`), and every one of `paths` is a place git writes none: each is removed.
+ * `--separate-git-dir` can sit at `<x>/worktrees/<id>`): each of `paths` is a place git writes none, or one `commonByShape`
+ * judged hostile, and is removed.
  */
 export function removeHostile(paths: readonly string[]): Removed[] {
   return [...new Set(paths)].filter(present).map((path) => {
