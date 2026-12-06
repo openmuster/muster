@@ -332,7 +332,9 @@ run's cause handle), with triage `MUSTER_TRIAGE_PRIORITY` and
 `MUSTER_TRIAGE_LABEL` (never its reason), for a gathered run `MUSTER_BATCH_BY`, `MUSTER_BATCH_KEY`,
 `MUSTER_BATCH_COUNT`, `MUSTER_BATCH_FIRST` and `MUSTER_BATCH_LAST`, and
 `MUSTER_DIR` and
-`MUSTER_BOARD` for the board the handle has; `MUSTER_URL` and
+`MUSTER_BOARD` for the board the handle has, and `MUSTER_HOST_MODULE`, the
+module the host runs, which only `mu run`'s board-folder check reads;
+`MUSTER_URL` and
 `MUSTER_INSECURE_HTTP` are dropped, and on a board in memory so are
 `MUSTER_DIR` and `MUSTER_BOARD`, unless `env` names them. Never the text: what
 a stranger wrote reaches the agent only when it reads the thread. Its output
