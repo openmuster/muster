@@ -28,7 +28,7 @@ import { resolveSync } from '../sync/declare.ts'
 import { fetchFiles } from '../sync/files.ts'
 import { boardKey, retiredKeys } from '../serve/token.ts'
 import { configDir } from '../cli/claims.ts'
-import { appendProofs, compactProofs, readProofs, sealedProofs } from './proofs.ts'
+import { appendProofs, compactProofs, readProofs } from './proofs.ts'
 import { dbRegistry, mintToken, type Registry } from '../serve/tokens.ts'
 import { dbJoins } from '../serve/joins.ts'
 import type { Backend } from './types.ts'
@@ -134,12 +134,13 @@ export function file(options: FileOptions = {}): Backend {
     return c
   }
   // The proof record is sealed by the first process that opens the board and can write it: see `tasks.proofSeal`.
-  // Asked once per process, by its first line; a process that can't write it, as a confined agent, tries once.
+  // Asked once per process: a seal anywhere in the record counts. A process that can't write it, as a confined agent, tries once.
   let sealAsked = false
   const seal = (c: Context) => {
     if (sealAsked || options.memory) return
     sealAsked = true
-    if (!sealedProofs(proofsDir(), where())) appendProofs(proofsDir(), where(), tasks.proofSeal(c))
+    const entries = readProofs(proofsDir(), where())
+    if (!entries.some((entry) => entry.kind === 'sealed')) appendProofs(proofsDir(), where(), tasks.proofSeal(c, entries))
   }
   // Cause handles are made and checked with a key of their own, from the board's signing key, so the processes a
   // host wakes on this machine check them too. It is read each time, never kept, so a host and what it wakes
@@ -325,13 +326,14 @@ export function file(options: FileOptions = {}): Backend {
     },
     taskBlock: op(tasks.block),
     taskUnblock: async (caller, request) => {
-      const done = await op(tasks.unblock)(caller, request)
-      // Only a person's explicit vouch is recorded, from the record's own proof: never the board's hold, which an agent can write.
-      if (!request.vouch || !done.changed || options.memory) return done
-      const vouched = tasks.proofVouch(ctx(), request.id, readProofs(proofsDir(), where()))
-      record(vouched.entries)
-      return { ...done, vouched: { ...(vouched.check !== undefined ? { check: vouched.check } : {}), needs: vouched.needs } }
+      // Only a person's explicit vouch is recorded, from the record's own proof: never the board's hold, which an
+      // agent can write. And only what they were shown: the unblock's own write checks the board still gives their token.
+      const entries = request.vouch !== undefined && !options.memory ? readProofs(proofsDir(), where()) : undefined
+      const done = await op((c: Context, who: Caller, req: typeof request) => tasks.unblock(c, who, req, entries))(caller, request)
+      if (done.vouched) record(done.vouched.entries)
+      return done
     },
+    vouchPreview: options.memory ? undefined : async (id: number) => tasks.proofVouch(ctx(), id, readProofs(proofsDir(), where())),
     taskAnswer: op(tasks.answer),
     taskReopen: async (caller, request) => {
       const done = await op(tasks.reopen)(caller, request)

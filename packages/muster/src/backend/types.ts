@@ -188,5 +188,8 @@ export type Backend = {
    */
   proof?(id: number): Promise<tasks.Proof>
 
+  /** What a person's vouch for a task would record, and the token `taskUnblock` takes to record exactly that. File boards only. */
+  vouchPreview?(id: number): Promise<tasks.VouchPreview | null>
+
   close(): void
 }

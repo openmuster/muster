@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { describe, expect, it } from 'vitest'
 import { appendProofs, compactEntries, compactProofs, proofsFile, readProofs } from '../src/backend/proofs.ts'
-import type { ProofEntry } from '../src/core/tasks.ts'
+import { checkHash, type ProofEntry } from '../src/core/tasks.ts'
 import { board } from '../src/index.ts'
 import { cli, tempDir, WINDOWS } from './helpers.ts'
 
@@ -37,7 +37,20 @@ function machine() {
   const run = (id: number) => cli(dir, ['tasks', 'run', String(id), '--trust-check', '--json', '--', process.execPath, '-e', `require('fs').writeFileSync(${JSON.stringify(join(dir, `worked-${id}`))}, '')`])
   const worked = (id: number) => existsSync(join(dir, `worked-${id}`))
   const task = async (id: number) => json(await cli(dir, ['tasks', '--state', 'all', '--json'])).tasks.find((each: { id: number }) => each.id === id)
-  return { dir, agent, runner, sql, make, run, worked, task }
+  /** The proof record's entries, as written, and a way to write it as a test needs it, standing in for a process that could. */
+  const record = {
+    path: () => join(dir, 'config', 'proofs', readdirSync(join(dir, 'config', 'proofs')).find((name) => name.endsWith('.jsonl'))!),
+    read: () => readFileSync(record.path(), 'utf8').split('\n').filter(Boolean).map((line) => JSON.parse(line) as ProofEntry & { v: number; at: string }),
+    write: (lines: object[]) => writeFileSync(record.path(), lines.map((line) => `${JSON.stringify(line)}\n`).join('')),
+  }
+  return { dir, agent, runner, sql, make, run, worked, task, record }
+}
+
+/** A person's vouch, in its two steps: read what it takes and its token, then unblock with that token. */
+async function vouch(dir: string, id: number) {
+  const shown = await cli(dir, ['tasks', 'vouch', String(id), '--json'])
+  expect(shown.code).toBe(0)
+  return cli(dir, ['tasks', 'unblock', String(id), '--vouch', json(shown).token])
 }
 
 const planted = JSON.stringify({ command: 'exit 0', attempts: 1, timeout: 600 })
@@ -66,10 +79,10 @@ describe('a runner on a board in a file believes the proof record, not the board
     const held = await m.task(b)
     expect(held).toMatchObject({ state: 'blocked', hold: { kind: 'needs_unverified' } })
     expect(held.hold.reason).toContain(`it needs #${a}, which this machine has no passing verdict for`)
-    // A person who has read it unblocks the task with --vouch: that takes what it needs as it is, and the next run goes ahead.
-    const vouched = await cli(m.dir, ['tasks', 'unblock', String(b), '--vouch'])
+    // A person who has read it vouches for it: that takes what it needs as it is, and the next run goes ahead.
+    const vouched = await vouch(m.dir, b)
     expect(vouched.code).toBe(0)
-    expect(vouched.stdout).toContain(`vouched  #${b}  needs completed as they are: #${a}`)
+    expect(vouched.stdout).toContain(`vouched   #${b}  need #${a}: completed at epoch`)
     expect((await m.run(b)).code).toBe(0)
     expect(m.worked(b)).toBe(true)
   })
@@ -202,9 +215,9 @@ describe('a runner on a board in a file believes the proof record, not the board
     const task = await m.task(made.task.id)
     expect(task).toMatchObject({ state: 'blocked', hold: { kind: 'check_needs_trust' } })
     expect(task.hold.reason).toMatch(/^no record on this machine says a person or a runner set its check/)
-    // A person reads the check and unblocks it with --vouch, which says the exact command: that records it, and a runner takes it from there.
-    const vouched = await cli(m.dir, ['tasks', 'unblock', String(made.task.id), '--vouch'])
-    expect(vouched.stdout).toContain(`vouched  #${made.task.id}  check: exit 0`)
+    // A person reads the check, which mu tasks vouch shows as the exact command, and vouches for it: a runner takes it from there.
+    const vouched = await vouch(m.dir, made.task.id)
+    expect(vouched.stdout).toContain(`vouched   #${made.task.id}  check: exit 0  (sha256 `)
     expect((await m.run(made.task.id)).code).toBe(0)
     expect(await m.task(made.task.id)).toMatchObject({ state: 'completed' })
   })
@@ -224,7 +237,7 @@ describe('a runner on a board in a file believes the proof record, not the board
 })
 
 describe('what a person does is recorded only as the person meant it', () => {
-  it("a plain unblock records nothing, even of a hold the agent wrote as a runner's, and only --vouch takes the check as it is", async () => {
+  it("a plain unblock records nothing, even of a hold the agent wrote as a runner's, and only a vouch takes the check as it is", async () => {
     const m = machine()
     const a = await m.make('a', '--verify', 'exit 1')
     // The agent plants a check that passes, and holds the task with a runner's kind, as if a proof had held it.
@@ -233,9 +246,9 @@ describe('what a person does is recorded only as the person meant it', () => {
     expect((await m.run(a)).code).toBe(1)
     expect(m.worked(a)).toBe(false)
     expect(await m.task(a)).toMatchObject({ state: 'blocked', hold: { kind: 'check_needs_trust' } })
-    // --vouch says what it takes: the exact command.
-    const vouched = await cli(m.dir, ['tasks', 'unblock', String(a), '--vouch'])
-    expect(vouched.stdout).toContain(`vouched  #${a}  check: exit 0`)
+    // A vouch says what it takes: the exact command.
+    const vouched = await vouch(m.dir, a)
+    expect(vouched.stdout).toContain(`vouched   #${a}  check: exit 0  (sha256 `)
     expect((await m.run(a)).code).toBe(0)
   })
 
@@ -315,6 +328,74 @@ describe('what a person does is recorded only as the person meant it', () => {
   })
 })
 
+describe('what a vouch takes is what the person was shown', () => {
+  it('a vouch whose need or check the agent changed after it was shown is refused, and records nothing', async () => {
+    const m = machine()
+    const a = await m.make('a', '--verify', 'exit 1')
+    const b = await m.make('b', '--needs', String(a))
+    m.sql(["update tasks set state = 'completed', result = 'done' where id = ?", a], ["update tasks set state = 'ready' where id = ?", b])
+    expect((await m.run(b)).code).toBe(1)
+    const shown = json(await cli(m.dir, ['tasks', 'vouch', String(b), '--json']))
+    expect(shown).toMatchObject({ task: b, needs: [{ id: a }] })
+    // Between what the person read and their unblock, the agent writes another result for the need.
+    m.sql(["update tasks set result = 'something else' where id = ?", a])
+    const before = readFileSync(m.record.path(), 'utf8')
+    const refused = await cli(m.dir, ['tasks', 'unblock', String(b), '--vouch', shown.token, '--json'])
+    expect(refused.code).toBe(1)
+    expect(refused.stdout + refused.stderr).toContain('"reason": "vouch_changed"')
+    expect(await m.task(b)).toMatchObject({ state: 'blocked', hold: { kind: 'needs_unverified' } })
+    expect(readFileSync(m.record.path(), 'utf8')).toBe(before)
+    // The same for a check: shown one command, the agent puts another in its place.
+    const agent = m.agent()
+    const made = (await agent.taskCreate({ channel: 'work', text: 'from the agent', check: { command: 'exit 1' } })).task.id
+    agent.close()
+    expect((await m.run(made)).code).toBe(1)
+    const check = json(await cli(m.dir, ['tasks', 'vouch', String(made), '--json']))
+    expect(check).toMatchObject({ task: made, check: { check: { command: 'exit 1' } } })
+    m.sql(['update tasks set check_spec = ? where id = ?', planted, made])
+    const changed = await cli(m.dir, ['tasks', 'unblock', String(made), '--vouch', check.token, '--json'])
+    expect(changed.code).toBe(1)
+    expect(changed.stdout + changed.stderr).toContain('"reason": "vouch_changed"')
+    expect(await m.task(made)).toMatchObject({ state: 'blocked', hold: { kind: 'check_needs_trust' } })
+    expect((await m.run(made)).code).toBe(1)
+    expect(m.worked(made)).toBe(false)
+  })
+})
+
+describe('the seal', () => {
+  it('counts wherever it is in the record, and a spec it wrote never stands over one written before it', async () => {
+    const m = machine()
+    const ids = [await m.make('a', '--verify', 'exit 1'), await m.make('b', '--verify', 'exit 1')]
+    const lines = m.record.read()
+    const seal = lines.find((line) => line.kind === 'sealed')!
+    const own = lines.filter((line) => line.kind !== 'sealed')
+    // The seal is no longer the first line, and a spec marked as the seal's says b's check is the planted one.
+    const plantedSpec = { ...own.find((line) => line.task === ids[1])!, check: checkHash({ command: 'exit 0', attempts: 1, timeout: 600 }), seal: true }
+    m.record.write([...own, plantedSpec, seal])
+    for (const id of ids) m.sql(['update tasks set check_spec = ? where id = ?', planted, id])
+    for (const id of ids) {
+      expect((await m.run(id)).code).toBe(1)
+      expect(m.worked(id)).toBe(false)
+      expect(await m.task(id)).toMatchObject({ state: 'blocked', hold: { kind: 'check_needs_trust' } })
+    }
+    // Nothing sealed the record again: one seal, and no spec from the board's planted check.
+    expect(m.record.read().filter((line) => line.kind === 'sealed')).toHaveLength(1)
+  })
+
+  it('a record with no seal is sealed with specs only for the tasks it has none for', async () => {
+    const m = machine()
+    const a = await m.make('a', '--verify', 'exit 1')
+    m.record.write(m.record.read().filter((line) => line.kind !== 'sealed'))
+    m.sql(['update tasks set check_spec = ? where id = ?', planted, a])
+    expect((await m.run(a)).code).toBe(1)
+    expect(m.worked(a)).toBe(false)
+    expect(await m.task(a)).toMatchObject({ state: 'blocked', hold: { kind: 'check_needs_trust' } })
+    const lines = m.record.read()
+    expect(lines.filter((line) => line.kind === 'sealed')).toHaveLength(1)
+    expect(lines.filter((line) => line.kind === 'spec' && line.task === a)).toHaveLength(1)
+  })
+})
+
 describe('a board made before the proof record', () => {
   /** Tasks made, and one completed, by a muster that kept no record: a handle that can't write it does the same. */
   async function before(m: ReturnType<typeof machine>) {
@@ -337,9 +418,20 @@ describe('a board made before the proof record', () => {
     const { after } = await before(m)
     await cli(m.dir, ['tasks', '--json'])
     const record = readFileSync(readdirSync(join(m.dir, 'config', 'proofs')).map((name) => join(m.dir, 'config', 'proofs', name))[0]!, 'utf8').split('\n')
-    expect(JSON.parse(record[0]!)).toMatchObject({ v: 1, kind: 'sealed', upTo: 7 })
+    expect(JSON.parse(record[0]!)).toMatchObject({ v: 1, kind: 'sealed' })
     expect((await m.run(after)).code).toBe(0)
     expect(m.worked(after)).toBe(true)
+  })
+
+  it('a task completed before the seal holds up what needs it once the agent changes it after', async () => {
+    const m = machine()
+    const { done, after } = await before(m)
+    await cli(m.dir, ['tasks', '--json'])
+    expect(m.record.read()).toContainEqual(expect.objectContaining({ kind: 'vouch', task: done }))
+    m.sql(["update tasks set result = 'forged' where id = ?", done])
+    expect((await m.run(after)).code).toBe(1)
+    expect(m.worked(after)).toBe(false)
+    expect(await m.task(after)).toMatchObject({ state: 'blocked', hold: { kind: 'needs_unverified' } })
   })
 
   it('a check taken away after the seal from a task made before it still holds what waits on that task', async () => {
@@ -380,7 +472,7 @@ describe('a board made before the proof record', () => {
 
 describe('the proof record', () => {
   const entries: ProofEntry[] = [
-    { kind: 'sealed', task: 0, upTo: 0 },
+    { kind: 'sealed', task: 0 },
     { kind: 'spec', task: 1, check: 'c1', needs: [] },
     { kind: 'claim', task: 1, epoch: 1, check: 'c1', workspace: false },
     { kind: 'claim', task: 1, epoch: 2, check: 'c1', workspace: false },

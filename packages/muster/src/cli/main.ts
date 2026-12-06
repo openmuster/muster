@@ -4,7 +4,7 @@ import { RELEASE_HOSTS, VERSION, releaseTarball } from '../version.ts'
 import { ask as askForUpdate, checkPath, readChecked, updateNotice } from './update.ts'
 import { lstatSync, readFileSync, readlinkSync } from 'node:fs'
 import type { Filter } from '../core/reads.ts'
-import type { CheckRequest, PlanTask, Proof, StagedPlan, Task, TaskState, Vouched } from '../core/tasks.ts'
+import type { CheckRequest, PlanTask, Proof, StagedPlan, Task, TaskState, VouchPreview } from '../core/tasks.ts'
 import { cursorAhead, Failure, misuse } from '../failure.ts'
 import { ROOT, board, type Board } from '../handle.ts'
 import type { Host } from '../watch/host.ts'
@@ -1582,15 +1582,15 @@ const commands: Record<string, Command> = {
 
   tasks: {
     spec: {
-      value: ['state', 'limit', 'for', 'lease', 'ready', 'wait', 'result', 'kind', 'file', 'idempotency-key', 'by', 'hold', 'reason', 'channel', 'verify', 'judge', 'verify-attempts', 'verify-timeout'],
+      value: ['state', 'limit', 'for', 'lease', 'ready', 'wait', 'result', 'kind', 'file', 'idempotency-key', 'by', 'hold', 'reason', 'channel', 'verify', 'judge', 'verify-attempts', 'verify-timeout', 'vouch'],
       many: ['label', 'needs', 'from', 'attach'],
-      bool: ['claim', 'no-sync', 'round', 'pool', 'none', 'no-count', 'latest', 'trust-check', 'vouch'],
+      bool: ['claim', 'no-sync', 'round', 'pool', 'none', 'no-count', 'latest', 'trust-check'],
     },
     run: tasks,
   },
 }
 
-const TASK_VERBS = ['create', 'claim', 'renew', 'release', 'complete', 'fail', 'block', 'unblock', 'answer', 'reopen', 'cancel', 'assign', 'drop-workspace', 'needs', 'run', 'plan'] as const
+const TASK_VERBS = ['create', 'claim', 'renew', 'release', 'complete', 'fail', 'block', 'unblock', 'vouch', 'answer', 'reopen', 'cancel', 'assign', 'drop-workspace', 'needs', 'run', 'plan'] as const
 
 /**
  * The flags each verb takes. `tasks` parses the flags of all of them, so without this a flag only another
@@ -1607,6 +1607,7 @@ const TASK_FLAGS: Record<(typeof TASK_VERBS)[number] | 'list', readonly string[]
   fail: ['reason', 'no-count', 'kind'],
   block: ['reason', 'kind'],
   unblock: ['vouch'],
+  vouch: [],
   answer: ['channel', 'kind', 'file', 'idempotency-key'],
   reopen: ['round'],
   cancel: [],
@@ -1677,21 +1678,30 @@ function refuseByWithoutReady(parsed: Parsed) {
   }
 }
 
-/** What `unblock --vouch` recorded, a line each: the check's exact command, and the tasks whose completions it took as they are. */
-function vouchedLines(task: number, vouched: Vouched): string[] {
+/** What a vouch takes, a line each: the check's exact command and hash, and each need's epoch and result's hash. */
+function vouchLines(preview: VouchPreview, verb: string): string[] {
+  const short = (hash: string | null) => (hash === null ? 'none' : hash.slice(0, 12))
   const lines: string[] = []
-  if (vouched.check !== undefined) lines.push(`vouched  #${task}  check: ${vouched.check === null ? 'none' : 'judge' in vouched.check ? `judge ${vouched.check.judge}` : vouched.check.command}`)
-  if (vouched.needs.length) lines.push(`vouched  #${task}  needs completed as they are: ${vouched.needs.map((need) => `#${need}`).join(', ')}`)
-  return lines.length ? lines : [`vouched  #${task}  nothing: the proof record already backs it`]
+  if (preview.check) {
+    const shown = preview.check.check === null ? 'none' : 'judge' in preview.check.check ? `judge ${preview.check.check.judge}` : preview.check.check.command
+    lines.push(`${verb}  #${preview.task}  check: ${shown}  (sha256 ${short(preview.check.hash)})`)
+  }
+  for (const need of preview.needs) lines.push(`${verb}  #${preview.task}  need #${need.id}: completed at epoch ${need.epoch}, result sha256 ${short(need.result)}, check sha256 ${short(need.check)}`)
+  return lines.length ? lines : [`${verb}  #${preview.task}  nothing: the proof record already backs it`]
+}
+
+const shownPreview = (preview: VouchPreview) => {
+  const { entries: _entries, ...shown } = preview
+  return shown
 }
 
 /** Why a proof holds a task, or null for one it doesn't: see `Proof`. */
 function proofHold(proof: Proof): { kind: string; reason: string } | null {
-  if (proof.check === 'unrecorded') return { kind: CHECK_NEEDS_TRUST, reason: "no record on this machine says a person or a runner set its check: an agent may have written it into the board's file, or it was set before muster kept one. A person reads the check, then unblocks the task with --vouch" }
-  if (proof.check === 'changed') return { kind: CHECK_NEEDS_TRUST, reason: "its check isn't the one recorded when it was set: it was changed, added or taken away in the board's file. A person reads the check, then unblocks the task with --vouch" }
+  if (proof.check === 'unrecorded') return { kind: CHECK_NEEDS_TRUST, reason: "no record on this machine says a person or a runner set its check: an agent may have written it into the board's file, or it was set before muster kept one. A person reads the check with mu tasks vouch, then unblocks the task with the token it gives" }
+  if (proof.check === 'changed') return { kind: CHECK_NEEDS_TRUST, reason: "its check isn't the one recorded when it was set: it was changed, added or taken away in the board's file. A person reads the check with mu tasks vouch, then unblocks the task with the token it gives" }
   if (proof.unproven.length === 0) return null
   const ids = proof.unproven.map((need) => `#${need.id}`).join(', ')
-  return { kind: NEEDS_UNVERIFIED, reason: `it needs ${ids}, which this machine has no passing verdict for: completed past its check or import, or not completed at all. A person reads ${proof.unproven.length === 1 ? 'it' : 'them'}, then reopens ${proof.unproven.length === 1 ? 'it' : 'them'} or unblocks this task with --vouch` }
+  return { kind: NEEDS_UNVERIFIED, reason: `it needs ${ids}, which this machine has no passing verdict for: completed past its check or import, or not completed at all. A person reads ${proof.unproven.length === 1 ? 'it' : 'them'}, then reopens ${proof.unproven.length === 1 ? 'it' : 'them'}, or unblocks this task with the token mu tasks vouch gives` }
 }
 
 /**
@@ -1750,7 +1760,7 @@ async function claimWith(run: Run, parsed: Parsed, target: string | undefined, m
       const held = verifier !== undefined ? await heldUnproven(run, me, claimed.task.id, claimed.token, verifier) : null
       if (held === null) return claimed
       // Waiting for a ready task, the next one is taken; a task named by its ID is this one.
-      if (ready === undefined) throw new Failure(held.kind, `Task ${claimed.task.id} was held: ${held.reason}.`, { next: [`mu read ${claimed.task.id}`, `mu tasks unblock ${claimed.task.id} --vouch`] })
+      if (ready === undefined) throw new Failure(held.kind, `Task ${claimed.task.id} was held: ${held.reason}.`, { next: [`mu read ${claimed.task.id}`, `mu tasks vouch ${claimed.task.id}`] })
       run.io.err(`blocked  #${claimed.task.id}  ${held.reason}`)
     } catch (error) {
       if (outage !== null && error instanceof Failure && UNREACHABLE.has(error.reason)) {
@@ -1895,12 +1905,19 @@ async function tasks(run: Run, parsed: Parsed): Promise<number | void> {
       dropClaim(me, task)
       return print(run, { ...blocked, outcome: 'blocked' }, () => outcomeLine(run, 'blocked', blocked.task, now()))
     }
+    case 'vouch': {
+      const task = id(target, 'a task')
+      const preview = await run.team.backend.vouchPreview?.(task)
+      if (preview === undefined) throw misuse('vouch_unsupported', 'Vouching is for a board in a file: a served board keeps no proof record, as it answers its checks itself.', 'Unblock it as it is.')
+      if (preview === null) throw new Failure('not_a_task', `${task} isn't a task.`)
+      return print(run, shownPreview(preview), () => [...vouchLines(preview, 'vouch   '), `token    ${preview.token}: mu tasks unblock ${task} --vouch ${preview.token}`].join('\n'))
+    }
     case 'unblock': {
-      const vouch = on(parsed.flags, 'vouch')
-      if (vouch && run.team.backend.kind !== 'file') throw misuse('vouch_unsupported', '--vouch is for a board in a file: a served board keeps no proof record, as it answers its checks itself.', 'Leave out --vouch.')
-      const done = await run.team.taskUnblock({ id: id(target, 'a task'), ...(vouch ? { vouch } : {}) })
-      return print(run, { task: done.task, outcome: done.changed ? 'unblocked' : 'unchanged', ...(done.vouched ? { vouched: done.vouched } : {}) }, () =>
-        [outcomeLine(run, done.changed ? 'unblocked' : 'unchanged', done.task, now()), ...(done.vouched ? vouchedLines(done.task.id, done.vouched) : [])].join('\n'),
+      const vouch = str(parsed.flags, 'vouch')
+      if (vouch !== undefined && run.team.backend.kind !== 'file') throw misuse('vouch_unsupported', '--vouch is for a board in a file: a served board keeps no proof record, as it answers its checks itself.', 'Leave out --vouch.')
+      const done = await run.team.taskUnblock({ id: id(target, 'a task'), ...(vouch !== undefined ? { vouch } : {}) })
+      return print(run, { task: done.task, outcome: done.changed ? 'unblocked' : 'unchanged', ...(done.vouched ? { vouched: shownPreview(done.vouched) } : {}) }, () =>
+        [outcomeLine(run, done.changed ? 'unblocked' : 'unchanged', done.task, now()), ...(done.vouched ? vouchLines(done.vouched, 'vouched ') : [])].join('\n'),
       )
     }
     case 'answer': {

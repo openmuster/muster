@@ -1,6 +1,6 @@
-import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, realpathSync, renameSync, rmSync, writeSync } from 'node:fs'
+import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, rmSync, writeSync } from 'node:fs'
 import { join } from 'node:path'
-import type { ProofEntry } from '../core/tasks.ts'
+import { specAt, type ProofEntry } from '../core/tasks.ts'
 import { keyName } from '../serve/token.ts'
 
 /**
@@ -76,29 +76,6 @@ const isEntry = (value: unknown): value is ProofEntry & { v: number } => {
 
 const KINDS = new Set(['sealed', 'spec', 'claim', 'pass', 'vouch', 'reopened', 'dropped'])
 
-/**
- * Whether the record begins with its seal: read from its first line alone, so a process asks this on opening the
- * board at the cost of one small read. False for no record, or one that can't be read as this user's own file.
- */
-export function sealedProofs(folder: string, where: string): boolean {
-  if (!ownFolder(folder, false)) return false
-  let fd: number | null = null
-  try {
-    fd = openSync(proofsFile(folder, where), constants.O_RDONLY | NOFOLLOW)
-    const stat = fstatSync(fd)
-    if (!stat.isFile() || (uid !== null && stat.uid !== uid)) return false
-    const head = Buffer.alloc(512)
-    const length = readSync(fd, head, 0, head.length, 0)
-    const line = head.subarray(0, length).toString('utf8').split('\n')[0]!
-    const parsed = JSON.parse(line) as unknown
-    return isEntry(parsed) && parsed.kind === 'sealed'
-  } catch {
-    return false
-  } finally {
-    if (fd !== null) closeSync(fd)
-  }
-}
-
 /** The record's entries, in the order written. Empty when there is none, or it can't be read as this user's own file. */
 export function readProofs(folder: string, where: string): ProofEntry[] {
   if (!ownFolder(folder, false)) return []
@@ -130,7 +107,7 @@ export function readProofs(folder: string, where: string): ProofEntry[] {
 }
 
 /**
- * Only what a proof still reads: the seal first, then per task, in their order, its last `spec`, its last
+ * Only what a proof still reads: the seal first, then per task, in their order, its `spec` (`specAt`), its last
  * `dropped`, its last claim for a check after that spec, its last claim for a workspace after that drop, and its
  * last entry, whatever it is. A proof of the shorter record is the same.
  */
@@ -140,7 +117,7 @@ export function compactEntries(entries: readonly ProofEntry[]): ProofEntry[] {
   for (const entry of entries) if (entry.kind !== 'sealed') byTask.set(entry.task, [...(byTask.get(entry.task) ?? []), entry])
   const kept: ProofEntry[] = seal ? [seal] : []
   for (const list of byTask.values()) {
-    const from = list.findLastIndex((entry) => entry.kind === 'spec')
+    const from = specAt(list)
     const dropped = list.findLastIndex((entry) => entry.kind === 'dropped')
     const checked = list.findLastIndex((entry, at) => at > from && entry.kind === 'claim' && entry.check !== null)
     const workspace = list.findLastIndex((entry, at) => at > dropped && entry.kind === 'claim' && entry.workspace)
