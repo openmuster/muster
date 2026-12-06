@@ -365,17 +365,22 @@ describe('what a vouch takes is what the person was shown', () => {
 })
 
 describe('the seal', () => {
-  it("a seal that fails leaves the record unsealed and never fails the write the board was opened for", async () => {
+  it("a check the seal can't read is sealed as unproven: the post goes on, the record is sealed, and a check put there later is held", async () => {
     const m = machine()
-    await m.make('a', '--verify', 'exit 1')
+    const a = await m.make('a', '--verify', 'exit 1')
     rmSync(join(m.dir, 'config', 'proofs'), { recursive: true, force: true })
-    // A row the seal can't read, as a process saw once while twelve opened one old board at once.
-    m.sql(['update tasks set check_spec = ? where id = 1', '{not json'])
+    // An agent leaves a check no one can read, so that sealing the record would fail every time.
+    m.sql(['update tasks set check_spec = ? where id = ?', '{not json', a])
     const posted = await cli(m.dir, ['post', 'general', 'still posts'])
     expect([posted.code, posted.stderr]).toEqual([0, ''])
-    const folder = join(m.dir, 'config', 'proofs')
-    const lines = existsSync(folder) ? readdirSync(folder).flatMap((name) => readFileSync(join(folder, name), 'utf8').split('\n').filter(Boolean)) : []
-    expect(lines.some((line) => (JSON.parse(line) as { kind: string }).kind === 'sealed')).toBe(false)
+    const lines = m.record.read()
+    expect(lines.filter((line) => line.kind === 'sealed')).toHaveLength(1)
+    expect(lines.find((line) => line.kind === 'spec' && line.task === a)).toMatchObject({ check: 'unreadable', seal: true })
+    // Then it puts a check of its own there: the runner holds the task, and runs nothing.
+    m.sql(['update tasks set check_spec = ? where id = ?', planted, a])
+    expect((await m.run(a)).code).toBe(1)
+    expect(m.worked(a)).toBe(false)
+    expect(await m.task(a)).toMatchObject({ state: 'blocked', hold: { kind: 'check_needs_trust' } })
   })
 
   it.skipIf(WINDOWS)("the board's file put behind a link names no new record: the runner still holds a planted check", async () => {
