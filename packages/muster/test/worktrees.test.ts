@@ -3,7 +3,7 @@ import { randomBytes } from 'node:crypto'
 import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { boardMark, closeTree, commonByShape, defaultRoot, gitFoldersByShape, howToDelete, importBranch, listTrees, movedRefs, openTree, planTree, pruneTrees, refsOf, refuseWritableRoot, removeTree, repoOf, treeFolder, unpushed, workspaceRoot } from '../src/runner/worktrees.ts'
+import { boardMark, closeTree, commonByShape, defaultRoot, gitFoldersByShape, howToDelete, howToLook, importBranch, listTrees, movedRefs, openTree, planTree, pruneTrees, refsOf, refuseWritableRoot, removeTree, repoOf, treeFolder, unpushed, workspaceRoot } from '../src/runner/worktrees.ts'
 import { board, file } from '../src/index.ts'
 import { fold, tables } from '../src/store/fold.ts'
 import { openDb } from '../src/store/sqlite.ts'
@@ -680,18 +680,24 @@ describe("a git folder's commondir, judged by its shape", () => {
     expect(gitFoldersByShape(join(dirname(at), 'wt'))?.gitDir).toBe(join(main, 'worktrees', 'wt'))
   })
 
-  it("refuses where it can't look for one, never taking that for no repository: a .git or a linked worktree's git folder with no bits", () => {
+  it("refuses where it can't look for one, never taking that for no repository, and deletes nothing: a .git or a linked worktree's git folder with no bits", () => {
     const at = repo()
     const main = join(at, '.git')
     const wt = join(dirname(at), 'wt')
     git(at, 'worktree', 'add', '-q', wt, '-b', 'wt')
     const own = join(main, 'worktrees', 'wt')
-    // A .git with none, with one planted, and a linked worktree's own folder, with the commondir git made in it.
-    for (const [folder, from, planted] of [[main, at, false], [main, at, true], [own, wt, false]] as const) {
+    // A .git with none, with one planted, and a linked worktree's own folder, with the commondir git made in it, met from the
+    // worktree or from the .git above it. muster can't tell which is git's own, so how to go on gives the folder it can't look in
+    // its owner's bits back and removes nothing: the next run judges the file.
+    const cases = [[main, at, main, false], [main, at, main, true], [own, wt, own, false], [main, wt, own, false]] as const
+    for (const [folder, from, holder, planted] of cases) {
       if (planted) writeFileSync(join(main, 'commondir'), '/elsewhere\n')
       chmodSync(folder, 0o000)
       try {
-        expect(() => gitFoldersByShape(from)).toThrow(unsafeAt(join(folder, 'commondir')))
+        const spot = join(holder, 'commondir')
+        const hint = `Give the folder muster can't look in its owner's bits back, then run again so muster can judge the file: chmod u+rwx '${folder}'`
+        expect(() => gitFoldersByShape(from)).toThrow(expect.objectContaining({ reason: 'commondir_unsafe', exit: 2, data: { path: spot, unseen: true }, hint }))
+        expect(() => gitFoldersByShape(from)).toThrow(expect.objectContaining({ hint: expect.not.stringContaining('rm -rf') }))
       } finally {
         chmodSync(folder, 0o755)
         if (planted) rmSync(join(main, 'commondir'))
@@ -747,6 +753,8 @@ describe("how a person deletes a commondir muster couldn't", () => {
     const linked = join(top, '.git')
     for (const file of [join(linked, 'commondir'), join(linked, 'worktrees', 'x', 'commondir')]) {
       expect(howToDelete(file)).toEqual({ why: `${linked} is a link: check where it leads before you remove the link or the file` })
+      // Nor how to let muster look: chmod follows a link too.
+      expect(howToLook(file)).toEqual({ why: `${linked} is a link: check where it leads before you remove the link or the file` })
     }
     // A worktrees folder that is a link, inside a real .git.
     const other = join(dir, 'other')

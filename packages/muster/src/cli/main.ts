@@ -54,7 +54,7 @@ import { boardHost, clonesOf, isThisMachine, liesIn, objectsOf, originsOf, remov
 import { outsideAuthors } from '../runner/outside.ts'
 import { CHECK_NEEDS_TRUST, CHECK_UNAVAILABLE, UNVERIFIED, UNVERIFIED_REPLY, verifyUntilDone } from '../runner/verify.ts'
 import { failIdle, idleTimeout } from '../runner/idle.ts'
-import { COMMONDIR_UNSAFE, DEFAULT_ROOT, SIBLING_ROOT, boardMark, closeTree, howToDelete, importBranch, importReason, listTrees, movedReason, movedRefs, openTreeOr, planTree, pruneTrees, refsOf, refuseHostileCommondir, refuseWritableRoot, repoOf, treeFolder, type TreePlan, type TreeRow, workspaceRoot } from '../runner/worktrees.ts'
+import { COMMONDIR_UNSAFE, DEFAULT_ROOT, SIBLING_ROOT, boardMark, closeTree, howToDelete, howToLook, importBranch, importReason, listTrees, movedReason, movedRefs, openTreeOr, planTree, pruneTrees, refsOf, refuseHostileCommondir, refuseWritableRoot, repoOf, treeFolder, type TreePlan, type TreeRow, workspaceRoot } from '../runner/worktrees.ts'
 import { resolve as resolvePath } from 'node:path'
 import { http } from '../backend/http.ts'
 import { openBoard, whereOf } from './open.ts'
@@ -2146,6 +2146,8 @@ const COMMONDIR_CREATED = 'commondir_created'
 
 /** The path of the hostile `commondir` muster's git refused (`commondir_unsafe`, see `commonByShape`), when that is what `error` is. */
 const hostileIn = (error: unknown): string | undefined => (error instanceof Failure && error.reason === COMMONDIR_UNSAFE && typeof error.data?.path === 'string' ? error.data.path : undefined)
+/** Whether that `commondir` is one muster couldn't look for (see `howToLook`), not one it judged. */
+const unseenIn = (error: unknown) => error instanceof Failure && error.data?.unseen === true
 
 /**
  * How this machine's stderr says to delete a hostile `commondir` at `path`: `lead` and a command to paste, or, when a folder it is in
@@ -2193,17 +2195,28 @@ async function heldCommondir(run: Run, me: Holder, task: number, token: string, 
 /** Why a task is held as `commondir_unsafe`: one was in its folders before its agent started. A fixed phrase that names no folder. */
 const UNSAFE_REASON =
   "its worktree or repository on the runner's machine has a commondir file in a git folder, where git never makes one: it would point git at the config and hooks of a folder someone chose. muster ran no agent, no git and no check there: delete that file (mu run's stderr on that machine names it), then unblock it"
+/** Why, when it was a git folder muster couldn't look in: nothing to delete, as the file there may be git's own. */
+const UNSEEN_REASON =
+  "its worktree or repository on the runner's machine has a git folder muster can't look in, so it can't tell whether a commondir file there is git's own or one that would point git at the config and hooks of a folder someone chose. muster ran no agent, no git and no check there: give that folder its owner's bits back (mu run's stderr on that machine says how), then unblock it"
+
+/** How this machine's stderr says to let muster look where it couldn't (see `howToLook`): no command that deletes. */
+const lookLine = (path: string) => {
+  const how = howToLook(path)
+  const then = 'unblock the task and run mu run again, so muster can judge the file'
+  return 'command' in how ? `give the folder muster can't look in its owner's bits back, then ${then}: ${how.command}` : `${how.why}. Then ${then}.`
+}
 
 /**
  * Holds a task, with kind `commondir_unsafe`, when muster's git refused a hostile `commondir` (`path`) in its folders after the claim
  * and before its agent started: in its task worktree, which an earlier run left so, or in the repository, which another run's agent
  * may be writing. Nothing is removed, as no agent of this run made it, and no agent starts. Only this machine's stderr gets the path,
- * with how to delete it.
+ * with how to delete it, or, `unseen` (a git folder muster couldn't look in), only how to let it look.
  */
-async function heldUnsafe(run: Run, me: Holder, task: number, token: string, path: string): Promise<number> {
-  await run.team.taskBlock({ id: task, token, kind: COMMONDIR_UNSAFE, reason: UNSAFE_REASON }).catch(() => {})
+async function heldUnsafe(run: Run, me: Holder, task: number, token: string, path: string, unseen: boolean): Promise<number> {
+  const reason = unseen ? UNSEEN_REASON : UNSAFE_REASON
+  await run.team.taskBlock({ id: task, token, kind: COMMONDIR_UNSAFE, reason }).catch(() => {})
   dropClaim(me, task)
-  run.io.err(`blocked  #${task}  ${UNSAFE_REASON}\n         ${path}\n         ${deleteLine(path, 'delete it')}`)
+  run.io.err(`blocked  #${task}  ${reason}\n         ${path}\n         ${unseen ? lookLine(path) : deleteLine(path, 'delete it')}`)
   return 1
 }
 
@@ -2575,7 +2588,7 @@ async function runClaimed(run: Run, parsed: Parsed, agent: Agent, me: Holder, cw
   } catch (error) {
     const path = hostileIn(error)
     if (path === undefined) throw error
-    return heldUnsafe(run, me, task, token, path)
+    return heldUnsafe(run, me, task, token, path, unseenIn(error))
   }
   if (tree === false) return 1
   const at = tree?.path ?? cwd
@@ -2589,7 +2602,7 @@ async function runClaimed(run: Run, parsed: Parsed, agent: Agent, me: Holder, cw
   } catch (error) {
     const path = hostileIn(error)
     if (path === undefined) throw error
-    return heldUnsafe(run, me, task, token, path)
+    return heldUnsafe(run, me, task, token, path, unseenIn(error))
   }
   let moved = false
   // Whether this runner gave the task the passing verdict it owes it, its check's or its import's. A task with
@@ -2640,7 +2653,7 @@ async function runClaimed(run: Run, parsed: Parsed, agent: Agent, me: Holder, cw
     sandbox = plan?.(authors.length > 0, at, tree ? tree.writable : [], tree && planned ? objectsOf(planned.repo) : [])
   } catch (error) {
     const path = hostileIn(error)
-    if (path !== undefined) return heldUnsafe(run, me, task, token, path)
+    if (path !== undefined) return heldUnsafe(run, me, task, token, path, unseenIn(error))
     return giveBack(error)
   }
   const launch = (resume: string | undefined, again?: string) => runLocal({

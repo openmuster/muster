@@ -1536,6 +1536,35 @@ describe('mu run --sandbox, when the agent makes a commondir in its git folder',
     for (const where of [dir, realpathSync(dir)]) expect(await thread(dir, 1)).not.toContain(where)
   }, 30_000)
 
+  it("a task's clone whose git folder muster can't look in: the task held before its agent starts, and how to go on deletes nothing", async () => {
+    const dir = tempDir()
+    const at = gitRepo(dir)
+    const { mark } = await markOf(dir)
+    await cli(dir, ['tasks', 'create', 'work', 't'])
+    expect((await cli(dir, ['run', '1', '--agent', 'claude', '--sandbox', '--task-worktree', '--cwd', at], { env: leavesWork(dir) })).code).toBe(0)
+    const git = join(treeFolder(at, mark, 1), '.git')
+    expect((await cli(dir, ['tasks', 'reopen', '1', '--round'])).code).toBe(0)
+    // Taken from muster once the claim is made and the clone found on its branch, as another process could, at muster's first
+    // look at the repository's refs after it: so its next look, at the clone's git folder, can't see in.
+    const env = sandboxFakes(dir, [`touch ${join(dir, 'started')}`, 'cat >/dev/null', complete, ...done])
+    const real = execFileSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim()
+    writeFileSync(join(dir, 'bin', 'git'), `#!/bin/sh\ncase "$*" in *for-each-ref*) [ -e ${join(dir, 'taken')} ] || { touch ${join(dir, 'taken')}; chmod 000 ${git}; };; esac\nexec ${real} "$@"\n`)
+    chmodSync(join(dir, 'bin', 'git'), 0o755)
+    try {
+      const run = await cli(dir, ['run', '1', '--agent', 'claude', '--sandbox', '--task-worktree', '--cwd', at, '--json'], { env })
+      expect(run.code, run.stderr).toBe(1)
+      expect(existsSync(join(dir, 'started'))).toBe(false)
+      // muster can't tell whether a commondir there is git's own, so it gives only the owner's bits back, and the next run judges it.
+      expect(run.stderr).toContain(`\n         ${join(git, 'commondir')}\n         give the folder muster can't look in its owner's bits back, then unblock the task and run mu run again, so muster can judge the file: chmod u+rwx '${git}'`)
+      expect(run.stderr).not.toContain('rm -rf')
+      expect(run.stderr).not.toContain('delete that file')
+      expect(await byId(dir, 1)).toMatchObject({ state: 'blocked', hold: { kind: 'commondir_unsafe', reason: expect.stringContaining("give that folder its owner's bits back") } })
+      for (const where of [dir, realpathSync(dir)]) expect(await thread(dir, 1)).not.toContain(where)
+    } finally {
+      chmodSync(git, 0o755)
+    }
+  }, 30_000)
+
   it('made in a git folder put in place of the one the watch is on, by an agent that exits at once: found by the look after it, removed, and held', async () => {
     const dir = tempDir()
     const at = gitRepo(dir)

@@ -75,8 +75,28 @@ export const COMMONDIR_UNSAFE = 'commondir_unsafe'
  * and the folder muster couldn't vouch for, named as found.
  */
 export function howToDelete(file: string): { command: string } | { why: string } {
-  const top = gitFolderOf(file)
-  for (let dir = dirname(file); ; dir = dirname(dir)) {
+  return throughFolders(dirname(file), gitFolderOf(file), `chmod u+rwx ${quoted(dirname(file))} && rm -rf ${quoted(file)}`)
+}
+/**
+ * How a person lets muster look for a `commondir` where it couldn't (see `lstatOr`), for this machine's stderr alone: the owner's
+ * bits given back to the folder it couldn't look in, the nearest above `file` that lstat sees, and nothing removed, as muster
+ * can't tell whether the file there is git's own. A command only through real folders, as `howToDelete`.
+ */
+export function howToLook(file: string): { command: string } | { why: string } {
+  let dir = dirname(file)
+  while (!seen(dir) && dirname(dir) !== dir) dir = dirname(dir)
+  return throughFolders(dir, gitFolderOf(file), `chmod u+rwx ${quoted(dir)}`)
+}
+const seen = (dir: string) => {
+  try {
+    return Boolean(lstatSync(dir))
+  } catch {
+    return false
+  }
+}
+/** `command`, when `from` and each folder above it up to `top` are real folders as lstat sees them; else the one that isn't, as found. */
+function throughFolders(from: string, top: string, command: string): { command: string } | { why: string } {
+  for (let dir = from; ; dir = dirname(dir)) {
     let found: Stats
     try {
       found = lstatSync(dir)
@@ -85,7 +105,7 @@ export function howToDelete(file: string): { command: string } | { why: string }
     }
     if (found.isSymbolicLink()) return { why: `${dir} is a link: check where it leads before you remove the link or the file` }
     if (!found.isDirectory()) return { why: `${dir} isn't a folder: check what it is before you remove anything there` }
-    if (dir === top || dirname(dir) === dir) return { command: `chmod u+rwx ${quoted(dirname(file))} && rm -rf ${quoted(file)}` }
+    if (dir === top || dirname(dir) === dir) return { command }
   }
 }
 /** The git folder a `commondir` is in: the `.git` above it, else a linked worktree's common folder, else its own folder. */
@@ -95,7 +115,19 @@ const gitFolderOf = (file: string) => {
   return basename(dirname(own)) === 'worktrees' ? dirname(dirname(own)) : own
 }
 const quoted = (path: string) => `'${path.replaceAll("'", `'\\''`)}'`
-const unsafe = (file: string) => {
+/**
+ * The refusal of a hostile `commondir` at `file`, or, `unseen`, of one muster couldn't look for: then its hint deletes nothing, as the
+ * file may be git's own, and gives only the owner's bits back (`howToLook`), so the next run can judge it.
+ */
+const unsafe = (file: string, unseen = false) => {
+  if (unseen) {
+    const how = howToLook(file)
+    return new Failure(COMMONDIR_UNSAFE, `muster can't look for a commondir file at ${file}, so it can't tell whether one there is git's own or one that would point git at the config and hooks of a folder someone chose: muster runs no git there.`, {
+      hint: 'command' in how ? `Give the folder muster can't look in its owner's bits back, then run again so muster can judge the file: ${how.command}` : `${how.why}. Then run again.`,
+      exit: 2,
+      data: { path: file, unseen: true },
+    })
+  }
   const how = howToDelete(file)
   return new Failure(COMMONDIR_UNSAFE, `${file} is a commondir file where git never makes one, or one muster can't read: it would point git at the config and hooks of a folder someone chose, so muster runs no git there.`, {
     hint: 'command' in how ? `Delete it, then run again: ${how.command}` : `${how.why}. Then run again.`,
@@ -110,7 +142,7 @@ const lstatOr = (file: string) => {
     return lstatSync(file)
   } catch (error) {
     if (['ENOENT', 'ENOTDIR'].includes((error as { code?: string }).code ?? '')) return null
-    throw unsafe(file)
+    throw unsafe(file, true)
   }
 }
 
