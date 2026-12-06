@@ -54,7 +54,7 @@ import { boardHost, clonesOf, isThisMachine, liesIn, objectsOf, originsOf, remov
 import { outsideAuthors } from '../runner/outside.ts'
 import { CHECK_NEEDS_TRUST, CHECK_UNAVAILABLE, UNVERIFIED, UNVERIFIED_REPLY, verifyUntilDone } from '../runner/verify.ts'
 import { failIdle, idleTimeout } from '../runner/idle.ts'
-import { COMMONDIR_UNSAFE, DEFAULT_ROOT, SIBLING_ROOT, boardMark, closeTree, deleteCommand, gitFolders, importBranch, importReason, listTrees, movedReason, movedRefs, openTreeOr, planTree, pruneTrees, refsOf, refuseWritableRoot, repoOf, treeFolder, type TreePlan, type TreeRow, workspaceRoot } from '../runner/worktrees.ts'
+import { COMMONDIR_UNSAFE, DEFAULT_ROOT, SIBLING_ROOT, boardMark, closeTree, deleteCommand, importBranch, importReason, listTrees, movedReason, movedRefs, openTreeOr, planTree, pruneTrees, refsOf, refuseHostileCommondir, refuseWritableRoot, repoOf, treeFolder, type TreePlan, type TreeRow, workspaceRoot } from '../runner/worktrees.ts'
 import { resolve as resolvePath } from 'node:path'
 import { http } from '../backend/http.ts'
 import { openBoard, whereOf } from './open.ts'
@@ -2344,6 +2344,10 @@ async function runAgent(run: Run, parsed: Parsed, onKind?: (kind: string) => voi
   const planned = planTree({ on: on(parsed.flags, 'task-worktree'), cwd: resolvePath(str(parsed.flags, 'cwd') ?? process.cwd()), where, worktree: str(parsed.flags, 'worktree'), base: str(parsed.flags, 'base'), root: treeRootFlag, boardDir: boardDirOf(run) })
   // Checked before the board is asked anything: starting a sandbox needs only where the board is.
   if (where !== 'local') return runInCloud(run, parsed, where, agent)
+  // Before the claim, and before muster runs any git there, in any local run whatever its flags: a hostile `commondir` in the git
+  // folders of the working folder or the --worktree repository refuses it (`commondir_unsafe`, exit 2), as planTree refused one in
+  // --task-worktree's repository above. One is never legitimate there (see `commonByShape`), and muster runs git there in every mode.
+  refuseHostileCommondir([resolvePath(str(parsed.flags, 'cwd') ?? process.cwd()), ...(str(parsed.flags, 'worktree') !== undefined ? [resolvePath(str(parsed.flags, 'worktree')!)] : [])])
   // These are about a sandbox: on this machine they would do nothing, so they are refused, not ignored.
   const cloudOnly = (['repo', 'template', 'push', 'detach', 'no-install'] as const).find((flag) => (flag === 'repo' || flag === 'template' ? str(parsed.flags, flag) !== undefined : on(parsed.flags, flag)))
   if (cloudOnly) throw misuse(cloudOnly === 'push' ? 'push_unsupported' : 'unknown_flag', `--${cloudOnly} is for a cloud runner, and this run is on this machine.`, 'Add --runner vercel, --runner cloudflare or --runner e2b, or leave it out.')
@@ -2365,9 +2369,6 @@ async function runAgent(run: Run, parsed: Parsed, onKind?: (kind: string) => voi
   }
   // Before the claim: a confined agent may write the folders above, and task worktrees in one would be every task's agent's to change. Bypassed, it may write anything.
   if (planned && !on(parsed.flags, 'bypass-permissions')) refuseWritableRoot(planned, writable)
-  // Before the claim, and before muster runs any git there: a hostile `commondir` in the working folder's git folders refuses a sandboxed
-  // run (`commondir_unsafe`, exit 2), as planTree refused one in --task-worktree's repository above. See `commonByShape`.
-  if (sandboxed) gitFolders(cwd)
   // Where task worktrees go in this repository, which a sandbox locks where its agent may write: the default folders, this run's,
   // and every task clone made from it. Only a sandbox needs them: --sandbox, or a bypassed run outside text sandboxes.
   const roots = sandboxed || on(parsed.flags, 'bypass-permissions') ? treeRoots(cwd, treeRootFlag, writable, str(parsed.flags, 'worktree')) : []

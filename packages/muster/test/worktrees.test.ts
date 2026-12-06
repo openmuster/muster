@@ -3,7 +3,7 @@ import { randomBytes } from 'node:crypto'
 import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { boardMark, closeTree, commonByShape, defaultRoot, gitFolders, importBranch, listTrees, movedRefs, openTree, planTree, pruneTrees, refsOf, refuseWritableRoot, removeTree, repoOf, treeFolder, unpushed, workspaceRoot } from '../src/runner/worktrees.ts'
+import { boardMark, closeTree, commonByShape, defaultRoot, gitFoldersByShape, importBranch, listTrees, movedRefs, openTree, planTree, pruneTrees, refsOf, refuseWritableRoot, removeTree, repoOf, treeFolder, unpushed, workspaceRoot } from '../src/runner/worktrees.ts'
 import { board, file } from '../src/index.ts'
 import { fold, tables } from '../src/store/fold.ts'
 import { openDb } from '../src/store/sqlite.ts'
@@ -636,16 +636,16 @@ describe("a git folder's commondir, judged by its shape", () => {
     // git worktree add writes `../..` in `<common>/worktrees/<id>/commondir`, relative paths asked for or not.
     git(at, 'worktree', 'add', '-q', join(dirname(at), 'wt'), '-b', 'wt')
     git(at, '-c', 'worktree.useRelativePaths=true', 'worktree', 'add', '-q', join(dirname(at), 'rel'), '-b', 'rel')
-    for (const tree of ['wt', 'rel']) expect(gitFolders(join(dirname(at), tree))).toEqual({ gitDir: join(main, 'worktrees', tree), common: join(main, 'worktrees', tree, '..', '..') })
+    for (const tree of ['wt', 'rel']) expect(gitFoldersByShape(join(dirname(at), tree))).toEqual({ gitDir: join(main, 'worktrees', tree), common: join(main, 'worktrees', tree, '..', '..') })
     expect(commonByShape(join(main, 'worktrees', 'wt'))).toBe(join(main, 'worktrees', 'wt', '..', '..'))
-    expect(gitFolders(at)).toEqual({ gitDir: main, common: main })
-    expect(gitFolders(join(main, 'refs'))).toEqual({ gitDir: main, common: main })
+    expect(gitFoldersByShape(at)).toEqual({ gitDir: main, common: main })
+    expect(gitFoldersByShape(join(main, 'refs'))).toEqual({ gitDir: main, common: main })
     const bare = join(dirname(at), 'bare.git')
     git(dirname(at), 'clone', '-q', '--bare', at, bare)
     git(bare, 'worktree', 'add', '-q', join(dirname(at), 'bwt'), 'main')
-    expect(gitFolders(bare)).toEqual({ gitDir: bare, common: bare })
-    expect(realpathSync(gitFolders(join(dirname(at), 'bwt'))!.common)).toBe(realpathSync(bare))
-    expect(gitFolders(dirname(dirname(at)))).toBeUndefined()
+    expect(gitFoldersByShape(bare)).toEqual({ gitDir: bare, common: bare })
+    expect(realpathSync(gitFoldersByShape(join(dirname(at), 'bwt'))!.common)).toBe(realpathSync(bare))
+    expect(gitFoldersByShape(dirname(dirname(at)))).toBeUndefined()
   })
 
   it("refuses one anywhere git doesn't make one, or naming another folder, as a file, a folder or a link, before git runs", () => {
@@ -671,13 +671,13 @@ describe("a git folder's commondir, judged by its shape", () => {
       const kept = existsSync(own) && lstatSync(own).isFile() ? readFileSync(own, 'utf8') : '../..\n'
       plant()
       try {
-        expect(() => gitFolders(file === own ? join(dirname(at), 'wt') : at)).toThrow(unsafeAt(file))
+        expect(() => gitFoldersByShape(file === own ? join(dirname(at), 'wt') : at)).toThrow(unsafeAt(file))
       } finally {
         rmSync(file, { recursive: true, force: true })
         if (file === own) writeFileSync(own, kept)
       }
     }
-    expect(gitFolders(join(dirname(at), 'wt'))?.gitDir).toBe(join(main, 'worktrees', 'wt'))
+    expect(gitFoldersByShape(join(dirname(at), 'wt'))?.gitDir).toBe(join(main, 'worktrees', 'wt'))
   })
 
   it("refuses a .git that is a git folder only through its commondir, and one in a task clone's .git", () => {
@@ -689,11 +689,11 @@ describe("a git folder's commondir, judged by its shape", () => {
     mkdirSync(join(top, '.git'), { recursive: true })
     writeFileSync(join(top, '.git', 'HEAD'), 'ref: refs/heads/main\n')
     writeFileSync(join(top, '.git', 'commondir'), `${evil}\n`)
-    expect(() => gitFolders(join(top))).toThrow(unsafeAt(join(top, '.git', 'commondir')))
+    expect(() => gitFoldersByShape(join(top))).toThrow(unsafeAt(join(top, '.git', 'commondir')))
     const at = repo()
     const tree = openTree({ repo: at, board: B, task: 1, base: 'main' })
     writeFileSync(join(tree.path, '.git', 'commondir'), '../..\n')
-    expect(() => gitFolders(tree.path)).toThrow(unsafeAt(join(tree.path, '.git', 'commondir')))
+    expect(() => gitFoldersByShape(tree.path)).toThrow(unsafeAt(join(tree.path, '.git', 'commondir')))
   })
 })
 

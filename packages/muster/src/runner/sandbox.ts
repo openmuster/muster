@@ -3,7 +3,7 @@ import { accessSync, closeSync, constants, existsSync, fchmodSync, fstatSync, ls
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { Failure } from '../failure.ts'
 import { PACKAGE_ROOT } from '../version.ts'
-import { gitFolders } from './worktrees.ts'
+import { gitFoldersByShape } from './worktrees.ts'
 
 export type SandboxSupport = { ok: true; detail: string } | { ok: false; detail: string; fix: string }
 
@@ -123,7 +123,7 @@ const cleanEnv = (extra: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv => ({ ...Obj
  */
 export function worktreesOf(cwd: string): string[] {
   // Judged on the filesystem first, outside the `try`: a hostile `commondir` throws, never reads as no worktrees.
-  gitFolders(cwd)
+  gitFoldersByShape(cwd)
   for (const [z, end] of [[['-z'], '\0'], [[], '\n']] as const) {
     try {
       const listed = execFileSync('git', ['-C', cwd, 'worktree', 'list', '--porcelain', ...z], { stdio: ['ignore', 'pipe', 'ignore'], env: cleanEnv() }).toString()
@@ -164,7 +164,7 @@ const valuesOf = (out: Buffer): string[] =>
  * in the repository's own config, which a confined agent can't write. A clone is no worktree git lists. None when git can't say.
  */
 export function clonesOf(repo: string): string[] {
-  gitFolders(repo)
+  gitFoldersByShape(repo)
   const listed = spawnSync('git', ['-C', repo, 'config', '--local', '-z', '--get-regexp', '^branch\\..*\\.musterclone$'], { env: cleanEnv(), stdio: ['ignore', 'pipe', 'ignore'], timeout: 10_000 })
   return listed.status === 0 ? valuesOf(listed.stdout).filter(isAbsolute) : []
 }
@@ -185,8 +185,8 @@ const gitLines = (dir: string, args: string[]): string[] => {
 export function originsOf(top: string, cwd: string, writable: string[]): string[] {
   const own = forms(resolve(top))
   // Both folders git runs in are judged on the filesystem first: a hostile `commondir` throws.
-  gitFolders(dirname(resolve(top)))
-  gitFolders(top)
+  gitFoldersByShape(dirname(resolve(top)))
+  gitFoldersByShape(top)
   const parent = gitLines(dirname(resolve(top)), ['rev-parse', '--path-format=absolute', '--git-common-dir'])
   const borrowed = gitLines(top, ['count-objects', '-v']).flatMap((line) => (line.startsWith('alternate: ') ? [line.slice('alternate: '.length)] : [])).filter(isAbsolute).map(dirname)
   const hints = [...new Set([...parent, ...borrowed].filter(isAbsolute).map((git) => resolve(git)))]
@@ -199,7 +199,7 @@ export function originsOf(top: string, cwd: string, writable: string[]): string[
  * agent that isn't locked out of it can rewrite that, and a later run reuses the clone.
  */
 export function objectsOf(repo: string): string[] {
-  const common = gitFolders(repo)?.common
+  const common = gitFoldersByShape(repo)?.common
   return common ? [join(forms(resolve(common)).at(-1)!, 'objects')] : []
 }
 
@@ -345,7 +345,7 @@ export function sandboxPlan(options: { cwd: string; home: string; path: string; 
 
   // Judged on the filesystem before any git runs here (this plan's own, and git's in the folder below): a hostile `commondir` throws
   // `commondir_unsafe`, and no sandbox is made.
-  gitFolders(cwd)
+  gitFoldersByShape(cwd)
   const found = gitOut(['-C', cwd, 'rev-parse', '--absolute-git-dir', '--git-common-dir', '--show-toplevel'], cleanEnv())
   const [gitDir, commonDir] = (found ?? []).slice(0, 2).map((dir) => resolve(cwd, dir))
   const top = found?.[2]

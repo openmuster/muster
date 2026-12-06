@@ -48,7 +48,7 @@ function run(args: string[], cwd: string, env: Record<string, string | undefined
   if (env.GIT_COMMON_DIR !== undefined) ownCommon(env.GIT_COMMON_DIR)
   else if (env.GIT_DIR !== undefined) commonByShape(env.GIT_DIR)
   else if (named >= 0) commonByShape(resolve(cwd, args[named + 1]!))
-  else gitFolders(args[0] === '-C' ? args[1]! : cwd)
+  else gitFoldersByShape(args[0] === '-C' ? args[1]! : cwd)
   return execFileSync('git', [...SAFE, ...args], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env }).trim()
 }
 const git = (cwd: string, args: string[]) => run(['-C', cwd, ...args], cwd, gitEnv())
@@ -171,7 +171,7 @@ const complete = (common: string) => ['objects', 'refs'].every((name) => {
  * repository). Each `commondir` met on the way is judged (`commonByShape`) before anything else, as git would follow it. Undefined
  * when `cwd` is in no repository, or isn't a folder.
  */
-export function gitFolders(cwd: string): { gitDir: string; common: string } | undefined {
+export function gitFoldersByShape(cwd: string): { gitDir: string; common: string } | undefined {
   let at = resolve(cwd)
   if (statOf(at)?.isDirectory() !== true) return undefined
   for (;;) {
@@ -199,11 +199,20 @@ export function gitFolders(cwd: string): { gitDir: string; common: string } | un
 }
 
 /**
+ * Refuses, before anything is claimed, a run whose folders hold a hostile `commondir` in their git folders (see `commonByShape`):
+ * each of `folders` that is a folder is judged by `gitFoldersByShape`, which throws `commondir_unsafe` (exit 2). One in no repository
+ * passes.
+ */
+export function refuseHostileCommondir(folders: readonly (string | undefined)[]): void {
+  for (const folder of folders) if (folder !== undefined) gitFoldersByShape(folder)
+}
+
+/**
  * The repository's git folder: `.git`, or a bare repository's own folder, read from the filesystem and judged by its shape (see
- * `gitFolders`). Refused when `repo` is in no repository.
+ * `gitFoldersByShape`). Refused when `repo` is in no repository.
  */
 function commonOf(repo: string): string {
-  const folders = gitFolders(repo)
+  const folders = gitFoldersByShape(repo)
   if (folders === undefined) throw new Failure('not_a_repo', `${repo} isn't in a git repository.`, { hint: 'Give --cwd a folder in the repository.' })
   return real(folders.common)
 }
@@ -247,9 +256,9 @@ export function repoOf(cwd: string): string {
   return found(cwd).repo
 }
 
-/** The repository a folder is in (see `repoOf`), and that repository's git folder, read from the filesystem (see `gitFolders`). */
+/** The repository a folder is in (see `repoOf`), and that repository's git folder, read from the filesystem (see `gitFoldersByShape`). */
 function found(cwd: string): { repo: string; common: string } {
-  const folders = gitFolders(cwd)
+  const folders = gitFoldersByShape(cwd)
   if (folders === undefined) throw new Failure('not_a_repo', `${cwd} isn't in a git repository.`, { hint: 'Give --cwd a folder in the repository.' })
   const common = real(folders.common)
   return { repo: bare(common) ? common : dirname(common), common }

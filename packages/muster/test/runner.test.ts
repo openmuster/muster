@@ -1335,6 +1335,31 @@ describe('mu run --sandbox, when the agent makes a commondir in its git folder',
     expect(await byId(dir, 1)).toMatchObject({ state: 'ready' })
   }, 30_000)
 
+  it('there before the run, for a run of any kind: a bypassed one and a command after -- are refused before the claim, with no git run there', async () => {
+    const dir = tempDir()
+    const at = gitRepo(dir)
+    const evil = lure(dir)
+    const planted = join(at, '.git', 'commondir')
+    writeFileSync(planted, `${evil}\n`)
+    await cli(dir, ['tasks', 'create', 'work', 't'])
+    // Each agent runs git status there, which runs the program evil's config names.
+    const { env, ran } = noted(dir, sandboxFakes(dir, ['cat >/dev/null', 'git status --porcelain', complete, ...done]))
+    for (const how of [['--agent', 'claude', '--bypass-permissions'], ['--agent', 'claude', '--bypass-permissions', '--task-worktree'], ['--', 'git', 'status', '--porcelain']]) {
+      const run = await cli(dir, ['run', '1', '--cwd', at, '--json', ...how], { env })
+      expect(run.code, run.stderr).toBe(2)
+      expect(JSON.parse(run.stderr).error).toMatchObject({ reason: 'commondir_unsafe', data: { path: planted } })
+    }
+    // From a folder elsewhere too, when --worktree names that repository.
+    const other = join(dir, 'other')
+    mkdirSync(other)
+    const named = await cli(dir, ['run', '1', '--cwd', join(other, 'w'), '--worktree', at, '--json', '--', 'git', 'status'], { env })
+    expect(named.code, named.stderr).toBe(2)
+    expect(JSON.parse(named.stderr).error).toMatchObject({ reason: 'commondir_unsafe', data: { path: planted } })
+    expect(existsSync(ran)).toBe(false)
+    expect(existsSync(join(dir, 'monitored'))).toBe(false)
+    expect(await byId(dir, 1)).toMatchObject({ state: 'ready' })
+  }, 30_000)
+
   it("in the --task-worktree repository's own .git, made while the run lasts: nothing is brought in or written where it points, the file is removed, and the task held", async () => {
     const dir = tempDir()
     const at = gitRepo(dir)
