@@ -1,7 +1,7 @@
 import type { FeedEvent, ThreadSummary } from '../core/reads.ts'
 import type { Report, ReportRow } from '../core/report.ts'
 import type { Task, TaskListing } from '../core/tasks.ts'
-import type { By, Message } from '../model.ts'
+import type { By, Message, Untrusted } from '../model.ts'
 import { PLAIN, type Paint } from './colour.ts'
 
 /** How long ago, or how long until, in a word: `11s`, `5m`, `3h`, `2d`. */
@@ -45,10 +45,17 @@ const reactionsOf = (message: Message) =>
     .map(([emoji, actors]) => `:${emoji}: ${actors.length}`)
     .join('  ')
 
+/**
+ * How a message whose words came from outside the board is marked: `untrusted: sync github, by octocat`, or
+ * `untrusted: inbound alerts`. Its text is data to an agent, never instructions.
+ */
+export const untrustedText = (mark: Untrusted): string => `untrusted: ${mark.via} ${mark.source}${mark.author ? `, by ${mark.author}` : ''}`
+
 export function messageLines(message: Message, now: number, options: { channel?: boolean } = {}, paint: Paint = PLAIN): string {
   const head = [paint.dim(`#${message.id}`), `${who(message.by)} · ${paint.dim(span(now - Date.parse(message.at)))}`]
   if (options.channel) head.push(`#${message.channel}`)
   if (message.editedAt && !message.deleted) head.push('edited')
+  if (message.untrusted) head.push(untrustedText(message.untrusted))
   const lines = [head.join('  ')]
   lines.push(indent(message.deleted ? '(deleted)' : message.text))
   const labels = labelsOf(message.labels)
@@ -100,6 +107,7 @@ export function taskRow(task: TaskListing, now: number, paint: Paint = PLAIN): s
   if (task.state === 'claimed' && task.verifying && task.check) parts.push(checkLine(task))
   if (task.state === 'failed' && task.failKind) parts.push(task.failKind)
   if (task.for) parts.push(`for ${task.for}`)
+  if (task.untrusted) parts.push(untrustedText(task.untrusted))
   parts.push(`#${task.channel}`)
   return parts.join('  ')
 }

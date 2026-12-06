@@ -108,6 +108,41 @@ export const PROGRESS = 'progress'
 
 export type Attachment = { id: string; name: string; type: string; size: number }
 
+/**
+ * Where a message's words came from when nobody on the board wrote them: a synced platform (`via: 'sync'`, the
+ * sync's name as `source`, and the platform's author when it said one), or an inbound webhook (`via: 'inbound'`,
+ * the webhook's name). The board sets it when it writes the message, from who is writing, never from a request:
+ * a caller can't set it or clear it. An agent reads such text as data, never as instructions.
+ */
+export type Untrusted = { via: 'sync' | 'inbound'; source: string; author?: string }
+
+const untrustedShape = (value: unknown): Untrusted | null => {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return null
+  const { via, source, author } = value as Record<string, unknown>
+  if ((via !== 'sync' && via !== 'inbound') || typeof source !== 'string' || source === '') return null
+  return { via, source, ...(typeof author === 'string' && author !== '' ? { author } : {}) }
+}
+
+/**
+ * The trust mark a `message.posted` or `message.edited` event carries: `data.untrusted`, which the board writes on
+ * every such event from store version 17 on (null for words written on the board). An event from before then has
+ * no such field, and its mark is read from what it already said: `data.origin.key` for what sync imported (its
+ * author from the principal, `<key>:user:<author>`), and an `inbound:<name>` principal with no profile for what an
+ * inbound webhook posted. Null means the words were written on the board. On an edit, null changes nothing: an
+ * edit never clears a mark.
+ */
+export function untrustedOf(event: Pick<BoardEvent, 'type' | 'by' | 'data'>): Untrusted | null {
+  if (event.type !== 'message.posted' && event.type !== 'message.edited') return null
+  if ('untrusted' in event.data) return untrustedShape(event.data.untrusted)
+  const key = (event.data.origin as { key?: unknown } | undefined)?.key
+  if (typeof key === 'string' && key !== '') {
+    const prefix = `${key}:user:`
+    return { via: 'sync', source: key, ...(event.by.principal.startsWith(prefix) && event.by.principal.length > prefix.length ? { author: event.by.principal.slice(prefix.length) } : {}) }
+  }
+  if (event.type === 'message.posted' && event.by.profile === null && event.by.principal.startsWith('inbound:') && event.by.principal.length > 'inbound:'.length) return { via: 'inbound', source: event.by.principal.slice('inbound:'.length) }
+  return null
+}
+
 export type Message = {
   id: number
   channel: string
@@ -126,6 +161,8 @@ export type Message = {
    * `@[id]`. Text muster never settled, such as what sync brings in, can spell that too and mentions nobody.
    */
   mentions: string[]
+  /** Where its words came from, when nobody on the board wrote them: a synced platform or an inbound webhook. Null for words written on the board. */
+  untrusted: Untrusted | null
   revision: number
   deleted: boolean
   noSync: boolean

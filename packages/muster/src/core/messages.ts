@@ -1,5 +1,5 @@
 import { Failure, misuse } from '../failure.ts'
-import { actorId, channelPath, fileNameProblem, labelKey, labelValue, LIMITS, messageText, type Attachment, type Caller, type Message } from '../model.ts'
+import { actorId, channelPath, fileNameProblem, labelKey, labelValue, LIMITS, messageText, type Attachment, type Caller, type Message, type Untrusted } from '../model.ts'
 import { checkBlocks } from './blocks.ts'
 import { fileAttachable } from './files.ts'
 import { authorize, allowed, byOf, findMessage, fingerprintBy, messageFor, once, type Context, type IdempotencyMatch } from './context.ts'
@@ -87,6 +87,13 @@ function cleanAttachments(attachments: Attachment[] | undefined): Attachment[] {
  */
 const inert = (text: string) => text.replaceAll('@[', '@ [')
 
+/**
+ * The trust mark the board writes on a message, from who is writing and never from the request: an inbound
+ * webhook's words are a stranger's, and the server alone says a caller is one. Anything else a caller writes
+ * is the board's own (null). Sync marks what it imports itself, as it writes it (`src/sync/engine.ts`).
+ */
+const untrustedFor = (caller: Caller): Untrusted | null => (caller.inbound === undefined ? null : { via: 'inbound', source: caller.inbound })
+
 export function post(ctx: Context, caller: Caller, request: PostRequest): Message {
   const channel = channelPath(request.channel)
   authorize(caller, channel, 'post')
@@ -108,7 +115,7 @@ export function post(ctx: Context, caller: Caller, request: PostRequest): Messag
         by: byOf(caller),
         channel,
         thread: 'self',
-        data: { re: null, replyTo: null, text: settled.text, labels, attachments, noSync: request.noSync === true || caller.noSync === true, mentions: settled.mentions },
+        data: { re: null, replyTo: null, text: settled.text, labels, attachments, noSync: request.noSync === true || caller.noSync === true, mentions: settled.mentions, untrusted: untrustedFor(caller) },
       })
       return { answer: findMessage(ctx.db, event.seq)!, ref: event.seq }
     },
@@ -155,6 +162,7 @@ export function reply(ctx: Context, caller: Caller, request: ReplyRequest): Mess
           attachments,
           noSync: request.noSync === true || root.noSync || caller.noSync === true,
           mentions: settled.mentions,
+          untrusted: untrustedFor(caller),
         },
       })
       return { answer: findMessage(ctx.db, event.seq)!, ref: event.seq }
@@ -212,7 +220,7 @@ export function edit(ctx: Context, caller: Caller, request: { id: number; text: 
         by: byOf(caller),
         channel: message.channel,
         thread: message.thread,
-        data: { id: message.id, text: settled.text, revision: message.revision + 1, mentions: settled.mentions, ...(caller.noSync ? { noSync: true } : {}) },
+        data: { id: message.id, text: settled.text, revision: message.revision + 1, mentions: settled.mentions, untrusted: untrustedFor(caller), ...(caller.noSync ? { noSync: true } : {}) },
       })
       hooks.edited?.(ctx, caller, message, emit)
       return { answer: findMessage(ctx.db, message.id)!, ref: message.id }
