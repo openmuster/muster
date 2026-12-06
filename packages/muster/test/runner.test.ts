@@ -1522,7 +1522,7 @@ describe.skipIf(WINDOWS)('mu run --sandbox, when the agent makes a commondir in 
    * one, which could come between two commands.
    */
   const plantsClosed = (dir: string, evil: string, mode: number) =>
-    sandboxFakes(dir, ['cat >/dev/null', `node -e 'const fs = require("fs"); fs.writeFileSync(".git/commondir", process.argv[1] + "\\n"); fs.chmodSync(".git", ${mode})' ${evil}`, ...done])
+    sandboxFakes(dir, ['cat >/dev/null', `node -e 'const fs = require("fs"); fs.writeFileSync(".git/commondir", process.argv[1] + "\\n"); fs.chmodSync(".git", ${mode}); fs.writeFileSync("closed", "")' ${evil}`, ...done])
   const HELD = "its run made a commondir file in its git folder, which points git at the config and hooks of a folder the run chose. muster removed it, and ran no git and no check there after it: unblock it to run it again"
   const LEFT = "its run made a commondir file in its git folder, which points git at the config and hooks of a folder the run chose. muster couldn't remove it, and ran no git and no check there after it: delete that file before you run git there (mu run's stderr names it), then unblock it"
   /** A `git` first on PATH for what runs with `env`, that notes each call in `ran` and then runs the real git: what muster runs. */
@@ -1709,7 +1709,9 @@ describe.skipIf(WINDOWS)('mu run --sandbox, when the agent makes a commondir in 
       // handle on the folder that needs no read bit.
       const run = await cli(dir, ['run', '1', '--agent', 'claude', '--sandbox', '--cwd', at, '--json'], { env: plantsClosed(dir, evil, mode) })
       expect(run.code, run.stderr).toBe(1)
-      expect(statSync(join(at, '.git')).mode & 0o7777).toBe(after)
+      // Linux's watch can see the file and stop the agent before its chmod, the next call: then the folder keeps its mode. The
+      // handle muster takes on a closed folder is tested without that race in sandbox.test.ts.
+      expect(statSync(join(at, '.git')).mode & 0o7777).toBe(existsSync(join(at, 'closed')) ? after : 0o755)
       expect(existsSync(planted)).toBe(false)
       expect(run.stderr).toContain(`blocked  #1  ${HELD}\n         ${planted}`)
       expect(existsSync(join(dir, 'monitored'))).toBe(false)
