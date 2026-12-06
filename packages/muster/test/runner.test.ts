@@ -1129,6 +1129,23 @@ describe.skipIf(WINDOWS)('mu run --sandbox', () => {
     expect(await states(dir)).toEqual(['completed'])
   }, 30_000)
 
+  // On Linux, with only the system's folders left, bwrap may be missing and the run refused before Claude Code is asked anything.
+  it.runIf(process.platform === 'darwin')("asks Claude Code its version with the system's folders on PATH, never an empty PATH or none, when every PATH entry is in a folder the agent may write", async () => {
+    const dir = tempDir()
+    const at = gitRepo(dir)
+    const bin = join(at, 'node_modules', '.bin')
+    mkdirSync(bin, { recursive: true })
+    // Named by MUSTER_CLAUDE, the CLI notes the PATH it is asked its version with. An empty one names the folder it runs from, and a
+    // shell given none takes its own, which ends in that folder on macOS.
+    const agent = join(dir, 'agent')
+    mkdirSync(agent)
+    writeFileSync(join(agent, 'claude'), `#!/bin/sh\ncase "$1" in --version) printf '%s' "\${PATH-unset}" > ${dir}/version.path; echo "2.1.336 (Claude Code)"; exit 0;; esac\nexit 1\n`, { mode: 0o755 })
+    await cli(dir, ['tasks', 'create', 'work', 't'])
+    const run = await cli(dir, ['run', '1', '--agent', 'claude', '--cwd', at, '--sandbox'], { env: { PATH: bin, MUSTER_CLAUDE: join(agent, 'claude') } })
+    expect(run.stderr).toContain(`note     the agent's PATH leaves out 1 entry, a folder it may write: ${bin}.`)
+    expect(readFileSync(join(dir, 'version.path'), 'utf8')).toBe(['/usr/bin', '/bin'].join(delimiter))
+  }, 30_000)
+
   it("never runs a git or claude through a PATH entry in the working folder that links outside it: muster finds them on the agent's PATH", async () => {
     const dir = tempDir()
     const at = huskyRepo(dir)

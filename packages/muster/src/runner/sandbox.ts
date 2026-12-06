@@ -25,17 +25,20 @@ export type AgentPath = { path: string; left: string[] }
  * one of `folders`, the folders the agent works in or may write, as given or through its links (see `liesIn`). Claude Code looks its
  * own programs up on that PATH (git; bwrap and socat on Linux) before it enters its sandbox: one the agent left in such a folder,
  * node_modules/.bin under direnv or mise, would run outside it. So is each entry that isn't absolute. The rest keep their order, as
- * given. `left` is what was left out.
+ * given; when none is left, the agent gets the system's own folders (`SYSTEM_PATH`). `left` is what was left out.
  */
 export function agentPath(path: string | undefined, folders: string[]): AgentPath {
-  // No PATH at all names no folder, and the agent gets none.
-  if (path === undefined) return { path: '', left: [] }
-  const entries = path.split(delimiter)
-  const named = pathFolders(path)
+  const entries = path === undefined ? [] : path.split(delimiter)
+  const named = path === undefined ? [] : pathFolders(path)
   // Not absolute (relative, or empty): a folder found from wherever a program runs. `path_relative` refuses it first.
   const out = entries.map((_, i) => !isAbsolute(named[i]!) || liesIn(named[i]!, folders))
-  return { path: entries.filter((_, i) => !out[i]).join(delimiter), left: named.filter((_, i) => out[i]) }
+  const kept = entries.filter((_, i) => !out[i])
+  // None left, or none at all, is the system's own folders: a shell started with no PATH takes its own, which can end in `.`.
+  return { path: (kept.length ? kept : SYSTEM_PATH.filter((dir) => !liesIn(dir, folders))).join(delimiter), left: named.filter((_, i) => out[i]) }
 }
+
+/** What a sandboxed agent's PATH is when none of the run's is left: the system's own folders, which no agent writes. */
+const SYSTEM_PATH = ['/usr/bin', '/bin']
 
 /**
  * A program on `path` (this process's PATH when not given) by its absolute path, never in `within`: a folder the agent works in or

@@ -1053,9 +1053,12 @@ describe('sandboxSupport', () => {
     // Relative and empty entries are left out too: `path_relative` refuses them first.
     expect(agentPath(path, [work, join(dir, 'board')])).toEqual({ path: [outside, `${outside}/`].join(delimiter), left: [bin, into, 'relative', '', out, later] })
     expect(agentPath(path, [])).toEqual({ path: [bin, outside, into, out, later, `${outside}/`].join(delimiter), left: ['relative', ''] })
-    // An empty PATH is one empty entry; no PATH is none.
-    expect(agentPath('', [work])).toEqual({ path: '', left: [''] })
-    expect(agentPath(undefined, [work])).toEqual({ path: '', left: [] })
+    // None left, or none at all, is the system's own folders, never an empty PATH or none: an empty PATH is one empty entry.
+    expect(agentPath(bin, [work])).toEqual({ path: ['/usr/bin', '/bin'].join(delimiter), left: [bin] })
+    expect(agentPath('', [work])).toEqual({ path: ['/usr/bin', '/bin'].join(delimiter), left: [''] })
+    expect(agentPath(undefined, [work])).toEqual({ path: ['/usr/bin', '/bin'].join(delimiter), left: [] })
+    // Those folders too only when the agent can't write them.
+    expect(agentPath(bin, [work, '/usr'])).toEqual({ path: '/bin', left: [bin] })
   })
   it('has no sandbox elsewhere', () => {
     const r = sandboxSupport({ platform: 'win32' })

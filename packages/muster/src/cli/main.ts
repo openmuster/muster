@@ -2863,7 +2863,9 @@ function sandboxFor(run: Run, agent: Agent, cwd: string, writable: string[] | un
   // Without this the plan drops the working folder from what the agent may read, and the run fails in a way that is hard to read.
   const secret = secretIn(cwd, homedir(), configDir())
   if (secret) return { secret }
-  const env = { ...agentEnv(agent, { env: {}, envAllow: [] }, run.io.env), PATH: ask.path.path }
+  // The agent's PATH, never the run's own. None left is none at all: an empty PATH would name the folder a program runs from.
+  const { PATH: _, ...rest } = agentEnv(agent, { env: {}, envAllow: [] }, run.io.env)
+  const env: Record<string, string> = ask.path.path ? { ...rest, PATH: ask.path.path } : rest
   const cant = agent.cantSandbox?.(env, ask.within)
   if (cant) return cant
   if (announce) run.io.err(announce)

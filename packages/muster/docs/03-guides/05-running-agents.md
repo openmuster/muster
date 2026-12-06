@@ -549,8 +549,9 @@ Expect these:
 - **The agent's `PATH` leaves out the folders it may write.** An entry in
   one, such as `node_modules/.bin` in the working folder, is left out, and
   so is an entry that links into one. The rest is your shell's `PATH`:
-  `--env PATH=...` doesn't change it. muster names the entries it left out
-  on stderr. The agent runs their tools by path, or through `npx`.
+  `--env PATH=...` doesn't change it. With nothing left, it is `/usr/bin`
+  and `/bin`. muster names the entries it left out on stderr. The agent
+  runs their tools by path, or through `npx`.
 - **A program the agent writes on your `PATH` runs in your shell.** Claude
   Code finds the programs it starts outside its sandbox on the agent's
   `PATH`, and muster finds its git, Claude Code and bwrap the same way, so
