@@ -227,10 +227,10 @@ describe('a watcher that wakes a command', () => {
 })
 
 describe("a command's environment", () => {
-  it('starts from nothing: PATH, HOME and the board, and only the names it is given beside them', () => {
-    const from = { PATH: '/bin', HOME: '/home/ada', GITHUB_WEBHOOK_SECRET: 'whsec', GITHUB_TOKEN: 'ghs', MUSTER_TOKEN: 'mu1.x', MUSTER_DIR: '/boards', ALLOWED: 'yes' }
-    expect(watcherEnv({ MUSTER_THREAD: '7' }, [], from)).toEqual({ PATH: '/bin', HOME: '/home/ada', MUSTER_DIR: '/boards', MUSTER_THREAD: '7' })
-    expect(watcherEnv({}, ['ALLOWED'], from)).toEqual({ PATH: '/bin', HOME: '/home/ada', MUSTER_DIR: '/boards', ALLOWED: 'yes' })
+  it('starts from nothing: PATH, HOME, the board and the module the host runs, and only the names it is given beside them', () => {
+    const from = { PATH: '/bin', HOME: '/home/ada', GITHUB_WEBHOOK_SECRET: 'whsec', GITHUB_TOKEN: 'ghs', MUSTER_TOKEN: 'mu1.x', MUSTER_DIR: '/boards', MUSTER_MODULE: '/srv/board.ts', ALLOWED: 'yes' }
+    expect(watcherEnv({ MUSTER_THREAD: '7' }, [], from)).toEqual({ PATH: '/bin', HOME: '/home/ada', MUSTER_DIR: '/boards', MUSTER_MODULE: '/srv/board.ts', MUSTER_THREAD: '7' })
+    expect(watcherEnv({}, ['ALLOWED'], from)).toEqual({ PATH: '/bin', HOME: '/home/ada', MUSTER_DIR: '/boards', MUSTER_MODULE: '/srv/board.ts', ALLOWED: 'yes' })
   })
 
   it("is built from nothing: this process's secrets are not passed on unless the watcher names them, and it is told which board", async () => {

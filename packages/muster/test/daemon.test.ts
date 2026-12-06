@@ -810,6 +810,21 @@ export default board({
     expect([none.code, JSON.parse(none.stderr).error.reason]).toEqual([2, 'unknown_watcher'])
   })
 
+  it("gives a watcher's command the module the daemon runs, so a mu run it starts refuses a board whose folder holds it", async () => {
+    // The command notes what it was given, in the home folder the test gives the daemon.
+    const { dir, module } = setUp(`['sh', '-c', 'printf %s "$MUSTER_MODULE" > "$HOME/module.txt"']`)
+    await cli(dir, ['post', 'general', 'board exists'])
+    const daemon = await running(dir, module)
+    try {
+      await cli(dir, ['post', 'work', 'wake the lead'])
+      for (let i = 0; i < 200 && !existsSync(join(dir, 'module.txt')); i++) await new Promise((resolve) => setTimeout(resolve, 50))
+      expect(readFileSync(join(dir, 'module.txt'), 'utf8')).toBe(module)
+    } finally {
+      daemon.child.kill('SIGTERM')
+      await daemon.done
+    }
+  }, 30_000)
+
   it('checks a watcher for a profile end to end, on a board where that profile never wrote', async () => {
     const { dir, module } = setUp(REPLY, { channel: 'work', for: 'lead' })
     await cli(dir, ['post', 'general', 'board exists'])
