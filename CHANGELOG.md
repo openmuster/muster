@@ -25,6 +25,19 @@ where `PATH` holds `.` or a folder inside the one the agent works in.
   clone, are found the same way, never inside either; a git found only
   there is refused with `program_in_tree`.
 
+Affects 0.3.1-alpha.9 on Windows, for a board in a file with an agent run by
+`mu run` without `--bypass-permissions`:
+
+- On Windows, the board-folder check (`board_folder_unsafe`) read each path
+  from `\` rather than from its drive, so it followed no link or junction. A
+  junction in the board's folder on the way to what muster runs wasn't
+  refused, nor was a loop of junctions. Nor were two cases that
+  0.3.1-alpha.8 refused. One is a path that a junction outside the board's
+  folder leads into. The other is an existing path named in another letter
+  case, or by its 8.3 short name. Any path with a `..` was refused as one it
+  couldn't judge. The check now follows links and junctions from each path's
+  drive or share, and compares names without regard to letter case.
+
 ### Added
 
 - Messages from outside the board are marked untrusted. What sync imports

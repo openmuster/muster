@@ -35,7 +35,7 @@ export const STOPPED = WINDOWS ? null : 0
  * one on a developer's PATH (`./node_modules/.bin`, a stray `:`) would fail tests that are about something else. Nor one with a
  * `..` after a part that isn't there, which `board_folder_unsafe` can't judge.
  */
-const judged = (entry: string) => entry.split('/').every((part, i, parts) => part !== '..' || existsSync(parts.slice(0, i).join('/') || '/'))
+const judged = (entry: string) => entry.split(WINDOWS ? /[\\/]/ : '/').every((part, i, parts) => part !== '..' || existsSync(parts.slice(0, i).join('/') || '/'))
 export const ABSOLUTE_PATH = (process.env.PATH ?? '')
   .split(delimiter)
   .filter((entry) => isAbsolute(entry) && judged(entry))
