@@ -132,8 +132,8 @@ const unsafe = (file: string) => {
   })
 }
 /**
- * The refusal of a `commondir` at `file` that muster may not look for, or may not read: its hint deletes nothing, as the file may be
- * git's own, and gives only the owner's bits back (`howToLook`), so the next run can judge it.
+ * The refusal of a `commondir` at `file` that muster may not look for, or may not read (EACCES): its hint deletes nothing, as the
+ * file may be git's own, and gives only the owner's bits back (`howToLook`), so the next run can judge it.
  */
 const unseen = (file: string) => {
   const how = howToLook(file)
@@ -143,14 +143,24 @@ const unseen = (file: string) => {
     data: { path: file, unseen: true },
   })
 }
+/** The refusal of a `commondir` at `file` that muster couldn't look for or read for another reason (`code`): no command, as no mode would help. */
+const unreadable = (file: string, code: string) =>
+  new Failure(COMMONDIR_UNSAFE, `muster couldn't look for, or read, a commondir file at ${file} (${code}), so it can't tell whether it is git's own or one that would point git at the config and hooks of a folder someone chose: muster runs no git there.`, {
+    hint: `Find out why muster can't read it (${code}), then run again.`,
+    exit: 2,
+    data: { path: file, code },
+  })
+/** Why muster couldn't look for or read a `commondir`: unseen when it may not (EACCES), else the error's code. */
+const unlooked = (file: string, code: string) => (code === 'EACCES' ? unseen(file) : unreadable(file, code))
 
 /** A path's lstat, null when nothing is there; anything else that stops muster looking fails closed. */
 const lstatOr = (file: string) => {
   try {
     return lstatSync(file)
   } catch (error) {
-    if (['ENOENT', 'ENOTDIR'].includes((error as { code?: string }).code ?? '')) return null
-    throw unseen(file)
+    const code = (error as { code?: string }).code ?? 'EIO'
+    if (['ENOENT', 'ENOTDIR'].includes(code)) return null
+    throw unlooked(file, code)
   }
 }
 
@@ -159,8 +169,8 @@ function small(file: string): string | null {
   const read = smallOr(file)
   return typeof read === 'string' ? read : null
 }
-/** `small`, or, when muster may not open the file, `denied`. */
-function smallOr(file: string): string | null | 'denied' {
+/** `small`, or, when muster couldn't open or read the file, the error's code. */
+function smallOr(file: string): string | null | { code: string } {
   let fd: number | undefined
   try {
     fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
@@ -168,7 +178,8 @@ function smallOr(file: string): string | null | 'denied' {
     if (!info.isFile() || info.size > SMALL) return null
     return readFileSync(fd, 'utf8')
   } catch (error) {
-    return fd === undefined && (error as { code?: string }).code === 'EACCES' ? 'denied' : null
+    const code = (error as { code?: string }).code
+    return code === undefined ? null : { code }
   } finally {
     if (fd !== undefined) closeSync(fd)
   }
@@ -196,7 +207,7 @@ export function commonByShape(gitDir: string): string {
   if (!found.isFile() || basename(worktrees) !== 'worktrees') throw unsafe(file)
   // One muster may not read, in the one place git makes one, may be git's own: nothing to delete there.
   const named = smallOr(file)
-  if (named === 'denied') throw unseen(file)
+  if (typeof named === 'object' && named !== null) throw unlooked(file, named.code)
   // git takes the file's text without its line ends, relative to the folder it is in.
   const path = named?.replace(/[\r\n]+$/, '')
   if (!path || !sameFolder(resolve(gitDir, path), dirname(worktrees))) throw unsafe(file)

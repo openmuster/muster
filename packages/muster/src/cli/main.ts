@@ -2146,8 +2146,12 @@ const COMMONDIR_CREATED = 'commondir_created'
 
 /** The path of the hostile `commondir` muster's git refused (`commondir_unsafe`, see `commonByShape`), when that is what `error` is. */
 const hostileIn = (error: unknown): string | undefined => (error instanceof Failure && error.reason === COMMONDIR_UNSAFE && typeof error.data?.path === 'string' ? error.data.path : undefined)
-/** Whether that `commondir` is one muster couldn't look for (see `howToLook`), not one it judged. */
-const unseenIn = (error: unknown) => error instanceof Failure && error.data?.unseen === true
+/**
+ * Why muster couldn't judge that `commondir`: `EACCES` when it may not look for or read it (`unseen`, see `howToLook`), another
+ * error's code, or undefined when it judged it by its shape.
+ */
+const unjudgedIn = (error: unknown): string | undefined =>
+  !(error instanceof Failure) ? undefined : error.data?.unseen === true ? 'EACCES' : typeof error.data?.code === 'string' ? error.data.code : undefined
 
 /**
  * How this machine's stderr says to delete a hostile `commondir` at `path`: `lead` and a command to paste, or, when a folder it is in
@@ -2199,13 +2203,14 @@ const UNSAFE_REASON =
  * Why, when it was a git folder muster couldn't look in, or a `commondir` it couldn't read, before its agent started or `after` it:
  * nothing to delete, as it may be git's own. A fixed phrase that names no folder.
  */
-const unseenReason = (after: boolean) =>
-  `its worktree or repository on the runner's machine has a git folder muster can't look in, or a commondir file there it can't read, so it can't tell whether that file is git's own or one that would point git at the config and hooks of a folder someone chose. muster ran ${after ? 'no git and no check there after its agent' : 'no agent, no git and no check there'}: give it its owner's bits back (mu run's stderr on that machine says how), then unblock it`
+const unseenReason = (after: boolean, code: string) =>
+  `its worktree or repository on the runner's machine has a git folder muster can't look in, or a commondir file there it can't read, so it can't tell whether that file is git's own or one that would point git at the config and hooks of a folder someone chose. muster ran ${after ? 'no git and no check there after its agent' : 'no agent, no git and no check there'}: ${code === 'EACCES' ? "give it its owner's bits back (mu run's stderr on that machine says how)" : "find out why muster can't read there (mu run's stderr on that machine says where)"}, then unblock it`
 
-/** How this machine's stderr says to let muster look where it couldn't (see `howToLook`): no command that deletes. */
-const lookLine = (path: string) => {
-  const how = howToLook(path)
+/** How this machine's stderr says to let muster look where it couldn't (see `howToLook`), for why (`code`): no command that deletes. */
+const lookLine = (path: string, code: string) => {
   const then = 'unblock the task and run mu run again, so muster can judge the file'
+  if (code !== 'EACCES') return `muster can't read there (${code}): find out why, then ${then}.`
+  const how = howToLook(path)
   return 'command' in how ? `${how.give}, then ${then}: ${how.command}` : `${how.why}. Then ${then}.`
 }
 
@@ -2213,14 +2218,14 @@ const lookLine = (path: string) => {
  * Holds a task, with kind `commondir_unsafe`, when muster's git refused a hostile `commondir` (`path`) in its folders after the claim
  * and before its agent started: in its task worktree, which an earlier run left so, or in the repository, which another run's agent
  * may be writing. Nothing is removed, as no agent of this run made it, and no agent starts. Only this machine's stderr gets the path,
- * with how to delete it, or, `unseen` (a git folder muster couldn't look in, or a `commondir` it couldn't read), only how to let it
- * look. An unseen one met `after` the agent is held so too, never removed: it may be git's own.
+ * with how to delete it, or, `unjudged` (a git folder muster couldn't look in, or a `commondir` it couldn't read, and why), only how to
+ * let it look. An unjudged one met `after` the agent is held so too, never removed: it may be git's own.
  */
-async function heldUnsafe(run: Run, me: Holder, task: number, token: string, path: string, unseen: boolean, after = false): Promise<number> {
-  const reason = unseen ? unseenReason(after) : UNSAFE_REASON
+async function heldUnsafe(run: Run, me: Holder, task: number, token: string, path: string, unjudged: string | undefined, after = false): Promise<number> {
+  const reason = unjudged !== undefined ? unseenReason(after, unjudged) : UNSAFE_REASON
   await run.team.taskBlock({ id: task, token, kind: COMMONDIR_UNSAFE, reason }).catch(() => {})
   dropClaim(me, task)
-  run.io.err(`blocked  #${task}  ${reason}\n         ${path}\n         ${unseen ? lookLine(path) : deleteLine(path, 'delete it')}`)
+  run.io.err(`blocked  #${task}  ${reason}\n         ${path}\n         ${unjudged !== undefined ? lookLine(path, unjudged) : deleteLine(path, 'delete it')}`)
   return 1
 }
 
@@ -2592,7 +2597,7 @@ async function runClaimed(run: Run, parsed: Parsed, agent: Agent, me: Holder, cw
   } catch (error) {
     const path = hostileIn(error)
     if (path === undefined) throw error
-    return heldUnsafe(run, me, task, token, path, unseenIn(error))
+    return heldUnsafe(run, me, task, token, path, unjudgedIn(error))
   }
   if (tree === false) return 1
   const at = tree?.path ?? cwd
@@ -2606,7 +2611,7 @@ async function runClaimed(run: Run, parsed: Parsed, agent: Agent, me: Holder, cw
   } catch (error) {
     const path = hostileIn(error)
     if (path === undefined) throw error
-    return heldUnsafe(run, me, task, token, path, unseenIn(error))
+    return heldUnsafe(run, me, task, token, path, unjudgedIn(error))
   }
   let moved = false
   // Whether this runner gave the task the passing verdict it owes it, its check's or its import's. A task with
@@ -2632,8 +2637,9 @@ async function runClaimed(run: Run, parsed: Parsed, agent: Agent, me: Holder, cw
       const path = hostileIn(error)
       if (path === undefined) throw error
       // One muster couldn't look for may be git's own: it is never removed, and the task is held with how to let muster look.
-      if (unseenIn(error)) {
-        await heldUnsafe(run, me, task, token, path, true, true)
+      const unjudged = unjudgedIn(error)
+      if (unjudged !== undefined) {
+        await heldUnsafe(run, me, task, token, path, unjudged, true)
         return (moved = true)
       }
       seen.set(path, undefined)
@@ -2662,7 +2668,7 @@ async function runClaimed(run: Run, parsed: Parsed, agent: Agent, me: Holder, cw
     sandbox = plan?.(authors.length > 0, at, tree ? tree.writable : [], tree && planned ? objectsOf(planned.repo) : [])
   } catch (error) {
     const path = hostileIn(error)
-    if (path !== undefined) return heldUnsafe(run, me, task, token, path, unseenIn(error))
+    if (path !== undefined) return heldUnsafe(run, me, task, token, path, unjudgedIn(error))
     return giveBack(error)
   }
   const launch = (resume: string | undefined, again?: string) => runLocal({
@@ -2820,7 +2826,8 @@ async function runClaimed(run: Run, parsed: Parsed, agent: Agent, me: Holder, cw
         const path = hostileIn(error)
         if (path === undefined) throw error
         // As in `refsMoved`: one muster couldn't look for is never removed.
-        if (unseenIn(error)) await heldUnsafe(run, me, task, token, path, true, true)
+        const unjudged = unjudgedIn(error)
+        if (unjudged !== undefined) await heldUnsafe(run, me, task, token, path, unjudged, true)
         else {
           seen.set(path, undefined)
           planted = (await heldCommondir(run, me, task, token, spots(), seen)) || planted

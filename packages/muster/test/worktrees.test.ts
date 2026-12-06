@@ -725,6 +725,13 @@ describe("a git folder's commondir, judged by its shape", () => {
     }
   })
 
+  it("refuses where it can't look for another reason than the bits, with that reason and no command: no mode would help", () => {
+    // A name longer than any folder may have: lstat fails with ENAMETOOLONG, not EACCES.
+    const gitDir = join(tempDir(), 'g'.repeat(300))
+    const spot = join(gitDir, 'commondir')
+    expect(() => commonByShape(gitDir)).toThrow(expect.objectContaining({ reason: 'commondir_unsafe', exit: 2, data: { path: spot, code: 'ENAMETOOLONG' }, hint: "Find out why muster can't read it (ENAMETOOLONG), then run again." }))
+  })
+
   it("refuses a .git that is a git folder only through its commondir, and one in a task clone's .git", () => {
     const dir = tempDir()
     const evil = join(dir, 'evil')
