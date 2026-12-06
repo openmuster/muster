@@ -30,9 +30,10 @@ for what its folder held. 0.3.1-alpha.8 refused one, but missed these cases:
   module the next start runs. Both now get it as `MUSTER_MODULE`. A `mu run`
   you start yourself still knows only `MUSTER_MODULE`.
 - The repository `--worktree` names wasn't checked, nor the main repository
-  of a linked worktree it names. muster runs `git worktree add` there, which
-  reads its config. Nor was a folder on `PATH`, where muster finds git, the
-  check and the next run's agent. All of them now count. A relative `PATH` entry, an empty one
+  of a linked worktree it names, nor the `.git` and `commondir` files that
+  lead there. muster runs `git worktree add` there, which reads its config.
+  Nor was a folder on `PATH`, where muster finds git, the check and the next
+  run's agent. All of them now count. A relative `PATH` entry, an empty one
   included, counts as found from `--cwd` and from the folder `mu run`
   started in.
 

@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { describe, expect, it } from 'vitest'
@@ -180,6 +180,15 @@ describe('mu run', () => {
     mkdirSync(join(dir, 'elsewhere', 'deep'), { recursive: true })
     symlinkSync(join(dir, 'elsewhere', 'deep'), join(outside, 'away'))
     symlinkSync(join(team, 'm2.ts'), join(outside, 'm2.ts'))
+    // Linked worktrees outside of a repository outside, whose `.git` file, or whose git folder's `commondir` file, is a link to the
+    // board's folder: the agent could point it at a git folder of its own.
+    const lib = repoAt(join(outside, 'lib'))
+    for (const name of ['lib-a', 'lib-b']) execFileSync('git', ['-C', lib, 'worktree', 'add', '-q', join(outside, name)], { stdio: 'pipe' })
+    renameSync(join(outside, 'lib-a', '.git'), join(team, 'lib-a.git'))
+    symlinkSync(join(team, 'lib-a.git'), join(outside, 'lib-a', '.git'))
+    const pointer = `${/^gitdir: (.+)$/m.exec(readFileSync(join(outside, 'lib-b', '.git'), 'utf8'))![1]!.trim()}/commondir`
+    renameSync(pointer, join(team, 'lib-b.commondir'))
+    symlinkSync(join(team, 'lib-b.commondir'), pointer)
     // In the board's folder itself: a repository that --worktree names, a folder on PATH, and a working folder. The repository's
     // linked worktree is outside it, and runs the repository's hooks.
     const api = repoAt(join(team, 'api'))
@@ -196,6 +205,8 @@ describe('mu run', () => {
       [{}, ['--cwd', join(team, 'web'), '--task-worktree'], join(team, 'web')],
       [{}, ['--cwd', join(dir, 'wt'), '--worktree', api], api],
       [{}, ['--cwd', join(dir, 'wt'), '--worktree', linked], realpathSync(api)],
+      [{}, ['--cwd', join(dir, 'wt'), '--worktree', join(outside, 'lib-a')], join(realpathSync(join(outside, 'lib-a')), '.git')],
+      [{}, ['--cwd', join(dir, 'wt'), '--worktree', join(outside, 'lib-b')], pointer],
       // A part not there yet, in the board's folder, then a `..`: the agent could make that part a link to anywhere.
       [{ MUSTER_MODULE: `${team}/notyet/../../outside/board.ts` }, ['--cwd', dir], `${team}/notyet/../../outside/board.ts`],
       // Out through a link, then back up into the board's folder, to a link the agent could point elsewhere.
