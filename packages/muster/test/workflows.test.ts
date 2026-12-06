@@ -387,13 +387,6 @@ describe('the daemon starts a requested workflow', () => {
     expect(posted.find((event) => event.seq === opening[0]!.id)!.data).toMatchObject({ noSync: true })
   })
 
-  it('tells each worker the module the daemon runs, beside the request it was started for', async () => {
-    const { team, root, rec } = await ready()
-    const { seq } = await team.workflowRequest({ name: 'release', on: root.id, args: { version: '1.2.0' } })
-    expect((await runWorkflows(team, [release], { ...rec.deps, module: '/srv/board.ts' })).started).toEqual([seq])
-    expect(rec.spawned.map((worker) => worker.env)).toEqual([1, 2].map(() => ({ MUSTER_CAUSE: expect.stringMatching(new RegExp(`^v1\\.${seq}\\.`)), MUSTER_MODULE: '/srv/board.ts' })))
-  })
-
   it('builds the same argv whatever the args say, and puts them only in task text', async () => {
     const vercel: Workflow = { ...release, workers: { count: 1, agent: 'codex', as: 'w', runner: 'vercel', repo: 'https://github.com/a/b', push: true, timeout: '20m' } }
     const { team, root, rec } = await ready([vercel])

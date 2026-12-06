@@ -13,7 +13,7 @@ import { pushes, STEP_RESULT, type Workflow } from './workflows.ts'
  */
 /**
  * `env` is what the worker starts with beside the daemon's own environment: `MUSTER_CAUSE`, the request that
- * started it, and `MUSTER_MODULE`, the module the daemon runs. `lock` is the board's file and the run's channel, where a board has a file: the worker is
+ * started it. `lock` is the board's file and the run's channel, where a board has a file: the worker is
  * recorded there while it runs (see worker-lock.ts), so what checks for one finds this board's alone.
  */
 export type Spawner = (worker: { name: string; argv: string[]; cwd?: string; env?: Record<string, string>; lock?: { where: string; channel: string } }) => void | Promise<void>
@@ -66,11 +66,7 @@ export const openRuns = (): OpenRuns => ({ open: null, tries: new Map(), crews: 
 /** How many ticks a request may be held before the daemon gives up on it, says so, and reads on. */
 export const MAX_TRIES = 5
 
-/**
- * `env` is the daemon's environment, for what a cloud worker would miss in it. `module` is the board module the daemon runs,
- * by its absolute path: its workers' `mu run` refuses a board whose folder holds it, as it does the one `MUSTER_MODULE` names.
- */
-export type RunDeps = { spawn: Spawner; now: () => number; runs: OpenRuns; env?: Record<string, string | undefined>; module?: string }
+export type RunDeps = { spawn: Spawner; now: () => number; runs: OpenRuns; env?: Record<string, string | undefined> }
 
 /**
  * What a cloud worker would miss in the daemon's environment, which its workers start with: said on the run's
@@ -998,7 +994,7 @@ async function start(team: Board, writer: Board, workflow: Workflow, on: Request
       const lock = team.backend.kind === 'file' && hasFolder(where) ? { where, channel: run } : null
       for (let i = 1; i <= workflow.workers.count && ended === null; i++) {
         try {
-          await deps.spawn({ name: `${workflow.workers.as}-${i}`, argv: workerArgv(workflow, run, on.seq, i, owner), ...(workflow.workers.cwd !== undefined ? { cwd: workflow.workers.cwd } : {}), ...(on.cause || deps.module ? { env: { ...(on.cause ? { MUSTER_CAUSE: on.cause } : {}), ...(deps.module ? { MUSTER_MODULE: deps.module } : {}) } } : {}), ...(lock ? { lock } : {}) })
+          await deps.spawn({ name: `${workflow.workers.as}-${i}`, argv: workerArgv(workflow, run, on.seq, i, owner), ...(workflow.workers.cwd !== undefined ? { cwd: workflow.workers.cwd } : {}), ...(on.cause ? { env: { MUSTER_CAUSE: on.cause } } : {}), ...(lock ? { lock } : {}) })
         } catch (error) {
           // The ones already started keep running: say how many, as it is.
           const reason = (error as Error).message

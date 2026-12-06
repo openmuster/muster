@@ -46,11 +46,6 @@ export type DaemonOptions = {
   stop: AbortSignal
   log: (line: string) => void
   deps?: { now?: () => number; spawnWorker?: RunDeps['spawn'] }
-  /**
-   * The board module this process runs, by its absolute path. Its workflow workers get it as `MUSTER_MODULE`, so their
-   * `mu run` refuses a board whose folder holds it: a confined agent there could change what this process runs next.
-   */
-  module?: string
   /** Milliseconds between ticks. A tick is cheap; a long sleep would only delay what is due. */
   interval?: number
   /**
@@ -88,7 +83,7 @@ export async function runDaemon(options: DaemonOptions): Promise<'stopped' | 'he
   const leases = options.team.backend.leases
   if (!leases) throw new Failure('forbidden', `The board at ${options.team.backend.where} is ticked by the server it is on.`, { hint: 'Run the daemon on that machine, or mu serve there.' })
   const now = options.deps?.now ?? (() => Date.now())
-  const workflows: Workflows | undefined = options.workflows ? { list: options.workflows, deps: { spawn: options.deps?.spawnWorker ?? spawnWorker, now, runs: openRuns(), ...(options.module ? { module: options.module } : {}) } } : undefined
+  const workflows: Workflows | undefined = options.workflows ? { list: options.workflows, deps: { spawn: options.deps?.spawnWorker ?? spawnWorker, now, runs: openRuns() } } : undefined
   const sleep =
     options.sleep ??
     ((ms: number) =>

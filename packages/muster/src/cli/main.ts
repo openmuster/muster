@@ -1401,7 +1401,7 @@ const commands: Record<string, Command> = {
       }
       try {
         // The same lease the daemon takes: whichever started first ticks, and the other only serves.
-        const ended = await runDaemon({ team: run.team, ...(workflows ? { workflows } : {}), ...(run.module ? { module: run.module.path } : {}), stop: run.io.stop, log })
+        const ended = await runDaemon({ team: run.team, ...(workflows ? { workflows } : {}), stop: run.io.stop, log })
         if (ended === 'held') await new Promise<void>((resolve) => (run.io.stop.aborted ? resolve() : run.io.stop.addEventListener('abort', () => resolve())))
       } finally {
         // Each run in flight is recorded before the board is closed.
@@ -1468,7 +1468,7 @@ const commands: Record<string, Command> = {
         try {
           // A run that stays up, and ticks, clears the restart guard's count: the starts before it were not a storm.
           const steady = { after: guard.STEADY_AFTER, then: () => guard.steady(guardAt) }
-          const tick = () => runDaemon({ team: run.team, workflows, ...(run.module ? { module: run.module.path } : {}), stop: run.io.stop, log: run.io.out, steady })
+          const tick = () => runDaemon({ team: run.team, workflows, stop: run.io.stop, log: run.io.out, steady })
           let ended = await tick()
           if (ended === 'held') {
             run.io.out('another process already ticks for this board')
@@ -3389,6 +3389,9 @@ async function dispatch(name: string, command: (typeof commands)[string], parsed
     // The default module is for the board nothing else chose: a daemon installed for one keeps running it.
     if ('skipped' in choice && choice.skipped && (name === 'serve' || verb === 'run')) io.err(`info: ${choice.skipped.path} isn't run: ${choice.skipped.because} chose the board. Pass --module to run it.`)
     const found = choice.module
+    // The module this process runs, named in its own environment: the workflow workers it starts inherit it, so their `mu run`
+    // refuses a board whose folder holds it.
+    if (found && (name === 'serve' || verb === 'run')) process.env.MUSTER_MODULE = found.path
     let module: Module | undefined
     if (found) {
       try {
