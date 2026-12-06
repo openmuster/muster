@@ -890,7 +890,8 @@ describe('removeHostile', () => {
     try {
       const [removed] = removeHostile([path])
       expect(removed).toEqual({ path, left: expect.stringMatching(/: git can still reach it$/) })
-      expect(removed!.left).not.toContain('link')
+      // As a word: Node 22's own message here says "unlink".
+      expect(removed!.left).not.toMatch(/\blink\b/)
     } finally {
       execFileSync('chflags', ['nouchg', path])
     }
