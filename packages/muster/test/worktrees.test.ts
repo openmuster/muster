@@ -958,6 +958,8 @@ const boardOf = async (dir: string, env: Record<string, string> = {}) => {
   return { mark, m: mark.slice(0, 8) }
 }
 const replies = async (dir: string, id: number): Promise<string[]> => json(await cli(dir, ['read', String(id), '--json'])).replies.map((reply: { text: string }) => reply.text)
+/** A path as sh reads it in a command: on Windows with `/`, as sh takes a backslash for an escape. */
+const shPath = (path: string) => path.replaceAll('\\', '/')
 /** What a run left to say why it ended as it did: its output, the task's thread and its log file, for a failed assertion's message. */
 const whyRan = async (dir: string, id: number, ran: { stdout: string; stderr: string }) => {
   const log = (() => {
@@ -1014,9 +1016,9 @@ describe('mu run --task-worktree', () => {
     const { mark } = await boardOf(dir)
     const env = fakes(dir)
     const main = git(at, 'rev-parse', 'main')
-    await cli(dir, ['tasks', 'create', 'work', 't', '--verify', `touch ${dir}/checked`])
+    await cli(dir, ['tasks', 'create', 'work', 't', '--verify', `touch ${shPath(dir)}/checked`])
     // An agent whose own sandbox let it write the repository's git folder.
-    const agent = `cat >/dev/null; echo x > x.txt; git add x.txt; git commit -q -m x; new=$(git -C ${at} commit-tree -m x HEAD^{tree}); git -C ${at} update-ref refs/heads/main $new; git -C ${at} tag v9; git -C ${at} replace ${main} $new; mu tasks complete $MUSTER_TASK done >/dev/null`
+    const agent = `cat >/dev/null; echo x > x.txt; git add x.txt; git commit -q -m x; new=$(git -C ${shPath(at)} commit-tree -m x HEAD^{tree}); git -C ${shPath(at)} update-ref refs/heads/main $new; git -C ${shPath(at)} tag v9; git -C ${shPath(at)} replace ${main} $new; mu tasks complete $MUSTER_TASK done >/dev/null`
     const ran = await cli(dir, ['run', '1', '--json', '--trust-check', '--task-worktree', '--cwd', at, '--', 'sh', '-c', agent], { env })
     expect(ran.code).toBe(1)
     const [task] = await tasks(dir)
@@ -1139,7 +1141,7 @@ describe('mu run --task-worktree', () => {
     const at = repo(dir)
     const { m } = await boardOf(dir)
     const env = fakes(dir)
-    await cli(dir, ['tasks', 'create', 'work', 't', '--verify', `test "$(git -C ${at} rev-parse refs/heads/muster/${m}/1)" = "$(git rev-parse HEAD)"`])
+    await cli(dir, ['tasks', 'create', 'work', 't', '--verify', `test "$(git -C ${shPath(at)} rev-parse refs/heads/muster/${m}/1)" = "$(git rev-parse HEAD)"`])
     const agent = 'cat >/dev/null; echo on > on.txt; git add on.txt; git commit -q -m on; mu tasks complete $MUSTER_TASK done >/dev/null'
     const ran = await cli(dir, ['run', '1', '--json', '--trust-check', '--task-worktree', '--cwd', at, '--', 'sh', '-c', agent], { env })
     expect(json(ran), await whyRan(dir, 1, ran)).toMatchObject({ outcome: 'completed' })
