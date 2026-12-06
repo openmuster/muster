@@ -399,6 +399,15 @@ describe('mu run', () => {
     // On any board: one over HTTP is refused too, before it is asked anything. This address answers nothing.
     const remote = { ...env, MUSTER_DIR: '', MUSTER_URL: 'http://127.0.0.1:9', MUSTER_TOKEN: 'mt_x', MUSTER_INSECURE_HTTP: '1' }
     await refused(await cli(dir, ['run', '1', '--agent', 'codex', '--cwd', dir, '--json'], { env: remote }), [message(dir, 'holds'), named])
+    // A `..` in --cwd is tidied first, as the agent is started in the tidied folder, and that folder is judged.
+    const back = `${dir}${sep}missing${sep}..`
+    await refused(await cli(dir, ['run', '1', '--agent', 'codex', '--cwd', back, '--json'], { env }), [message(dir, 'holds'), named])
+    // Windows' disks ignore letter case: the same folder in other letters holds it too.
+    if (WINDOWS) {
+      const upper = dir.toUpperCase()
+      expect(upper).not.toBe(dir)
+      await refused(await cli(dir, ['run', '1', '--agent', 'codex', '--cwd', upper, '--json'], { env }), [message(upper, 'holds'), named])
+    }
     // Your home folder holds muster's config folder by default, and the hint says so, of the home folder alone.
     const home = join(dir, '.config', 'muster')
     const byDefault = await cli(dir, ['run', '1', '--agent', 'codex', '--cwd', dir, '--json'], { env: { ...env, MUSTER_CONFIG: undefined } })
@@ -423,6 +432,8 @@ describe('mu run', () => {
     symlinkSync(dir, `${dir}-link`)
     symlinkSync(`${dir}-loop-b`, `${dir}-loop-a`)
     symlinkSync(`${dir}-loop-a`, `${dir}-loop-b`)
+    // A link through a part that isn't there and back, which a confined agent could make a link to anywhere.
+    symlinkSync(`${dir}${sep}missing${sep}..${sep}config`, `${dir}-gap`)
     await cli(dir, ['tasks', 'create', 'work', 't'])
     const unconfined = 'or run with --bypass-permissions, which runs the agent unconfined.'
     // Refused before anything is made: no claim, and no claims folder.
@@ -445,7 +456,18 @@ describe('mu run', () => {
     rmSync(join(config, 'claims'), { recursive: true })
     // A working folder that can't be judged is refused too.
     const looped = await cli(dir, ['run', '1', '--agent', 'codex', '--cwd', `${dir}-loop-a`, '--json'], { env })
-    await refused(looped, [`The working folder ${dir}-loop-a can't be judged against muster's config folder ${config}: its links loop, or pass 40.`, 'Name that path another way, or run with --bypass-permissions, which runs the agent unconfined.'])
+    const unjudged = 'Name that path another way, or run with --bypass-permissions, which runs the agent unconfined.'
+    const gap = "it has a `..` after a part that isn't there, which a confined agent could make a link to anywhere"
+    await refused(looped, [`The working folder ${dir}-loop-a can't be judged against muster's config folder ${config}: its links loop, or pass 40.`, unjudged])
+    const gapped = await cli(dir, ['run', '1', '--agent', 'codex', '--cwd', `${dir}-gap`, '--json'], { env })
+    await refused(gapped, [`The working folder ${dir}-gap can't be judged against muster's config folder ${config}: ${gap}.`, unjudged])
+    // A config folder that can't be judged, on a board over HTTP: on a board in a file, board_folder_unsafe refuses it first.
+    const remote = { ...env, MUSTER_DIR: '', MUSTER_URL: 'http://127.0.0.1:9', MUSTER_TOKEN: 'mt_x', MUSTER_INSECURE_HTTP: '1' }
+    const work = workFolder(dir)
+    for (const [at, why] of [[`${dir}-loop-a${sep}muster`, 'its links loop, or pass 40'], [`${dir}${sep}missing${sep}..${sep}config`, gap]]) {
+      const unknown = await cli(dir, ['run', '1', '--agent', 'codex', '--cwd', work, '--json'], { env: { ...remote, MUSTER_CONFIG: at } })
+      await refused(unknown, [`The config folder ${at} can't be judged against the working folder ${work}: ${why}.`, unjudged])
+    }
     // Where a task's clone goes counts too, as its agent works there.
     const repo = join(dir, 'web')
     mkdirSync(repo)
