@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
 import { accessSync, appendFileSync, closeSync, constants, existsSync, fstatSync, linkSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync, writeFileSync, type Stats } from 'node:fs'
-import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
+import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path'
 import { Failure, misuse } from '../failure.ts'
 
 /**
@@ -81,7 +81,7 @@ export function howToDelete(file: string): { command: string } | { why: string }
  * How a person lets muster look for a `commondir` where it couldn't (see `unseen`), for this machine's stderr alone, and nothing
  * removed, as muster can't tell whether the file there is git's own: what to `give` back and the command that does it. A plain file
  * lstat sees gets its owner's read bit back; else the folder muster couldn't look in, the nearest above `file` that lstat sees, its
- * owner's bits. A command only through real folders, as `howToDelete`.
+ * owner's bits. A command only through real folders, as `howToDelete`, and, for a folder above the git folder, only that one.
  */
 export function howToLook(file: string): { command: string; give: string } | { why: string } {
   const top = gitFolderOf(file)
@@ -91,7 +91,10 @@ export function howToLook(file: string): { command: string; give: string } | { w
   }
   let dir = dirname(file)
   while (!seen(dir) && dirname(dir) !== dir) dir = dirname(dir)
-  const how = throughFolders(dir, top, `chmod u+rwx ${quoted(dir)}`)
+  // Above the git folder (a checkout muster can't look in), only the folder the command acts on is checked, never each one up to
+  // `/`, where a link such as macOS's /var is no one's doing.
+  const above = top.startsWith(dir.endsWith(sep) ? dir : `${dir}${sep}`)
+  const how = throughFolders(dir, above ? dir : top, `chmod u+rwx ${quoted(dir)}`)
   return 'command' in how ? { ...how, give: "give the folder muster can't look in its owner's bits back" } : how
 }
 const seen = (path: string) => {

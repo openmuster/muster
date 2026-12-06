@@ -707,6 +707,26 @@ describe("a git folder's commondir, judged by its shape", () => {
     expect(gitFoldersByShape(wt)?.gitDir).toBe(own)
   })
 
+  it("met from a linked worktree, a checkout muster can't look in gets a command for that folder alone, whatever the folders above it are", () => {
+    // Named through a link, as a path through macOS's /var is: that is checked no more than the folders above it.
+    const via = join(tempDir(), 'via')
+    symlinkSync(tempDir(), via)
+    repo(via)
+    const at = join(via, 'web')
+    const wt = join(via, 'wt')
+    git(at, 'worktree', 'add', '-q', wt, '-b', 'wt')
+    // git writes the path with its links resolved: the worktree's pointer is given one through the link, which git takes too.
+    const gitDir = join(at, '.git', 'worktrees', 'wt')
+    writeFileSync(join(wt, '.git'), `gitdir: ${gitDir}\n`)
+    chmodSync(at, 0o000)
+    try {
+      const hint = `Give the folder muster can't look in its owner's bits back, then run again so muster can judge the file: chmod u+rwx '${at}'`
+      expect(() => gitFoldersByShape(wt)).toThrow(expect.objectContaining({ reason: 'commondir_unsafe', data: { path: join(gitDir, 'commondir'), unseen: true }, hint }))
+    } finally {
+      chmodSync(at, 0o755)
+    }
+  })
+
   it("refuses the commondir git made in a linked worktree's own folder when it can't read it, and deletes nothing: the file gets its read bit back", () => {
     const at = repo()
     const wt = join(dirname(at), 'wt')
