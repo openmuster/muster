@@ -68,8 +68,10 @@ Each agent `mu run` starts gets:
   your repository, its objects checked (see
   [Give each task a worktree of its own](./28-task-worktrees.md)).
   `--worktree <repo> --branch <name>` only makes `--cwd` a git worktree on a
-  new branch. muster runs no hook to add it, but your git config, a filter
-  such as Git LFS's included, still applies.
+  new branch. muster runs no hook to add it. It adds the worktree without
+  your global and system git config, as it already does for task clones.
+  So a filter set only there, Git LFS for example, doesn't run: run
+  `git lfs pull` in the worktree yourself.
 
 ## How it ends
 

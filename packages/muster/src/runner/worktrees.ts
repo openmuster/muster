@@ -48,13 +48,12 @@ const tryGit = (cwd: string, args: string[]): string | null => {
 /**
  * Makes `path` a linked worktree of `repo` on a new branch, for `mu run --worktree`, with git as muster runs it: no hook runs
  * (the repository's `post-checkout` would run here, outside any agent's sandbox), nor fsmonitor, and no `GIT_*` variable of this
- * process's own reaches git. Unlike muster's other calls, it reads your global and system config: a filter set there, such as Git
- * LFS's, still applies to what it checks out. That config is yours, out of a confined agent's reach (the home folder is held,
- * see `board_folder_unsafe`), and `SAFE` overrides a hook folder or fsmonitor it names.
+ * process's own reaches git. Nor is your global or system config read, as for task clones: `SAFE` doesn't turn off a filter it
+ * names, which runs here, and it may include a file in the board's folder. A filter such as Git LFS's could also take where to
+ * fetch from the branch checked out (`.lfsconfig`), which an agent may have written. So a filter set only there doesn't run.
  */
 export function addWorktree(repo: string, branch: string, path: string, from?: string) {
-  const env = Object.fromEntries(Object.entries(gitEnv()).filter(([name]) => name !== 'GIT_CONFIG_GLOBAL' && name !== 'GIT_CONFIG_NOSYSTEM'))
-  run(['-C', repo, 'worktree', 'add', '-b', branch, path, ...(from ? [from] : [])], dirname(path), env)
+  run(['-C', repo, 'worktree', 'add', '-b', branch, path, ...(from ? [from] : [])], dirname(path), gitEnv())
 }
 
 /** The repository's git folder: `.git`, or a bare repository's own folder. */

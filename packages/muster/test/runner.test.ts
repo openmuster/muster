@@ -434,7 +434,7 @@ describe('mu run', () => {
     expect(existsSync(marker)).toBe(false)
   })
 
-  it('adds the --worktree worktree with your global git config, a filter it sets included, but not a hook it names', async () => {
+  it('adds the --worktree worktree without your global git config: neither a filter nor a hook it names runs', async () => {
     const dir = tempDir()
     const repo = join(dir, 'repo')
     mkdirSync(repo)
@@ -454,12 +454,13 @@ describe('mu run', () => {
     git('worktree', 'add', '-q', '-b', 'probe', join(dir, 'probe'))
     expect([readFileSync(join(dir, 'probe', 'note.txt'), 'utf8'), existsSync(marker)]).toEqual(['HI\n', true])
     rmSync(marker)
+    // muster applies neither: the file is as committed.
     const env = fakes(dir, {})
     await cli(dir, ['tasks', 'create', 'work', 't'])
     const tree = join(dir, 'wt-task-1')
     const ran = await cli(dir, ['run', '1', '--cwd', tree, '--worktree', repo, '--branch', 'task-1', '--', 'sh', '-c', 'cat >/dev/null; mu tasks complete $MUSTER_TASK ok >/dev/null'], { env })
     expect([ran.code, ran.stderr]).toEqual([0, ''])
-    expect([readFileSync(join(tree, 'note.txt'), 'utf8'), existsSync(marker)]).toEqual(['HI\n', false])
+    expect([readFileSync(join(tree, 'note.txt'), 'utf8'), existsSync(marker)]).toEqual(['hi\n', false])
   })
 
   it('refuses an agent it does not know, and bypass is never the default', async () => {
