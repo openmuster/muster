@@ -327,11 +327,14 @@ Replace it anyway. Where everything muster keeps lives is on
   - On Linux, the sandbox can't stop the agent from creating
     `.git/commondir` in a repository that isn't a linked worktree. That
     file points git at the config and hooks of a folder the agent chose.
-    muster removes it the moment it sees it, stops the agent, and fails
-    the run. For that instant, git you run yourself in that repository
-    could follow it. To be safe, don't run git there until the run ends.
-    On Linux, run one sandboxed run at a time in a repository's own
-    checkout. Task clones (`--task-worktree`) keep runs apart.
+    muster refuses any `commondir` git wouldn't make, before the claim and
+    before each git command it runs. During a run it stops the agent the
+    moment it sees one, removes the file once the agent has exited, and
+    fails the run. A file it can't remove refuses every later run there.
+    For that instant, git you run yourself in that repository could follow
+    it. To be safe, don't run git there until the run ends. On Linux, run
+    one sandboxed run at a time in a repository's own checkout. Task clones
+    (`--task-worktree`) keep runs apart.
   - The agent can move any branch or tag, `main` included. In a worktree it
     writes all of the repository's `refs/`. In a plain repository it writes
     `.git/refs`, `HEAD` and `packed-refs`, which sit in the working folder.

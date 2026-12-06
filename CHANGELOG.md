@@ -29,8 +29,10 @@ without `--bypass-permissions`.
   working folder still runs what the agent wrote. So does a
   `core.hooksPath` git doesn't read now. On Linux, the agent can create
   `.git/commondir` in a repository that isn't a linked worktree. muster
-  removes it the moment it sees it, stops the agent, holds the task as
-  `commondir_created`, and fails the run. See
+  refuses any `commondir` git wouldn't make: before the claim, as
+  `commondir_unsafe`, and before each git command it runs. During a run it
+  stops the agent and removes the file once the agent has exited. Then it
+  holds the task as `commondir_created` and fails the run. See
   [Run an agent in a sandbox on this machine](./packages/muster/docs/03-guides/05-running-agents.md#run-an-agent-in-a-sandbox-on-this-machine).
   Codex gets limited writes and an all-or-nothing network, and still reads
   your files. On Linux it needs bubblewrap and socat, and on Ubuntu 24.04

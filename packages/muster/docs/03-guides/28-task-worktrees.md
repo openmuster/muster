@@ -94,12 +94,15 @@ Either hold comes before the check runs and with no verdict written, and
 the task is never completed.
 
 A sandboxed run checks one thing first. On Linux, the sandbox can't stop
-the agent from creating `.git/commondir` in its clone, which would point git
-there at the config and hooks of a folder the agent chose. muster watches
-for one until the run ends, and looks again before each step. If the agent
-made one, muster removes it, stops the agent, and holds the task with kind
-`commondir_created`. It runs no git and no check in the clone, brings
-nothing in, and keeps the clone. `mu run` names the file on stderr alone.
+the agent from creating `.git/commondir` in its clone. That file would point
+git there at the config and hooks of a folder the agent chose. muster
+watches for one until the run ends, and looks again before each step. If
+the agent made one, muster stops the agent and removes the file once the
+agent has exited. Then it holds the task with kind `commondir_created`. It
+runs no git and no check in the clone, brings nothing in, and keeps the
+clone. `mu run` names the file on stderr alone. A file muster can't remove
+holds every later run of the task, as `commondir_unsafe`, until you delete
+it.
 
 muster is the one writer of a task branch in your repository, and records
 each commit it sets one to. So a branch another task's run brought in while
@@ -366,8 +369,15 @@ What it doesn't protect:
   it, and `mu tasks unblock` the task. Its next `mu run --task-worktree`
   brings the branch in again.
 - **`commondir_created`.** On Linux, the sandboxed agent created
-  `.git/commondir` in its clone. muster removed it, ran no git and no check
-  there, and brought nothing in. `mu run`'s stderr names the file. Look at
-  the clone, then `mu tasks unblock` the task.
+  `.git/commondir` in its clone. muster stopped the agent, removed the file,
+  ran no git and no check there, and brought nothing in. `mu run`'s stderr
+  names the file. If muster couldn't remove it, the stderr also gives the
+  command that deletes it: run that before any git there. Then look at the
+  clone, and `mu tasks unblock` the task.
+- **`commondir_unsafe`.** Before the agent started, a git folder in the
+  task's clone or your repository had a `commondir` file git never makes.
+  muster ran no agent and no git there, and removed nothing. Delete the
+  file with the command on `mu run`'s stderr, then `mu tasks unblock` the
+  task.
 - **The branch has no commits.** The agent left its work uncommitted. The
   clone is kept: commit there by hand, or tell the agent to commit.
