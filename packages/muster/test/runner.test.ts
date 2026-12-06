@@ -1342,6 +1342,38 @@ describe('mu run with outside text', () => {
     }
   }, 30_000)
 
+  it('on a served board, a task with a check that synced text sandboxes is held as confined before the agent starts, and runs sandboxed with --trust-check', async () => {
+    const dir = tempDir()
+    const board = await synced(dir)
+    const serving = await served(dir)
+    try {
+      const env = { ...sandboxFakes(dir, [`printf '%s\\n' "$@" > ${dir}/claude.args`, 'cat >/dev/null', complete, ...done]), MUSTER_URL: serving.url, MUSTER_TOKEN: serving.token }
+      const made = await board.task('fix the login redirect', '--verify', `touch ${dir}/checked`)
+      await board.comment(made.issue, 'nico', 'please')
+      // Bypass asked for, on a served board: the claim lets the check through, and the switch to a sandbox is what holds it.
+      const run = await cli(dir, ['run', String(made.id), '--agent', 'claude', '--cwd', repoOf(dir), '--bypass-permissions'], { env })
+      expect(run.code).toBe(1)
+      const confined = 'this run keeps its agent confined, and its check would run the code the agent changed outside that'
+      expect(run.stderr).toContain(`blocked  #${made.id}  ${confined}`)
+      expect(await one(dir, made.id)).toMatchObject({ state: 'blocked', hold: { kind: 'check_needs_trust', reason: expect.stringContaining(confined) } })
+      expect(existsSync(join(dir, 'claude.args'))).toBe(false)
+      expect(existsSync(join(dir, 'checked'))).toBe(false)
+      // The operator who has read the check says so: the run goes on, sandboxed, and the check runs after it.
+      expect((await cli(dir, ['tasks', 'unblock', String(made.id)])).code).toBe(0)
+      const trusted = await cli(dir, ['run', String(made.id), '--agent', 'claude', '--cwd', repoOf(dir), '--bypass-permissions', '--trust-check'], { env })
+      expect(trusted.code, trusted.stderr).toBe(0)
+      expect(trusted.stderr).toContain(`sandboxed #${made.id}  its thread has text from gh:user:nico;`)
+      const args = readFileSync(join(dir, 'claude.args'), 'utf8').split('\n')
+      expect(args).toContain('--restricted')
+      expect(args).not.toContain('--dangerously-skip-permissions')
+      expect(existsSync(join(dir, 'checked'))).toBe(true)
+      expect((await one(dir, made.id)).state).toBe('completed')
+    } finally {
+      await serving.stop()
+      board.close()
+    }
+  }, 30_000)
+
   it('--bypass-permissions --task-worktree on a task with synced text runs sandboxed in the task worktree, and checks that folder for secrets', async () => {
     const dir = tempDir()
     const at = gitRepo(dir)
