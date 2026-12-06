@@ -24,6 +24,14 @@ where `PATH` holds `.` or a folder inside the one the agent works in.
   git muster runs on a task worktree, in the repository or in the task's
   clone, are found the same way, never inside either; a git found only
   there is refused with `program_in_tree`.
+- On Windows, the board-folder check (`board_folder_unsafe`) read each path
+  from `\` rather than from its drive, so it followed no link or junction. A
+  junction in the board's folder on the way to what muster runs wasn't
+  refused. Nor was a loop of junctions, or a path named in another letter
+  case. Any path with a `..` was refused as one it couldn't judge. The check
+  now starts each path at its drive or share, and follows links and
+  junctions as Windows does. It compares names without regard to letter
+  case.
 
 ### Added
 
