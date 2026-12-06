@@ -2697,6 +2697,30 @@ describe.skipIf(WINDOWS)('mu run with outside text', () => {
     }
   }, 60_000)
 
+  it("a run that synced text sandboxes, with both a relative PATH entry and a PATH folder in its board's folder, is held as path_relative, as --sandbox refuses it", async () => {
+    const dir = tempDir()
+    const at = gitRepo(dir)
+    const board = await synced(dir)
+    try {
+      const env = notesArgs(dir)
+      // A PATH folder in the board's folder, which a confined agent may write, and a trailing empty entry: two causes at once.
+      const tools = join(dir, 'board', 'tools')
+      mkdirSync(tools, { recursive: true })
+      const path = `${tools}${delimiter}${env.PATH}${delimiter}`
+      const made = await board.task('fix the login redirect')
+      await board.comment(made.issue, 'nico', 'please')
+      const run = await cli(dir, ['run', String(made.id), '--agent', 'claude', '--cwd', at, '--bypass-permissions'], { env: { ...env, PATH: path } })
+      expect(run.code, run.stderr).toBe(1)
+      expect(await one(dir, made.id)).toMatchObject({ state: 'blocked', hold: { kind: 'path_relative' } })
+      const asked = await board.task('and the logout')
+      const refused = await cli(dir, ['run', String(asked.id), '--agent', 'claude', '--cwd', at, '--sandbox', '--json'], { env: { ...env, PATH: path } })
+      expect([refused.code, JSON.parse(refused.stderr).error.reason]).toEqual([2, 'path_relative'])
+      expect(existsSync(join(dir, 'claude.args'))).toBe(false)
+    } finally {
+      board.close()
+    }
+  }, 30_000)
+
   it("a run that synced text sandboxes is held, saying why, when a path it names can't be judged against its board's folder: never said to be in it", async () => {
     const dir = tempDir()
     const at = gitRepo(dir)

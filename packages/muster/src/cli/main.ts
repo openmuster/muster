@@ -2920,6 +2920,10 @@ async function runClaimed(run: Run, parsed: Parsed, agent: Agent, me: Holder, cw
     run.io.err(`blocked  #${task}  ${reason}${path ? `\n         ${path}` : ''}`)
     return 1
   }
+  // Confined now, the agent may write a folder a relative or empty PATH entry names, where muster's git and the next run's agent would
+  // be found: held as `path_relative`, as --sandbox refuses it. No one folder to name. First, as --sandbox refuses it before the
+  // board's folder.
+  if (switched && relativeIn(pathOf(run.io.env))) return hold("its PATH has a relative or empty entry, which names a folder found from wherever a program runs: a confined agent may write such a folder, and muster would run what it put there outside the agent's sandbox. Take relative and empty entries out of PATH, or run it with --trust-external.", undefined, 'path_relative')
   // Confined now, the agent may write the board's folder: one that holds what muster runs or trusts outside the agent is held, as --sandbox refuses it.
   // A path that can't be judged (`judge`'s loop or gap) is said to be one, as the refusal before the claim says it.
   const boardFolder = switched && run.team.backend.kind === 'file' ? writable?.[0] : undefined
@@ -2929,9 +2933,6 @@ async function runClaimed(run: Run, parsed: Parsed, agent: Agent, me: Holder, cw
     if (why === 'held') return hold("its board's folder holds what muster runs or trusts outside the agent's sandbox. Run it with --trust-external, or keep the board in a folder of its own.", unsafe)
     return hold(`a path the run names can't be judged against its board's folder: ${unjudged(why!)}. Run it with --trust-external, or name that path another way.`, unsafe)
   }
-  // Confined now, the agent may write a folder a relative or empty PATH entry names, where muster's git and the next run's agent would
-  // be found: held as `path_relative`, as --sandbox refuses it. No one folder to name.
-  if (switched && relativeIn(pathOf(run.io.env))) return hold("its PATH has a relative or empty entry, which names a folder found from wherever a program runs: a confined agent may write such a folder, and muster would run what it put there outside the agent's sandbox. Take relative and empty entries out of PATH, or run it with --trust-external.", undefined, 'path_relative')
   // The folder a sandboxed run's task worktree goes in is checked before it is made, as --sandbox checked only its working folder,
   // before the claim.
   const future = (makePlan || switched) && planned ? treeFolder(planned.repo, boardMark(me.where), task, planned.root) : undefined
