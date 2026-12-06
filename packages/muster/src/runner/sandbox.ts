@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from 'node:child_process'
-import { accessSync, chmodSync, closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, watch, type FSWatcher } from 'node:fs'
+import { accessSync, closeSync, constants, existsSync, fchmodSync, fstatSync, lstatSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, unlinkSync, watch, type FSWatcher } from 'node:fs'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { Failure } from '../failure.ts'
 import { PACKAGE_ROOT } from '../version.ts'
@@ -488,18 +488,41 @@ const present = (path: string) => {
   }
 }
 
-/** A folder's owner bits back (`bits`), when it is a real folder of this user's that lacks them: never through a link. */
-const reopen = (dir: string, bits: number) => {
-  const found = kind(dir)
-  if (!found?.isDirectory() || (process.getuid !== undefined && found.uid !== process.getuid())) return
-  if ((found.mode & bits) !== bits) chmodSync(dir, (found.mode & 0o7777) | bits)
+/**
+ * Gives a folder its owner's `bits` back, when it lacks them: through a handle opened without following a link, and only when the
+ * handle is the folder lstat saw (by device and inode) and this user's. Whether it is that folder.
+ */
+function reopen(dir: string, bits: number): boolean {
+  const seen = kind(dir)
+  if (!seen?.isDirectory()) return false
+  let fd: number | undefined
+  try {
+    fd = openSync(dir, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW)
+    const info = fstatSync(fd)
+    if (info.dev !== seen.dev || info.ino !== seen.ino || (process.getuid !== undefined && info.uid !== process.getuid())) return false
+    if ((info.mode & bits) !== bits) fchmodSync(fd, (info.mode & 0o7777) | bits)
+    return true
+  } catch {
+    // One muster can't open (its owner took away even its read bit) keeps its mode: what is in it is left, and said.
+    return false
+  } finally {
+    if (fd !== undefined) closeSync(fd)
+  }
 }
 
-/** Each folder of this user's in `dir`, `dir` too, opened to its owner, so all of it can be removed: no link is followed. */
-const reopenAll = (dir: string) => {
-  if (!kind(dir)?.isDirectory()) return
-  reopen(dir, 0o700)
-  for (const name of readdirSync(dir)) reopenAll(join(dir, name))
+/** How deep in a `commondir` that is a folder muster gives folders their owner's bits back: what lies deeper is left, and said. */
+const REOPEN_DEPTH = 16
+
+/** A folder and each folder in it, down to `REOPEN_DEPTH`, opened to its owner (see `reopen`): never through a link, as lstat sees one. */
+function reopenTree(dir: string, depth = 0): void {
+  if (depth > REOPEN_DEPTH || !reopen(dir, 0o700)) return
+  let names: string[]
+  try {
+    names = readdirSync(dir)
+  } catch {
+    return
+  }
+  for (const name of names) if (kind(join(dir, name))?.isDirectory()) reopenTree(join(dir, name), depth + 1)
 }
 
 /** A hostile `commondir` muster found, and why it is still there, when it is. */
@@ -507,17 +530,24 @@ export type Removed = { path: string; left?: string }
 
 /**
  * Removes what is at each of `paths` (a plan's `commondirs`, or one muster's git refused), as it is: a link as a link and a folder
- * whole, never resolved first. Asked only once the agent has exited. The folder each is in gets its owner's write and search bits back
- * first, when an agent took them away (`chmod 555 .git`) and it is a real folder of this user's, and so does each folder of this
- * user's in one that is a folder. Each comes with why it is still there, when it is: then `commonByShape` in worktrees.ts refuses
- * every later run there. The paths are this machine's, never a thread's.
+ * whole, never resolved first. Each comes with why it is still there, when it is: then `commonByShape` in worktrees.ts refuses every
+ * later run there. The paths are this machine's, never a thread's.
+ *
+ * With `live`, the agent may still be running: each is unlinked, which never follows a link and leaves a folder, and no mode is
+ * changed. Otherwise it is asked once the agent has exited, and nothing sandboxed outlives it (Claude Code's Linux sandbox runs each
+ * command under bwrap with --die-with-parent), so the tree is still. The folder each is in gets its owner's write and search bits back
+ * first, when an agent took them away (`chmod 555 .git`), and so does one that is a folder, with its own folders (see `reopenTree`).
+ * Nothing wider is changed.
  */
-export function removeHostile(paths: readonly string[]): Removed[] {
+export function removeHostile(paths: readonly string[], options: { live?: boolean } = {}): Removed[] {
   return [...new Set(paths)].filter(present).map((path) => {
     try {
-      reopen(dirname(path), 0o300)
-      reopenAll(path)
-      rmSync(path, { recursive: true, force: true })
+      if (options.live) unlinkSync(path)
+      else {
+        reopen(dirname(path), 0o300)
+        if (kind(path)?.isDirectory()) reopenTree(path)
+        rmSync(path, { recursive: true, force: true })
+      }
     } catch (error) {
       return { path, left: error instanceof Error ? error.message : String(error) }
     }

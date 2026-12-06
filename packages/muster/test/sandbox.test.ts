@@ -853,12 +853,70 @@ describe('removeHostile', () => {
     expect(removeHostile([path])).toEqual([{ path }])
     expect(existsSync(path)).toBe(false)
     expect(statSync(git).mode & 0o777).toBe(0o755)
-    // Not even searchable: still found, and removed.
+    // Not even readable: still found, but a folder muster can't open keeps its mode, and what is in it is left, and said.
     writeFileSync(path, '/elsewhere\n')
     chmodSync(git, 0o000)
-    expect(removeHostile([path])).toEqual([{ path }])
-    chmodSync(git, 0o755)
+    try {
+      expect(removeHostile([path])).toEqual([{ path, left: expect.any(String) }])
+      expect(statSync(git).mode & 0o777).toBe(0o000)
+    } finally {
+      chmodSync(git, 0o755)
+    }
+    expect(existsSync(path)).toBe(true)
+  })
+
+  it('never follows a link where a folder was expected, and gives folders back no deeper than 16, leaving what is deeper and saying so', () => {
+    const dir = tempDir()
+    const git = join(dir, '.git')
+    const path = join(git, 'commondir')
+    mkdirSync(path, { recursive: true })
+    // A link in it to a closed folder elsewhere: removed as a link, and its target's mode untouched.
+    const elsewhere = join(dir, 'elsewhere')
+    mkdirSync(elsewhere)
+    writeFileSync(join(elsewhere, 'kept'), 'mine\n')
+    chmodSync(elsewhere, 0o500)
+    symlinkSync(elsewhere, join(path, 'sub'))
+    try {
+      expect(removeHostile([path])).toEqual([{ path }])
+      expect(statSync(elsewhere).mode & 0o777).toBe(0o500)
+      expect(readFileSync(join(elsewhere, 'kept'), 'utf8')).toBe('mine\n')
+    } finally {
+      chmodSync(elsewhere, 0o755)
+    }
+    // 20 closed folders deep: those to depth 16 are opened, the rest left, and the run is told rather than failed.
+    let deepest = path
+    for (let i = 0; i < 20; i++) deepest = join(deepest, 'd')
+    mkdirSync(deepest, { recursive: true })
+    writeFileSync(join(deepest, 'f'), 'x')
+    const levels: string[] = []
+    for (let at = deepest; at !== git; at = dirname(at)) levels.push(at)
+    for (const at of levels) chmodSync(at, 0o500)
+    try {
+      expect(removeHostile([path])).toEqual([{ path, left: expect.any(String) }])
+      expect(lstatSync(path).isDirectory()).toBe(true)
+    } finally {
+      if (existsSync(path)) execFileSync('chmod', ['-R', 'u+rwx', path])
+    }
+  })
+
+  it('with the agent still running, only unlinks: no mode is changed, and a folder is left for once it has exited', () => {
+    const git = join(tempDir(), '.git')
+    mkdirSync(git)
+    const path = join(git, 'commondir')
+    writeFileSync(path, '/elsewhere\n')
+    expect(removeHostile([path], { live: true })).toEqual([{ path }])
     expect(existsSync(path)).toBe(false)
+    mkdirSync(path)
+    expect(removeHostile([path], { live: true })).toEqual([{ path, left: expect.any(String) }])
+    rmSync(path, { recursive: true })
+    writeFileSync(path, '/elsewhere\n')
+    chmodSync(git, 0o555)
+    try {
+      expect(removeHostile([path], { live: true })).toEqual([{ path, left: expect.any(String) }])
+      expect(statSync(git).mode & 0o777).toBe(0o555)
+    } finally {
+      chmodSync(git, 0o755)
+    }
   })
 
   it("says why one is still there when its folder is reached through a link, which muster won't change the mode of", () => {

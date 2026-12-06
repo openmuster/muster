@@ -1215,18 +1215,24 @@ describe('mu run --sandbox, when the agent makes a commondir in its git folder',
     for (const where of [dir, realpathSync(dir)]) expect(told).not.toContain(where)
   }, 30_000)
 
-  it('while the agent still runs: the agent stopped the moment muster sees it, long before it would end, the file removed, held, and exit 1', async () => {
+  it('while the agent still runs: the file removed the moment muster sees it, before the agent is gone, the agent killed with no grace, held, and exit 1', async () => {
     const dir = tempDir()
     const at = gitRepo(dir)
     const { mark, m } = await markOf(dir)
     const evil = lure(dir)
     await cli(dir, ['tasks', 'create', 'work', 't'])
     const started = Date.now()
-    // Left alone, this agent would sleep for 25 seconds after making the file, then say done.
-    const run = await cli(dir, ['run', '1', '--agent', 'claude', '--sandbox', '--task-worktree', '--cwd', at, '--json'], { env: plants(dir, evil, ['sleep 25', complete]) })
+    // Left alone, this agent would sleep for 25 seconds after making the file, then say done. A SIGTERM would leave a mark.
+    const run = await cli(dir, ['run', '1', '--agent', 'claude', '--sandbox', '--task-worktree', '--cwd', at, '--json'], { env: plants(dir, evil, [`trap 'touch ${join(dir, 'termed')}' TERM`, 'sleep 25', complete]) })
     expect(Date.now() - started).toBeLessThan(15_000)
     const planted = join(treeFolder(at, mark, 1), '.git', 'commondir')
     expect(run.code, run.stderr).toBe(1)
+    // Removed by the watch itself, before muster killed the agent and so before its exit was handled: said before the hold, which
+    // comes after it.
+    const stopped = run.stderr.indexOf(`stopped  #1  its agent made ${planted}: muster removed it, and killed the agent`)
+    expect(stopped, run.stderr).toBeGreaterThanOrEqual(0)
+    expect(stopped).toBeLessThan(run.stderr.indexOf('blocked  #1  '))
+    expect(existsSync(join(dir, 'termed'))).toBe(false)
     // Its agent was stopped for the file, which is what the run says it ended on, not a stop a person asked for.
     expect(JSON.parse(run.stdout)).toMatchObject({ outcome: 'blocked', kind: 'commondir_created' })
     expect(existsSync(planted)).toBe(false)

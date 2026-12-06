@@ -2657,14 +2657,23 @@ async function runClaimed(run: Run, parsed: Parsed, agent: Agent, me: Holder, cw
     signal: run.io.stop,
   })
   // From the agent's first start until muster's own steps for the run are over (the refs check, the import, the check, the clone
-  // closed), a hostile `commondir` is looked for: an agent still running is stopped the moment one is seen, and it is removed once
-  // the agent has exited (heldCommondir, right after). With no agent running, it is removed at once. On Linux, git a person runs in
-  // that repository meanwhile, such as a shell prompt's, would follow it.
+  // closed), a hostile `commondir` is looked for. On Linux, git a person runs in that repository meanwhile, such as a shell prompt's,
+  // would follow it, so it is never left there while the agent is stopped. Seen with an agent running, it is unlinked at once, with no
+  // mode changed, and the agent is killed with no grace. Once the agent has exited, heldCommondir gives back what modes it took and
+  // removes whatever is there again. Seen with no agent running, it is removed at once.
   let current: ReturnType<typeof launch> | undefined
+  const told = new Set<string>()
   const unwatch = watchHostile(spots(), (found) => {
     for (const path of found) if (!seen.has(path)) seen.set(path, undefined)
-    if (current) current.stop()
-    else for (const each of removeHostile(found)) seen.set(each.path, each.left)
+    const running = current
+    const removed = removeHostile(found, { live: running !== undefined })
+    for (const each of removed) seen.set(each.path, each.left)
+    if (!running) return
+    running.stop(true)
+    for (const each of removed.filter((one) => !told.has(one.path))) {
+      told.add(each.path)
+      run.io.err(`stopped  #${task}  its agent made ${each.path}: ${each.left === undefined ? 'muster removed it, and killed the agent' : `muster killed the agent, and removes it once the agent has exited (${redact(each.left)})`}`)
+    }
   })
   const start = (resume: string | undefined, again?: string) => {
     const running = launch(resume, again)

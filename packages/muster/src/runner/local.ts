@@ -99,7 +99,7 @@ export function ensureWorktree(cwd: string, worktree: NonNullable<RunRequest['wo
 }
 
 /** Runs an agent to its end in its own process group, and says how it ended. */
-export function runLocal(request: RunRequest): { pid: number; done: Promise<RunResult>; stop(): void } {
+export function runLocal(request: RunRequest): { pid: number; done: Promise<RunResult>; stop(now?: boolean): void } {
   const sandboxed = request.permissionMode === 'sandboxed'
   if (sandboxed && !request.agent.sandboxes) throw new Failure('sandbox_unsupported', `${request.agent.name} can't run sandboxed: muster only knows how to confine Claude Code and Codex.`, { hint: 'Run it with the default permissions, or pick one of those agents.' })
   if (sandboxed && !request.sandbox) throw new Failure('sandbox_unsupported', 'A sandboxed run needs a sandbox plan.')
@@ -126,23 +126,32 @@ export function runLocal(request: RunRequest): { pid: number; done: Promise<RunR
       child.kill(signal)
     }
   }
-  const stop = () => {
+  // Stopped, an agent gets `graceMs` after SIGTERM before SIGKILL; stopped `now`, it gets SIGKILL at once, as for a planted file.
+  let killed = false
+  const stop = (now = false) => {
+    if (now) {
+      if (killed) return
+      killed = stopped = true
+      killGroup('SIGKILL')
+      return
+    }
     if (stopped) return
     stopped = true
     killGroup('SIGTERM')
     setTimeout(() => killGroup('SIGKILL'), request.graceMs ?? 5000).unref()
   }
+  const aborted = () => stop()
   const timer = request.timeoutMs ? setTimeout(() => ((timedOut = true), stop()), request.timeoutMs) : null
   let idledOut = false
   const idle = request.idleMs ? idleWatch({ idleMs: request.idleMs, onWarn: (silent) => request.onIdleWarning?.(silent), onIdle: () => ((idledOut = true), stop()) }) : null
   if (idle) for (const stream of [child.stdout, child.stderr]) stream?.on('data', (chunk: Buffer) => idle.saw(chunk))
-  request.signal?.addEventListener('abort', stop)
+  request.signal?.addEventListener('abort', aborted)
 
   const done = new Promise<RunResult>((resolve) => {
     const finish = async (code: number | null, signal: NodeJS.Signals | null, failedToStart = false) => {
       if (timer) clearTimeout(timer)
       idle?.stop()
-      request.signal?.removeEventListener('abort', stop)
+      request.signal?.removeEventListener('abort', aborted)
       // Whatever it started goes with it.
       if (!failedToStart) killGroup('SIGKILL')
       // The log is read once all the agent printed is in it.
