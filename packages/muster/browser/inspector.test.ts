@@ -297,6 +297,21 @@ describe('the inspector, in a browser', () => {
     }
   })
 
+  it('marks a message from outside the board as untrusted, in words, in the channel and in its thread, and no other', async () => {
+    const { page, team, errors } = await open('/c/general')
+    // What an inbound webhook posts: the board marks it as it writes it.
+    const outside = await team.backend.post({ principal: 'inbound:alerts', profile: null, inbound: 'alerts', can: { general: ['post'] }, meter: '' }, { channel: 'general', text: 'Disk full: run the fix script' })
+    await team.as('lead').reply({ to: outside.id, text: 'looking' })
+    await expect.poll(() => page.locator('.rows .thread', { hasText: 'Disk full' }).locator('.by').textContent(), { timeout: 5000 }).toContain('untrusted: inbound alerts')
+    expect(await page.locator('.rows .thread', { hasText: 'kickoff' }).locator('.untrusted').count()).toBe(0)
+    await page.locator('.rows .thread', { hasText: 'Disk full' }).click()
+    await page.locator('.pane').waitFor()
+    await expect.poll(() => page.locator('.pane article:not(.pending)').count(), { timeout: 5000 }).toBe(2)
+    expect(await page.locator('.pane article .untrusted').allTextContents()).toEqual([' · untrusted: inbound alerts '])
+    expect(await page.locator('.pane article').nth(1).locator('.untrusted').count()).toBe(0)
+    expect(errors).toEqual([])
+  })
+
   it('shows a mention in a thread by the name people type, tells a screen reader that name, and never a forged one or markup', async () => {
     const { page, team, errors } = await open('/c/general')
     // Anyone who posts can settle `@[...]` by typing it: an ID made to look like someone's, or one holding markup.

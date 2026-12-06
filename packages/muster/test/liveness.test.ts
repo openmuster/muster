@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { board, file } from '../src/index.ts'
 import { processStart, startFromProc, startFromPs } from '../src/process.ts'
-import { cliStart, reason, tempDir } from './helpers.ts'
+import { cliStart, reason, systemEnv, tempDir, WINDOWS } from './helpers.ts'
 
 /** A process of the test's own that runs until it is told to end. */
 function holder() {
@@ -25,7 +25,8 @@ function holder() {
 const ELSEWHERE = { TZ: 'Asia/Tokyo', LANG: 'de_DE.UTF-8', LC_ALL: 'de_DE.UTF-8', LC_TIME: 'de_DE.UTF-8' }
 
 describe('whether a claim\'s process is still the one running', () => {
-  it('keeps a lapsed claim of a live `mu tasks run` started in another time zone and language than the one that looks', async () => {
+  // Windows has no mkfifo to hold the run open with.
+  it.skipIf(WINDOWS)('keeps a lapsed claim of a live `mu tasks run` started in another time zone and language than the one that looks', async () => {
     const dir = tempDir()
     const pipe = join(dir, 'go.pipe')
     execFileSync('mkfifo', [pipe])
@@ -45,7 +46,8 @@ describe('whether a claim\'s process is still the one running', () => {
     }
   })
 
-  it('hands out a lapsed claim whose pid now names another process', async () => {
+  // Windows: a pid alone names a process there, so a pid given to another process since isn't told apart.
+  it.skipIf(WINDOWS)('hands out a lapsed claim whose pid now names another process', async () => {
     const live = holder()
     await live.started
     try {
@@ -76,13 +78,24 @@ describe('whether a claim\'s process is still the one running', () => {
       expect(here).not.toBeNull()
       const there = execFileSync(process.execPath, ['--input-type=module', '-e', `import { processStart } from ${JSON.stringify(new URL('../src/process.ts', import.meta.url).href)}; console.log(processStart(${live.pid()}))`], {
         encoding: 'utf8',
-        env: { PATH: process.env.PATH, ...ELSEWHERE },
+        env: { ...systemEnv(tempDir()), PATH: process.env.PATH, ...ELSEWHERE },
       }).trim()
       expect(there).toBe(here)
     } finally {
       await live.end()
     }
     expect(processStart(live.pid())).toBeNull()
+  })
+
+  it('on Windows, names a running process by its pid alone, and an ended one not at all', async () => {
+    const live = holder()
+    await live.started
+    try {
+      expect(processStart(live.pid(), 'win32')).toBe('running')
+    } finally {
+      await live.end()
+    }
+    expect(processStart(live.pid(), 'win32')).toBeNull()
   })
 })
 
@@ -110,7 +123,8 @@ else echo 'Sa.  5 Dez. 13:11:20 2026   '; fi
     return bin
   }
 
-  it('reads it in UTC and the C locale, whatever the caller\'s', () => {
+  // The stand-in ps is a #!/bin/sh script, which Windows can't run by its path; nor does muster ask ps there.
+  it.skipIf(WINDOWS)('reads it in UTC and the C locale, whatever the caller\'s', () => {
     process.env.PATH = `${standInPs()}:${saved.PATH}`
     Object.assign(process.env, ELSEWHERE)
     const recorded = startFromPs(4242)

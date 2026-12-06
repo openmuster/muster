@@ -1,6 +1,6 @@
 import { chmodSync, existsSync, mkdirSync, readdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { randomBytes } from 'node:crypto'
-import { join } from 'node:path'
+import { delimiter, join, sep } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { claude, codex } from '../src/runner/agents.ts'
 import { runLogFolder } from '../src/runner/transcripts.ts'
@@ -10,13 +10,16 @@ import { ABSOLUTE_PATH, BIN, cli, tempDir } from './helpers.ts'
 
 /** Commands on the agent's PATH, `mu` among them, written as shell scripts. */
 function fakes(dir: string, scripts: Record<string, string>) {
-  const bin = join(dir, 'bin')
+  // Beside the board's folder, not in it: mu run refuses an agent CLI found inside the folder it works in (program_in_tree).
+  const bin = `${dir}-bin`
   mkdirSync(bin, { recursive: true })
-  for (const [name, body] of Object.entries({ mu: `exec ${process.execPath} ${BIN} "$@"`, ...scripts })) {
+  // Quoted, with forward slashes, so a Windows path reaches sh (Git's, there) as it is.
+  const posix = (path: string) => `'${path.split(sep).join('/')}'`
+  for (const [name, body] of Object.entries({ mu: `exec ${posix(process.execPath)} ${posix(BIN)} "$@"`, ...scripts })) {
     writeFileSync(join(bin, name), `#!/bin/sh\n${body}\n`)
     chmodSync(join(bin, name), 0o755)
   }
-  return { PATH: `${bin}:${ABSOLUTE_PATH}` }
+  return { PATH: `${bin}${delimiter}${ABSOLUTE_PATH}` }
 }
 
 const json = (ran: { stdout: string }) => JSON.parse(ran.stdout)
@@ -131,7 +134,7 @@ describe('mu run log', () => {
     await cli(dir, ['tasks', 'create', 'work', 'fix it'])
     await cli(dir, ['run', '1', '--agent', 'claude', '--cwd', dir], { env: fakes(dir, { claude: claudeAgent(RESULT, 'first try') }) })
     const reopened = await cli(dir, ['tasks', 'reopen', '1', '--round'])
-    const again = await cli(dir, ['run', '1', '--agent', 'claude', '--cwd', dir], { env: fakes(join(dir, 'again'), { claude: claudeAgent(RESULT, 'second try') }) })
+    const again = await cli(dir, ['run', '1', '--agent', 'claude', '--cwd', dir], { env: fakes(`${dir}-again`, { claude: claudeAgent(RESULT, 'second try') }) })
     expect([reopened.code, reopened.stderr, again.code, again.stderr]).toEqual([0, '', 0, ''])
 
     const latest = await cli(dir, ['run', 'log', '1'])

@@ -180,7 +180,8 @@ async function reexec(next: Extract<Plan, { kind: 'reexec' }>, argv: readonly st
   Object.assign(env, extra, { [REEXEC]: next.install.bin, [REEXEC_DEPTH]: String(next.depth + 1) })
   env[REEXEC_FROM] ??= real(process.argv[1] ?? '')
   const args = [...process.execArgv, next.install.bin, ...argv]
-  if (typeof process.execve === 'function' && process.env.MUSTER_NO_EXECVE !== '1') process.execve(process.execPath, [process.execPath, ...args], env)
+  // Node has process.execve on Windows too, but there it throws: a child stands in.
+  if (typeof process.execve === 'function' && process.platform !== 'win32' && process.env.MUSTER_NO_EXECVE !== '1') process.execve(process.execPath, [process.execPath, ...args], env)
   const { spawn } = await import('node:child_process')
   const child = spawn(process.execPath, args, { stdio: 'inherit', env })
   for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const) process.on(signal, () => child.kill(signal))
@@ -305,7 +306,8 @@ function explain(error: unknown, path: string): Failure {
       ? "A board module runs with Node's type stripping: no enums, namespaces or parameter properties. Use a union of strings or a plain object."
       : /does not provide an export named/.test(text)
         ? 'A name that is only a type is imported with import type { ... }.'
-        : code === 'ERR_MODULE_NOT_FOUND' && /Cannot find module '\//.test(text)
+        : // A file, by its absolute path: /home/... elsewhere, C:\... on Windows.
+          code === 'ERR_MODULE_NOT_FOUND' && /Cannot find module '(\/|[A-Za-z]:\\)/.test(text)
           ? 'Import a file of your own by its full name, with .ts: tsconfig paths and missing extensions are not read.'
           : code === 'ERR_MODULE_NOT_FOUND'
             ? 'Install that package beside the module (npm i in its folder), or import a file by a relative path.'

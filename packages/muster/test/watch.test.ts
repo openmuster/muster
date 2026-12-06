@@ -7,7 +7,7 @@ import { GAVE_UP } from '../src/daemon/check.ts'
 import { DELIVERY_ATTEMPTS, RETRY_MOST } from '../src/core/deliveries.ts'
 import { LOOK_AHEAD, MAX_COALESCED, slowedFor } from '../src/watch/host.ts'
 import { board, file, http, listen, mint, type Board, type Watch } from '../src/index.ts'
-import { cliStart, clock, reason, tempDir } from './helpers.ts'
+import { cliStart, clock, reason, STOPPED, tempDir } from './helpers.ts'
 
 const HOST = fileURLToPath(new URL('./fixtures/host.ts', import.meta.url))
 
@@ -198,7 +198,7 @@ describe('watchers in code', () => {
     expect(lines().map(([, seq]) => seq)).toEqual([...first, ...second])
     expect(lines().slice(10)).toEqual(second.map((seq) => [other.child.pid, seq]))
     other.child.kill('SIGTERM')
-    expect(await other.exited).toBe(0)
+    expect(await other.exited).toBe(STOPPED)
     team.close()
   }, 40_000)
 })

@@ -12,6 +12,10 @@ becomes a board thread in the channel you map it to. What people write there
 arrives as replies, written by their platform identity (`gh:user:nico`). What
 is written on the board goes back, where the mapping mirrors.
 
+Everything sync brings in is marked untrusted, with the sync's name and the
+platform's author: see
+[words from outside the board](../01-concepts/04-threads.md#words-from-outside-the-board).
+
 ## How an event arrives
 
 ```mermaid
