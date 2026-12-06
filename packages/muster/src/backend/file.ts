@@ -139,8 +139,14 @@ export function file(options: FileOptions = {}): Backend {
   const seal = (c: Context) => {
     if (sealAsked || options.memory) return
     sealAsked = true
-    const entries = readProofs(proofsDir(), where())
-    if (!entries.some((entry) => entry.kind === 'sealed')) appendProofs(proofsDir(), where(), tasks.proofSeal(c, entries))
+    // Quiet, as the record is everywhere: a seal that fails leaves the record unsealed, which proves nothing, and the
+    // next process asks again. It never fails the write or read this process opened the board for.
+    try {
+      const entries = readProofs(proofsDir(), where())
+      if (!entries.some((entry) => entry.kind === 'sealed')) appendProofs(proofsDir(), where(), tasks.proofSeal(c, entries))
+    } catch {
+      // Unsealed: see above.
+    }
   }
   // Cause handles are made and checked with a key of their own, from the board's signing key, so the processes a
   // host wakes on this machine check them too. It is read each time, never kept, so a host and what it wakes

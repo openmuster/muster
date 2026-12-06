@@ -1104,10 +1104,26 @@ export function proofSeal(ctx: Context, entries: readonly ProofEntry[]): ProofEn
   const specced = new Set(entries.filter((entry) => entry.kind === 'spec').map((entry) => entry.task))
   const out: ProofEntry[] = [{ kind: 'sealed', task: 0 }]
   for (const row of ctx.db.raw.prepare('select * from tasks order by id').all() as TaskRow[]) {
-    if (row.state !== 'completed' && !specced.has(row.id)) out.push({ kind: 'spec', task: row.id, check: rowCheck(row), needs: boardNeeds(ctx, row.id), seal: true })
-    if (row.state === 'completed' && !known.has(row.id)) out.push({ kind: 'vouch', task: row.id, epoch: row.epoch, check: rowCheck(row), result: resultHash(row.result) })
+    const check = sealedCheck(row)
+    if (row.state !== 'completed' && !specced.has(row.id)) out.push({ kind: 'spec', task: row.id, check, needs: boardNeeds(ctx, row.id), seal: true })
+    if (row.state === 'completed' && !known.has(row.id)) out.push({ kind: 'vouch', task: row.id, epoch: row.epoch, check, result: resultHash(row.result) })
   }
   return out
+}
+
+/**
+ * What the seal records for a task's check that it can't read, as an agent could leave one to keep the record from
+ * ever being sealed: a value no check's hash ever is, so the task is unproven until a person vouches for it.
+ */
+const UNREADABLE_CHECK = 'unreadable'
+
+/** The seal's hash of a row's check: `UNREADABLE_CHECK` for one it can't read, never a throw. */
+function sealedCheck(row: TaskRow): string | null {
+  try {
+    return rowCheck(row)
+  } catch {
+    return UNREADABLE_CHECK
+  }
 }
 
 /**

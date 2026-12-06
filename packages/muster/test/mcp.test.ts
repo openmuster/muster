@@ -537,7 +537,7 @@ describe('mcp over http, on mu serve', () => {
     expect((await next('notifications/events/active')).params._meta['io.modelcontextprotocol/subscriptionId']).toBe(5)
     await cli(board.dir, ['post', 'general', 'over the stream'])
     expect((await next('notifications/events/event')).params.data.message.text).toBe('over the stream')
-    await cli(board.dir, ['token', 'revoke', made.id])
+    expect((await cli(board.dir, ['token', 'revoke', made.id])).code).toBe(0)
     expect((await next('notifications/events/terminated')).params.error.code).toBe(-32024)
     expect(await next(null)).toMatchObject({ id: 5, result: { resultType: 'complete' } })
     await board.stop()
@@ -607,7 +607,8 @@ describe('mcp over http, on mu serve', () => {
     expect((await board.post({ jsonrpc: '2.0', id: 1, method: 'ping' })).status).toBe(401)
     const made = JSON.parse((await cli(board.dir, ['token', 'create', '--as', 'gone', '--can', 'general=read', '--json'])).stdout)
     expect((await board.ask(made.token, 'ping')).result).toEqual({})
-    await cli(board.dir, ['token', 'revoke', made.id])
+    // A revoke that failed would leave the token live and pass for a stale read: it must have run.
+    expect((await cli(board.dir, ['token', 'revoke', made.id])).code).toBe(0)
     expect((await board.post({ jsonrpc: '2.0', id: 2, method: 'ping' }, { authorization: `Bearer ${made.token}` })).status).toBe(401)
     expect((await board.post({ jsonrpc: '2.0', id: 3, method: 'ping' }, { authorization: `Bearer ${board.owner}`, origin: 'https://evil.example' })).status).toBe(403)
     await board.stop()
