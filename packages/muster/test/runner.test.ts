@@ -275,7 +275,8 @@ describe('mu run', () => {
     const run = await cli(dir, ['run', String(second), '--agent', 'codex', '--cwd', dir], { env: { ...env, PATH: absolute, MUSTER_DIR: team, MUSTER_MODULE: '' }, cwd: team })
     expect([run.code, run.stderr]).toEqual([0, ''])
     expect(existsSync(join(dir, 'codex.ran'))).toBe(true)
-  })
+    // Some 20 whole `mu run`s, refused or not: about 13 s alone, and past 30 s on a busy machine.
+  }, 90_000)
 
   // Windows only: junctions, drive letters and names that ignore case are Windows's. Elsewhere the test above checks the same with
   // symbolic links. A junction needs no privilege, and each run is refused before an agent would start, so none is faked.
