@@ -7,59 +7,15 @@ versions are affected.
 
 ### Security
 
-Affects 0.3.1-alpha.8 to 0.3.1-alpha.10, for a board in a file, with Codex
+Affects 0.3.1-alpha.8 to 0.3.1-alpha.11, for a board in a file, with Codex
 run by `mu run` without `--bypass-permissions`.
 
 - The agent could write the claims kept for every board and principal, in
   `claims/` in the config folder. It now writes only the claim folder for its
   own board and principal.
 
-Affects every release up to 0.3.1-alpha.10 that has task checks, on a board
-in a file.
-
-- A confined agent can write the board's file, so it could complete a task
-  past its check: write the completed state, take the check away, or claim
-  with a verifier of its own and answer the check itself. Its runner said so
-  (`completed_unverified`), but the board readied what needed that task, and
-  the next runner started it. Now the people and runners on this machine keep
-  a proof record of each board in a file in `proofs/` in muster's config
-  folder. A confined agent can't write it where a sandbox enforces its limits,
-  as Codex's does; Claude's safe mode is permission settings, not such a
-  sandbox. A runner believes the record over the board. It holds a task whose
-  check isn't the recorded one with kind `check_needs_trust`, and a task whose
-  needs were completed without a recorded verdict with the new kind
-  `needs_unverified`. `--ready` takes the next task; a task named by its ID
-  exits 1. Only that runner, with its verifier, may hold a task with either
-  kind (`reserved_kind`). `mu tasks vouch <id>` prints the task's check and
-  needs as they are, with a token; `mu tasks unblock <id> --vouch <token>`
-  records them only while the board still gives that token (`vouch_changed`
-  otherwise). A plain unblock records nothing. The record is sealed the first
-  time this release opens a board, with every task not completed, and each
-  completed task as it is: that task counts as done while the board still
-  shows it so, and an agent's change before then is a limit. A task with a
-  check that an agent made is held once. What the board shows and watchers on
-  `task.completed` still go by the board, and an agent run with
-  `--bypass-permissions` can write the record too: see "What the verifier
-  guards against" in the verify-until-done guide.
 ### Added
 
-- `mu run` records the model on the task, as a `model` label: the model that
-  used the most of the run's tokens, as the agent named it. For Claude Code
-  that is a key of its per-model usage; Codex is recorded only when its
-  output names a model. An agent that names none records none, and an
-  earlier run's `model` is removed. `mu run --json` gives every model the run
-  named, with its tokens, as `models`.
-- `mu report` has a `model` column, and `models` in `--json`: the models of
-  the group's tasks, the most common first. The column shows once a task in
-  the report has a model.
-- `mu run log <id>` prints what the agent printed in the task's latest run,
-  as this machine logged it. `--list` lists the runs logged, and `--run 2`
-  prints the one before the latest. A task with no log here fails with
-  `no_run_log`.
-- The inspector shows the end of a task's latest run log under its thread,
-  collapsed, as plain text, up to the last 64 KB, with the agent and the
-  model. Only for a task the page may read, and only when this machine ran
-  it.
 - `mu run --sandbox` runs Claude Code or Codex in an operating system
   sandbox on this machine. Claude Code reads no secrets. Under your home
   folder it reads the folders it writes, your tools, git's global files and
@@ -94,10 +50,6 @@ in a file.
 
 ### Changed
 
-- A run's log folder holds `run.json` too, which names the board, task and
-  agent: `mu run log` and the inspector read only the logs this machine
-  wrote for the board you are on. A log written before this release isn't
-  read by either.
 - `--bypass-permissions` on a task whose thread holds text that sync wrote,
   or a message an inbound webhook posted, runs sandboxed, with `--full`
   dropped. Where `--sandbox` would be refused, it blocks the task instead.
@@ -110,6 +62,95 @@ in a file.
   own run. A
   thread whose first message `mu board compact` removed counts as such text,
   as muster can't tell who wrote what is gone.
+
+## 0.3.1-alpha.11
+
+### Security
+
+Affects every release up to 0.3.1-alpha.10 that has task checks, on a board
+in a file.
+
+- A confined agent can write the board's file, so it could complete a task
+  past its check: write the completed state, take the check away, or claim
+  with a verifier of its own and answer the check itself. Its runner said so
+  (`completed_unverified`), but the board readied what needed that task, and
+  the next runner started it. Now the people and runners on this machine keep
+  a proof record of each board in a file in `proofs/` in muster's config
+  folder. A confined agent can't write it where a sandbox enforces its limits,
+  as Codex's does; Claude's safe mode is permission settings, not such a
+  sandbox. A runner believes the record over the board. It holds a task whose
+  check isn't the recorded one with kind `check_needs_trust`, and a task whose
+  needs were completed without a recorded verdict with the new kind
+  `needs_unverified`. `--ready` takes the next task; a task named by its ID
+  exits 1. Only that runner, with its verifier, may hold a task with either
+  kind (`reserved_kind`). `mu tasks vouch <id>` prints the task's check and
+  needs as they are, with a token; `mu tasks unblock <id> --vouch <token>`
+  records them only while the board still gives that token (`vouch_changed`
+  otherwise). A plain unblock records nothing. The record is sealed the first
+  time this release opens a board, with every task not completed, and each
+  completed task as it is: that task counts as done while the board still
+  shows it so, and an agent's change before then is a limit. A task with a
+  check that an agent made is held once. What the board shows and watchers on
+  `task.completed` still go by the board, and an agent run with
+  `--bypass-permissions` can write the record too: see "What the verifier
+  guards against" in the verify-until-done guide.
+
+Affects every release up to 0.3.1-alpha.10, for an agent run by `mu run`
+without `--bypass-permissions` from a folder that holds muster's config
+folder, such as your home folder:
+
+- A confined agent may write its working folder, and `mu run` didn't refuse
+  one that held muster's config folder. Your home folder holds it by
+  default. The agent could then change `keys/`, `proofs/`, `board.ts` (the
+  module `mu serve` and `mu daemon` run) and `workflows.json`. `proofs/`
+  holds the proof record of the entry above. `mu run` now refuses such a run
+  before it claims, with `cwd_holds_config`. It refuses a working folder
+  that is the config folder, holds it or lies inside it, judged at every
+  link on the way. A command after `--` isn't refused, as it already runs as
+  you. Run from the project's own folder instead: `--cwd <project>`. With
+  `--task-worktree`, the agent works in the task's clone, so the folder the
+  clones go in is judged instead of `--cwd`. A run in an E2B or Vercel
+  sandbox without `--repo` now starts in a new folder, `work`, in the
+  sandbox's home folder.
+
+A workflow's local workers whose `workers.cwd` holds the config folder are
+refused too. Each stops before it takes a task, and the workflow's tasks
+wait. The daemon discards a worker's output, so nothing says why on the
+board. A confined `mu run` that a watcher's command starts without `--cwd`
+is refused when the daemon's own folder holds the config folder. An
+installed daemon runs where `mu daemon install` ran, when there is a module.
+Without one, systemd runs it in your home folder. A watcher's refusal is in
+the daemon's log. Point `workers.cwd`, and each such `mu run`, at the
+project's folder. If you ran an agent this way, check `keys/`, `proofs/`,
+`board.ts` and `workflows.json` in the config folder for changes you didn't
+make.
+
+### Added
+
+- `mu run` records the model on the task, as a `model` label: the model that
+  used the most of the run's tokens, as the agent named it. For Claude Code
+  that is a key of its per-model usage; Codex is recorded only when its
+  output names a model. An agent that names none records none, and an
+  earlier run's `model` is removed. `mu run --json` gives every model the run
+  named, with its tokens, as `models`.
+- `mu report` has a `model` column, and `models` in `--json`: the models of
+  the group's tasks, the most common first. The column shows once a task in
+  the report has a model.
+- `mu run log <id>` prints what the agent printed in the task's latest run,
+  as this machine logged it. `--list` lists the runs logged, and `--run 2`
+  prints the one before the latest. A task with no log here fails with
+  `no_run_log`.
+- The inspector shows the end of a task's latest run log under its thread,
+  collapsed, as plain text, up to the last 64 KB, with the agent and the
+  model. Only for a task the page may read, and only when this machine ran
+  it.
+
+### Changed
+
+- A run's log folder holds `run.json` too, which names the board, task and
+  agent: `mu run log` and the inspector read only the logs this machine
+  wrote for the board you are on. A log written before this release isn't
+  read by either.
 
 ## 0.3.1-alpha.10
 

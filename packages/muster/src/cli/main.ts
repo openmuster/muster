@@ -2626,9 +2626,6 @@ function hostPaths(run: Run, parsed: Parsed, planned?: TreePlan | null): (string
 // Read as muster's own program lookup reads it (program.ts), so a folder it finds git or an agent in is one checked here.
 const pathEntries = (run: Run) => pathFolders(pathOf(run.io.env)).filter((entry) => isAbsolute(entry))
 
-/** Why `walk` can't judge a path, as `judge` says: a `..` after a part that isn't there (`gap`), else links that loop. No path in it. */
-const cantJudge = (why: string | undefined) => (why === 'gap' ? "it has a `..` after a part that isn't there, which a confined agent could make a link to anywhere" : `its links loop, or pass ${MAX_LINKS}`)
-
 /**
  * Refuses, before anything is claimed, a confined run on a board whose folder holds what `hostHeld` looks for. A path that is one
  * of `entries`, the run's `PATH`, is named as one, so the person knows where to look.
@@ -2641,8 +2638,46 @@ function refuseHostFolder(boardDir: string, also: readonly (string | undefined)[
   const message =
     why === 'held'
       ? `The board's folder ${boardDir} holds ${entry ? `a PATH entry, ${held}` : held}, which a confined agent may then write, and muster runs or trusts it outside the agent's sandbox.`
-      : `${entry ? `A PATH entry, ${held},` : held} can't be judged against the board's folder ${boardDir}: ${cantJudge(why)}.`
-  throw new Failure('board_folder_unsafe', message, { hint: why === 'held' ? 'Keep the board in a folder of its own: --dir <dir> or MUSTER_DIR.' : 'Name that path another way, or run with --bypass-permissions, which runs the agent unconfined.', exit: 2 })
+      : `${entry ? `A PATH entry, ${held},` : held} can't be judged against the board's folder ${boardDir}: ${unjudged(why!)}.`
+  throw new Failure('board_folder_unsafe', message, { hint: why === 'held' ? 'Keep the board in a folder of its own: --dir <dir> or MUSTER_DIR.' : UNJUDGED_HINT, exit: 2 })
+}
+
+/** Why `walk` couldn't judge a path, for a refusal's message. */
+const unjudged = (why: 'loop' | 'gap') => (why === 'gap' ? "it has a `..` after a part that isn't there, which a confined agent could make a link to anywhere" : `its links loop, or pass ${MAX_LINKS}`)
+
+const UNJUDGED_HINT = 'Name that path another way, or run with --bypass-permissions, which runs the agent unconfined.'
+
+/**
+ * Refuses, before anything is claimed, a confined agent's run whose working folder is muster's config folder, holds it, or lies
+ * inside it. The agent may write its working folder, and with it what muster keeps there and trusts outside the agent: `keys/`,
+ * `proofs/` (each board in a file's proof record), `board.ts` (the module `mu serve` and `mu daemon` run) and `workflows.json`. Judged as `hostHeld` judges the board's
+ * folder, both ways: the config folder against the working folder, and the working folder against the config folder. `name` says
+ * which folder `folder` is, and `fix` how to move it. The hint says what put the config folder there: `MUSTER_CONFIG` or
+ * `XDG_CONFIG_HOME` when either does, or else, for the home folder, that it holds the config folder by default.
+ */
+function refuseConfigIn(folder: string, how: { name: string; fix: string }): void {
+  const config = configDir()
+  const holds = judge(folder, config)
+  const inside = judge(config, folder)
+  if (holds === 'held' || inside === 'held') {
+    const relation = holds === 'held' ? (inside === 'held' ? 'is' : 'holds') : 'lies inside'
+    const home = holds === 'held' && folded(realish(resolvePath(folder))) === folded(realish(homedir()))
+    const why =
+      process.env.MUSTER_CONFIG !== undefined
+        ? 'MUSTER_CONFIG names that config folder.'
+        : process.env.XDG_CONFIG_HOME !== undefined
+          ? 'XDG_CONFIG_HOME names the folder that holds that config folder.'
+          : home
+            ? "A working folder of your home folder holds muster's config folder by default."
+            : undefined
+    throw new Failure('cwd_holds_config', `${how.name} ${folder} ${relation} muster's config folder ${config}, which a confined agent may then write, and muster runs or trusts what it holds outside the agent's sandbox.`, {
+      hint: `${why ? `${why} ` : ''}${how.fix}, or run with --bypass-permissions, which runs the agent unconfined.`,
+      exit: 2,
+    })
+  }
+  // Can't be judged: the folder whose walk failed is named first.
+  if (inside !== undefined) throw new Failure('cwd_holds_config', `${how.name} ${folder} can't be judged against muster's config folder ${config}: ${unjudged(inside)}.`, { hint: UNJUDGED_HINT, exit: 2 })
+  if (holds !== undefined) throw new Failure('cwd_holds_config', `The config folder ${config} can't be judged against ${how.name.toLowerCase()} ${folder}: ${unjudged(holds)}.`, { hint: UNJUDGED_HINT, exit: 2 })
 }
 
 /** Whether `path`, a run's `PATH`, has a relative or empty entry: what `refuseRelativePath` refuses, and a switched run is held for. */
@@ -2682,6 +2717,9 @@ async function runAgent(run: Run, parsed: Parsed, onKind?: (kind: string) => voi
   if (where === 'local' && !on(parsed.flags, 'bypass-permissions')) {
     if (named !== undefined) refuseRelativePath(pathOf(run.io.env))
     if (boardDir !== null) refuseHostFolder(boardDir, hostPaths(run, parsed), pathEntries(run))
+    // The agent may write the folder it works in: it must not hold the config folder, as a home folder does by default. With
+    // --task-worktree it works in its clone instead, checked below, and not in --cwd, the repository the clone comes from.
+    if (named !== undefined && !on(parsed.flags, 'task-worktree')) refuseConfigIn(resolvePath(str(parsed.flags, 'cwd') ?? process.cwd()), { name: 'The working folder', fix: "Run from the project's own folder, --cwd <project>" })
   }
   const planned = planTree({ on: on(parsed.flags, 'task-worktree'), cwd: resolvePath(str(parsed.flags, 'cwd') ?? process.cwd()), where, worktree: str(parsed.flags, 'worktree'), base: str(parsed.flags, 'base'), root: treeRootFlag, boardDir })
   // Checked before the board is asked anything: starting a sandbox needs only where the board is.
@@ -2697,11 +2735,14 @@ async function runAgent(run: Run, parsed: Parsed, onKind?: (kind: string) => voi
   const me = await run.team.whoami()
   const cwd = resolvePath(str(parsed.flags, 'cwd') ?? process.cwd())
   // A sandboxed agent settles its task with its own claim, which `mu` keeps in the config folder for any board, and on a board that is a file by writing the board's folder too:
-  // those must be in reach, and nothing else of the config folder (board.ts, workflows.json, keys/, the claims kept for other boards and principals).
+  // those must be in reach, and nothing else of the config folder (board.ts, workflows.json, keys/, proofs/, the claims kept for other boards and principals).
   const writable = me.mode === 'file' ? [resolvePath(me.where, '..'), claimFolder(me)] : [claimFolder(me)]
   // Before the claim, and before muster makes those folders: a confined agent may write the board's folder, so it must not hold what
   // muster runs or trusts outside the agent.
   if (me.mode === 'file' && !on(parsed.flags, 'bypass-permissions')) refuseHostFolder(writable[0]!, hostPaths(run, parsed, planned), pathEntries(run))
+  // And the folder of the task's clone, which its agent works in, before anything is made. That needs the task's number, so the
+  // folder this board's clones go in stands for it.
+  if (planned && named !== undefined && !on(parsed.flags, 'bypass-permissions')) refuseConfigIn(dirname(treeFolder(planned.repo, boardMark(me.where), 1, planned.root)), { name: "The task worktrees' folder", fix: 'Put task worktrees elsewhere, --worktree-root <dir> or MUSTER_WORKTREE_ROOT' })
   for (const folder of writable) mkdirSync(folder, { recursive: true, mode: 0o700 })
   if (sandboxed) {
     if (on(parsed.flags, 'bypass-permissions')) throw misuse('sandbox_and_bypass', '--sandbox and --bypass-permissions ask for opposite things.')
@@ -2881,7 +2922,7 @@ async function runClaimed(run: Run, parsed: Parsed, agent: Agent, me: Holder, cw
   if (boardFolder && unsafe) {
     const why = judge(boardFolder, unsafe)
     if (why === 'held') return hold("its board's folder holds what muster runs or trusts outside the agent's sandbox. Run it with --trust-external, or keep the board in a folder of its own.", unsafe)
-    return hold(`a path the run names can't be judged against its board's folder: ${cantJudge(why)}. Run it with --trust-external, or name that path another way.`, unsafe)
+    return hold(`a path the run names can't be judged against its board's folder: ${unjudged(why!)}. Run it with --trust-external, or name that path another way.`, unsafe)
   }
   // Confined now, the agent may write a folder a relative or empty PATH entry names, where muster's git and the next run's agent would
   // be found: held as `path_relative`, as --sandbox refuses it. No one folder to name.

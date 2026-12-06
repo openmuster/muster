@@ -1,5 +1,5 @@
 import { execFile, spawn } from 'node:child_process'
-import { existsSync, mkdtempSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { delimiter, isAbsolute, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -19,6 +19,16 @@ export function clock(start = '2026-01-01T00:00:00.000Z') {
 }
 
 export const tempDir = () => mkdtempSync(join(tmpdir(), 'muster-test-'))
+
+/**
+ * A folder in `dir` for an agent to work in. `cli` keeps the config folder in `dir`, and a confined run refuses a working folder
+ * that holds it (`cwd_holds_config`), so `dir` itself won't do.
+ */
+export function workFolder(dir: string): string {
+  const work = join(dir, 'work')
+  mkdirSync(work, { recursive: true })
+  return work
+}
 
 /**
  * Windows, where some of what muster does elsewhere isn't there: a signal one process sends another (a
@@ -88,8 +98,8 @@ export function systemEnv(home: string): Record<string, string> {
 
 export type Ran = { code: number | null; signal: NodeJS.Signals | null; stdout: string; stderr: string }
 
-/** Runs the CLI from source as a subprocess, on a board and a config folder of the test's own; in `cwd`, when given. */
-export function cli(dir: string, args: string[], options: { input?: string; env?: Record<string, string>; timeout?: number; cwd?: string } = {}): Promise<Ran> {
+/** Runs the CLI from source as a subprocess, on a board and a config folder of the test's own; in `cwd`, when given. A variable set to undefined is left out. */
+export function cli(dir: string, args: string[], options: { input?: string; env?: Record<string, string | undefined>; timeout?: number; cwd?: string } = {}): Promise<Ran> {
   return new Promise((resolve) => {
     const child = execFile(
       process.execPath,

@@ -379,7 +379,10 @@ export function vercel(options: { Sandbox: VercelSandbox; allowHosts?: Record<st
       if (preparing) await sandbox.update!({ networkPolicy: { allow } })
       const { bin, args } = request.agent.command({ permissionMode: request.permissionMode ?? 'safe' })
       // The prompt goes in on stdin through a shell, so no part of it is ever read as a flag. The agent starts in the repository.
-      const agent = await sandbox.runCommand({ cmd: 'sh', args: ['-c', `printf %s ${shellQuote(request.prompt)} | ${[bin, ...args].map(shellQuote).join(' ')}`], detached: true, ...(dir ? { cwd: dir } : {}) })
+      // Without one it starts in a folder of its own, made first: the image's home folder, where Vercel's own image starts a
+      // command, holds mu's config folder, so a confined `mu run` there is refused (cwd_holds_config).
+      const into = dir ? '' : 'mkdir -p "$HOME/work" && cd "$HOME/work" && '
+      const agent = await sandbox.runCommand({ cmd: 'sh', args: ['-c', `${into}printf %s ${shellQuote(request.prompt)} | ${[bin, ...args].map(shellQuote).join(' ')}`], detached: true, ...(dir ? { cwd: dir } : {}) })
       const wait = agent && typeof agent.wait === 'function' ? agent.wait.bind(agent) : undefined
       const exec = async (command: { cmd: string; args: string[]; env?: Record<string, string> }) => {
         const done = await sandbox.runCommand({ ...command, ...(dir ? { cwd: dir } : {}) })
