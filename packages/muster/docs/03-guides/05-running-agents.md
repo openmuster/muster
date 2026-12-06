@@ -191,6 +191,14 @@ With Claude Code, the sandbox holds the agent to this:
 | Reaches | The board's host, if the board is served, and the hosts you name with `--allow-host` |
 | Sees | An empty model key in the commands it runs |
 
+On a board that is a file, the agent can write the board itself. So it can
+change tasks and the
+[checks](./26-verify-until-done.md#what-a-check-runs) that later runs read.
+That is why such a check runs only with `--trust-check` or
+`MUSTER_TRUST_CHECKS=1`. The other boards in the board's folder are `.db`
+files beside it, so the agent can write those too. A served board
+(`mu serve`) avoids these writes, because the agent isn't given its folder.
+
 The agent reaches only the claim folder for this board and principal, and
 none of the claims kept for other boards or principals. It can move any
 branch or tag, `main` included. In a worktree it writes all of the

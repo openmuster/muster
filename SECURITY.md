@@ -339,7 +339,12 @@ Replace it anyway. Where everything muster keeps lives is on
     the model key from it.
   - A served board's host is open to the agent, and when that host is this
     machine, so is every port on it.
-  - A board that is a file is writable by the agent, by design.
+  - A board that is a file is writable by the agent, by design. So the
+    agent can change tasks and the checks that later runs read. That is why
+    such a check runs only with `--trust-check` or `MUSTER_TRUST_CHECKS=1`.
+    The other boards in the board's folder are `.db` files beside it, so
+    the agent can write those too. A served board (`mu serve`) avoids these
+    writes, because the agent isn't given its folder.
   - A `.git` the agent makes in a subfolder is a repository, as a folder or
     as a file that points elsewhere. Your git runs its hooks and config
     there, and a git-aware shell prompt or editor runs git when you open
