@@ -7,6 +7,60 @@ versions are affected.
 
 ### Security
 
+Affects every release up to 0.3.1-alpha.10, for an agent run by `mu run`
+without `--bypass-permissions` from a folder that holds muster's config
+folder, such as your home folder:
+
+- A confined agent may write its working folder, and `mu run` didn't refuse
+  one that held muster's config folder. Your home folder holds it by
+  default. The agent could then change `keys/`, `board.ts` (the module
+  `mu serve` and `mu daemon` run) and `workflows.json`. `mu run` now refuses
+  such a run before it claims, with `cwd_holds_config`. It refuses a working
+  folder that is the config folder, holds it or lies inside it, judged at
+  every link on the way. A command after `--` isn't refused, as it already
+  runs as you. Run from the project's own folder instead: `--cwd <project>`.
+
+A workflow's local workers whose `workers.cwd` holds the config folder now
+refuse each task the same way. So does a confined `mu run` that a watcher's
+command starts without `--cwd`, when the daemon's own folder holds it. A
+daemon installed under systemd without a module runs in your home folder.
+The daemon discards a worker's output, so nothing says why on the board. A
+watcher's refusal is in the daemon's log. Point `workers.cwd`, and each such
+`mu run`, at the project's folder. If you ran an agent this way, check
+`keys/`, `board.ts` and `workflows.json` in the config folder for changes
+you didn't make.
+
+### Added
+
+- `mu run` records the model on the task, as a `model` label: the model that
+  used the most of the run's tokens, as the agent named it. For Claude Code
+  that is a key of its per-model usage; Codex is recorded only when its
+  output names a model. An agent that names none records none, and an
+  earlier run's `model` is removed. `mu run --json` gives every model the run
+  named, with its tokens, as `models`.
+- `mu report` has a `model` column, and `models` in `--json`: the models of
+  the group's tasks, the most common first. The column shows once a task in
+  the report has a model.
+- `mu run log <id>` prints what the agent printed in the task's latest run,
+  as this machine logged it. `--list` lists the runs logged, and `--run 2`
+  prints the one before the latest. A task with no log here fails with
+  `no_run_log`.
+- The inspector shows the end of a task's latest run log under its thread,
+  collapsed, as plain text, up to the last 64 KB, with the agent and the
+  model. Only for a task the page may read, and only when this machine ran
+  it.
+
+### Changed
+
+- A run's log folder holds `run.json` too, which names the board, task and
+  agent: `mu run log` and the inspector read only the logs this machine
+  wrote for the board you are on. A log written before this release isn't
+  read by either.
+
+## 0.3.1-alpha.10
+
+### Security
+
 Affects every release up to 0.3.1-alpha.9 that has `mu run`, on Windows, or
 where `PATH` holds `.` or a folder inside the one the agent works in.
 
@@ -37,29 +91,6 @@ Affects 0.3.1-alpha.9 on Windows, for a board in a file with an agent run by
   case, or by its 8.3 short name. Any path with a `..` was refused as one it
   couldn't judge. The check now follows links and junctions from each path's
   drive or share, and compares names without regard to letter case.
-
-Affects every release up to 0.3.1-alpha.10, for an agent run by `mu run`
-without `--bypass-permissions` from a folder that holds muster's config
-folder, such as your home folder:
-
-- A confined agent may write its working folder, and `mu run` didn't refuse
-  one that held muster's config folder. Your home folder holds it by
-  default. The agent could then change `keys/`, `board.ts` (the module
-  `mu serve` and `mu daemon` run) and `workflows.json`. `mu run` now refuses
-  such a run before it claims, with `cwd_holds_config`. It refuses a working
-  folder that is the config folder, holds it or lies inside it, judged at
-  every link on the way. A command after `--` isn't refused, as it already
-  runs as you. Run from the project's own folder instead: `--cwd <project>`.
-
-A workflow's local workers whose `workers.cwd` holds the config folder now
-refuse each task the same way. So does a confined `mu run` that a watcher's
-command starts without `--cwd`, when the daemon's own folder holds it. A
-daemon installed under systemd without a module runs in your home folder.
-The daemon discards a worker's output, so nothing says why on the board. A
-watcher's refusal is in the daemon's log. Point `workers.cwd`, and each such
-`mu run`, at the project's folder. If you ran an agent this way, check
-`keys/`, `board.ts` and `workflows.json` in the config folder for changes
-you didn't make.
 
 ### Added
 

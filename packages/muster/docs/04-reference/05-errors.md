@@ -234,6 +234,8 @@ claimed answers `task_ready`, with the claim to run first.
 | `github_read_failed` | `pullRequests` couldn't read the repository's default branch or a branch's pull requests: the App lacks Pull requests: read, GitHub didn't answer, or there were more than 500 |
 | `board_not_reachable` | A sandbox can't reach that board: it needs an HTTPS address |
 | `invalid_session` | Not a session ID |
+| `no_run_log` | `mu run log`: this machine has no log of that run of the task for this board. Another machine ran it, the log was removed after 30 days, or it is from before logs said which board they were for |
+| `invalid_run` | `mu run log --run` takes a run counted back from the latest, which is 1 |
 | `platform_refused` | A platform didn't do what was asked |
 | `file_refused` | A synced file wasn't fetched: too big, not on the platform's own file host, or refused. Never shown to you: the message names the file instead |
 | `unconfirmed` | A message's send got no answer, and the platform has no way for the board to look whether it took it. Never shown to you: it is the `error` of a `sync.failed` event |

@@ -94,6 +94,10 @@ agents
        [--trust-check]           run a task's check: on a file board, or
                                  after a confined agent
        [--estimate]              say what the ready tasks may cost; start none
+  run log <id> [--run n] [--list]
+                                 what the agent printed in a run of the
+                                 task, as this machine logged it; 1 is the
+                                 latest, and --list lists them
   judge                          a model's verdict for a task's check, as its
                                  judge: --judge 'mu judge'; needs a model key
        [--model <m>] [--criteria <text>] [--max-tokens n]

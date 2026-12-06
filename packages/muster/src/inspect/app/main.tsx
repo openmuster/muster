@@ -781,6 +781,7 @@ function App() {
             {state.pending.filter((write) => write.thread === state.open!.message.id).map((write) => (
               <article key={write.key} className="pending"><div className="text">{write.text}</div></article>
             ))}
+            {task && <Transcript id={task.id} state={task.state} as={me} />}
           </div>
           {(() => {
             const id = state.open.message.id
@@ -817,6 +818,49 @@ function App() {
       <p className="sr" role="status" aria-live="polite" aria-atomic="true">{said}</p>
       <style>{STYLE}</style>
     </div>
+  )
+}
+
+/** The end of a task's latest run's log, as the inspector's server sends it: see `transcript` in server.ts. */
+type RunTranscript = { task: number; started: string; agent: string | null; runs: number; bytes: number; limit: number; cut: boolean; models: string[]; stdout: string; stderr: string }
+
+const kb = (bytes: number) => `${Math.ceil(bytes / 1024)} KB`
+
+/**
+ * What the agent printed in a task's latest run, when this machine ran it: collapsed under the thread, and read
+ * only. It is the agent's output, so it is shown as text and never as markup, and only its end. Asked again when
+ * the task changes state, as a run ending does. A task this machine has no log of shows nothing.
+ */
+function Transcript(props: { id: number; state: string; as: string | null }) {
+  const [log, setLog] = useState<RunTranscript | null>(null)
+  useEffect(() => {
+    let current = true
+    call<RunTranscript | null>('transcript', [{ id: props.id }], props.as).then(
+      (found) => current && setLog(found),
+      () => current && setLog(null),
+    )
+    return () => {
+      current = false
+    }
+  }, [props.id, props.state, props.as])
+  // An answer for the task open before is never shown under this one.
+  if (!log || log.task !== props.id) return null
+  return (
+    <details className="transcript">
+      <summary>
+        transcript · {log.agent ?? 'agent'}
+        {log.models.length > 0 && ` · ${log.models.join(', ')}`} · {clock(log.started)}
+        {log.runs > 1 && ` · latest of ${log.runs} runs`}
+      </summary>
+      {log.cut && <p className="note">showing the last {kb(log.limit)}{log.bytes > log.limit && ` of ${kb(log.bytes)}`}</p>}
+      <pre>{log.stdout}</pre>
+      {log.stderr && (
+        <>
+          <p className="note">stderr</p>
+          <pre>{log.stderr}</pre>
+        </>
+      )}
+    </details>
   )
 }
 

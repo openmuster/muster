@@ -80,9 +80,9 @@ the `agent` label `mu run` writes, and again by the `workflow` label a
 
 ```text
 since 2026-10-29 in #work
-agent       tasks  1st round  rounds  failed  failing  input  cost      per task
-claude          2      1 50%    1.00       0        0      1  $0.60     $0.30
-codex           1       0 0%    1.00       1        0      0  -         -
+agent       tasks  1st round  rounds  failed  failing  input  cost      per task  model
+claude          2      1 50%    1.00       0        0      1  $0.60     $0.30     claude-opus-4-5
+codex           1       0 0%    1.00       1        0      0  -         -         -
 ```
 
 | Column | Meaning |
@@ -94,11 +94,13 @@ codex           1       0 0%    1.00       1        0      0  -         -
 | `failing` | Tasks the board held as `failing` at least once |
 | `input` | Times a task was held with kind `needs_input` |
 | `cost`, `per task` | The sum of `cost` labels, and that sum over the tasks that have one |
+| `model` | The models in the tasks' `model` labels, the most common first. Shown once a task in the report has one. In `--json`, `models` |
 
 What it can't say:
 
-- **No model.** `mu run` records the agent, not the model it ran, so the
-  report has no model column.
+- **Every model a task used.** A task's `model` label is the model that
+  used the most of its last run's tokens, so a task run with two models
+  shows one.
 - **The cost of each round.** A task's `cost` label is what all its runs
   spent, so a task sent back shows its total, not what each round cost.
 - **No agent, no row of its own.** `mu run` writes `agent` only when it

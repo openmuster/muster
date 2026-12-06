@@ -16,7 +16,8 @@ mu run 12 --cwd ~/code/web -- ./my-agent --fast
 `mu run` [claims](../01-concepts/08-tasks.md#claims) the task and starts the
 agent in its own process group. It renews the claim while the agent works.
 It records what the agent reported on the task: `cost`, `tokens`, `session`,
-`agent`. It adds `cost` and `tokens` to what earlier runs of the task spent.
+`agent`, `model`. It adds `cost` and `tokens` to what earlier runs of the
+task spent. See [What a run records](#what-a-run-records).
 
 ## Work through a queue
 
@@ -108,6 +109,51 @@ What happens to the task depends on how the agent ends:
 | Runs out of `--timeout` | Fails: "the agent ran out of time". Everything it started is stopped |
 | Can't be started | Is released |
 | Is stopped (Ctrl-C, SIGTERM) | Is released |
+
+## What a run records
+
+When the agent ends, `mu run` sets these labels on the task:
+
+| Label | What it holds |
+| --- | --- |
+| `cost` | The dollars every run of the task reported, added up. An agent that reports none, as Codex does, adds nothing |
+| `tokens` | The tokens every run of the task reported, added up |
+| `session`, `agent` | The agent's session and which agent it was, so a later run resumes it |
+| `model` | The model that used the most of this run's tokens, as the agent named it |
+
+`model` comes from what the agent printed, never from `--model`. Claude Code
+names each model it used in its last line; the one with the most tokens is
+the label. Codex is recorded only if its output names a model. An agent that
+names none, such as a command after `--`, leaves no `model`, and a model an
+earlier run recorded is removed. `mu run --json` lists every model the run
+named, each with its tokens, as `models`.
+
+## Read what the agent printed
+
+Print a run's log on the machine that ran it:
+
+```bash
+mu run log 12
+mu run log 12 --list
+mu run log 12 --run 2
+```
+
+`mu run log 12` prints what the agent printed in task 12's latest run:
+its stdout, then its stderr after a `--- stderr` line. Claude Code and Codex
+print one JSON event per line. `--list` lists the runs logged, the latest as
+1, with when each started, the agent and the size. `--run 2` prints the run
+before the latest. A task sent back by its check is one run per try.
+
+The log is the agent's whole transcript, with whatever it read, so it stays
+on this machine: under `runs` in the config folder, readable only by you,
+and removed 30 days after it was written. The secrets `mu run` knows are in
+it as `[REDACTED]`. The [inspector](./04-inspector.md) shows the end of the
+latest one under the task's thread.
+
+`mu run log` reads only logs this machine wrote for this board. It fails
+with `no_run_log` when there is none: another machine ran the task, the log
+was removed, or the run is older than this command, whose logs don't say
+which board they were for. Read those in the folder itself.
 
 ## Picking up where it left off
 
