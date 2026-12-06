@@ -403,9 +403,11 @@ describe('mu run', () => {
     writeFileSync(join(repo, 'README.md'), 'hi')
     git('add', '.')
     git('commit', '-q', '-m', 'init')
-    // A hook git runs when it adds a worktree. Adding one by hand runs it.
+    // A hook git runs when it adds a worktree, from the folder the repository's own config names. Adding one by hand runs it.
     const marker = join(dir, 'hook-ran')
-    writeFileSync(join(repo, '.git', 'hooks', 'post-checkout'), `#!/bin/sh\ntouch ${marker}\n`, { mode: 0o755 })
+    mkdirSync(join(repo, 'hooks'))
+    writeFileSync(join(repo, 'hooks', 'post-checkout'), `#!/bin/sh\ntouch ${marker}\n`, { mode: 0o755 })
+    git('config', 'core.hooksPath', join(repo, 'hooks'))
     git('worktree', 'add', '-q', '-b', 'probe', join(dir, 'probe'))
     expect(existsSync(marker)).toBe(true)
     rmSync(marker)
