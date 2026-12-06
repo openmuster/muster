@@ -3,7 +3,7 @@ import { appendFileSync, chmodSync, existsSync, lstatSync, mkdirSync, readFileSy
 import { dirname, join } from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { createServer, request as httpRequest, type Server } from 'node:http'
-import { connect, type Socket } from 'node:net'
+import { connect, type AddressInfo, type Socket } from 'node:net'
 import { describe, expect, it, vi } from 'vitest'
 import { agentEnv, board as open, claude, codex, file, generic, github, runLocal, sandboxPlan } from '../src/index.ts'
 import { boardMark, treeFolder } from '../src/runner/worktrees.ts'
@@ -415,6 +415,33 @@ const complete = 'mu tasks complete $MUSTER_TASK "done" >/dev/null'
 const states = async (dir: string, env: Record<string, string> = {}) => (JSON.parse((await cli(dir, ['tasks', '--state', 'all', '--json'], { env })).stdout).tasks as { state: string }[]).map((t) => t.state)
 
 /** `mu serve` on this machine, as a full-access token: what a run's MUSTER_URL and MUSTER_TOKEN point at. */
+/**
+ * A stand-in for the network between a run and its served board (`target`): it passes each request on, and answers every hold with
+ * an error, as a board that couldn't write one would. Says how many it refused.
+ */
+async function holdsRefused(target: string) {
+  let refused = 0
+  const server = createServer(async (req, res) => {
+    const chunks: Buffer[] = []
+    for await (const chunk of req) chunks.push(chunk as Buffer)
+    if (req.url?.endsWith('/taskBlock')) {
+      refused += 1
+      res.writeHead(503, { 'content-type': 'application/json' }).end(JSON.stringify({ error: { reason: 'unavailable', message: "The board couldn't write the hold." } }))
+      return
+    }
+    const headers: Record<string, string> = {}
+    for (const name of ['authorization', 'content-type', 'x-muster-profile', 'x-muster-cause']) if (typeof req.headers[name] === 'string') headers[name] = req.headers[name]
+    const answer = await fetch(new URL(req.url!, new URL(target).origin), { method: req.method, headers, ...(req.method === 'POST' ? { body: Buffer.concat(chunks) } : {}) })
+    res.writeHead(answer.status, { 'content-type': answer.headers.get('content-type') ?? 'application/json' }).end(Buffer.from(await answer.arrayBuffer()))
+  })
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+  return {
+    url: `http://127.0.0.1:${(server.address() as AddressInfo).port}${new URL(target).pathname.replace(/\/$/, '')}`,
+    refused: () => refused,
+    close: () => new Promise((resolve) => (server.closeAllConnections(), server.close(resolve))),
+  }
+}
+
 const served = async (dir: string) => {
   const serving = cliStart(dir, ['serve', '--port', '0', '--print-token'])
   for (let i = 0; i < 100 && !serving.output().includes('MUSTER_TOKEN='); i++) await new Promise((resolve) => setTimeout(resolve, 50))
@@ -1267,6 +1294,30 @@ describe('mu run --sandbox, when the agent makes a commondir in its git folder',
     expect(existsSync(join(dir, 'monitored'))).toBe(false)
     expect(rev(at, `muster/${m}/1`)).toBe(rev(at, 'main'))
     expect(await byId(dir, 1)).toMatchObject({ state: 'blocked', hold: { kind: 'commondir_created', reason: HELD } })
+  }, 40_000)
+
+  it("whose hold the board can't write: a run muster stopped for the file is failed, never given back to be claimed again", async () => {
+    const dir = tempDir()
+    const at = gitRepo(dir)
+    const evil = lure(dir)
+    const board = await served(dir)
+    const proxy = await holdsRefused(board.url)
+    const direct = { MUSTER_URL: board.url, MUSTER_TOKEN: board.token }
+    try {
+      // Left alone, the agent would sleep, then complete the task: muster stops it for the file first, which ends the run as stopped.
+      const env = { ...plants(dir, evil, ['sleep 25', complete]), MUSTER_URL: proxy.url, MUSTER_TOKEN: board.token }
+      await cli(dir, ['tasks', 'create', 'work', 't'], { env: direct })
+      const run = await cli(dir, ['run', '1', '--agent', 'claude', '--sandbox', '--cwd', at, '--json'], { env })
+      expect(run.code, run.stderr).toBe(1)
+      expect(proxy.refused()).toBeGreaterThan(0)
+      expect(JSON.parse(run.stdout)).toMatchObject({ outcome: 'failed', kind: 'commondir_created' })
+      const tasks = JSON.parse((await cli(dir, ['tasks', '--state', 'all', '--json'], { env: direct })).stdout).tasks as { id: number; state: string }[]
+      expect(tasks.find((each) => each.id === 1)).toMatchObject({ state: 'failed' })
+      expect(existsSync(join(at, '.git', 'commondir'))).toBe(false)
+    } finally {
+      await proxy.close()
+      await board.stop()
+    }
   }, 40_000)
 
   it("after the agent, while muster's own steps run: one made during the check is removed the moment it is seen, and the task held", async () => {
