@@ -3,6 +3,35 @@
 What changed for people who use muster, newest first. Security fixes say which
 versions are affected.
 
+## Unreleased
+
+### Added
+
+- `mu run` records the model on the task, as a `model` label: the model that
+  used the most of the run's tokens, as the agent named it. For Claude Code
+  that is a key of its per-model usage; Codex is recorded only when its
+  output names a model. An agent that names none records none, and an
+  earlier run's `model` is removed. `mu run --json` gives every model the run
+  named, with its tokens, as `models`.
+- `mu report` has a `model` column, and `models` in `--json`: the models of
+  the group's tasks, the most common first. The column shows once a task in
+  the report has a model.
+- `mu run log <id>` prints what the agent printed in the task's latest run,
+  as this machine logged it. `--list` lists the runs logged, and `--run 2`
+  prints the one before the latest. A task with no log here fails with
+  `no_run_log`.
+- The inspector shows the end of a task's latest run log under its thread,
+  collapsed, as plain text, up to the last 64 KB, with the agent and the
+  model. Only for a task the page may read, and only when this machine ran
+  it.
+
+### Changed
+
+- A run's log folder holds `run.json` too, which names the board, task and
+  agent: `mu run log` and the inspector read only the logs this machine
+  wrote for the board you are on. A log written before this release isn't
+  read by either.
+
 ## 0.3.1-alpha.10
 
 ### Security
@@ -40,24 +69,6 @@ Affects 0.3.1-alpha.9 on Windows, for a board in a file with an agent run by
 
 ### Added
 
-- `mu run` records the model on the task, as a `model` label: the model that
-  used the most of the run's tokens, as the agent named it. For Claude Code
-  that is a key of its per-model usage; Codex is recorded only when its
-  output names a model. An agent that names none records none, and an
-  earlier run's `model` is removed. `mu run --json` gives every model the run
-  named, with its tokens, as `models`.
-- `mu report` has a `model` column, and `models` in `--json`: the models of
-  the group's tasks, the most common first. The column shows once a task in
-  the report has a model.
-- `mu run log <id>` prints what the agent printed in the task's latest run,
-  as this machine logged it. `--list` lists the runs logged, and `--run 2`
-  prints the one before the latest. A task with no log here fails with
-  `no_run_log`.
-- The inspector shows the end of a task's latest run log under its thread,
-  collapsed, as plain text, up to the last 64 KB, with the agent and the
-  model. Only for a task the page may read, and only when this machine ran
-  it.
-
 - Messages from outside the board are marked untrusted. What sync imports
   or a platform edits, and what an inbound webhook posts, has
   `untrusted: { via, source, author? }`: `via` is `sync` or `inbound`,
@@ -75,13 +86,6 @@ Affects 0.3.1-alpha.9 on Windows, for a board in a file with an agent run by
   another process ends `mu` at once, `mu daemon install` writes for launchd
   and systemd only, files aren't made owner-only, a process is known by its
   pid alone, and commands start without a shell, so they need an `.exe`.
-
-### Changed
-
-- A run's log folder holds `run.json` too, which names the board, task and
-  agent: `mu run log` and the inspector read only the logs this machine
-  wrote for the board you are on. A log written before this release isn't
-  read by either.
 
 ### Fixed
 
@@ -180,6 +184,7 @@ programs you didn't put there.
 - An empty `MUSTER_MODULE` names no module for `mu run`, as for `mu daemon`.
   Before, `mu run` took it for the folder it started in, and could refuse a
   board for holding that folder.
+
 ## 0.3.1-alpha.8
 
 ### Security
