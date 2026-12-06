@@ -844,26 +844,31 @@ describe('removeHostile', () => {
     expect(existsSync(path)).toBe(false)
   })
 
-  it("gives the git folder its owner's write bit back first, when the agent took it away, and keeps the rest of its mode", () => {
+  it("gives the git folder its owner's read, write and search bits back first, when the agent took one away, and drops what it added", () => {
     const git = join(tempDir(), '.git')
     mkdirSync(git)
     const path = join(git, 'commondir')
-    writeFileSync(path, '/elsewhere\n')
-    chmodSync(git, 0o555)
-    expect(removeHostile([path])).toEqual([{ path }])
-    expect(existsSync(path)).toBe(false)
-    expect(statSync(git).mode & 0o777).toBe(0o755)
-    // Not even readable, so muster can't open it: still found, and changed by its path, as lstat sees the same folder of this user's
-    // before and after. It gets back only what removing needs.
+    // [the mode the agent left, the mode muster leaves]: only the group's and others' read and search bits are kept, and a folder
+    // whose owner has all three is left as it is.
+    for (const [left, after] of [[0o555, 0o755], [0o1577, 0o755], [0o777, 0o777]] as const) {
+      writeFileSync(path, '/elsewhere\n')
+      chmodSync(git, left)
+      expect(removeHostile([path])).toEqual([{ path }])
+      expect(existsSync(path)).toBe(false)
+      expect(statSync(git).mode & 0o7777).toBe(after)
+    }
+    // Not even readable, so muster can't open it without following a link: still found, nothing is changed by its path, and the file
+    // is left, and said.
+    chmodSync(git, 0o755)
     writeFileSync(path, '/elsewhere\n')
     chmodSync(git, 0o000)
     try {
-      expect(removeHostile([path])).toEqual([{ path }])
-      expect(statSync(git).mode & 0o777).toBe(0o300)
+      expect(removeHostile([path])).toEqual([{ path, left: expect.stringContaining("isn't a folder of yours muster can open") }])
+      expect(statSync(git).mode & 0o7777).toBe(0o000)
     } finally {
       chmodSync(git, 0o755)
     }
-    expect(existsSync(path)).toBe(false)
+    expect(existsSync(path)).toBe(true)
   })
 
   it('never follows a link where a folder was expected, and gives folders back no deeper than 16, leaving what is deeper and saying so', () => {

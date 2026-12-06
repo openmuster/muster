@@ -1301,24 +1301,55 @@ describe('mu run --sandbox, when the agent makes a commondir in its git folder',
     expect(run.stderr).toContain(`blocked  #1  ${HELD}\n         ${planted}`)
     expect(await byId(dir, 1)).toMatchObject({ state: 'blocked', hold: { kind: 'commondir_created', reason: HELD } })
   }, 30_000)
-  it.each([0o555, 0o000])("made, then its git folder's mode set to %o: muster gives the folder its write bit back, removes the file, holds the task, and exits 1", async (mode) => {
+  it("made, then its git folder made read-only: muster gives the folder its owner's bits back, removes the file, holds the task, and exits 1", async () => {
     const dir = tempDir()
     const at = gitRepo(dir)
     const evil = lure(dir)
     const planted = join(at, '.git', 'commondir')
     await cli(dir, ['tasks', 'create', 'work', 't'])
     try {
-      // The agent ends without settling, so the task is muster's to hold. At 000 muster can't open the folder, and changes it by its path.
-      const run = await cli(dir, ['run', '1', '--agent', 'claude', '--sandbox', '--cwd', at, '--json'], { env: plants(dir, evil, [`chmod ${mode.toString(8)} .git`]) })
+      // The agent ends without settling, so the task is muster's to hold.
+      const run = await cli(dir, ['run', '1', '--agent', 'claude', '--sandbox', '--cwd', at, '--json'], { env: plants(dir, evil, ['chmod 555 .git']) })
       expect(run.code, run.stderr).toBe(1)
-      // Only what removing needs is given back: the owner's write and search bits. With them, the file can be looked for again.
-      expect(statSync(join(at, '.git')).mode & 0o777).toBe(mode | 0o300)
+      expect(statSync(join(at, '.git')).mode & 0o7777).toBe(0o755)
       expect(existsSync(planted)).toBe(false)
       expect(run.stderr).toContain(`blocked  #1  ${HELD}\n         ${planted}`)
       expect(existsSync(join(dir, 'monitored'))).toBe(false)
       expect(await byId(dir, 1)).toMatchObject({ state: 'blocked', hold: { kind: 'commondir_created', reason: HELD } })
     } finally {
       chmodSync(join(at, '.git'), 0o755)
+    }
+  }, 30_000)
+
+  it("made, then its git folder's bits all taken away: nothing changed, held with how to delete it, and the next run refused before its claim, with no git run", async () => {
+    const dir = tempDir()
+    const at = gitRepo(dir)
+    const evil = lure(dir)
+    const git = join(at, '.git')
+    const planted = join(git, 'commondir')
+    await cli(dir, ['tasks', 'create', 'work', 't'])
+    try {
+      const run = await cli(dir, ['run', '1', '--agent', 'claude', '--sandbox', '--cwd', at, '--json'], { env: plants(dir, evil, ['chmod 000 .git']) })
+      expect(run.code, run.stderr).toBe(1)
+      // muster can't open the folder without following a link, so it changes nothing there: not its mode, and not what is in it.
+      expect(statSync(git).mode & 0o7777).toBe(0o000)
+      expect(run.stderr).toContain(`blocked  #1  ${LEFT}\n         ${planted}: not removed, `)
+      expect(run.stderr).toContain(`delete it before you run git there: chmod u+rwx '${git}' && rm -rf '${planted}'`)
+      expect(existsSync(join(dir, 'monitored'))).toBe(false)
+      expect(await byId(dir, 1)).toMatchObject({ state: 'blocked', hold: { kind: 'commondir_created', reason: LEFT } })
+      // A git folder muster can't look in is never taken for one with no commondir: the next run there is refused before its claim.
+      const second = await newTask(dir)
+      const { env, ran } = noted(dir, sandboxFakes(dir, ['cat >/dev/null', 'git status --porcelain', complete, ...done]))
+      const again = await cli(dir, ['run', String(second), '--agent', 'claude', '--sandbox', '--cwd', at, '--json'], { env })
+      expect(again.code, again.stderr).toBe(2)
+      expect(JSON.parse(again.stderr).error).toMatchObject({ reason: 'commondir_unsafe', data: { path: planted } })
+      expect(existsSync(ran)).toBe(false)
+      expect(await byId(dir, second)).toMatchObject({ state: 'ready' })
+      // The command it gave deletes the file.
+      execFileSync('sh', ['-c', `chmod u+rwx '${git}' && rm -rf '${planted}'`])
+      expect(existsSync(planted)).toBe(false)
+    } finally {
+      chmodSync(git, 0o755)
     }
   }, 30_000)
 
