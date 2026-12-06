@@ -88,6 +88,13 @@ Each agent `mu run` starts gets:
   `MUSTER_CLAUDE` and `MUSTER_CODEX` name the CLI by its absolute path
   instead. A command given with a folder in it, such as `./agent.sh`, is
   started as given.
+- **Not in a folder that holds muster's config folder.** Without
+  `--bypass-permissions`, `--agent claude` and `--agent codex` refuse a
+  working folder that is muster's config folder, holds it or lies inside it
+  (`cwd_holds_config`). The agent may write its working folder, and with it
+  the keys, `board.ts` and `workflows.json` muster keeps there. Your home
+  folder holds the config folder by default, so run from the project's own
+  folder: `--cwd <project>`.
 
 ## How it ends
 

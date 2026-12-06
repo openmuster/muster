@@ -38,6 +38,29 @@ Affects 0.3.1-alpha.9 on Windows, for a board in a file with an agent run by
   couldn't judge. The check now follows links and junctions from each path's
   drive or share, and compares names without regard to letter case.
 
+Affects every release up to 0.3.1-alpha.10, for an agent run by `mu run`
+without `--bypass-permissions` from a folder that holds muster's config
+folder, such as your home folder:
+
+- A confined agent may write its working folder, and `mu run` didn't refuse
+  one that held muster's config folder. Your home folder holds it by
+  default. The agent could then change `keys/`, `board.ts` (the module
+  `mu serve` and `mu daemon` run) and `workflows.json`. `mu run` now refuses
+  such a run before it claims, with `cwd_holds_config`. It refuses a working
+  folder that is the config folder, holds it or lies inside it, judged at
+  every link on the way. A command after `--` isn't refused, as it already
+  runs as you. Run from the project's own folder instead: `--cwd <project>`.
+
+A workflow's local workers whose `workers.cwd` holds the config folder now
+refuse each task the same way. So does a confined `mu run` that a watcher's
+command starts without `--cwd`, when the daemon's own folder holds it. A
+daemon installed under systemd without a module runs in your home folder.
+The daemon discards a worker's output, so nothing says why on the board. A
+watcher's refusal is in the daemon's log. Point `workers.cwd`, and each such
+`mu run`, at the project's folder. If you ran an agent this way, check
+`keys/`, `board.ts` and `workflows.json` in the config folder for changes
+you didn't make.
+
 ### Added
 
 - Messages from outside the board are marked untrusted. What sync imports
