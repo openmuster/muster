@@ -1223,6 +1223,20 @@ describe('mu run --sandbox, when the agent makes a commondir in its git folder',
     expect(rev(at, `muster/${m}/1`)).toBe(rev(at, 'main'))
     expect(await byId(dir, 1)).toMatchObject({ state: 'blocked', hold: { kind: 'commondir_created', reason: HELD } })
   }, 40_000)
+
+  it("after the agent, while muster's own steps run: one made during the check is removed the moment it is seen, and the task held", async () => {
+    const dir = tempDir()
+    const at = gitRepo(dir)
+    const evil = lure(dir)
+    // Something other than the agent makes one while the check runs, here the check itself, and looks 3 seconds later.
+    await cli(dir, ['tasks', 'create', 'work', 't', '--verify', `printf '%s\\n' ${evil} > .git/commondir; sleep 3; if [ -e .git/commondir ]; then touch ${join(dir, 'survived')}; fi`])
+    const run = await cli(dir, ['run', '1', '--agent', 'claude', '--sandbox', '--trust-check', '--cwd', at, '--json'], { env: sandboxFakes(dir, ['cat >/dev/null', complete, ...done]) })
+    expect(run.code, run.stderr).toBe(1)
+    expect(existsSync(join(dir, 'survived'))).toBe(false)
+    expect(existsSync(join(at, '.git', 'commondir'))).toBe(false)
+    expect(run.stderr).toContain(`blocked  #1  ${HELD}\n         ${join(at, '.git', 'commondir')}`)
+    expect(await byId(dir, 1)).toMatchObject({ state: 'blocked', hold: { kind: 'commondir_created', reason: HELD } })
+  }, 30_000)
 })
 
 describe('mu run with outside text', () => {

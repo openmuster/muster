@@ -232,9 +232,9 @@ review what the agent wrote before you run git in that folder.
 On Linux, the sandbox can't stop the agent from creating `.git/commondir` in
 a repository that isn't a linked worktree, a task's clone included. That
 file points git at the config and hooks of a folder the agent chose. muster
-watches for it while the agent runs, removes it the moment it sees it, and
-stops the agent. It looks again once the agent exits, before it runs git
-there. It then holds the task with the kind `commondir_created`, and
+watches for it until the run ends. It removes the file the moment it sees
+it, and stops the agent. It also looks before each git command or check it
+runs there. It then holds the task with the kind `commondir_created`, and
 `mu run` exits 1.
 
 For an instant, until muster sees that file, git you run yourself in that

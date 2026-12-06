@@ -96,7 +96,7 @@ the task is never completed.
 A sandboxed run checks one thing first. On Linux, the sandbox can't stop
 the agent from creating `.git/commondir` in its clone, which would point git
 there at the config and hooks of a folder the agent chose. muster watches
-for one while the agent runs, and looks again once it exits. If the agent
+for one until the run ends, and looks again before each step. If the agent
 made one, muster removes it, stops the agent, and holds the task with kind
 `commondir_created`. It runs no git and no check in the clone, brings
 nothing in, and keeps the clone. `mu run` names the file on stderr alone.

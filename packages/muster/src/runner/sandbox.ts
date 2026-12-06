@@ -58,9 +58,9 @@ export type SandboxPlan = {
   /** Paths inside a writable folder that stay read-only: what would run outside the sandbox later. */
   locked: string[]
   /**
-   * Files that weren't there when the plan was made, and that muster watches for while the agent runs and looks for again once it
-   * exits, before it runs git or a check there: a `commondir` in the run's git folder, which the Linux sandbox can't keep the agent
-   * from making. See `watchAbsent` and `removeAbsent`.
+   * Files that weren't there when the plan was made, and that muster watches for from the agent's start until its own steps for the
+   * run are over, and looks for again before each git or check it runs there: a `commondir` in the run's git folder, which the
+   * Linux sandbox can't keep the agent from making. See `watchAbsent` and `removeAbsent`.
    */
   absent: string[]
   /** Never read, never written. */
@@ -490,11 +490,11 @@ export function removeAbsent(plan: Pick<SandboxPlan, 'absent'>): Removed[] {
 }
 
 /**
- * Watches for the files of a plan's `absent` while the agent runs, and removes each the moment it is there (see `removeAbsent`),
+ * Watches for the files of a plan's `absent` while the run lasts, and removes each the moment it is there (see `removeAbsent`),
  * then says what it removed to `seen`, every time it does. On Linux a `commondir` the agent makes is live on the host until then:
  * git a person runs in that repository, such as the one a shell prompt runs, would follow it. The folders that hold them are
  * watched, which Linux reports for writes made inside the sandbox too, and they are looked at every `everyMs` besides, for a
- * filesystem whose watching reports nothing. Gives back what stops it all, for when the agent has exited.
+ * filesystem whose watching reports nothing. Gives back what stops it all, for when muster's own steps for the run are over.
  */
 export function watchAbsent(plan: Pick<SandboxPlan, 'absent'>, seen: (made: Removed[]) => void, everyMs = 1000): () => void {
   if (!plan.absent.length) return () => {}

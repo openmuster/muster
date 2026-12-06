@@ -2151,7 +2151,7 @@ const commondirReason = (held: boolean, removed: boolean) => {
 /**
  * Holds a task whose sandboxed run made what its plan saw absent (`absent`: a `commondir` in its git folder, which the Linux sandbox
  * can't stop), with kind `commondir_created`, as heldRefs does. Asked once the agent exits, before muster runs any git or check for
- * the run, with what the watcher removed while the agent ran (`seen`, see watchAbsent): what is there now is removed without
+ * the run, with what the watcher removed since the agent started (`seen`, see watchAbsent): what is there now is removed without
  * following a link, nothing is brought in, and the task's worktree is kept. The thread gets a fixed reason, and only this machine's
  * stderr gets the path, with why it couldn't be removed, when it couldn't.
  */
@@ -2536,7 +2536,7 @@ async function runClaimed(run: Run, parsed: Parsed, agent: Agent, me: Holder, cw
   const pastUs = async () => !passed && (lost || (await run.team.task(task).then((now) => now?.state === 'completed', () => false)))
   // First of all, in any sandboxed run: a `commondir` the agent made in its git folder where the plan saw none (the Linux sandbox
   // can't stop that) would point the git muster runs there, and the check, at a config the agent chose. One the watcher removed
-  // while the agent ran is in `seen`. Such a run exits non-zero.
+  // since the agent started is in `seen`. Such a run exits non-zero.
   let planted = false
   const seen: Removed[] = []
   const refsMoved = async () => (moved ||= (planted ||= await heldCommondir(run, me, task, token, sandbox, seen)) || (refsBefore && tree && planned ? (await heldRefs(run, me, task, token, movedRefs(planned.repo, refsBefore))) || (!(await pastUs()) && (await heldImport(run, me, task, token, () => importBranch(planned.repo, tree)))) : false))
@@ -2585,130 +2585,141 @@ async function runClaimed(run: Run, parsed: Parsed, agent: Agent, me: Holder, cw
     ...(idleMs ? { idleMs, onIdleWarning: (silent: number) => run.io.err(`warning  #${task}  ${agent.name} has printed nothing for ${span(silent)}: it is stopped at ${span(idleMs)}`) } : {}),
     signal: run.io.stop,
   })
-  // While the agent runs, a `commondir` it makes is removed the moment it is seen, and the agent is stopped: on Linux, git a person
-  // runs in that repository meanwhile, such as a shell prompt's, would follow it. Watched until the agent has exited, through the
-  // grace it gets to stop, so one made again meanwhile goes too.
+  // From the agent's first start until muster's own steps for the run are over (the refs check, the import, the check, the clone
+  // closed), a `commondir` the agent made is removed the moment it is seen, and an agent still running is stopped: on Linux, git a
+  // person runs in that repository meanwhile, such as a shell prompt's, would follow it.
+  let current: ReturnType<typeof launch> | undefined
+  const unwatch = sandbox ? watchAbsent(sandbox, (made) => (seen.push(...made), current?.stop())) : () => {}
   const start = (resume: string | undefined, again?: string) => {
     const running = launch(resume, again)
-    const unwatch = sandbox ? watchAbsent(sandbox, (made) => (seen.push(...made), running.stop())) : undefined
-    if (unwatch) void running.done.then(unwatch)
+    current = running
+    // An agent that has exited is never signalled again: its process group's ID may be another's by then.
+    void running.done.then(() => {
+      if (current === running) current = undefined
+    })
     return running
   }
-  const started = start(asked ?? remembered)
   let lost = false
-  // A check still running when the claim is lost is stopped: its verdict would be for someone else's claim.
-  const lostClaim = new AbortController()
-  const renewing = setInterval(
-    () => {
-      run.team.taskRenew({ id: task, token, lease: Math.max(30, Math.round(leaseS)) }).catch((error: unknown) => {
-        // The agent settling its own task ends the claim too: that isn't a loss.
-        if (error instanceof Failure && error.reason === 'claim_lost') {
-          lost = true
-          lostClaim.abort()
-        }
-      })
-    },
-    Math.max(10_000, (leaseS * 1000) / 3),
-  )
-  // What the agent's runs before the last one spent: the last run's is added once the run is over.
-  let costBefore = 0
-  let tokensBefore = 0
-  let result = await started.done
-  // A session remembered from a label may live only where the agent last ran, such as a cloud sandbox that is
-  // gone: it is forgotten, and the agent starts again fresh under the same claim, so the task loses no attempt.
-  // A session asked for by --resume is not second-guessed: that run fails, and says why.
-  if (result.kind === 'bad_resume' && asked === undefined && remembered !== undefined && !run.io.stop.aborted) {
-    await run.team.label({ id: task, unset: ['session', 'agent'] }).catch(() => {})
-    if (result.parsed.costUsd !== undefined) {
-      costBefore += result.parsed.costUsd
-      onCost?.(result.parsed.costUsd)
-    }
-    if (result.parsed.usage) tokensBefore += result.parsed.usage.input + result.parsed.usage.output
-    result = await start(undefined).done
-  }
-  if (await refsMoved()) clearInterval(renewing)
-  // A task with a check is verifying once the agent says done: the check runs here, under this claim, and a fail sends the agent back.
-  const checked = await verifyUntilDone({
-    guard: async () => !(await refsMoved()),
-    expected: claimed.task.check,
-    team: run.team, task, token, verifier, epoch: claimed.task.claim!.epoch, cwd: at, env: agentEnv(agent, { env, envAllow: (run.io.env.MUSTER_AGENT_ENV ?? '').split(',').filter((name) => /^[A-Z][A-Z0-9_]*$/.test(name)) }),
-    signal: AbortSignal.any([run.io.stop, lostClaim.signal]), run: result, describe: (ran) => ({ kind: ran.kind, log: ran.stdoutPath }),
-    again: async (attempt, attempts) => {
+  try {
+    const started = start(asked ?? remembered)
+    // A check still running when the claim is lost is stopped: its verdict would be for someone else's claim.
+    const lostClaim = new AbortController()
+    const renewing = setInterval(
+      () => {
+        run.team.taskRenew({ id: task, token, lease: Math.max(30, Math.round(leaseS)) }).catch((error: unknown) => {
+          // The agent settling its own task ends the claim too: that isn't a loss.
+          if (error instanceof Failure && error.reason === 'claim_lost') {
+            lost = true
+            lostClaim.abort()
+          }
+        })
+      },
+      Math.max(10_000, (leaseS * 1000) / 3),
+    )
+    // What the agent's runs before the last one spent: the last run's is added once the run is over.
+    let costBefore = 0
+    let tokensBefore = 0
+    let result = await started.done
+    // A session remembered from a label may live only where the agent last ran, such as a cloud sandbox that is
+    // gone: it is forgotten, and the agent starts again fresh under the same claim, so the task loses no attempt.
+    // A session asked for by --resume is not second-guessed: that run fails, and says why.
+    if (result.kind === 'bad_resume' && asked === undefined && remembered !== undefined && !run.io.stop.aborted) {
+      await run.team.label({ id: task, unset: ['session', 'agent'] }).catch(() => {})
       if (result.parsed.costUsd !== undefined) {
         costBefore += result.parsed.costUsd
         onCost?.(result.parsed.costUsd)
       }
       if (result.parsed.usage) tokensBefore += result.parsed.usage.input + result.parsed.usage.output
-      // Its `mu tasks complete` let go of the kept claim: kept again, the agent's next try settles with it.
-      keep(run, me, task, { token, until: new Date(Date.now() + leaseS * 1000).toISOString() })
-      // The same session picked up, so the agent remembers what it did and reads what the check said.
-      result = await start(isSessionId(result.parsed.sessionId) ? result.parsed.sessionId : undefined, sendBack(task, attempt, attempts)).done
-      return result
-    },
-  })
-  if (checked.stopped && !lost) result = { ...result, kind: 'stopped' }
-  passed ||= checked.passed === true
-  // Only a task claimed with no check waits on its import alone: one whose check was taken away was held above.
-  if (tree && !checked.stopped && claimed.task.check === null) passed ||= await passImport(run, task, token, verifier, claimed.task.claim!.epoch, refsMoved)
-  await refsMoved()
-  clearInterval(renewing)
-  onKind?.(checked.hold ?? result.kind)
-  if (result.parsed.costUsd !== undefined) onCost?.(result.parsed.costUsd)
-  // What the judge's model used is the task's spend too: its tokens always, its dollars when the judge knew them.
-  const judged = spendOf(checked.used)
-  if (judged.cost !== undefined) onCost?.(judged.cost)
-  const after = await run.team.task(task)
-  const stillOurs = after?.state === 'claimed' && after.claim?.epoch === claimed.task.claim!.epoch
-  // A task that owed this runner a verdict and is completed without one is said, never taken as done: the clone is
-  // kept. Nor is a run that lost its claim ever done: on a board in a file, the agent may have written the loss.
-  const unverified = (lost || claimed.task.check !== null || tree !== null) && !passed && after?.state === 'completed'
-  if (unverified) {
-    if (!checked.unverified) await run.team.reply({ to: task, text: UNVERIFIED_REPLY }).catch(() => {})
-    run.io.err(`warning  #${task}  completed without this runner's verdict: see mu read ${task}`)
-  }
-  let outcome: string = unverified ? UNVERIFIED : lost && !passed ? 'claim_lost' : (after?.state ?? 'gone')
-  if (stillOurs) {
-    const settle = async () => {
-      // An agent that never started did no work: the task goes back, and nothing counts against it.
-      if (result.notStarted) return run.team.taskRelease({ id: task, token }).then(() => 'released')
-      // One muster stopped for a `commondir` it made, whose hold didn't land, is failed, never given back as if a person stopped it.
-      if (result.kind === 'stopped' && !planted) return run.team.taskRelease({ id: task, token }).then(() => 'released')
-      if (result.kind === 'idle_timeout') return failIdle(run.team, task, token, idleMs!).then(() => 'failed')
-      if (result.kind === 'quota' || result.kind === 'auth') {
-        return run.team.taskFail({ id: task, token, reason: `the agent stopped on ${result.kind === 'quota' ? 'a usage limit' : 'a sign-in error'}: ${result.parsed.error ?? 'see its log'}`.slice(0, 900), counts: false }).then(() => 'failed')
-      }
-      const why = result.kind === 'timeout' ? 'the agent ran out of time' : result.kind === 'ok' ? 'the agent ended without settling the task' : `the agent ended early (${result.kind}${result.code !== null ? `, exit ${result.code}` : ''})`
-      return run.team.taskFail({ id: task, token, reason: why }).then(() => 'failed')
+      result = await start(undefined).done
     }
-    outcome = await settle().catch(() => 'unsettled')
+    if (await refsMoved()) clearInterval(renewing)
+    // A task with a check is verifying once the agent says done: the check runs here, under this claim, and a fail sends the agent back.
+    const checked = await verifyUntilDone({
+      guard: async () => !(await refsMoved()),
+      expected: claimed.task.check,
+      team: run.team, task, token, verifier, epoch: claimed.task.claim!.epoch, cwd: at, env: agentEnv(agent, { env, envAllow: (run.io.env.MUSTER_AGENT_ENV ?? '').split(',').filter((name) => /^[A-Z][A-Z0-9_]*$/.test(name)) }),
+      signal: AbortSignal.any([run.io.stop, lostClaim.signal]), run: result, describe: (ran) => ({ kind: ran.kind, log: ran.stdoutPath }),
+      again: async (attempt, attempts) => {
+        if (result.parsed.costUsd !== undefined) {
+          costBefore += result.parsed.costUsd
+          onCost?.(result.parsed.costUsd)
+        }
+        if (result.parsed.usage) tokensBefore += result.parsed.usage.input + result.parsed.usage.output
+        // Its `mu tasks complete` let go of the kept claim: kept again, the agent's next try settles with it.
+        keep(run, me, task, { token, until: new Date(Date.now() + leaseS * 1000).toISOString() })
+        // The same session picked up, so the agent remembers what it did and reads what the check said.
+        result = await start(isSessionId(result.parsed.sessionId) ? result.parsed.sessionId : undefined, sendBack(task, attempt, attempts)).done
+        return result
+      },
+    })
+    if (checked.stopped && !lost) result = { ...result, kind: 'stopped' }
+    passed ||= checked.passed === true
+    // Only a task claimed with no check waits on its import alone: one whose check was taken away was held above.
+    if (tree && !checked.stopped && claimed.task.check === null) passed ||= await passImport(run, task, token, verifier, claimed.task.claim!.epoch, refsMoved)
+    await refsMoved()
+    clearInterval(renewing)
+    onKind?.(checked.hold ?? result.kind)
+    if (result.parsed.costUsd !== undefined) onCost?.(result.parsed.costUsd)
+    // What the judge's model used is the task's spend too: its tokens always, its dollars when the judge knew them.
+    const judged = spendOf(checked.used)
+    if (judged.cost !== undefined) onCost?.(judged.cost)
+    const after = await run.team.task(task)
+    const stillOurs = after?.state === 'claimed' && after.claim?.epoch === claimed.task.claim!.epoch
+    // A task that owed this runner a verdict and is completed without one is said, never taken as done: the clone is
+    // kept. Nor is a run that lost its claim ever done: on a board in a file, the agent may have written the loss.
+    const unverified = (lost || claimed.task.check !== null || tree !== null) && !passed && after?.state === 'completed'
+    if (unverified) {
+      if (!checked.unverified) await run.team.reply({ to: task, text: UNVERIFIED_REPLY }).catch(() => {})
+      run.io.err(`warning  #${task}  completed without this runner's verdict: see mu read ${task}`)
+    }
+    let outcome: string = unverified ? UNVERIFIED : lost && !passed ? 'claim_lost' : (after?.state ?? 'gone')
+    if (stillOurs) {
+      const settle = async () => {
+        // An agent that never started did no work: the task goes back, and nothing counts against it.
+        if (result.notStarted) return run.team.taskRelease({ id: task, token }).then(() => 'released')
+        // One muster stopped for a `commondir` it made, whose hold didn't land, is failed, never given back as if a person stopped it.
+        if (result.kind === 'stopped' && !planted) return run.team.taskRelease({ id: task, token }).then(() => 'released')
+        if (result.kind === 'idle_timeout') return failIdle(run.team, task, token, idleMs!).then(() => 'failed')
+        if (result.kind === 'quota' || result.kind === 'auth') {
+          return run.team.taskFail({ id: task, token, reason: `the agent stopped on ${result.kind === 'quota' ? 'a usage limit' : 'a sign-in error'}: ${result.parsed.error ?? 'see its log'}`.slice(0, 900), counts: false }).then(() => 'failed')
+        }
+        const why = result.kind === 'timeout' ? 'the agent ran out of time' : result.kind === 'ok' ? 'the agent ended without settling the task' : `the agent ended early (${result.kind}${result.code !== null ? `, exit ${result.code}` : ''})`
+        return run.team.taskFail({ id: task, token, reason: why }).then(() => 'failed')
+      }
+      outcome = await settle().catch(() => 'unsettled')
+    }
+    if (tree && planned && !lost) {
+      const closed = closeTree(planned.repo, tree, outcome === 'completed' && !moved)
+      if (closed.detail) run.io.err(`warning  #${task}  ${redact(closed.detail)}`)
+      await run.team.reply({ to: task, text: closed.text }).catch(() => {})
+    }
+    dropClaim(me, task)
+    const labels: Record<string, string> = {}
+    // What this run spent is added to what the task's earlier runs spent, so a task run again after a hold keeps both.
+    const spend: Spend = {
+      ...(result.parsed.costUsd !== undefined || costBefore > 0 || judged.cost !== undefined ? { cost: costBefore + (result.parsed.costUsd ?? 0) + (judged.cost ?? 0) } : {}),
+      ...(result.parsed.usage || tokensBefore > 0 || judged.tokens > 0 ? { tokens: tokensBefore + (result.parsed.usage ? result.parsed.usage.input + result.parsed.usage.output : 0) + judged.tokens } : {}),
+    }
+    await addSpend(run.team, task, spend).catch((error: Error) => run.io.err(`warning  #${task}  what this run spent wasn't added to its labels: ${redact(error.message)}`))
+    // A run that couldn't resume names the session it couldn't find: that one is not remembered again.
+    if (result.parsed.sessionId && result.kind !== 'bad_resume') {
+      labels.session = result.parsed.sessionId
+      labels.agent = agent.name
+    }
+    // A session the agent no longer has is forgotten, so the next run starts fresh instead of failing the same way.
+    if (result.kind === 'bad_resume') await run.team.label({ id: task, unset: ['session', 'agent'] }).catch(() => {})
+    if (Object.keys(labels).length) await run.team.label({ id: task, set: labels }).catch(() => {})
+    const document = { task, outcome, kind: result.kind, code: result.code, ...(result.parsed.sessionId ? { session: result.parsed.sessionId } : {}), ...(result.parsed.costUsd !== undefined ? { cost: result.parsed.costUsd } : {}), ...(result.parsed.usage ? { tokens: result.parsed.usage } : {}), ...(checked.used.length ? { judge: checked.used } : {}), log: result.stdoutPath, ...(lost ? { lost: true } : {}) }
+    print(run, document, () => [`${outcome}  #${task}  ${agent.name} ${result.kind}`, ...(spend.cost !== undefined ? [`cost   $${spend.cost.toFixed(4)}`] : []), `log    ${result.stdoutPath}`].join('\n'))
+    // A run muster stopped for a `commondir` it made fails as one that made it and exited.
+    if (planted) return 1
+    if (result.kind === 'stopped') return stopCode(run.io.stop)
+    return outcome === 'completed' ? 0 : 1
+  } finally {
+    // Nothing sandboxed outlives the agent to make one later: Claude Code's Linux sandbox runs each command under bwrap with
+    // --new-session, --die-with-parent and --unshare-pid, so it goes with its command and with Claude Code.
+    unwatch()
   }
-  if (tree && planned && !lost) {
-    const closed = closeTree(planned.repo, tree, outcome === 'completed' && !moved)
-    if (closed.detail) run.io.err(`warning  #${task}  ${redact(closed.detail)}`)
-    await run.team.reply({ to: task, text: closed.text }).catch(() => {})
-  }
-  dropClaim(me, task)
-  const labels: Record<string, string> = {}
-  // What this run spent is added to what the task's earlier runs spent, so a task run again after a hold keeps both.
-  const spend: Spend = {
-    ...(result.parsed.costUsd !== undefined || costBefore > 0 || judged.cost !== undefined ? { cost: costBefore + (result.parsed.costUsd ?? 0) + (judged.cost ?? 0) } : {}),
-    ...(result.parsed.usage || tokensBefore > 0 || judged.tokens > 0 ? { tokens: tokensBefore + (result.parsed.usage ? result.parsed.usage.input + result.parsed.usage.output : 0) + judged.tokens } : {}),
-  }
-  await addSpend(run.team, task, spend).catch((error: Error) => run.io.err(`warning  #${task}  what this run spent wasn't added to its labels: ${redact(error.message)}`))
-  // A run that couldn't resume names the session it couldn't find: that one is not remembered again.
-  if (result.parsed.sessionId && result.kind !== 'bad_resume') {
-    labels.session = result.parsed.sessionId
-    labels.agent = agent.name
-  }
-  // A session the agent no longer has is forgotten, so the next run starts fresh instead of failing the same way.
-  if (result.kind === 'bad_resume') await run.team.label({ id: task, unset: ['session', 'agent'] }).catch(() => {})
-  if (Object.keys(labels).length) await run.team.label({ id: task, set: labels }).catch(() => {})
-  const document = { task, outcome, kind: result.kind, code: result.code, ...(result.parsed.sessionId ? { session: result.parsed.sessionId } : {}), ...(result.parsed.costUsd !== undefined ? { cost: result.parsed.costUsd } : {}), ...(result.parsed.usage ? { tokens: result.parsed.usage } : {}), ...(checked.used.length ? { judge: checked.used } : {}), log: result.stdoutPath, ...(lost ? { lost: true } : {}) }
-  print(run, document, () => [`${outcome}  #${task}  ${agent.name} ${result.kind}`, ...(spend.cost !== undefined ? [`cost   $${spend.cost.toFixed(4)}`] : []), `log    ${result.stdoutPath}`].join('\n'))
-  // A run muster stopped for a `commondir` it made fails as one that made it and exited.
-  if (planted) return 1
-  if (result.kind === 'stopped') return stopCode(run.io.stop)
-  return outcome === 'completed' ? 0 : 1
 }
 
 /** `mu worktrees`: the task worktrees of the repository here, and `prune` for those of tasks that are over. */
