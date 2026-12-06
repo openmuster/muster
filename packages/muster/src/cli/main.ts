@@ -2309,7 +2309,7 @@ function hostHeld(boardDir: string, also: readonly (string | undefined)[]): stri
 
 /**
  * The git folders of the worktree `path` is in, read from its files, without running git: the folder its `.git` file names
- * (`gitdir:`), the common git folder that one names (`commondir`), where the hooks `git worktree add` runs and the config live, and
+ * (`gitdir:`), the common git folder that one names (`commondir`), where the config `git worktree add` reads lives, and
  * that folder's repository. In a main checkout, its `.git` folder and the checkout. None outside a repository.
  */
 function gitFolders(path: string): string[] {
@@ -2341,7 +2341,7 @@ function gitFolders(path: string): string[] {
  * - the module `MUSTER_MODULE` names, which `mu daemon` and `mu serve` set to the one they run for their workers and watchers;
  * - with `--task-worktree`, the `--cwd` given (git runs there to find the repository, so it is checked before git is) and, once
  *   `planned` has it, the repository;
- * - the repository `--worktree` names, and its git folders (`git worktree add` runs its hooks);
+ * - the repository `--worktree` names, and its git folders (`git worktree add` reads its config, and a filter it names runs);
  * - each `PATH` folder, where muster's git, the check and the next run's agent are found.
  */
 function hostPaths(run: Run, parsed: Parsed, planned?: TreePlan | null): (string | undefined)[] {

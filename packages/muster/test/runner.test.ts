@@ -333,7 +333,7 @@ describe('mu run', () => {
     expect((await task(dir)).state).toBe('ready')
   }, 20_000)
 
-  it('can give the agent a git worktree of its own on a new branch', async () => {
+  it("can give the agent a git worktree of its own on a new branch, and runs none of the repository's hooks to add it", async () => {
     const dir = tempDir()
     const repo = join(dir, 'repo')
     mkdirSync(repo)
@@ -342,12 +342,20 @@ describe('mu run', () => {
     writeFileSync(join(repo, 'README.md'), 'hi')
     git('add', '.')
     git('commit', '-q', '-m', 'init')
-    const env = fakes(dir, {})
+    // A hook git runs when it adds a worktree. Adding one by hand runs it.
+    const marker = join(dir, 'hook-ran')
+    writeFileSync(join(repo, '.git', 'hooks', 'post-checkout'), `#!/bin/sh\ntouch ${marker}\n`, { mode: 0o755 })
+    git('worktree', 'add', '-q', '-b', 'probe', join(dir, 'probe'))
+    expect(existsSync(marker)).toBe(true)
+    rmSync(marker)
+    // A git folder named in the environment is not the repository's, and is no git folder at all.
+    const env = { ...fakes(dir, {}), GIT_DIR: join(dir, 'nowhere') }
     await cli(dir, ['tasks', 'create', 'work', 't'])
     const tree = join(dir, 'wt-task-1')
     await cli(dir, ['run', '1', '--cwd', tree, '--worktree', repo, '--branch', 'task-1', '--', 'sh', '-c', `cat >/dev/null; git branch --show-current > ${dir}/branch.txt; pwd -P > ${dir}/pwd.txt; mu tasks complete $MUSTER_TASK ok >/dev/null`], { env })
     expect(readFileSync(join(dir, 'branch.txt'), 'utf8').trim()).toBe('task-1')
     expect(existsSync(join(tree, 'README.md'))).toBe(true)
+    expect(existsSync(marker)).toBe(false)
   })
 
   it('refuses an agent it does not know, and bypass is never the default', async () => {

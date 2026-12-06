@@ -1,10 +1,10 @@
 import { spawn } from 'node:child_process'
-import { execFileSync } from 'node:child_process'
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import type { Agent, ExitKind, Parsed, PermissionMode } from './agents.ts'
 import { idleWatch } from './idle.ts'
 import { agentLogs } from './logs.ts'
+import { addWorktree } from './worktrees.ts'
 
 export type RunRequest = {
   agent: Agent
@@ -84,7 +84,7 @@ export function agentEnv(agent: Agent, request: Pick<RunRequest, 'env' | 'envAll
 export function ensureWorktree(cwd: string, worktree: NonNullable<RunRequest['worktree']>) {
   if (existsSync(join(cwd, '.git'))) return
   mkdirSync(dirname(cwd), { recursive: true })
-  execFileSync('git', ['-C', worktree.repo, 'worktree', 'add', '-b', worktree.branch, cwd, ...(worktree.from ? [worktree.from] : [])], { stdio: ['ignore', 'pipe', 'pipe'] })
+  addWorktree(worktree.repo, worktree.branch, cwd, worktree.from)
 }
 
 /** Runs an agent to its end in its own process group, and says how it ended. */
