@@ -14,14 +14,23 @@ const real = (path: string) => {
   }
 }
 
-/** Whether `path` is one of `trees`, or inside one, after links are followed on both. */
+/**
+ * Whether `path` is one of `trees`, or inside one, each as given and as it really is, links followed. A path given inside a tree goes
+ * through it wherever it leads: whoever writes the tree chooses where a link there points, and can point it elsewhere before the
+ * program is started.
+ */
 export function insideAny(path: string, trees: string[], platform: string = process.platform): boolean {
   const paths = platform === 'win32' ? win32 : posix
-  const at = real(path)
-  return trees.some((tree) => {
-    const inside = paths.relative(real(tree), at)
-    return inside === '' || (inside !== '..' && !inside.startsWith(`..${paths.sep}`) && !paths.isAbsolute(inside))
-  })
+  const forms = (one: string) => [paths.resolve(one), real(one)]
+  const at = forms(path)
+  return trees.some((tree) =>
+    forms(tree).some((top) =>
+      at.some((one) => {
+        const inside = paths.relative(top, one)
+        return inside === '' || (inside !== '..' && !inside.startsWith(`..${paths.sep}`) && !paths.isAbsolute(inside))
+      }),
+    ),
+  )
 }
 
 /** A variable of `from` by name, as the system reads it: Windows reads `Path` for `PATH`. */
