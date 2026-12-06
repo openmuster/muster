@@ -237,11 +237,14 @@ repository's git folder. muster refuses any other wherever it meets one,
 and runs no git there. It guards three points, on every platform:
 
 - **Before the claim:** a git folder that has one already refuses the run
-  with `commondir_unsafe` and exit 2. The error names the file and the
-  command that deletes it.
-- **While the run lasts:** muster watches for one. It stops the agent the
-  moment it sees one, and removes the file once the agent has exited. It
-  gives the git folder its write bit back first, in case the agent took it.
+  with `commondir_unsafe` and exit 2. That holds for any run on this
+  machine, whatever its flags. muster looks in the working folder, the
+  `--worktree` folder and the `--task-worktree` repository. The error names
+  the file and the command that deletes it.
+- **While the run lasts:** muster watches for one. The moment it sees one,
+  it deletes the file and kills the agent at once. A folder, or a file in a
+  git folder the agent made read-only, it removes once the agent has
+  exited. It gives that git folder its write bit back first.
 - **Before each step:** muster looks again before each git command or check
   it runs there. Its own git reaches your repository through a git folder
   of its own, so a file made after that look is never followed.
@@ -480,7 +483,7 @@ Use something else when:
 | `sandbox_unavailable` naming a Claude Code version | Claude Code is older than 2.1.336. Run `claude update` |
 | `sandbox_unavailable` naming git's config or an include | git can't list the folder's config, or can't expand the name in one of its includes, read now or not. The cause can be a line it can't parse, includes nested more than 10 deep, or a name such as `~ada/` for a user this machine doesn't have. muster can't tell which file git would read, so it gives the task back. Fix the config or the include |
 | `sandbox_cwd_has_secrets` | The working folder is your home folder, or holds or sits inside a folder of your secrets. Pass the repository's folder with `--cwd <repo>` |
-| A task blocked with the kind `commondir_created` | On Linux, the agent created `.git/commondir` in its repository. muster stopped the agent, removed the file, and ran no git and no check there. `mu run` exited 1, or 130/143 when you stopped it. If muster couldn't remove the file, its stderr gives the command that deletes it: run that before any git there. Then run `mu tasks unblock <id>` |
+| A task blocked with the kind `commondir_created` | On Linux, the agent created `.git/commondir` in its repository. muster removed the file, killed the agent, and ran no git and no check there. `mu run` exited 1, or 130/143 when you stopped it. If muster couldn't remove the file, its stderr gives the command that deletes it: run that before any git there. Then run `mu tasks unblock <id>` |
 | `commondir_unsafe` from `mu run`, or a task blocked with that kind | A git folder there has a `commondir` file git never makes. muster ran no git there. Delete the file with the command `mu run` printed. Then run again, or `mu tasks unblock <id>` |
 | `npm install` can't reach the registry | The registry isn't open. Add `--allow-host registry.npmjs.org` |
 | `git push` fails | Your keys and credentials are closed to the agent. Push from your own shell after the run, once you have reviewed the diff: a `pre-push` hook can run files the agent changed. `git push --no-verify` skips that hook |

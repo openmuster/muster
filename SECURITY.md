@@ -327,10 +327,12 @@ Replace it anyway. Where everything muster keeps lives is on
   - On Linux, the sandbox can't stop the agent from creating
     `.git/commondir` in a repository that isn't a linked worktree. That
     file points git at the config and hooks of a folder the agent chose.
-    muster refuses any `commondir` git wouldn't make, before the claim and
-    before each git command it runs. During a run it stops the agent the
-    moment it sees one, removes the file once the agent has exited, and
-    fails the run. A file it can't remove refuses every later run there.
+    muster refuses any `commondir` git wouldn't make, before the claim of
+    any local run and before each git command it runs. During a run it
+    deletes the file the moment it sees one, kills the agent at once, and
+    fails the run. A folder, or a file in a folder the agent made
+    read-only, it removes once the agent has exited. A file it can't
+    remove refuses every later run there.
     For that instant, git you run yourself in that repository could follow
     it. To be safe, don't run git there until the run ends. On Linux, run
     one sandboxed run at a time in a repository's own checkout. Task clones
