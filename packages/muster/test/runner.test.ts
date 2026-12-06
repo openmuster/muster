@@ -103,6 +103,50 @@ describe('mu run', () => {
     expect(readFileSync(join(dir, 'prompt.txt'), 'utf8')).toContain('This is round 2')
   })
 
+  it("a sandboxed agent may write the board's folder and its claims, never the config folder that holds board.ts and keys", async () => {
+    const dir = tempDir()
+    const env = fakes(dir, { codex: [`cat >/dev/null; echo "$@" > ${dir}/codex.args`, 'mu tasks complete $MUSTER_TASK "done" >/dev/null', `echo '{"type":"turn.completed","usage":{}}'`].join('\n') })
+    await cli(dir, ['tasks', 'create', 'work', 't'])
+    const run = await cli(dir, ['run', '1', '--agent', 'codex', '--cwd', dir], { env })
+    expect(run.code).toBe(0)
+    const args = readFileSync(join(dir, 'codex.args'), 'utf8')
+    expect(args).toContain(`--add-dir ${join(dir, 'config', 'claims')}`)
+    expect(args).not.toMatch(new RegExp(`--add-dir ${join(dir, 'config').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}( |$)`, 'm'))
+    expect(existsSync(join(dir, 'config', 'claims'))).toBe(true)
+    expect(await task(dir)).toMatchObject({ state: 'completed' })
+  })
+
+  it("refuses, before it claims, a confined run whose board's folder holds what muster runs outside the agent: the config folder, the home folder, MUSTER_MODULE", async () => {
+    const dir = tempDir()
+    const env = fakes(dir, { codex: [`cat >/dev/null; touch ${dir}/codex.ran`, 'mu tasks complete $MUSTER_TASK "done" >/dev/null', `echo '{"type":"turn.completed","usage":{}}'`].join('\n') })
+    const module = join(dir, 'modules', 'board.ts')
+    for (const [board, extra] of [[join(dir, 'config'), {}], [dir, {}], [join(dir, 'modules'), { MUSTER_MODULE: module }]] as const) {
+      const at = { ...env, MUSTER_DIR: board, ...extra }
+      await cli(dir, ['tasks', 'create', 'work', 't'], { env: at })
+      const run = await cli(dir, ['run', '1', '--agent', 'codex', '--cwd', dir], { env: at })
+      expect(run.code, board).toBe(2)
+      expect(run.stderr).toMatch(/The board's folder .* holds .*, which a confined agent may then write/)
+      expect(existsSync(join(dir, 'codex.ran'))).toBe(false)
+      expect(JSON.parse((await cli(dir, ['tasks', '--state', 'all', '--json'], { env: at })).stdout).tasks[0]).toMatchObject({ state: 'ready' })
+    }
+    // With --task-worktree, a board's folder that holds the repository: the agent could write what only muster writes there.
+    const work = join(dir, 'work')
+    mkdirSync(work)
+    const repo = join(work, 'web')
+    mkdirSync(repo)
+    for (const args of [['init', '-q', '-b', 'main'], ['-c', 'user.email=ada@example.com', '-c', 'user.name=Ada', '-c', 'commit.gpgsign=false', 'commit', '-q', '--allow-empty', '-m', 'first']]) execFileSync('git', ['-C', repo, ...args], { stdio: 'pipe' })
+    const inRepo = { ...env, MUSTER_DIR: work }
+    await cli(dir, ['tasks', 'create', 'work', 't'], { env: inRepo })
+    const refused = await cli(dir, ['run', '1', '--agent', 'codex', '--cwd', repo, '--task-worktree'], { env: inRepo })
+    expect(refused.code).toBe(2)
+    expect(refused.stderr).toMatch(/The board's folder .* holds .*work\/web, which a confined agent may then write/)
+    expect(existsSync(join(dir, 'codex.ran'))).toBe(false)
+    // Run with --bypass-permissions, the agent may write anything already: nothing is refused.
+    const bypass = await cli(dir, ['run', '1', '--agent', 'codex', '--cwd', dir, '--bypass-permissions'], { env: { ...env, MUSTER_DIR: join(dir, 'config') } })
+    expect(bypass.code).toBe(0)
+    expect(existsSync(join(dir, 'codex.ran'))).toBe(true)
+  })
+
   it('the agent\'s environment is clean, plus what a runner names for the place it runs in', async () => {
     const dir = tempDir()
     const env = fakes(dir, { claude: [`env > ${dir}/env.txt`, 'mu tasks complete $MUSTER_TASK "done" >/dev/null', `echo '{"type":"result","subtype":"success","is_error":false}'`].join('\n') })
