@@ -396,6 +396,9 @@ describe('mu run', () => {
       [join(config, 'keys'), 'lies inside'],
     ]
     for (const [cwd, relation] of cases) await refused(await cli(dir, ['run', '1', '--agent', 'codex', '--cwd', cwd, '--json'], { env }), [message(cwd, relation), named])
+    // On any board: one over HTTP is refused too, before it is asked anything. This address answers nothing.
+    const remote = { ...env, MUSTER_DIR: '', MUSTER_URL: 'http://127.0.0.1:9', MUSTER_TOKEN: 'mt_x', MUSTER_INSECURE_HTTP: '1' }
+    await refused(await cli(dir, ['run', '1', '--agent', 'codex', '--cwd', dir, '--json'], { env: remote }), [message(dir, 'holds'), named])
     // Your home folder holds muster's config folder by default, and the hint says so, of the home folder alone.
     const home = join(dir, '.config', 'muster')
     const byDefault = await cli(dir, ['run', '1', '--agent', 'codex', '--cwd', dir, '--json'], { env: { ...env, MUSTER_CONFIG: undefined } })
