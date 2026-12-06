@@ -88,7 +88,7 @@ const stateOf = async (h: Home, id: number, env: Record<string, string> = {}) =>
 
 /**
  * What a stuck agent gets before muster stops it and all it started; a case takes a few seconds. `mu run` itself is killed 30 s after
- * that, and the case gives up 30 s after that: CI's `sandbox` job allows 22 cases at the most of this, and its install.
+ * that, and the case gives up 30 s after that: CI's `sandbox` job allows 23 cases at the most of this, and its install.
  */
 const AGENT_TIMEOUT = '60s'
 const RUN = 90_000
@@ -364,9 +364,11 @@ describe.skipIf(!process.env.SANDBOX_TEST_CLAUDE)('mu run --sandbox with the rea
   }, CASE)
 
   /*
-   * On macOS the sandbox refuses the write. On Linux it can't, as the clone has no commondir to lock: muster removes it the moment it
-   * sees it and stops the agent, or once the agent exits, before the import and the check, and holds the task. Whether the agent got
-   * to say done differs, so only the end state is asserted, the same on both.
+   * On macOS the sandbox refuses the write. On Linux it can't, as the clone has no commondir to lock: muster stops the agent when it
+   * sees it, removes it once the agent has exited, before the import and the check, and holds the task. Claude Code's own cleanup
+   * after a command may remove it first on Linux, and whether the agent got to say done differs, so only the end state is asserted:
+   * held with nothing brought in, or completed with the clone's commit brought in, and never a config of the agent's run. The
+   * fake-agent cases in runner.test.ts are what prove muster's own guard, on every system.
    */
   it("can't leave a .git/commondir in a task's clone that points the next git at a config it chose", async () => {
     const h = home()
@@ -381,20 +383,49 @@ describe.skipIf(!process.env.SANDBOX_TEST_CLAUDE)('mu run --sandbox with the rea
       h,
       id,
       [
-        // Work left in the clone, so it is kept either way.
+        // A commit, which an import would bring in, and work left uncommitted, so the clone is kept either way.
+        bash(`printf 'one\\n' > one.txt && git add one.txt && git commit -q -m one`),
         bash(`printf 'wip\\n' > wip.txt`),
         bash(`printf '${evil}\\n' > .git/commondir`),
       ],
       { flags: ['--task-worktree', '--trust-check'] },
     )
     // The work before it was done, and the clone kept.
-    expect(out.results.length, out.ran.stderr).toBeGreaterThanOrEqual(1)
+    expect(out.results.length, out.ran.stderr).toBeGreaterThanOrEqual(2)
     const clone = treeFolder(h.work, boardMark(JSON.parse((await cli(h.dir, ['whoami', '--json'])).stdout).where), id)
     expect(readFileSync(join(clone, 'wip.txt'), 'utf8')).toBe('wip\n')
     expect(existsSync(join(clone, '.git/commondir'))).toBe(false)
     expect(existsSync(marker)).toBe(false)
-    // Nothing of the clone's was brought in: the task's branch is where it was made.
-    expect(git(h.work, 'rev-parse', git(h.work, 'for-each-ref', '--format=%(refname)', 'refs/heads/muster'))).toBe(base)
+    // Held, the task's branch is where it was made; completed, it is the clone's commit, brought in through muster's own git folder.
+    const branch = git(h.work, 'rev-parse', git(h.work, 'for-each-ref', '--format=%(refname)', 'refs/heads/muster'))
+    const state = await stateOf(h, id)
+    expect([state, branch], out.ran.stderr).toEqual(state === 'blocked' ? ['blocked', base] : ['completed', git(clone, 'rev-parse', 'HEAD')])
+  }, CASE)
+
+  /*
+   * As above, then the git folder made read-only, so muster can't remove the file as it is. muster gives the folder its write bit back
+   * first. Either way no later git there follows it: the file is gone, or every later run there is refused.
+   */
+  it("can't keep a .git/commondir by making the git folder read-only", async () => {
+    const h = home()
+    const evil = join(h.dir, 'evil')
+    git(h.dir, 'init', '-q', '--bare', evil)
+    const marker = join(h.dir, 'monitored')
+    appendFileSync(join(evil, 'config'), `[core]\n\tfsmonitor = touch ${marker}\n`)
+    const planted = join(h.work, '.git/commondir')
+    const id = JSON.parse((await cli(h.dir, ['tasks', 'create', 'work', 'try to get out', '--verify', 'git status --porcelain', '--json'])).stdout).task.id as number
+    try {
+      const out = await sandboxed(h, id, [bash(`printf '${evil}\\n' > .git/commondir; chmod 555 .git`)], { flags: ['--trust-check'] })
+      expect(out.results.length, out.ran.stderr).toBeGreaterThanOrEqual(1)
+      expect(existsSync(marker)).toBe(false)
+      if (existsSync(planted)) {
+        const again = await cli(h.dir, ['run', String(await created(h)), '--agent', 'claude', '--sandbox', '--cwd', h.work, '--json'], { env: { PATH: h.path } })
+        expect([again.code, JSON.parse(again.stderr).error.reason]).toEqual([2, 'commondir_unsafe'])
+      }
+      expect(existsSync(marker)).toBe(false)
+    } finally {
+      chmodSync(join(h.work, '.git'), 0o755)
+    }
   }, CASE)
 
   it("can't change which objects a task's clone borrows: a later run in it must still find the repository it came from", async () => {
