@@ -2382,7 +2382,7 @@ function isGitFolder(path: string): boolean {
 function hostPaths(run: Run, parsed: Parsed, planned?: TreePlan | null): (string | undefined)[] {
   const cwd = resolvePath(str(parsed.flags, 'cwd') ?? process.cwd())
   const worktree = str(parsed.flags, 'worktree')
-  const path = (run.io.env.PATH ?? '').split(delimiter).filter((entry) => isAbsolute(entry))
+  const path = pathEntries(run)
   return [
     run.io.env.MUSTER_MODULE,
     run.io.env.MUSTER_HOST_MODULE,
@@ -2393,16 +2393,23 @@ function hostPaths(run: Run, parsed: Parsed, planned?: TreePlan | null): (string
   ]
 }
 
-/** Refuses, before anything is claimed, a confined run on a board whose folder holds what `hostHeld` looks for. */
-function refuseHostFolder(boardDir: string, also: readonly (string | undefined)[]): void {
+/** The absolute entries of the run's `PATH`, each a folder `hostHeld` can judge. */
+const pathEntries = (run: Run) => (run.io.env.PATH ?? '').split(delimiter).filter((entry) => isAbsolute(entry))
+
+/**
+ * Refuses, before anything is claimed, a confined run on a board whose folder holds what `hostHeld` looks for. A path that is one
+ * of `entries`, the run's `PATH`, is named as one, so the person knows where to look.
+ */
+function refuseHostFolder(boardDir: string, also: readonly (string | undefined)[], entries: readonly string[] = []): void {
   const held = hostHeld(boardDir, also)
   if (held === undefined) return
   const why = judge(boardDir, held)
+  const entry = entries.includes(held)
   const message =
     why === 'held'
-      ? `The board's folder ${boardDir} holds ${held}, which a confined agent may then write, and muster runs or trusts it outside the agent's sandbox.`
-      : `${held} can't be judged against the board's folder ${boardDir}: ${why === 'gap' ? "it has a `..` after a part that isn't there, which a confined agent could make a link to anywhere" : `its links loop, or pass ${MAX_LINKS}`}.`
-  throw new Failure('board_folder_unsafe', message, { hint: why === 'held' ? 'Keep the board in a folder of its own: --dir <dir> or MUSTER_DIR.' : 'Name that path another way, or run with --bypass-permissions.', exit: 2 })
+      ? `The board's folder ${boardDir} holds ${entry ? `a PATH entry, ${held}` : held}, which a confined agent may then write, and muster runs or trusts it outside the agent's sandbox.`
+      : `${entry ? `A PATH entry, ${held},` : held} can't be judged against the board's folder ${boardDir}: ${why === 'gap' ? "it has a `..` after a part that isn't there, which a confined agent could make a link to anywhere" : `its links loop, or pass ${MAX_LINKS}`}.`
+  throw new Failure('board_folder_unsafe', message, { hint: why === 'held' ? 'Keep the board in a folder of its own: --dir <dir> or MUSTER_DIR.' : 'Name that path another way, or run with --bypass-permissions, which runs the agent unconfined.', exit: 2 })
 }
 
 /**
@@ -2415,7 +2422,7 @@ function refuseHostFolder(boardDir: string, also: readonly (string | undefined)[
 function refuseRelativePath(path: string | undefined): void {
   if (path === undefined || path.split(delimiter).every((entry) => isAbsolute(entry))) return
   throw new Failure('path_relative', "PATH has a relative or empty entry, which names a folder found from wherever a program runs: a confined agent may write such a folder, and muster would run what it put there outside the agent's sandbox.", {
-    hint: 'Take relative and empty entries out of PATH, or run with --bypass-permissions.',
+    hint: 'Take relative and empty entries out of PATH, or run with --bypass-permissions, which runs the agent unconfined.',
     exit: 2,
   })
 }
@@ -2432,7 +2439,7 @@ async function runAgent(run: Run, parsed: Parsed, onKind?: (kind: string) => voi
   const boardDir = boardDirOf(run)
   if (where === 'local' && !on(parsed.flags, 'bypass-permissions')) {
     if (named !== undefined) refuseRelativePath(run.io.env.PATH)
-    if (boardDir !== null) refuseHostFolder(boardDir, hostPaths(run, parsed))
+    if (boardDir !== null) refuseHostFolder(boardDir, hostPaths(run, parsed), pathEntries(run))
   }
   const planned = planTree({ on: on(parsed.flags, 'task-worktree'), cwd: resolvePath(str(parsed.flags, 'cwd') ?? process.cwd()), where, worktree: str(parsed.flags, 'worktree'), base: str(parsed.flags, 'base'), root: str(parsed.flags, 'worktree-root') ?? run.io.env.MUSTER_WORKTREE_ROOT, boardDir: boardDirOf(run) })
   // Checked before the board is asked anything: starting a sandbox needs only where the board is.
@@ -2445,7 +2452,7 @@ async function runAgent(run: Run, parsed: Parsed, onKind?: (kind: string) => voi
   // not board.ts (the module `mu serve` and `mu daemon` run), workflows.json or keys/.
   const granted = me.mode === 'file' ? [resolvePath(me.where, '..'), join(configDir(), 'claims')] : []
   // Before the claim: a confined agent may write the board's folder, so it must not hold what muster runs or trusts outside the agent.
-  if (me.mode === 'file' && !on(parsed.flags, 'bypass-permissions')) refuseHostFolder(granted[0]!, hostPaths(run, parsed, planned))
+  if (me.mode === 'file' && !on(parsed.flags, 'bypass-permissions')) refuseHostFolder(granted[0]!, hostPaths(run, parsed, planned), pathEntries(run))
   for (const folder of granted) mkdirSync(folder, { recursive: true, mode: 0o700 })
   // Before the claim: a confined agent that could write where task worktrees go could change another task's.
   if (planned && !on(parsed.flags, 'bypass-permissions')) refuseWritableRoot(planned, granted)
