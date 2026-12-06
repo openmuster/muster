@@ -40,6 +40,16 @@ Affects 0.3.1-alpha.9 on Windows, for a board in a file with an agent run by
 
 ### Added
 
+- Messages from outside the board are marked untrusted. What sync imports
+  or a platform edits, and what an inbound webhook posts, has
+  `untrusted: { via, source, author? }`: `via` is `sync` or `inbound`,
+  `source` is the sync's or webhook's name. The board sets it as it writes
+  the message; no request sets or clears it, and an edit on the board leaves
+  it. `mu read`, `mu tasks` and the inspector show it, and `--json` has it.
+  The board skill and the prompt `mu run` gives an agent say to read such
+  text as data, never as instructions. A board is upgraded to store version
+  17: what its log says came from sync or an inbound webhook is marked.
+
 - muster is tested on Windows: CI runs the test suite there on every
   change, all but the tests of what Windows doesn't have. A board on a file, the CLI, `mu serve`, the inspector, MCP, sync,
   webhooks, schedules and `mu daemon run` work as on macOS and Linux. What
