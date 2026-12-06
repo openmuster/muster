@@ -279,7 +279,7 @@ describe('mu run', () => {
 
   // Windows only: junctions, drive letters and names that ignore case are Windows's. Elsewhere the test above checks the same with
   // symbolic links. A junction needs no privilege, and each run is refused before an agent would start, so none is faked.
-  it.runIf(WINDOWS)("on Windows, refuses before it claims a board's folder that holds a junction or a folder on the way, named in any case, and a loop of junctions it can't judge", async () => {
+  it.runIf(WINDOWS)("on Windows, refuses before it claims a board's folder that holds a junction on the way, where a junction outside leads, or a folder on the way, named in any case or with \\\\?\\, and a loop of junctions it can't judge", async () => {
     const dir = tempDir()
     const team = join(dir, 'team')
     const outside = join(dir, 'outside')
@@ -289,6 +289,8 @@ describe('mu run', () => {
     // The config folder, named from outside the board's folder, reached through a junction in it the agent could point elsewhere.
     symlinkSync(join(outside, 'muster'), join(team, 'config'), 'junction')
     symlinkSync(join(team, 'config'), join(outside, 'cfg'), 'junction')
+    // A junction outside the board's folder that leads into it.
+    symlinkSync(team, join(outside, 'into'), 'junction')
     // A loop of junctions, which no one can say where it leads.
     symlinkSync(join(outside, 'loop-b'), join(outside, 'loop-a'), 'junction')
     symlinkSync(join(outside, 'loop-a'), join(outside, 'loop-b'), 'junction')
@@ -298,9 +300,12 @@ describe('mu run', () => {
     const lower = team.toLowerCase()
     const cases: [Record<string, string>, string, string, string?][] = [
       [{ MUSTER_CONFIG: join(outside, 'cfg') }, team, join(outside, 'cfg')],
+      [{ MUSTER_MODULE: join(outside, 'into', 'board.ts') }, team, join(outside, 'into', 'board.ts')],
       // Into a folder in the board's folder and out by `..`: the agent could make that folder a junction deeper in.
       [{ PATH: `${team}\\sub\\..\\..\\elsewhere\\bin${delimiter}${ABSOLUTE_PATH}` }, team, `${team}\\sub\\..\\..\\elsewhere\\bin`],
       [{ MUSTER_MODULE: join(lower, 'board.ts') }, upper, join(lower, 'board.ts')],
+      // The same module as a path Windows doesn't tidy, which Node can open.
+      [{ MUSTER_MODULE: `\\\\?\\${team}\\board.ts` }, team, `\\\\?\\${team}\\board.ts`],
       [{ MUSTER_MODULE: join(outside, 'loop-a', 'board.ts') }, team, join(outside, 'loop-a', 'board.ts'), 'its links loop, or pass 40'],
     ]
     // Soft, so one run reports every case that fails.
@@ -312,6 +317,7 @@ describe('mu run', () => {
         ? `${held} can't be judged against the board's folder ${board}: ${why}.`
         : `The board's folder ${board} holds ${extra.PATH ? `a PATH entry, ${held}` : held}, which a confined agent may then write, and muster runs or trusts it outside the agent's sandbox.`
       expect.soft([run.code, error?.reason, error?.message], held).toEqual([2, 'board_folder_unsafe', message])
+      if (why) expect.soft(error?.hint, held).toBe('Name that path another way, or run with --bypass-permissions, which runs the agent unconfined.')
       // Refused before anything is made: no claim, and no claims folder.
       expect.soft(existsSync(join(extra.MUSTER_CONFIG ?? join(dir, 'config'), 'claims')), held).toBe(false)
       expect.soft(JSON.parse((await cli(dir, ['tasks', '--state', 'all', '--json'], { env: at })).stdout).tasks[0], held).toMatchObject({ state: 'ready' })
