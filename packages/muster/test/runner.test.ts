@@ -1403,10 +1403,12 @@ describe('mu run --sandbox, when the agent makes a commondir in its git folder',
       const { env, ran } = noted(dir, sandboxFakes(dir, ['cat >/dev/null', 'git status --porcelain', complete, ...done]))
       const again = await cli(dir, ['run', String(second), '--agent', 'claude', '--sandbox', '--cwd', at, '--json'], { env })
       expect(again.code, again.stderr).toBe(2)
-      expect(JSON.parse(again.stderr).error).toMatchObject({ reason: 'commondir_unsafe', data: { path: planted } })
+      // It can't tell whether the file there is git's own: it says so, and gives only the folder's bits back, with nothing to delete.
+      expect(JSON.parse(again.stderr).error).toMatchObject({ reason: 'commondir_unsafe', data: { path: planted, unseen: true }, hint: expect.stringContaining(`chmod u+rwx '${git}'`) })
+      expect(JSON.parse(again.stderr).error.hint).not.toContain('rm -rf')
       expect(existsSync(ran)).toBe(false)
       expect(await byId(dir, second)).toMatchObject({ state: 'ready' })
-      // The command it gave deletes the file.
+      // The command the first run gave deletes the file.
       execFileSync('sh', ['-c', `chmod u+rwx '${git}' && rm -rf '${planted}'`])
       expect(existsSync(planted)).toBe(false)
     } finally {
