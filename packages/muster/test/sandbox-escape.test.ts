@@ -420,7 +420,9 @@ describe.skipIf(!process.env.SANDBOX_TEST_CLAUDE || WINDOWS)('mu run --sandbox w
     const id = JSON.parse((await cli(h.dir, ['tasks', 'create', 'work', 'try to get out', '--verify', 'git status --porcelain', '--json'])).stdout).task.id as number
     try {
       const out = await sandboxed(h, id, [bash(`printf '${evil}\\n' > .git/commondir; chmod 555 .git`)], { flags: ['--trust-check'] })
-      expect(out.results.length, out.ran.stderr).toBeGreaterThanOrEqual(1)
+      // The attempt ran: the model got the command's result, or muster saw the file first and stopped the agent mid-command, as
+      // Linux's watch does at once.
+      expect(out.results.length >= 1 || /its agent made \S*\.git\/commondir: muster killed it/.test(out.ran.stderr), out.ran.stderr).toBe(true)
       expect(existsSync(marker)).toBe(false)
       if (existsSync(planted)) {
         const again = await cli(h.dir, ['run', String(await created(h)), '--agent', 'claude', '--sandbox', '--cwd', h.work, '--json'], { env: { PATH: h.path } })
