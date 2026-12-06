@@ -201,9 +201,14 @@ article { padding: ${s(2.5)} ${s(4)}; }
 .labels { display: flex; gap: ${s(1.5)}; align-items: center; margin-top: ${s(1)}; color: var(--dim); flex-wrap: wrap; }
 /* In the pane a label is shown whole: a long value wraps. A row cuts it short, whole in its tooltip. */
 .labels code { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
+/* A run's transcript: under the thread, collapsed, in the dim ink until opened. Its lines wrap, so nothing scrolls sideways. */
+.transcript { padding: ${s(2.5)} ${s(4)}; border-top: var(--hairline) solid var(--line); color: var(--dim); font-size: var(--text-xs); }
+.transcript summary { cursor: pointer; overflow-wrap: anywhere; }
+.transcript .note { margin: ${s(2)} 0 0; }
+.transcript pre { margin: ${s(1)} 0 0; font: inherit; color: var(--fg); white-space: pre-wrap; overflow-wrap: anywhere; }
 
 ${hover} { nav a:hover, nav button.ask:hover, nav button.find:hover, .row:hover, .thread:hover, .icon:hover { background: var(--hover); transition-duration: 0s; } .tabs a:hover { color: var(--fg); } }
-@media (pointer: coarse) { nav a, nav button.ask, nav button.find, .tabs a, .row, .welcome .copy, .actions button, .palette [role="option"] { min-height: var(--tap); } :root { --actions-h: calc(var(--tap) + ${s(2)}); } .icon { width: var(--tap); height: var(--tap); } input, textarea, select { font-size: var(--text-base); } }
+@media (pointer: coarse) { nav a, nav button.ask, nav button.find, .tabs a, .row, .welcome .copy, .actions button, .palette [role="option"], .transcript summary { min-height: var(--tap); } :root { --actions-h: calc(var(--tap) + ${s(2)}); } .icon { width: var(--tap); height: var(--tap); } input, textarea, select { font-size: var(--text-base); } }
 ${sm} {
   aside { position: static; width: var(--sidebar-w); flex: none; transform: none; visibility: visible; transition: none; }
   .scrim, .burger { display: none; }
