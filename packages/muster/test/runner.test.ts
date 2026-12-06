@@ -2393,6 +2393,34 @@ describe.skipIf(WINDOWS)('mu run with outside text', () => {
     }
   }, 30_000)
 
+  it("a run that synced text sandboxes is held as path_relative when PATH has a relative or empty entry, as --sandbox would refuse it, and its agent never starts", async () => {
+    const dir = tempDir()
+    const at = gitRepo(dir)
+    const board = await synced(dir)
+    try {
+      const env = notesArgs(dir)
+      const reason = "its thread has text from gh:user:nico, and its PATH has a relative or empty entry, which names a folder found from wherever a program runs: a confined agent may write such a folder, and muster would run what it put there outside the agent's sandbox. Take relative and empty entries out of PATH, or run it with --trust-external."
+      // `.`, and an empty entry (a doubled separator), each the folder a program runs in.
+      for (const path of [`.${delimiter}${env.PATH}`, `${env.PATH}${delimiter}${delimiter}/usr/bin`]) {
+        const made = await board.task('fix the login redirect')
+        await board.comment(made.issue, 'nico', 'please')
+        const run = await cli(dir, ['run', String(made.id), '--agent', 'claude', '--cwd', at, '--bypass-permissions'], { env: { ...env, PATH: path } })
+        expect(run.code, run.stderr).toBe(1)
+        expect(run.stderr).toContain(`blocked  #${made.id}  ${reason}\n`)
+        expect(await one(dir, made.id)).toMatchObject({ state: 'blocked', hold: { kind: 'path_relative', reason } })
+        expect(existsSync(join(dir, 'claude.args'))).toBe(false)
+      }
+      // A run asked for as it is, with --trust-external, isn't sandboxed and isn't held for it.
+      const trusted = await board.task('and the logout')
+      await board.comment(trusted.issue, 'nico', 'please')
+      const run = await cli(dir, ['run', String(trusted.id), '--agent', 'claude', '--cwd', at, '--bypass-permissions', '--trust-external'], { env: { ...env, PATH: `.${delimiter}${env.PATH}` } })
+      expect(run.code, run.stderr).toBe(0)
+      expect(existsSync(join(dir, 'claude.args'))).toBe(true)
+    } finally {
+      board.close()
+    }
+  }, 30_000)
+
   it('a run that synced text sandboxes is held before its task worktree is made: for its check, and where Claude Code is too old to sandbox', async () => {
     const dir = tempDir()
     const at = gitRepo(dir)

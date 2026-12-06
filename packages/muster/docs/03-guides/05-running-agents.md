@@ -427,15 +427,17 @@ board folder (`~/.muster`, or the folder `MUSTER_DIR` names).
   - the board's folder holds what muster runs or trusts outside the agent,
     as `board_folder_unsafe` lists it;
   - task worktrees would go in a folder the agent may write, such as the
-    board's.
+    board's;
+  - `PATH` has a relative or empty entry.
 
   With `--task-worktree`, the folder checked for secrets is the one its
   worktree would go in, and every check comes before the worktree is made.
   `mu run` blocks the task with the kind `sandbox_unavailable` and says
   why, for example `blocked  #12  its thread has text from gh:user:nico,
-  and this machine can't sandbox claude:` and the cause. A task whose check
-  you didn't trust with `--trust-check` is blocked as `check_needs_trust`
-  instead. `mu run` names the folder on stderr alone. A blocked task can't
+  and this machine can't sandbox claude:` and the cause. A relative or
+  empty `PATH` entry blocks it as `path_relative` instead, and a check you
+  didn't trust with `--trust-check` as `check_needs_trust`. `mu run` names
+  the folder on stderr alone. A blocked task can't
   be claimed. Unblock it with `mu tasks unblock <id>`, then run it with
   `--bypass-permissions --trust-external`, or on a machine that can sandbox
   it.

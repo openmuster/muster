@@ -2572,6 +2572,9 @@ function refuseHostFolder(boardDir: string, also: readonly (string | undefined)[
   throw new Failure('board_folder_unsafe', message, { hint: why === 'held' ? 'Keep the board in a folder of its own: --dir <dir> or MUSTER_DIR.' : 'Name that path another way, or run with --bypass-permissions, which runs the agent unconfined.', exit: 2 })
 }
 
+/** Whether `path`, a run's `PATH`, has a relative or empty entry: what `refuseRelativePath` refuses, and a switched run is held for. */
+const relativeIn = (path: string | undefined) => path !== undefined && !path.split(delimiter).every((entry) => isAbsolute(entry))
+
 /**
  * Refuses, before anything is claimed, a confined agent's run whose `PATH` has a relative entry, or an empty one (a leading,
  * trailing or doubled `:`), which is the folder a program runs in. Such an entry names a folder found from wherever a program runs,
@@ -2580,7 +2583,7 @@ function refuseHostFolder(boardDir: string, also: readonly (string | undefined)[
  * may still write the working folder, as the person's own settings allow. A command after `--` isn't: it runs as you already.
  */
 function refuseRelativePath(path: string | undefined): void {
-  if (path === undefined || path.split(delimiter).every((entry) => isAbsolute(entry))) return
+  if (!relativeIn(path)) return
   throw new Failure('path_relative', "PATH has a relative or empty entry, which names a folder found from wherever a program runs: a confined agent may write such a folder, and muster would run what it put there outside the agent's sandbox.", {
     hint: 'Take relative and empty entries out of PATH, or run with --bypass-permissions, which runs the agent unconfined.',
     exit: 2,
@@ -2789,9 +2792,9 @@ async function runClaimed(run: Run, parsed: Parsed, agent: Agent, me: Holder, cw
   // A switched run that can't be sandboxed as it should is held, never released: taken again, it would meet the same machine. Held,
   // it waits for a person, who can run it with --trust-external. The thread is read by everyone on it and may be synced elsewhere:
   // it gets why, and only this machine's stderr gets where.
-  const hold = async (why: string, path?: string): Promise<number> => {
+  const hold = async (why: string, path?: string, kind = 'sandbox_unavailable'): Promise<number> => {
     const reason = `its thread has text from ${authors[0]}, and ${why}`.slice(0, 900)
-    await run.team.taskBlock({ id: task, token, kind: 'sandbox_unavailable', reason }).catch(giveBack)
+    await run.team.taskBlock({ id: task, token, kind, reason }).catch(giveBack)
     dropClaim(me, task)
     run.io.err(`blocked  #${task}  ${reason}${path ? `\n         ${path}` : ''}`)
     return 1
@@ -2801,6 +2804,9 @@ async function runClaimed(run: Run, parsed: Parsed, agent: Agent, me: Holder, cw
   // Confined now, the agent may write the board's folder: one that holds what muster runs or trusts outside the agent is held, as --sandbox refuses it.
   const unsafe = switched && run.team.backend.kind === 'file' && writable?.[0] ? hostHeld(writable[0], hostPaths(run, parsed, planned)) : undefined
   if (unsafe) return hold("its board's folder holds what muster runs or trusts outside the agent's sandbox. Run it with --trust-external, or keep the board in a folder of its own.", unsafe)
+  // Confined now, the agent may write a folder a relative or empty PATH entry names, where muster's git and the next run's agent would
+  // be found: held as `path_relative`, as --sandbox refuses it. No one folder to name.
+  if (switched && relativeIn(pathOf(run.io.env))) return hold("its PATH has a relative or empty entry, which names a folder found from wherever a program runs: a confined agent may write such a folder, and muster would run what it put there outside the agent's sandbox. Take relative and empty entries out of PATH, or run it with --trust-external.", undefined, 'path_relative')
   // The folder a sandboxed run's task worktree goes in is checked before it is made, as --sandbox checked only its working folder,
   // before the claim: a clone made in a secret folder would be the one every later run of the task picks up.
   const future = (makePlan || switched) && planned ? treeFolder(planned.repo, boardMark(me.where), task, planned.root) : undefined
