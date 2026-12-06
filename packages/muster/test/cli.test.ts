@@ -505,7 +505,7 @@ describe('cli', () => {
       expect([name, page.slice(1, -2).filter((line) => !whole.includes(line))]).toEqual([name, []])
       expect([name, page.length < whole.length / 2]).toEqual([name, true])
     }
-  })
+  }, 90_000) // a process per command: about 60, which a busy CI runner takes past the default 30s
 
   it('leaves --help and --json after -- to the command it runs', async () => {
     const dir = tempDir()
