@@ -1129,6 +1129,24 @@ describe.skipIf(WINDOWS)('mu run --sandbox', () => {
     expect(await states(dir)).toEqual(['completed'])
   }, 30_000)
 
+  it("never runs a git or claude through a PATH entry in the working folder that links outside it: muster finds them on the agent's PATH", async () => {
+    const dir = tempDir()
+    const at = huskyRepo(dir)
+    // node_modules/.bin is a link the agent could point anywhere. Followed, it leads out of the working folder, to programs it chose.
+    const elsewhere = join(dir, 'elsewhere')
+    plant(dir, elsewhere)
+    mkdirSync(join(at, 'node_modules'))
+    const bin = join(at, 'node_modules', '.bin')
+    symlinkSync(elsewhere, bin)
+    const env = notesArgs(dir)
+    await cli(dir, ['tasks', 'create', 'work', 't'])
+    const run = await cli(dir, ['run', '1', '--agent', 'claude', '--cwd', at, '--sandbox'], { env: { ...env, PATH: `${bin}${delimiter}${env.PATH}` } })
+    expect(run.code, run.stderr).toBe(0)
+    expect(plantedRan(dir)).toEqual([])
+    expect(deniedWrite(dir)).toContain(`/${join(at, '.husky')}`)
+    expect(run.stderr).toContain(`note     the agent's PATH leaves out 1 entry, a folder it may write: ${bin}. It runs tools from it by path or through npx\n`)
+  }, 30_000)
+
   it('refuses a working folder that holds your secrets', async () => {
     const dir = tempDir()
     // A home folder beside the config folder: the test's dir holds that, and a working folder that holds it is refused first (`cwd_holds_config`).

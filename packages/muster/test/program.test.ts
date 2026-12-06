@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
 import { delimiter, join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { generic, runLocal } from '../src/index.ts'
@@ -98,6 +98,18 @@ describe('a program muster starts by name, with its cwd in the agent\'s tree', (
     expect(findProgram(`./${NAME}`, [tree], { PATH: '' })).toEqual({ found: `./${NAME}` })
   })
 
+  // Links, which Windows makes only with a privilege.
+  it.skipIf(WINDOWS)('is never found through a folder the tree holds, though its link leads out of the tree, nor named through one', () => {
+    const tree = tempDir()
+    const real = program(join(tempDir(), 'bin'))
+    const via = join(tree, 'bin')
+    symlinkSync(join(real, '..'), via)
+    expect(findProgram(NAME, [tree], { PATH: via })).toEqual({ inside: join(via, NAME) })
+    // Named outright through it, as MUSTER_CLAUDE could be.
+    expect(findProgram(join(via, NAME), [tree], { PATH: '' })).toEqual({ inside: join(via, NAME) })
+    // The folder it leads to, on PATH as itself, is outside the tree.
+    expect(findProgram(NAME, [tree], { PATH: [via, join(real, '..')].join(delimiter) })).toEqual({ found: real })
+  })
   it.runIf(WINDOWS)('on Windows, takes PATHEXT\'s .exe and .com in its order, never a .cmd, and reads Path in any case', () => {
     const dir = join(tempDir(), 'bin')
     mkdirSync(dir)
