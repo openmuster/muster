@@ -930,6 +930,66 @@ describe('removeHostile', () => {
     }
   })
 
+  it("removes one in a main git folder whatever its folder is named: one made with --separate-git-dir at a worktrees/<id> path", () => {
+    const dir = tempDir()
+    const gitDir = join(dir, 'x', 'worktrees', 'y')
+    mkdirSync(dirname(gitDir), { recursive: true })
+    execFileSync('git', ['init', '-q', '--separate-git-dir', gitDir, join(dir, 'work')], { stdio: 'pipe' })
+    const path = join(gitDir, 'commondir')
+    writeFileSync(path, '/elsewhere\n')
+    expect(removeHostile([path])).toEqual([{ path }])
+    expect(existsSync(path)).toBe(false)
+  })
+
+  it.runIf(process.platform === 'darwin')('says git can still reach one it couldn\'t remove from a folder that keeps its search bit (here the file is flagged immutable)', () => {
+    const git = join(tempDir(), '.git')
+    mkdirSync(git)
+    const path = join(git, 'commondir')
+    writeFileSync(path, '/elsewhere\n')
+    execFileSync('chflags', ['uchg', path])
+    try {
+      const [removed] = removeHostile([path])
+      expect(removed).toEqual({ path, left: expect.stringMatching(/: git can still reach it$/) })
+      expect(removed!.left).not.toContain('link')
+    } finally {
+      execFileSync('chflags', ['nouchg', path])
+    }
+  })
+
+  it('never follows a link where a folder was expected, and gives folders back no deeper than 16, leaving what is deeper and saying so', () => {
+    const dir = tempDir()
+    const git = join(dir, '.git')
+    const path = join(git, 'commondir')
+    mkdirSync(path, { recursive: true })
+    // A link in it to a closed folder elsewhere: removed as a link, and its target's mode untouched.
+    const elsewhere = join(dir, 'elsewhere')
+    mkdirSync(elsewhere)
+    writeFileSync(join(elsewhere, 'kept'), 'mine\n')
+    chmodSync(elsewhere, 0o500)
+    symlinkSync(elsewhere, join(path, 'sub'))
+    try {
+      expect(removeHostile([path])).toEqual([{ path }])
+      expect(statSync(elsewhere).mode & 0o777).toBe(0o500)
+      expect(readFileSync(join(elsewhere, 'kept'), 'utf8')).toBe('mine\n')
+    } finally {
+      chmodSync(elsewhere, 0o755)
+    }
+    // 20 closed folders deep: those to depth 16 are opened, the rest left, and the run is told rather than failed.
+    let deepest = path
+    for (let i = 0; i < 20; i++) deepest = join(deepest, 'd')
+    mkdirSync(deepest, { recursive: true })
+    writeFileSync(join(deepest, 'f'), 'x')
+    const levels: string[] = []
+    for (let at = deepest; at !== git; at = dirname(at)) levels.push(at)
+    for (const at of levels) chmodSync(at, 0o500)
+    try {
+      expect(removeHostile([path])).toEqual([{ path, left: expect.any(String) }])
+      expect(lstatSync(path).isDirectory()).toBe(true)
+    } finally {
+      if (existsSync(path)) execFileSync('chmod', ['-R', 'u+rwx', path])
+    }
+  })
+
   it("never removes one in a linked worktree's own folder, where git makes its own, nor changes that folder's mode: it is left, and why is said", () => {
     const own = join(tempDir(), '.git', 'worktrees', 'wt')
     mkdirSync(own, { recursive: true })
