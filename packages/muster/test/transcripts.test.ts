@@ -6,7 +6,7 @@ import { claude, codex } from '../src/runner/agents.ts'
 import { runLogFolder } from '../src/runner/transcripts.ts'
 import { inspect, TRANSCRIPT_BYTES } from '../src/inspect/server.ts'
 import { board, file, http, listen, mint } from '../src/index.ts'
-import { ABSOLUTE_PATH, BIN, cli, tempDir, WINDOWS } from './helpers.ts'
+import { ABSOLUTE_PATH, BIN, cli, tempDir, WINDOWS, workFolder } from './helpers.ts'
 
 /** Commands on the agent's PATH, `mu` among them, written as shell scripts. */
 function fakes(dir: string, scripts: Record<string, string>) {
@@ -90,9 +90,10 @@ describe('mu run records the model', () => {
   // The stand-in agent CLI is a #!/bin/sh script started by name, which Windows can't do.
   it.skipIf(WINDOWS)('as the task\'s model label, in its --json document, and in mu report, from what the agent printed and not from --model', async () => {
     const dir = tempDir()
+    const work = workFolder(dir)
     const env = fakes(dir, { claude: claudeAgent() })
     await cli(dir, ['tasks', 'create', 'work', 'fix it'])
-    const ran = await cli(dir, ['run', '1', '--agent', 'claude', '--cwd', dir, '--model', 'asked-for-this', '--json'], { env })
+    const ran = await cli(dir, ['run', '1', '--agent', 'claude', '--cwd', work, '--model', 'asked-for-this', '--json'], { env })
     expect(ran.code).toBe(0)
     const document = json(ran)
     expect(document.model).toBe('claude-opus-4-5')
@@ -134,10 +135,11 @@ describe('mu run log', () => {
   // The stand-in agent CLI is a #!/bin/sh script started by name, which Windows can't do.
   it.skipIf(WINDOWS)("prints what the agent printed in the task's latest run, lists the runs, and picks an earlier one", async () => {
     const dir = tempDir()
+    const work = workFolder(dir)
     await cli(dir, ['tasks', 'create', 'work', 'fix it'])
-    await cli(dir, ['run', '1', '--agent', 'claude', '--cwd', dir], { env: fakes(dir, { claude: claudeAgent(RESULT, 'first try') }) })
+    await cli(dir, ['run', '1', '--agent', 'claude', '--cwd', work], { env: fakes(dir, { claude: claudeAgent(RESULT, 'first try') }) })
     const reopened = await cli(dir, ['tasks', 'reopen', '1', '--round'])
-    const again = await cli(dir, ['run', '1', '--agent', 'claude', '--cwd', dir], { env: fakes(`${dir}-again`, { claude: claudeAgent(RESULT, 'second try') }) })
+    const again = await cli(dir, ['run', '1', '--agent', 'claude', '--cwd', work], { env: fakes(`${dir}-again`, { claude: claudeAgent(RESULT, 'second try') }) })
     expect([reopened.code, reopened.stderr, again.code, again.stderr]).toEqual([0, '', 0, ''])
 
     const latest = await cli(dir, ['run', 'log', '1'])
@@ -163,6 +165,7 @@ describe('mu run log', () => {
 
   it('says no_run_log, exit 1, for a task this machine never ran, a run it has not got, and a log removed after 30 days', async () => {
     const dir = tempDir()
+    const work = workFolder(dir)
     await cli(dir, ['tasks', 'create', 'work', 'one'])
     await cli(dir, ['tasks', 'create', 'work', 'two'])
     const never = await cli(dir, ['run', 'log', '1', '--json'])
@@ -170,7 +173,7 @@ describe('mu run log', () => {
     expect(never.stdout).toBe('')
 
     const env = fakes(dir, { claude: claudeAgent() })
-    await cli(dir, ['run', '1', '--agent', 'claude', '--cwd', dir], { env })
+    await cli(dir, ['run', '1', '--agent', 'claude', '--cwd', work], { env })
     const past = await cli(dir, ['run', 'log', '1', '--run', '2', '--json'])
     expect([past.code, failure(past).reason]).toEqual([1, 'no_run_log'])
     expect(failure(past).message).toContain('one run')
@@ -180,7 +183,7 @@ describe('mu run log', () => {
     const [folder] = readdirSync(runs)
     const old = new Date(Date.now() - 31 * 86_400_000)
     utimesSync(join(runs, folder!), old, old)
-    await cli(dir, ['run', '3', '--agent', 'claude', '--cwd', dir], { env })
+    await cli(dir, ['run', '3', '--agent', 'claude', '--cwd', work], { env })
     expect(existsSync(join(runs, folder!))).toBe(false)
     const pruned = await cli(dir, ['run', 'log', '1'])
     expect(pruned.code).toBe(1)
@@ -190,9 +193,10 @@ describe('mu run log', () => {
 
   it("reads only this board's logs: another board's task with the same ID has none here", async () => {
     const dir = tempDir()
+    const work = workFolder(dir)
     const env = fakes(dir, { claude: claudeAgent() })
     await cli(dir, ['tasks', 'create', 'work', 'fix it'])
-    await cli(dir, ['run', '1', '--agent', 'claude', '--cwd', dir], { env })
+    await cli(dir, ['run', '1', '--agent', 'claude', '--cwd', work], { env })
     const other = { MUSTER_DIR: join(dir, 'other-board') }
     await cli(dir, ['tasks', 'create', 'work', 'another board, the same ID'], { env: other })
     const ran = await cli(dir, ['run', 'log', '1', '--json'], { env: other })

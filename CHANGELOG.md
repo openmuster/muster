@@ -34,6 +34,37 @@ in a file.
   `task.completed` still go by the board, and an agent run with
   `--bypass-permissions` can write the record too: see "What the verifier
   guards against" in the verify-until-done guide.
+
+Affects every release up to 0.3.1-alpha.10, for an agent run by `mu run`
+without `--bypass-permissions` from a folder that holds muster's config
+folder, such as your home folder:
+
+- A confined agent may write its working folder, and `mu run` didn't refuse
+  one that held muster's config folder. Your home folder holds it by
+  default. The agent could then change `keys/`, `proofs/`, `board.ts` (the
+  module `mu serve` and `mu daemon` run) and `workflows.json`. `proofs/`
+  holds the proof record of the entry above. `mu run` now refuses such a run
+  before it claims, with `cwd_holds_config`. It refuses a working folder
+  that is the config folder, holds it or lies inside it, judged at every
+  link on the way. A command after `--` isn't refused, as it already runs as
+  you. Run from the project's own folder instead: `--cwd <project>`. With
+  `--task-worktree`, the agent works in the task's clone, so the folder the
+  clones go in is judged instead of `--cwd`. A run in an E2B or Vercel
+  sandbox without `--repo` now starts in a new folder, `work`, in the
+  sandbox's home folder.
+
+A workflow's local workers whose `workers.cwd` holds the config folder are
+refused too. Each stops before it takes a task, and the workflow's tasks
+wait. The daemon discards a worker's output, so nothing says why on the
+board. A confined `mu run` that a watcher's command starts without `--cwd`
+is refused when the daemon's own folder holds the config folder. An
+installed daemon runs where `mu daemon install` ran, when there is a module.
+Without one, systemd runs it in your home folder. A watcher's refusal is in
+the daemon's log. Point `workers.cwd`, and each such `mu run`, at the
+project's folder. If you ran an agent this way, check `keys/`, `proofs/`,
+`board.ts` and `workflows.json` in the config folder for changes you didn't
+make.
+
 ### Added
 
 - `mu run` records the model on the task, as a `model` label: the model that
