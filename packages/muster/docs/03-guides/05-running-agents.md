@@ -93,10 +93,11 @@ Each agent `mu run` starts gets:
   `--bypass-permissions`, `--agent claude` and `--agent codex` refuse a
   working folder that is muster's config folder, holds it or lies inside it
   (`cwd_holds_config`). The agent may write its working folder, and with it
-  the keys, `board.ts` and `workflows.json` muster keeps there. Your home
-  folder holds the config folder by default, so run from the project's own
-  folder: `--cwd <project>`. With `--task-worktree`, the agent works in the
-  task's clone, so the folder the clones go in is judged instead of `--cwd`.
+  the keys, the proof record (`proofs/`), `board.ts` and `workflows.json`
+  muster keeps there. Your home folder holds the config folder by default,
+  so run from the project's own folder: `--cwd <project>`. With
+  `--task-worktree`, the agent works in the task's clone, so the folder the
+  clones go in is judged instead of `--cwd`.
 
 ## How it ends
 

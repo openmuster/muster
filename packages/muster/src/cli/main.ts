@@ -2531,7 +2531,7 @@ const UNJUDGED_HINT = 'Name that path another way, or run with --bypass-permissi
 /**
  * Refuses, before anything is claimed, a confined agent's run whose working folder is muster's config folder, holds it, or lies
  * inside it. The agent may write its working folder, and with it what muster keeps there and trusts outside the agent: `keys/`,
- * `board.ts` (the module `mu serve` and `mu daemon` run) and `workflows.json`. Judged as `hostHeld` judges the board's
+ * `proofs/` (each board in a file's proof record), `board.ts` (the module `mu serve` and `mu daemon` run) and `workflows.json`. Judged as `hostHeld` judges the board's
  * folder, both ways: the config folder against the working folder, and the working folder against the config folder. `name` says
  * which folder `folder` is, and `fix` how to move it. The hint says what put the config folder there: `MUSTER_CONFIG` or
  * `XDG_CONFIG_HOME` when either does, or else, for the home folder, that it holds the config folder by default.
