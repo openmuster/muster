@@ -181,5 +181,12 @@ export type Backend = {
   /** Forgets a stored cursor, and records that in the log as `cursor.dropped`. File boards only. */
   dropCursor(caller: Caller, request: { name: string; of?: string }): Promise<ReturnType<typeof compaction.dropCursor>>
 
+  /**
+   * What this machine's proof record says of a task, for a runner that just claimed it: whether its check is the
+   * one recorded, and which tasks it needs were completed without a verdict recorded. File boards only: a served
+   * board answers its checks itself, and a runner there asks nothing.
+   */
+  proof?(id: number): Promise<tasks.Proof>
+
   close(): void
 }

@@ -4,7 +4,7 @@ import { RELEASE_HOSTS, VERSION, releaseTarball } from '../version.ts'
 import { ask as askForUpdate, checkPath, readChecked, updateNotice } from './update.ts'
 import { lstatSync, readFileSync, readlinkSync } from 'node:fs'
 import type { Filter } from '../core/reads.ts'
-import type { CheckRequest, PlanTask, StagedPlan, Task, TaskState } from '../core/tasks.ts'
+import type { CheckRequest, PlanTask, Proof, StagedPlan, Task, TaskState } from '../core/tasks.ts'
 import { cursorAhead, Failure, misuse } from '../failure.ts'
 import { ROOT, board, type Board } from '../handle.ts'
 import type { Host } from '../watch/host.ts'
@@ -50,7 +50,7 @@ import { inspect } from '../inspect/server.ts'
 import { spawn as spawnProcess } from 'node:child_process'
 import { AGENTS, generic, isSessionId } from '../runner/agents.ts'
 import { KEEP_LOGS_MS, agentEnv, runLocal } from '../runner/local.ts'
-import { CHECK_NEEDS_TRUST, CHECK_UNAVAILABLE, UNVERIFIED, UNVERIFIED_REPLY, verifyUntilDone } from '../runner/verify.ts'
+import { CHECK_NEEDS_TRUST, CHECK_UNAVAILABLE, NEEDS_UNVERIFIED, UNVERIFIED, UNVERIFIED_REPLY, verifyUntilDone } from '../runner/verify.ts'
 import { pathFolders, pathOf } from '../runner/program.ts'
 import { failIdle, idleTimeout } from '../runner/idle.ts'
 import { boardMark, closeTree, importBranch, importReason, listTrees, movedReason, movedRefs, openTreeOr, planTree, pruneTrees, refsOf, refuseWritableRoot, repoOf, type TreePlan, type TreeRow, workspaceRoot } from '../runner/worktrees.ts'
@@ -1677,6 +1677,30 @@ function refuseByWithoutReady(parsed: Parsed) {
   }
 }
 
+/** Why a proof holds a task, or null for one it doesn't: see `Proof`. */
+function proofHold(proof: Proof): { kind: string; reason: string } | null {
+  if (proof.check === 'unrecorded') return { kind: CHECK_NEEDS_TRUST, reason: "no record on this machine says a person or a runner set its check: an agent may have written it into the board's file, or it was set before muster kept one. A person reads the check, then unblocks the task" }
+  if (proof.check === 'changed') return { kind: CHECK_NEEDS_TRUST, reason: "its check isn't the one recorded when it was set: it was changed, added or taken away in the board's file. A person reads the check, then unblocks the task" }
+  if (proof.unproven.length === 0) return null
+  const ids = proof.unproven.map((need) => `#${need.id}`).join(', ')
+  return { kind: NEEDS_UNVERIFIED, reason: `it needs ${ids}, which this machine has no passing verdict for: completed past its check or import, or not completed at all. A person reads ${proof.unproven.length === 1 ? 'it' : 'them'}, then reopens ${proof.unproven.length === 1 ? 'it' : 'them'} or unblocks this task` }
+}
+
+/**
+ * Holds a task a runner just claimed when this machine's proof record says it can't be trusted: its check isn't
+ * the one a person or runner set, or a task it needs was completed without a passing verdict recorded. The board's
+ * own word isn't asked: an agent that writes its file writes that too. A served board has no record to ask, as it
+ * answers its checks itself. Returns the hold, or null.
+ */
+async function heldUnproven(run: Run, me: Holder, task: number, token: string): Promise<{ kind: string; reason: string } | null> {
+  const proof = await run.team.backend.proof?.(task)
+  const hold = proof ? proofHold(proof) : null
+  if (hold === null) return null
+  await run.team.taskBlock({ id: task, token, ...hold }).catch(() => {})
+  dropClaim(me, task)
+  return hold
+}
+
 async function claimWith(run: Run, parsed: Parsed, target: string | undefined, me: Holder, pid: number | undefined, verifier?: string, workspace = false) {
   refuseByWithoutReady(parsed)
   const ready = str(parsed.flags, 'ready')
@@ -1706,7 +1730,12 @@ async function claimWith(run: Run, parsed: Parsed, target: string | undefined, m
     try {
       const claimed = await run.team.taskClaim(request as Parameters<Board['taskClaim']>[0])
       keep(run, me, claimed.task.id, { token: claimed.token, until: claimed.task.claim!.until })
-      return claimed
+      // A runner's claim, on a board in a file: held, before any work, when the proof record says it can't be trusted.
+      const held = verifier !== undefined ? await heldUnproven(run, me, claimed.task.id, claimed.token) : null
+      if (held === null) return claimed
+      // Waiting for a ready task, the next one is taken; a task named by its ID is this one.
+      if (ready === undefined) throw new Failure(held.kind, `Task ${claimed.task.id} was held: ${held.reason}.`, { next: [`mu read ${claimed.task.id}`, `mu tasks unblock ${claimed.task.id}`] })
+      run.io.err(`blocked  #${claimed.task.id}  ${held.reason}`)
     } catch (error) {
       if (outage !== null && error instanceof Failure && UNREACHABLE.has(error.reason)) {
         await outage.failed(error)

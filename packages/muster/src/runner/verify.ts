@@ -44,6 +44,12 @@ export const CHECK_UNAVAILABLE = 'check_unavailable'
 export const CHECK_NEEDS_TRUST = 'check_needs_trust'
 
 /**
+ * The hold a runner gives a task it just claimed when a task it needs was completed without a passing verdict
+ * this machine's proof record has: its check or import passed past its runner, or the board's file was written.
+ */
+export const NEEDS_UNVERIFIED = 'needs_unverified'
+
+/**
  * Whether the board's check is the one a runner read when it claimed the task: the same command or judge, the
  * same attempts and timeout, marked from a run or not alike. How often it has failed is the board's to count.
  */

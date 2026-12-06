@@ -25,6 +25,26 @@ where `PATH` holds `.` or a folder inside the one the agent works in.
   clone, are found the same way, never inside either; a git found only
   there is refused with `program_in_tree`.
 
+Affects every release up to 0.3.1-alpha.9 that has task checks, on a board
+in a file.
+
+- A confined agent can write the board's file, so it could complete a task
+  past its check: write the completed state, take the check away, or claim
+  with a verifier of its own and answer the check itself. Its runner said
+  so (`completed_unverified`), but the board readied what needed that task,
+  and the next runner started it. Now the people and runners on this
+  machine keep a proof record of each board in a file in `proofs/` in
+  muster's config folder, which a confined agent can't write. A runner
+  believes it over the board. It holds a task whose check isn't the one
+  recorded with kind `check_needs_trust`, and a task whose needs were
+  completed without a recorded verdict with the new kind `needs_unverified`.
+  `--ready` takes the next task; a task named by its ID exits 1. Unblock
+  the task once you have read it. A task with a check made before this
+  release, or by an agent, is held once the same way. What the board shows
+  and watchers on `task.completed` still go by the board, and an agent run
+  with `--bypass-permissions` can write the record too: see
+  "What the verifier guards against" in the verify-until-done guide.
+
 ### Added
 
 - muster is tested on Windows: CI runs the test suite there on every

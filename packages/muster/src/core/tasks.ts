@@ -1029,6 +1029,131 @@ export function verdict(ctx: Context, caller: Caller, request: VerdictRequest): 
   })
 }
 
+/**
+ * A fact a board's proof record keeps about a task, written by a process that can write muster's config folder,
+ * which a confined agent can't (see `backend/proofs.ts`). `spec`: its check and needs as a person or runner set
+ * them. `claim`: a runner claimed it, with a verifier, for its check or a task workspace. `pass`: that runner's
+ * verdict completed it. `vouch`: a person unblocked a task that waited on it, and so took its completion as it was.
+ * Checks and results are kept as hashes, so the record holds no task's text.
+ */
+export type ProofEntry =
+  | { kind: 'spec'; task: number; check: string | null; needs: number[] }
+  | { kind: 'claim'; task: number; epoch: number; check: string | null; workspace: boolean }
+  | { kind: 'pass' | 'vouch'; task: number; epoch: number; check: string | null; result: string }
+
+/** The hold a runner puts on a task when a task it needs was completed without a verdict the record has (`NEEDS_UNVERIFIED` in runner/verify.ts). */
+const NEEDS_UNVERIFIED = 'needs_unverified'
+
+/** The holds a person's unblock takes as their word on the task as it now is, and so records (`check_needs_trust` is runner/verify.ts's). */
+const PROOF_HOLDS = new Set(['check_needs_trust', NEEDS_UNVERIFIED])
+
+/** How many tasks a proof reads through, at most, before it calls the rest unproven. */
+const PROOF_MAX = 1000
+
+/** A check's fingerprint, as `sameCheck` tells two apart: its kind and text, its attempts and timeout, and whether a run set it. */
+export function checkHash(check: ({ command: string } | { judge: string }) & { attempts: number; timeout: number; fromRun?: true }): string {
+  const kind = 'judge' in check ? ['judge', check.judge] : ['command', check.command]
+  return createHash('sha256').update(JSON.stringify([...kind, check.attempts, check.timeout, check.fromRun === true])).digest('hex')
+}
+
+/** A result's fingerprint, none told apart from empty. */
+export const resultHash = (result: string | null): string => createHash('sha256').update(result === null ? '\0none' : `=${result}`).digest('hex')
+
+const rowCheck = (row: TaskRow) => (row.check_spec === null ? null : checkHash(JSON.parse(row.check_spec) as TaskCheck))
+const boardNeeds = (ctx: Context, id: number) => (ctx.db.raw.prepare('select needs from needs where task = ? order by needs').all(id) as { needs: number }[]).map((need) => need.needs)
+
+/** A task's `spec` entry, as the board has it now: what a person who just wrote it, or looked at it, vouches for. */
+export function proofSpec(ctx: Context, id: number): Extract<ProofEntry, { kind: 'spec' }> | null {
+  const row = rowOf(ctx, id)
+  return row ? { kind: 'spec', task: id, check: rowCheck(row), needs: boardNeeds(ctx, id) } : null
+}
+
+/**
+ * What a person's unblock of a held task records: its `spec`, and, when it waited on unproven tasks, a `vouch` for
+ * each completed one it needs. Only for the holds a proof made, or that a changed check made: for any other, the
+ * person was answering something else, and nothing is recorded.
+ */
+export function proofUnblocked(ctx: Context, id: number, kind: string, entries: readonly ProofEntry[]): ProofEntry[] {
+  if (!PROOF_HOLDS.has(kind)) return []
+  const spec = proofSpec(ctx, id)
+  if (!spec) return []
+  if (kind !== NEEDS_UNVERIFIED) return [spec]
+  const recorded = entries.findLast((entry) => entry.kind === 'spec' && entry.task === id) as { needs: number[] } | undefined
+  const vouches: ProofEntry[] = []
+  for (const need of new Set([...spec.needs, ...(recorded?.needs ?? [])])) {
+    const row = rowOf(ctx, need)
+    if (row?.state === 'completed') vouches.push({ kind: 'vouch', task: need, epoch: row.epoch, check: rowCheck(row), result: resultHash(row.result) })
+  }
+  return [spec, ...vouches]
+}
+
+/**
+ * What a board's proof record says of a task a runner just claimed. `check`: whether its check is the one the
+ * record has (`none` when neither has one, `unrecorded` when the record never saw it, `changed` when they differ,
+ * taken away or added). `unproven`: the tasks it needs, and through tasks with no check what those need, that
+ * aren't completed with a passing verdict or a person's vouch the record has: completed past their check or
+ * import (`unverified`), not completed though it was made ready (`not_completed`), or not there (`gone`).
+ *
+ * Read from the board's tables and the record alone: never from events, which an agent that writes the board's
+ * file can forge, and never trusting the board where it and the record disagree. A need's needs come from the
+ * board and from its last `spec` both, so an edge taken out of the file still counts.
+ */
+export type Proof = { check: 'none' | 'recorded' | 'unrecorded' | 'changed'; unproven: { id: number; why: 'unverified' | 'not_completed' | 'gone' | 'too_many' }[] }
+
+export function proof(ctx: Context, id: number, entries: readonly ProofEntry[]): Proof {
+  const of = new Map<number, ProofEntry[]>()
+  for (const entry of entries) of.set(entry.task, [...(of.get(entry.task) ?? []), entry])
+  const lastSpec = (task: number) => of.get(task)?.findLast((entry) => entry.kind === 'spec') as Extract<ProofEntry, { kind: 'spec' }> | undefined
+  const needsOf = (task: number) => [...new Set([...boardNeeds(ctx, task), ...(lastSpec(task)?.needs ?? [])])]
+  const row = rowOf(ctx, id)
+  const mine = row ? rowCheck(row) : null
+  const spec = lastSpec(id)
+  const check: Proof['check'] = spec ? (spec.check !== mine ? 'changed' : mine === null ? 'none' : 'recorded') : mine === null ? 'none' : 'unrecorded'
+  const unproven: Proof['unproven'] = []
+  // A set of what was read and a bound on how much: needs written into the file may loop, or run long.
+  const seen = new Set<number>([id])
+  const next = needsOf(id)
+  let read = 0
+  while (next.length) {
+    const need = next.pop()!
+    if (seen.has(need)) continue
+    seen.add(need)
+    if (++read > PROOF_MAX) {
+      unproven.push({ id: need, why: 'too_many' })
+      break
+    }
+    const at = rowOf(ctx, need)
+    if (!at) {
+      unproven.push({ id: need, why: 'gone' })
+      continue
+    }
+    if (at.state !== 'completed') {
+      unproven.push({ id: need, why: 'not_completed' })
+      continue
+    }
+    const list = of.get(need) ?? []
+    const from = list.findLastIndex((entry) => entry.kind === 'spec')
+    const specCheck = from >= 0 ? (list[from] as { check: string | null }).check : rowCheck(at)
+    const gated = specCheck !== null || rowCheck(at) !== null || list.slice(Math.max(from, 0)).some((entry) => entry.kind === 'claim' && (entry.check !== null || entry.workspace))
+    const last = list.at(-1)
+    const answered =
+      last !== undefined &&
+      (last.kind === 'pass' || last.kind === 'vouch') &&
+      last.epoch === at.epoch &&
+      last.result === resultHash(at.result) &&
+      (last.kind === 'vouch' || last.check === specCheck)
+    // A verdict or a vouch settles the need: what it needed was looked at then, by its runner's claim or by a person.
+    if (answered) continue
+    if (gated) {
+      unproven.push({ id: need, why: 'unverified' })
+      continue
+    }
+    // A task with nothing to pass is as proven as what it needed.
+    next.push(...needsOf(need))
+  }
+  return { check, unproven: unproven.sort((a, b) => a.id - b.id) }
+}
+
 export function block(ctx: Context, caller: Caller, request: Held & { reason?: string; kind?: string }): { task: Task } {
   const { kind, reason } = holdOf(request)
   return write(ctx, caller, (emit) => {

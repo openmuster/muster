@@ -27,6 +27,8 @@ import { workingPending } from '../sync/working.ts'
 import { resolveSync } from '../sync/declare.ts'
 import { fetchFiles } from '../sync/files.ts'
 import { boardKey, retiredKeys } from '../serve/token.ts'
+import { configDir } from '../cli/claims.ts'
+import { appendProofs, compactProofs, readProofs } from './proofs.ts'
 import { dbRegistry, mintToken, type Registry } from '../serve/tokens.ts'
 import { dbJoins } from '../serve/joins.ts'
 import type { Backend } from './types.ts'
@@ -55,6 +57,11 @@ export type FileOptions = {
    * store it is given, and refuses files to a process with none, or another; see `FileStore`.
    */
   files?: FileStore
+  /**
+   * The folder of the board's proof record (see `backend/proofs.ts`). Default: `proofs/` in muster's config
+   * folder. A process that can't write it, as a confined agent can't, writes the board all the same, unrecorded.
+   */
+  proofs?: string
 }
 
 const BOARD_NAME = /^[a-z0-9][a-z0-9_-]{0,63}$/
@@ -166,6 +173,20 @@ export function file(options: FileOptions = {}): Backend {
       return fn(c, narrowed(c, caller), request)
     }
 
+  // The proof record: appended to after a write commits, by whoever can write the config folder. A board in memory keeps none.
+  const proofsDir = () => options.proofs ?? join(configDir(), 'proofs')
+  const record = (entries: (tasks.ProofEntry | null)[]) => {
+    if (options.memory) return
+    const kept = entries.filter((entry): entry is tasks.ProofEntry => entry !== null)
+    // Quiet by design: a confined agent can't write it, and its own board write must go on as if nothing were there.
+    if (kept.length) appendProofs(proofsDir(), where(), kept)
+  }
+  const specs = (list: readonly tasks.Task[]) => {
+    const c = ctx()
+    return list.map((task) => tasks.proofSpec(c, task.id))
+  }
+  const claimEntry = (task: tasks.Task, workspace: boolean): tasks.ProofEntry => ({ kind: 'claim', task: task.id, epoch: task.claim!.epoch, check: task.check ? tasks.checkHash(task.check) : null, workspace })
+
   return {
     kind: 'file',
     get where() {
@@ -250,23 +271,67 @@ export function file(options: FileOptions = {}): Backend {
     head: async () => reads.head(ctx()),
     cursorGet: async (caller, name) => reads.cursorGet(ctx(), caller, name),
     cursorSet: async (caller, name, seq) => reads.cursorSet(ctx(), caller, name, seq),
-    taskCreate: op(tasks.create),
-    taskPlan: op(tasks.plan),
-    taskPlanStages: op(tasks.planStages),
-    taskClaim: op(tasks.claim),
+    taskCreate: async (caller, request) => {
+      const made = await op(tasks.create)(caller, request)
+      const claimed = made.token !== undefined && request.claim?.verifier !== undefined && made.task.claim ? [claimEntry(made.task, false)] : []
+      record([...specs([made.task]), ...claimed])
+      return made
+    },
+    taskPlan: async (caller, request) => {
+      const made = await op(tasks.plan)(caller, request)
+      record(specs(made.tasks))
+      return made
+    },
+    taskPlanStages: async (caller, request) => {
+      const made = await op(tasks.planStages)(caller, request)
+      record(specs(made.stages.flat()))
+      return made
+    },
+    taskClaim: async (caller, request) => {
+      const claimed = await op(tasks.claim)(caller, request)
+      // A runner's claim: it keeps a verifier, for the task's check or its workspace's import.
+      if (request.verifier !== undefined && claimed.task.claim) record([claimEntry(claimed.task, request.workspace === true)])
+      return claimed
+    },
     taskRenew: op(tasks.renew),
     taskRelease: op(tasks.release),
     taskComplete: op(tasks.complete),
     taskFail: op(tasks.fail),
-    taskVerdict: op(tasks.verdict),
+    taskVerdict: async (caller, request) => {
+      const before = tasks.findTask(ctx(), request.id)
+      const answered = await op(tasks.verdict)(caller, request)
+      // Only a verdict that completed the task, under the claim it was answered for.
+      if (answered.task.state === 'completed' && before?.claim) {
+        record([{ kind: 'pass', task: before.id, epoch: before.claim.epoch, check: before.check ? tasks.checkHash(before.check) : null, result: tasks.resultHash(answered.task.result) }])
+      }
+      return answered
+    },
     taskBlock: op(tasks.block),
-    taskUnblock: op(tasks.unblock),
+    taskUnblock: async (caller, request) => {
+      const before = tasks.findTask(ctx(), request.id)
+      const done = await op(tasks.unblock)(caller, request)
+      if (done.changed && before?.hold && !options.memory) record(tasks.proofUnblocked(ctx(), request.id, before.hold.kind, readProofs(proofsDir(), where())))
+      return done
+    },
     taskAnswer: op(tasks.answer),
-    taskReopen: op(tasks.reopen),
+    taskReopen: async (caller, request) => {
+      const done = await op(tasks.reopen)(caller, request)
+      if (done.changed) record(specs([done.task]))
+      return done
+    },
     taskCancel: op(tasks.cancel),
     taskAssign: op(tasks.assign),
-    taskDropWorkspace: op(tasks.dropWorkspace),
-    taskNeeds: op(tasks.setNeeds),
+    taskDropWorkspace: async (caller, request) => {
+      const done = await op(tasks.dropWorkspace)(caller, request)
+      if (done.changed) record(specs([done.task]))
+      return done
+    },
+    taskNeeds: async (caller, request) => {
+      const done = await op(tasks.setNeeds)(caller, request)
+      record(specs([done.task]))
+      return done
+    },
+    proof: options.memory ? undefined : async (id: number) => tasks.proof(ctx(), id, readProofs(proofsDir(), where())),
     taskList: async (caller, request) => {
       const c = ctx()
       return tasks.list(c, narrowed(c, caller), request)
@@ -348,7 +413,10 @@ export function file(options: FileOptions = {}): Backend {
       const c = ctx()
       // Beside the board, named for the events it holds, so a run again after a crash writes the same file.
       const archive = request.archive === false || c.db.path === ':memory:' ? null : ({ from, to }: { from: number; to: number }) => `${c.db.path.replace(/\.db$/, '')}.events-${from}-${to}.jsonl`
-      return compaction.compact(c, { ...(request.days !== undefined ? { days: request.days } : {}), archive })
+      const compacted = compaction.compact(c, { ...(request.days !== undefined ? { days: request.days } : {}), archive })
+      // The proof record, past its size bound, keeps only what a proof still reads.
+      if (!options.memory) compactProofs(proofsDir(), where())
+      return compacted
     },
     cursors: async () => compaction.cursors(ctx()),
     dropCursor: async (caller, request) => compaction.dropCursor(ctx(), caller, request),
