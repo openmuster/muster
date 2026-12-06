@@ -1,12 +1,14 @@
 import { misuse } from '../failure.ts'
-import { channelScope, inScope, type Caller } from '../model.ts'
+import { channelScope, inScope, isModelId, type Caller } from '../model.ts'
 import { allowed, findMessage, type Context } from './context.ts'
 
 /**
  * How one group of tasks went. `rounds` is the average number of rounds, a task sent back with
  * `reopen --round` counting one more each time; `firstRound` is how many completed without being sent
  * back. `cost` sums the `cost` labels whoever ran an agent wrote, and `perTask` divides it by the
- * `costed` tasks that have one: an agent that reports no cost (Codex) adds to neither.
+ * `costed` tasks that have one: an agent that reports no cost (Codex) adds to neither. `models` are the
+ * models the group's tasks were last run with (the `model` label `mu run` writes), the most used first: a task
+ * whose agent named no model adds none.
  */
 export type ReportRow = {
   key: string | null
@@ -19,6 +21,7 @@ export type ReportRow = {
   cost: number
   costed: number
   perTask: number | null
+  models: string[]
 }
 
 export type Report = { channel: string | null; since: string; agents: ReportRow[]; workflows: ReportRow[] }
@@ -49,11 +52,13 @@ export function report(ctx: Context, caller: Caller, request: { channel?: string
     if (hold.kind === 'failing') seen.failing = true
     holds.set(hold.id, seen)
   }
-  const agents = new Map<string | null, ReportRow & { roundSum: number }>()
-  const workflows = new Map<string | null, ReportRow & { roundSum: number }>()
-  const add = (groups: typeof agents, key: string | null, row: Row, cost: number | null) => {
+  type Group = Omit<ReportRow, 'models'> & { roundSum: number; used: Map<string, number> }
+  const agents = new Map<string | null, Group>()
+  const workflows = new Map<string | null, Group>()
+  const add = (groups: typeof agents, key: string | null, row: Row, cost: number | null, model: string | null) => {
     let group = groups.get(key)
-    if (!group) groups.set(key, (group = { key, tasks: 0, firstRound: 0, rounds: 0, roundSum: 0, failed: 0, failing: 0, needsInput: 0, cost: 0, costed: 0, perTask: null }))
+    if (!group) groups.set(key, (group = { key, tasks: 0, firstRound: 0, rounds: 0, roundSum: 0, failed: 0, failing: 0, needsInput: 0, cost: 0, costed: 0, perTask: null, used: new Map() }))
+    if (model !== null) group.used.set(model, (group.used.get(model) ?? 0) + 1)
     const held = holds.get(row.id)
     group.tasks += 1
     group.roundSum += 1 + row.rounds
@@ -73,12 +78,20 @@ export function report(ctx: Context, caller: Caller, request: { channel?: string
     if (scope && !inScope(root.channel, scope)) continue
     const value = Number(root.labels.cost)
     const cost = root.labels.cost !== undefined && Number.isFinite(value) && value >= 0 ? value : null
-    add(agents, root.labels.agent ?? null, row, cost)
-    if (root.labels.workflow !== undefined) add(workflows, root.labels.workflow, row, cost)
+    // Anyone who may label can set it: a value that isn't shaped like a model's ID is not one.
+    const model = isModelId(root.labels.model) ? root.labels.model : null
+    add(agents, root.labels.agent ?? null, row, cost, model)
+    if (root.labels.workflow !== undefined) add(workflows, root.labels.workflow, row, cost, model)
   }
   const finish = (groups: typeof agents): ReportRow[] =>
     [...groups.values()]
-      .map(({ roundSum, ...group }) => ({ ...group, rounds: round(roundSum / group.tasks, 2), cost: round(group.cost, 4), perTask: group.costed ? round(group.cost / group.costed, 4) : null }))
+      .map(({ roundSum, used, ...group }) => ({
+        ...group,
+        rounds: round(roundSum / group.tasks, 2),
+        cost: round(group.cost, 4),
+        perTask: group.costed ? round(group.cost / group.costed, 4) : null,
+        models: [...used].sort((x, y) => y[1] - x[1] || x[0].localeCompare(y[0])).map(([model]) => model),
+      }))
       // The busiest first; ties by name, and tasks no agent was recorded for last.
       .sort((x, y) => y.tasks - x.tasks || (x.key === null ? 1 : y.key === null ? -1 : x.key.localeCompare(y.key)))
   return { channel: scope?.path ?? null, since: new Date(since).toISOString(), agents: finish(agents), workflows: finish(workflows) }

@@ -41,6 +41,14 @@ The page shows:
   the whole date of each message, and who holds a task, how long its lease
   has left and until when. A task's thread has a row of the actions you may
   take on it: see [Steer a task from its thread](#steer-a-task-from-its-thread).
+- **A run's transcript:** under a task's thread, when this machine ran the
+  task with `mu run`, a collapsed `transcript` line with the agent, the
+  model and when the latest run started. Open it to read the end of what the
+  agent printed, up to the last 64 KB, as plain text. It is the same log
+  `mu run log` prints (see
+  [Read what the agent printed](./05-running-agents.md#read-what-the-agent-printed)),
+  shown only for a task the page may read. A task run on another machine
+  shows none.
 - **A composer:** post in a channel, reply in a thread, or start a task. The
   "as" field at the foot of the sidebar picks the
   [profile](../01-concepts/06-actors.md) you write as.
