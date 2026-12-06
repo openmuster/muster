@@ -3,6 +3,92 @@
 What changed for people who use muster, newest first. Security fixes say which
 versions are affected.
 
+## Unreleased
+
+### Security
+
+Affects every release up to 0.3.1-alpha.8, for a board in a file, with an
+agent run by `mu run` without `--bypass-permissions`. That agent is Codex, or
+Claude Code when your own Claude settings let it edit files in the board's
+folder. It includes the workflow workers `mu daemon` and `mu serve` start,
+and a `mu run` their watchers start.
+The agent may write the board's folder, and muster runs or trusts some of what
+it holds outside the agent. Before 0.3.1-alpha.8, `mu run` refused no board
+for what its folder held. 0.3.1-alpha.8 refused one, but missed these cases:
+
+- A link in the board's folder on the way to what muster runs wasn't
+  refused. muster judged only where the links ended, which was outside. The
+  agent could point the link at a module, config folder or repository of its
+  own, and muster, or you, would follow it later. A path now counts as given
+  and at every link on the way to where it ends. That includes a link in the
+  middle of a chain, and one reached in another letter case. A loop of links
+  is refused too, and so is a `..` after a part that isn't there yet. So is
+  a path that passes through a folder in the board's folder and leaves it by
+  `..`, as the agent could make that folder a link.
+- With `--task-worktree`, a `--cwd` that is a link in the board's folder
+  wasn't refused, and muster ran `git rev-parse` there before it claimed. It
+  is now refused before muster runs git anywhere.
+- `mu daemon --module` and `mu serve --module` didn't tell their workflow
+  workers, or the commands their watchers run, which module they run. So a
+  `mu run` either started never checked it, and its agent could change the
+  module the next start runs. Both now get it as `MUSTER_HOST_MODULE`, a
+  variable of muster's own that only this check reads. A `mu run` you start
+  yourself still knows only `MUSTER_MODULE`.
+- The repository `--worktree` names wasn't checked, nor the main repository
+  of a linked worktree it names, nor the `.git` and `commondir` files that
+  lead there. muster runs `git worktree add` there, which reads its config.
+  Nor was a folder on `PATH`, where muster finds git, the check and the next
+  run's agent. All of them now count, and so do the git folders' `config`,
+  `config.worktree` and `info/attributes` files. A file that config
+  includes isn't followed.
+
+Every release up to 0.3.1-alpha.8 also missed this, on any board, for Codex
+run by `mu run` without `--bypass-permissions`. It holds for Claude Code run
+that way too, when your own Claude settings let it edit files:
+
+- A relative or empty `PATH` entry names a folder found from wherever a
+  program runs, the agent's working folder among them. The agent may write
+  that folder, and muster could find its git, the check or the next run's
+  agent there. `mu run` now refuses such a `PATH` before it claims, with
+  `path_relative`, for Claude or Codex without `--bypass-permissions`. A
+  leading or trailing `:` is an empty entry. A command after `--` isn't
+  refused: it already runs as you.
+
+When a daemon's module is in the board's folder, each of its local workers
+now refuses before it claims a task. So does a confined `mu run` one of its
+watchers starts. When the daemon's `PATH` has a relative or empty entry, so
+does each worker that runs Claude or Codex confined. The daemon discards a
+worker's output, so nothing says why on the board. Move the module out of
+the board's folder, and take such entries out of `PATH`.
+
+If you ran Codex this way, check whether a link in the board's folder points
+somewhere you didn't set. Then check the module and the other files such a
+link pointed at for changes you didn't make: `board.ts`, `workflows.json`,
+`keys/`, a repository's `.git/hooks` and `.git/config`, and the programs in a
+folder on `PATH`. If your daemon or server ran a module kept in the board's
+folder, check that module for changes you didn't make too. If your `PATH`
+had a relative or empty entry, check the agent's working folders for
+programs you didn't put there.
+
+### Changed
+
+- `mu run --worktree` no longer runs your repository's hooks when it adds
+  the worktree, as muster already doesn't for task clones. No fsmonitor
+  runs either, and no `GIT_*` variable from your environment reaches that
+  git.
+- muster adds a `--worktree` worktree without your global and system git
+  config, as it already does for task clones. So a filter set only there,
+  Git LFS for example, doesn't run: run `git lfs pull` in the worktree
+  yourself. A global `safe.directory` doesn't apply either, so a repository
+  owned by another user is refused. A filter set in the repository's own
+  config still runs.
+
+### Fixed
+
+- An empty `MUSTER_MODULE` names no module for `mu run`, as for `mu daemon`.
+  Before, `mu run` took it for the folder it started in, and could refuse a
+  board for holding that folder.
+
 ## 0.3.1-alpha.8
 
 ### Security
