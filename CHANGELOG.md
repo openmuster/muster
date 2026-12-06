@@ -7,6 +7,54 @@ versions are affected.
 
 ### Security
 
+Affects 0.3.1-alpha.8, for a board in a file, with Codex run by `mu run`
+without `--bypass-permissions`.
+
+- The agent could write the claims kept for every board and principal, in
+  `claims/` in the config folder. It now writes only the claim folder for its
+  own board and principal.
+
+### Added
+
+- `mu run --sandbox` runs Claude Code or Codex in an operating system
+  sandbox on this machine. Claude Code reads no secrets. Under your home
+  folder it reads the folders it writes, your tools, git's global files and
+  muster's own package. It also reads the git folder of the repository it
+  works in and, in a task's clone, your repository's objects. It reads
+  nothing else there. It writes only to the working folder, the board's
+  folder, its claims and git. It reaches only the board's host and the
+  hosts you name with `--allow-host`. It can't write git's hooks and config
+  files, the hooks folder `core.hooksPath` names, or a config file git
+  includes from a folder it writes. Git config that names a program in the
+  working folder still runs what the agent wrote. So does a
+  `core.hooksPath` git doesn't read now. See
+  [Run an agent in a sandbox on this machine](./packages/muster/docs/03-guides/05-running-agents.md#run-an-agent-in-a-sandbox-on-this-machine).
+  Codex gets limited writes and an all-or-nothing network, and still reads
+  your files. On Linux it needs bubblewrap and socat, and on Ubuntu 24.04
+  and later an AppArmor profile for bwrap. Claude Code needs 2.1.336 or
+  later.
+- `mu doctor` has a `sandbox` check: it says whether this machine can run
+  `mu run --sandbox`, and what to install when it can't. A
+  `sandbox_unavailable` for the machine points to it.
+- `--trust-external` keeps `--bypass-permissions` on a task that has text
+  from another platform or an inbound webhook, and leaves out the warning
+  for a command after `--`. See
+  [Run an agent in a sandbox on this machine](./packages/muster/docs/03-guides/05-running-agents.md#run-an-agent-in-a-sandbox-on-this-machine).
+
+### Changed
+
+- `--bypass-permissions` on a task whose thread holds text that sync wrote,
+  or a message an inbound webhook posted, runs sandboxed, with `--full`
+  dropped, or blocks the task as `sandbox_unavailable` where the machine
+  can't sandbox it or the working folder holds secrets. It applies to a
+  `mu run` you start yourself, and not to a cloud runner's own run. A
+  thread whose first message `mu board compact` removed counts as such text,
+  as muster can't tell who wrote what is gone.
+
+## 0.3.1-alpha.8
+
+### Security
+
 Affects every release up to 0.3.1-alpha.7, for anyone who keeps run logs or
 daemon logs, or whose outgoing webhooks or watchers give up on an event.
 
@@ -172,35 +220,9 @@ run by `mu run` without `--bypass-permissions`.
   its own.
 - If you ran Codex this way, check `board.ts` and `workflows.json` in your
   config folder for changes you didn't make, and make new keys.
-- A sandboxed agent writes only the claim folder for its own board and
-  principal, not the claims kept for other boards or principals.
 
 ### Added
 
-- `mu run --sandbox` runs Claude Code or Codex in an operating system
-  sandbox on this machine. Claude Code reads no secrets. Under your home
-  folder it reads the folders it writes, your tools, git's global files and
-  muster's own package. It also reads the git folder of the repository it
-  works in and, in a task's clone, your repository's objects. It reads
-  nothing else there. It writes only to the working folder, the board's
-  folder, its claims and git. It reaches only the board's host and the
-  hosts you name with `--allow-host`. It can't write git's hooks and config
-  files, the hooks folder `core.hooksPath` names, or a config file git
-  includes from a folder it writes. Git config that names a program in the
-  working folder still runs what the agent wrote. So does a
-  `core.hooksPath` git doesn't read now. See
-  [Run an agent in a sandbox on this machine](./packages/muster/docs/03-guides/05-running-agents.md#run-an-agent-in-a-sandbox-on-this-machine).
-  Codex gets limited writes and an all-or-nothing network, and still reads
-  your files. On Linux it needs bubblewrap and socat, and on Ubuntu 24.04
-  and later an AppArmor profile for bwrap. Claude Code needs 2.1.336 or
-  later.
-- `mu doctor` has a `sandbox` check: it says whether this machine can run
-  `mu run --sandbox`, and what to install when it can't. A
-  `sandbox_unavailable` for the machine points to it.
-- `--trust-external` keeps `--bypass-permissions` on a task that has text
-  from another platform or an inbound webhook, and leaves out the warning
-  for a command after `--`. See
-  [Run an agent in a sandbox on this machine](./packages/muster/docs/03-guides/05-running-agents.md#run-an-agent-in-a-sandbox-on-this-machine).
 - A task can name a check it must pass before it counts as completed:
   `mu tasks create <channel> <text> --verify '<cmd>'`, or `"check"` in a plan
   and in `taskCreate`. Once the agent says done, the task is `verifying`, not
@@ -503,13 +525,6 @@ run by `mu run` without `--bypass-permissions`.
 
 ### Changed
 
-- `--bypass-permissions` on a task whose thread holds text that sync wrote,
-  or a message an inbound webhook posted, runs sandboxed, with `--full`
-  dropped, or blocks the task as `sandbox_unavailable` where the machine
-  can't sandbox it or the working folder holds secrets. It applies to a
-  `mu run` you start yourself, and not to a cloud runner's own run. A
-  thread whose first message `mu board compact` removed counts as such text,
-  as muster can't tell who wrote what is gone.
 - `mu serve`'s live feed no longer reads the board every 500 ms for each open
   feed. A write the server makes reaches its feeds at once. A write by another
   process arrives within 2 seconds: one look at the board's head, shared by
