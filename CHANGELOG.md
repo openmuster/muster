@@ -23,10 +23,11 @@ run by `mu run` without `--bypass-permissions`.
   works in and, in a task's clone, your repository's objects. It reads
   nothing else there. It writes only to the working folder, the board's
   folder, its claims and git. It reaches only the board's host and the
-  hosts you name with `--allow-host`. It can't write git's hooks and config
-  files, the hooks folder `core.hooksPath` names, or a config file git
-  includes from a folder it writes. Git config that names a program in the
-  working folder still runs what the agent wrote. So does a
+  hosts you name with `--allow-host`. Its `PATH` leaves out each entry in a
+  folder it may write, such as `node_modules/.bin`. It can't write git's
+  hooks and config files, the hooks folder `core.hooksPath` names, or a
+  config file git includes from a folder it writes. Git config that names a
+  program in the working folder still runs what the agent wrote. So does a
   `core.hooksPath` git doesn't read now. On Linux, the agent can create
   `.git/commondir` in a repository that isn't a linked worktree. muster
   refuses any `commondir` git wouldn't make: before the claim of any local

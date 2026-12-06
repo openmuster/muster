@@ -121,7 +121,11 @@ export function programFor(bin: string, within: string[], options: { setting?: s
 }
 
 /**
- * An agent's CLI, `bin`, as muster starts it: by its absolute path, from its setting (`MUSTER_CLAUDE`) or this process's PATH, never
- * inside `within`, the folders the agent writes. The one lookup for both the run and anything asked of the CLI before it.
+ * An agent's CLI, `bin`, as muster starts it: by its absolute path, from its setting (`MUSTER_CLAUDE`) or `path`, never inside
+ * `within`, the folders the agent writes. `path` is a sandboxed agent's PATH (see `agentPath` in sandbox.ts); this process's PATH
+ * when not given. The one lookup for both the run and anything asked of the CLI before it.
  */
-export const agentProgram = (agent: string, bin: string, within: string[]) => programFor(bin, within, { setting: PROGRAM_SETTING[agent] })
+export function agentProgram(agent: string, bin: string, within: string[], path?: string): ReturnType<typeof programFor> {
+  const from = path === undefined ? process.env : { ...Object.fromEntries(Object.entries(process.env).filter(([name]) => name.toUpperCase() !== 'PATH')), PATH: path }
+  return programFor(bin, within, { setting: PROGRAM_SETTING[agent], from })
+}

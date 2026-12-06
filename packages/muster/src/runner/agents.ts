@@ -27,7 +27,7 @@ export type Agent = {
   sandboxes?: boolean
   /**
    * Why this machine, or the copy of the agent installed on it, can't run it sandboxed; nothing when it can. Given the agent's
-   * environment, and `within`, the folders the agent works in and writes, where no program it asks is found.
+   * environment, whose PATH every program it asks is found on, and `within`, the folders the agent works in and writes, where none is.
    */
   cantSandbox?(env: Record<string, string>, within: string[]): Unsandboxed | undefined
   /** Lines for stderr, before the claim, on what this agent's sandbox leaves open or can't follow here: the hosts it may reach, PATH and home. */
@@ -98,13 +98,14 @@ function classifyBy(resume: RegExp) {
 
 /**
  * Why this machine can't sandbox Claude Code, or the installed one is older than the first that can: nothing when it can. Neither
- * bwrap nor the CLI is taken from `within`, where the agent could have left one to run outside the sandbox. The CLI asked its version
- * is the one the run starts (`agentProgram`); when there is none it would start, the run refuses that itself.
+ * bwrap nor the CLI is taken from `within`, where the agent could have left one to run outside the sandbox, and both are found on
+ * `env`'s PATH, the agent's. The CLI asked its version is the one the run starts (`agentProgram`); when there is none it would start,
+ * the run refuses that itself.
  */
 function claudeCantSandbox(env: Record<string, string>, within: string[]): Unsandboxed | undefined {
-  const support = sandboxSupport({ within })
+  const support = sandboxSupport({ within, path: env.PATH ?? '' })
   if (!support.ok) return { detail: support.detail, message: `This machine can't sandbox Claude Code: ${support.detail}.`, hint: support.fix, next: ['mu doctor'] }
-  const program = agentProgram(claude.name, claude.command({ permissionMode: 'safe' }).bin, within)
+  const program = agentProgram(claude.name, claude.command({ permissionMode: 'safe' }).bin, within, env.PATH ?? '')
   if ('refused' in program) return undefined
   const found = spawnSync(program.path, ['--version'], { env, encoding: 'utf8', timeout: 10_000, stdio: ['ignore', 'pipe', 'ignore'] })
   const seen = /(\d+)\.(\d+)\.(\d+)/.exec(found.stdout ?? '')

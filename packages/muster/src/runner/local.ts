@@ -87,10 +87,12 @@ export function agentEnv(agent: Agent, request: Pick<RunRequest, 'env' | 'envAll
   return { ...env, ...request.env }
 }
 
-/** What a sandboxed agent's environment holds: the plan's, then signing turned off on top of the whole. */
+/** What a sandboxed agent's environment holds: the plan's and its PATH, then signing turned off on top of the whole. */
 const sandboxEnv = (env: Record<string, string>, plan: SandboxPlan) => {
   // NODE_OPTIONS is the one the plan adds to rather than replaces: the run's own may carry flags it needs.
-  const all = { ...env, ...plan.env, ...(env.NODE_OPTIONS && plan.env.NODE_OPTIONS ? { NODE_OPTIONS: `${env.NODE_OPTIONS} ${plan.env.NODE_OPTIONS}` } : {}) }
+  const all: Record<string, string> = { ...env, ...plan.env, ...(env.NODE_OPTIONS && plan.env.NODE_OPTIONS ? { NODE_OPTIONS: `${env.NODE_OPTIONS} ${plan.env.NODE_OPTIONS}` } : {}), PATH: plan.path }
+  // An empty PATH would name the folder a program runs from, the agent's own: none is left to the system's default.
+  if (!plan.path) delete all.PATH
   return { ...all, ...signingOff(all) }
 }
 
@@ -124,8 +126,8 @@ export function runLocal(request: RunRequest): { pid: number; done: Promise<RunR
   const stderrPath = join(request.logDir, 'stderr.log')
   const logs = agentLogs(stdoutPath, stderrPath)
   const { bin, args } = request.agent.command({ permissionMode: request.permissionMode ?? 'safe', ...(request.full ? { full: true } : {}), ...(request.writable ? { writable: request.writable } : {}), ...(request.sandbox ? { sandbox: request.sandbox } : {}), ...(request.resume ? { resume: request.resume } : {}), ...(request.model ? { model: request.model } : {}) })
-  // By its absolute path from this process's PATH, never from a folder the agent can write: see program.ts.
-  const program = agentProgram(request.agent.name, bin, [request.cwd, ...(request.writable ?? [])])
+  // By its absolute path from this process's PATH, or a sandboxed agent's own, never from a folder the agent can write: see program.ts.
+  const program = agentProgram(request.agent.name, bin, [request.cwd, ...(request.writable ?? [])], sandboxed ? request.sandbox!.path : undefined)
   if ('refused' in program) return notStarted(program.refused, stdoutPath, stderrPath, logs)
   const child = spawn(program.path, args, { cwd: request.cwd, env: sandboxed ? sandboxEnv(agentEnv(request.agent, request), request.sandbox!) : agentEnv(request.agent, request), stdio: 'pipe', detached: true })
   logs.attach(child)

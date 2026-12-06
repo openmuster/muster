@@ -1,9 +1,9 @@
 import { execFileSync, spawnSync } from 'node:child_process'
 import { chmodSync, closeSync, constants, existsSync, fchmodSync, fstatSync, lstatSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, watch, type FSWatcher } from 'node:fs'
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { basename, delimiter, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { Failure } from '../failure.ts'
 import { PACKAGE_ROOT } from '../version.ts'
-import { findProgram } from './program.ts'
+import { findProgram, pathFolders } from './program.ts'
 import { gitFoldersByShape } from './worktrees.ts'
 
 export type SandboxSupport = { ok: true; detail: string } | { ok: false; detail: string; fix: string }
@@ -17,26 +17,42 @@ export const CLAUDE_FLOOR = '2.1.336'
 /** What an agent must never read, relative to the home folder: credentials of the person, not of the project. */
 export const SECRET_PATHS: readonly string[] = ['.ssh', '.aws', '.gnupg', '.netrc', '.npmrc', '.docker/config.json', '.config/gh', '.kube', '.claude/.credentials.json', '.git-credentials', '.config/git/credentials', '.cargo/credentials.toml']
 
+/** A sandboxed agent's PATH (`path`), and the entries of the run's own it leaves out (`left`), as `agentPath` makes it. */
+export type AgentPath = { path: string; left: string[] }
+
 /**
- * A program on this process's PATH by its absolute path, never in `within`: a folder the agent works in or writes, where it could
- * have left one of that name for muster to run outside the sandbox. One found only there is none.
+ * The PATH a sandboxed agent gets, and that muster finds what it runs for that run on: `path` without each entry that is or lies in
+ * one of `folders`, the folders the agent works in or may write, as given or through its links (see `liesIn`). Claude Code looks its
+ * own programs up on that PATH (git; bwrap and socat on Linux) before it enters its sandbox: one the agent left in such a folder,
+ * node_modules/.bin under direnv or mise, would run outside it. The rest keep their order, as given. `left` is what was left out.
  */
-const outsideOf = (within: string[]) => (bin: string): string | undefined => {
-  const found = findProgram(bin, within)
+export function agentPath(path: string, folders: string[]): AgentPath {
+  const entries = path.split(delimiter)
+  const named = pathFolders(path)
+  const out = entries.map((_, i) => isAbsolute(named[i]!) && liesIn(named[i]!, folders))
+  return { path: entries.filter((_, i) => !out[i]).join(delimiter), left: named.filter((_, i) => out[i]) }
+}
+
+/**
+ * A program on `path` (this process's PATH when not given) by its absolute path, never in `within`: a folder the agent works in or
+ * writes, where it could have left one of that name for muster to run outside the sandbox. One found only there is none.
+ */
+const outsideOf = (within: string[], path?: string) => (bin: string): string | undefined => {
+  const found = findProgram(bin, within, path === undefined ? process.env : { PATH: path })
   return found && 'found' in found ? found.found : undefined
 }
 
 /**
- * Whether this machine can sandbox a run, and if not, what the person can do about it. On Linux, bwrap and socat are found on PATH
- * outside `within` (see `outsideOf`), and the probe runs the bwrap found, by its path.
+ * Whether this machine can sandbox a run, and if not, what the person can do about it. On Linux, bwrap and socat are found on `path`,
+ * the agent's (see `agentPath`), outside `within` (see `outsideOf`), and the probe runs the bwrap found, by its path.
  */
-export function sandboxSupport(options: { platform?: NodeJS.Platform; within?: string[]; find?: (bin: string) => string | undefined; probe?: (bwrap: string) => boolean } = {}): SandboxSupport {
+export function sandboxSupport(options: { platform?: NodeJS.Platform; within?: string[]; path?: string; find?: (bin: string) => string | undefined; probe?: (bwrap: string) => boolean } = {}): SandboxSupport {
   const platform = options.platform ?? process.platform
   if (platform === 'darwin') {
     return existsSync('/usr/bin/sandbox-exec') ? { ok: true, detail: 'sandbox-exec' } : { ok: false, detail: 'no sandbox-exec', fix: 'Run on a Mac that has /usr/bin/sandbox-exec, or on Linux.' }
   }
   if (platform === 'linux') {
-    const find = options.find ?? outsideOf(options.within ?? [])
+    const find = options.find ?? outsideOf(options.within ?? [], options.path)
     const found = { bwrap: find('bwrap'), socat: find('socat') }
     const bwrap = found.bwrap
     const missing = (['bwrap', 'socat'] as const).filter((bin) => !found[bin])
@@ -53,6 +69,11 @@ export function sandboxSupport(options: { platform?: NodeJS.Platform; within?: s
 export type SandboxPlan = {
   home: string
   cwd: string
+  /**
+   * The agent's PATH, as the plan was asked to make it: the run's, without the entries in folders the agent may write (see
+   * `agentPath`). The agent is started with it, and found on it.
+   */
+  path: string
   /** Folders the agent may write. */
   writable: string[]
   /** Paths inside home the agent may read. Everything else under home is closed. */
@@ -119,13 +140,16 @@ const clear = (paths: string[], secrets: string[]): string[] =>
 const cleanEnv = (extra: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv => ({ ...Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith('GIT_'))), ...extra })
 
 /**
- * The git a sandboxed run's planning runs (`git` below), by its absolute path from this process's PATH, never in `within`: the folders
- * its agent works in and writes, where it could have left a git (node_modules/.bin on PATH) to run outside the sandbox. `git` is null
- * when there is none at all, and nothing is asked of one; `inside` is the only one there is, in such a folder, for the caller to refuse.
+ * The git a sandboxed run's planning runs (`git` below), by its absolute path from `path`, the agent's PATH (see `agentPath`), never
+ * in `within`: the folders its agent works in and writes, where it could have left a git (node_modules/.bin on PATH) to run outside the
+ * sandbox. Without `path`, from this process's PATH. `git` is null when there is none at all, and nothing is asked of one; `inside` is
+ * the only one there is, in such a folder or an entry `path` left out, for the caller to refuse.
  */
-export function hostGit(within: string[]): { git: string | null } | { inside: string } {
-  const found = findProgram('git', within)
-  return found === null ? { git: null } : 'inside' in found ? { inside: found.inside } : { git: found.found }
+export function hostGit(within: string[], path?: AgentPath): { git: string | null } | { inside: string } {
+  const found = findProgram('git', within, path === undefined ? process.env : { PATH: path.path })
+  if (found !== null) return 'inside' in found ? { inside: found.inside } : { git: found.found }
+  const left = path ? findProgram('git', [], { PATH: path.left.join(delimiter) }) : null
+  return left && 'found' in left ? { inside: left.found } : { git: null }
 }
 
 /**
@@ -348,7 +372,8 @@ export function isThisMachine(host: string): boolean {
  * inside one. `readable`
  * is what the agent may read and not write beyond its own folders: the objects its task's clone borrows from the repository.
  * `platform` is the system whose sandbox the plan is for: this machine's, unless given. `git` is the git the plan asks, as `hostGit`
- * gives it; unless given, it is found that way here, outside `cwd` and `writable`, and the only one in them refuses the plan.
+ * gives it; unless given, it is found that way here, outside `cwd` and `writable`, and the only one in them refuses the plan. `path` is
+ * the agent's PATH, as `agentPath` gives it: the agent starts with it, and the plan opens the tools on it.
  */
 export function sandboxPlan(options: { cwd: string; home: string; path: string; config: string; writable: string[]; cache: string; hosts?: string[]; hiddenEnv?: string[]; outside?: boolean; treeRoots?: string[]; readable?: string[]; platform?: NodeJS.Platform; git?: string | null }): SandboxPlan {
   // On Linux the sandbox closes a path that isn't there by making an empty file at it, with /dev/null over it that the agent can't
@@ -490,6 +515,7 @@ export function sandboxPlan(options: { cwd: string; home: string; path: string; 
     commondirs,
     // After `clear`: the install folder that holds one stays readable.
     secrets: [...new Set([...secrets, ...npmrcs])],
+    path: options.path,
     hosts: options.hosts ?? [],
     hiddenEnv: options.hiddenEnv ?? [],
     // Node 22 says on stderr that using a proxy from the environment is experimental, before any code of ours runs: only a flag hides it.

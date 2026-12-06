@@ -1108,6 +1108,27 @@ describe.skipIf(WINDOWS)('mu run --sandbox', () => {
     expect(deniedWrite(dir, `claude.args.${second}`)).toContain(`/${join(at, '.husky')}`)
   }, 40_000)
 
+  it("gives the agent a PATH without the entries in folders it may write, as given or through a link, keeps the rest in order, and says which", async () => {
+    const dir = tempDir()
+    const at = gitRepo(dir)
+    const bin = join(at, 'node_modules', '.bin')
+    mkdirSync(bin, { recursive: true })
+    mkdirSync(join(at, 'tools'))
+    // Outside every folder the agent may write: kept, where it was. And a link outside that leads into the working folder: left out.
+    const outside = join(dir, 'outside')
+    mkdirSync(outside)
+    const link = join(dir, 'linked')
+    symlinkSync(join(at, 'tools'), link)
+    const env = sandboxFakes(dir, [`printf '%s' "$PATH" > ${dir}/agent.path`, 'cat >/dev/null', complete, ...done])
+    await cli(dir, ['tasks', 'create', 'work', 't'])
+    // --env PATH doesn't change it: muster finds what it runs for the run on the same list as the agent.
+    const run = await cli(dir, ['run', '1', '--agent', 'claude', '--cwd', at, '--sandbox', '--env', `PATH=${bin}`], { env: { ...env, PATH: [bin, outside, link, env.PATH].join(delimiter) } })
+    expect(run.code, run.stderr).toBe(0)
+    expect(readFileSync(join(dir, 'agent.path'), 'utf8')).toBe([outside, env.PATH].join(delimiter))
+    expect(run.stderr).toContain(`note     the agent's PATH leaves out 2 entries, folders it may write: ${bin}, ${link}. It runs tools from them by path or through npx\n`)
+    expect(await states(dir)).toEqual(['completed'])
+  }, 30_000)
+
   it('refuses a working folder that holds your secrets', async () => {
     const dir = tempDir()
     // A home folder beside the config folder: the test's dir holds that, and a working folder that holds it is refused first (`cwd_holds_config`).
@@ -1320,7 +1341,8 @@ describe.skipIf(WINDOWS)('mu run --sandbox', () => {
 
   it("a sandboxed agent's environment hides Node's proxy warning, and keeps the NODE_OPTIONS it was given", async () => {
     const dir = tempDir()
-    const sandbox = sandboxPlan({ cwd: dir, home: dir, path: '', config: join(dir, 'config'), writable: [], cache: join(dir, 'cache') })
+    // The agent's PATH, which sh is found on.
+    const sandbox = sandboxPlan({ cwd: dir, home: dir, path: process.env.PATH ?? '', config: join(dir, 'config'), writable: [], cache: join(dir, 'cache') })
     const printEnv = { ...claude, command: () => ({ bin: 'sh', args: ['-c', 'echo "NODE_OPTIONS=$NODE_OPTIONS"'] }) }
     const optionsOf = async (env: Record<string, string>) => {
       const run = await runLocal({ agent: printEnv, prompt: '', cwd: dir, logDir: join(dir, 'log'), permissionMode: 'sandboxed', sandbox, env }).done
@@ -2954,6 +2976,48 @@ describe.skipIf(WINDOWS)('mu run with outside text', () => {
       expect(run.stderr).toContain(`sandboxed #${made.id}`)
       expect(plantedRan(dir)).toEqual([])
       expect(deniedWrite(dir)).toContain(`/${join(at, '.husky')}`)
+    } finally {
+      board.close()
+    }
+  }, 30_000)
+
+  it("a run that synced text sandboxes gives its agent a PATH without the entries in folders it may write, and says which", async () => {
+    const dir = tempDir()
+    const at = gitRepo(dir)
+    const bin = join(at, 'node_modules', '.bin')
+    mkdirSync(bin, { recursive: true })
+    const outside = join(dir, 'outside')
+    mkdirSync(outside)
+    const board = await synced(dir)
+    try {
+      const made = await board.task('fix the login redirect')
+      await board.comment(made.issue, 'nico', 'please')
+      const env = sandboxFakes(dir, [`printf '%s' "$PATH" > ${dir}/agent.path`, 'cat >/dev/null', complete, ...done])
+      const run = await cli(dir, ['run', String(made.id), '--agent', 'claude', '--cwd', at, '--bypass-permissions'], { env: { ...env, PATH: [bin, outside, env.PATH].join(delimiter) } })
+      expect(run.code, run.stderr).toBe(0)
+      expect(run.stderr).toContain(`sandboxed #${made.id}`)
+      expect(run.stderr).toContain(`note     the agent's PATH leaves out 1 entry, a folder it may write: ${bin}. It runs tools from it by path or through npx\n`)
+      expect(readFileSync(join(dir, 'agent.path'), 'utf8')).toBe([outside, env.PATH].join(delimiter))
+    } finally {
+      board.close()
+    }
+  }, 30_000)
+
+  it('a run that synced text keeps its PATH, and says nothing of it, when trusted with --trust-external', async () => {
+    const dir = tempDir()
+    const at = gitRepo(dir)
+    const bin = join(at, 'node_modules', '.bin')
+    mkdirSync(bin, { recursive: true })
+    const board = await synced(dir)
+    try {
+      const made = await board.task('fix the login redirect')
+      await board.comment(made.issue, 'nico', 'please')
+      const env = sandboxFakes(dir, [`printf '%s' "$PATH" > ${dir}/agent.path`, 'cat >/dev/null', complete, ...done])
+      const path = [bin, env.PATH].join(delimiter)
+      const run = await cli(dir, ['run', String(made.id), '--agent', 'claude', '--cwd', at, '--bypass-permissions', '--trust-external'], { env: { ...env, PATH: path } })
+      expect(run.code, run.stderr).toBe(0)
+      expect(run.stderr).not.toContain("the agent's PATH")
+      expect(readFileSync(join(dir, 'agent.path'), 'utf8')).toBe(path)
     } finally {
       board.close()
     }

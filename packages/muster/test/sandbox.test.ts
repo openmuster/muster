@@ -5,7 +5,7 @@ import { delimiter, dirname, join, relative } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { boardHost, claude, claudeSettings, codex, generic, runLocal, sandboxPlan, sandboxSupport, secretIn, type Agent, type SandboxPlan } from '../src/index.ts'
 import { reason, tempDir, WINDOWS } from './helpers.ts'
-import { clonesOf, hostGit, objectsOf, originsOf, removeHostile, watchHostile, worktreesOf } from '../src/runner/sandbox.ts'
+import { agentPath, clonesOf, hostGit, objectsOf, originsOf, removeHostile, watchHostile, worktreesOf } from '../src/runner/sandbox.ts'
 import { openTree } from '../src/runner/worktrees.ts'
 
 /** This machine's git, as a sandbox's planning finds it: the lookups below are given it. */
@@ -1025,9 +1025,34 @@ describe('sandboxSupport', () => {
       // Found only there, one is missing.
       rmSync(join(tools, 'socat'))
       expect(sandboxSupport({ platform: 'linux', within: [tree], probe })).toMatchObject({ ok: false, detail: 'missing socat' })
+      // Given the agent's PATH, found on it, and not on this process's.
+      writeFileSync(join(tools, 'socat'), '#!/bin/sh\nexit 0\n', { mode: 0o755 })
+      process.env.PATH = planted
+      probed.length = 0
+      expect(sandboxSupport({ platform: 'linux', within: [], path: tools, probe })).toEqual({ ok: true, detail: 'bwrap and socat' })
+      expect(probed).toEqual([join(tools, 'bwrap')])
     } finally {
       process.env.PATH = before
     }
+  })
+  // Links, which Windows makes only with a privilege.
+  it.skipIf(WINDOWS)("agentPath leaves out each PATH entry in a folder the agent may write, as given or through a link, and keeps the rest as given, in order", () => {
+    const dir = realpathSync(tempDir())
+    const work = join(dir, 'work')
+    const bin = join(work, 'node_modules', '.bin')
+    mkdirSync(bin, { recursive: true })
+    const outside = join(dir, 'outside')
+    mkdirSync(outside)
+    // Outside, a link into the working folder; inside, a link out of it; inside, a folder not made yet.
+    const into = join(dir, 'into')
+    symlinkSync(bin, into)
+    const out = join(work, 'out')
+    symlinkSync(outside, out)
+    const later = join(work, 'later', 'bin')
+    const path = [bin, outside, into, 'relative', '', out, later, `${outside}/`].join(delimiter)
+    expect(agentPath(path, [work, join(dir, 'board')])).toEqual({ path: [outside, 'relative', '', `${outside}/`].join(delimiter), left: [bin, into, out, later] })
+    expect(agentPath(path, [])).toEqual({ path, left: [] })
+    expect(agentPath('', [work])).toEqual({ path: '', left: [] })
   })
   it('has no sandbox elsewhere', () => {
     const r = sandboxSupport({ platform: 'win32' })
@@ -1072,7 +1097,8 @@ describe.skipIf(WINDOWS)('runLocal', () => {
   const printEnv: Agent = { ...claude, command: () => ({ bin: 'sh', args: ['-c', 'env'] }) }
   const envOf = async (options: { env?: Record<string, string>; mode?: 'sandboxed' | 'safe' }) => {
     const dir = tempDir()
-    const sandbox = sandboxPlan({ ...base, cache: join(dir, 'cache') })
+    // The agent's PATH, which sh is found on.
+    const sandbox = sandboxPlan({ ...base, path: process.env.PATH ?? '', cache: join(dir, 'cache') })
     const run = await runLocal({ agent: printEnv, prompt: '', cwd: dir, logDir: join(dir, 'log'), permissionMode: options.mode ?? 'sandboxed', sandbox, ...(options.env ? { env: options.env } : {}) }).done
     return readFileSync(run.stdoutPath, 'utf8')
   }

@@ -546,11 +546,17 @@ Expect these:
   `sandbox_and_full`.
 - **Commits aren't signed.** The agent can't reach your signing key. Sign
   them yourself when you merge.
-- **A program the agent writes on your `PATH` runs in your shell.** muster
-  finds the git, Claude Code and bwrap it runs outside the folders the
-  agent may write, so it never runs one the agent left there. A program the
-  agent writes in a `PATH` folder inside the working folder, such as
-  `node_modules/.bin`, still runs when you run that name there yourself.
+- **The agent's `PATH` leaves out the folders it may write.** An entry in
+  one, such as `node_modules/.bin` in the working folder, is left out, and
+  so is an entry that links into one. The rest is your shell's `PATH`:
+  `--env PATH=...` doesn't change it. muster names the entries it left out
+  on stderr. The agent runs their tools by path, or through `npx`.
+- **A program the agent writes on your `PATH` runs in your shell.** Claude
+  Code finds the programs it starts outside its sandbox on the agent's
+  `PATH`, and muster finds its git, Claude Code and bwrap the same way, so
+  neither runs one the agent left. A program the agent writes in a `PATH`
+  folder inside the working folder still runs when you run that name there
+  yourself.
 - **Each run gets a fresh npm cache.** It is removed when the run ends, so
   a repeated `npm install` downloads again. Only npm's cache is moved into
   it: see [What goes wrong](#what-goes-wrong) for the others.
