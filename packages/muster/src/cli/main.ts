@@ -2308,16 +2308,45 @@ function hostHeld(boardDir: string, also: readonly (string | undefined)[]): stri
 }
 
 /**
+ * The git folders of the worktree `path` is in, read from its files, without running git: the folder its `.git` file names
+ * (`gitdir:`), the common git folder that one names (`commondir`), where the hooks `git worktree add` runs and the config live, and
+ * that folder's repository. In a main checkout, its `.git` folder and the checkout. None outside a repository.
+ */
+function gitFolders(path: string): string[] {
+  // Found from where `git -C` would start: the folder as it really is, and up.
+  for (let at = realish(resolvePath(path)); ; at = dirname(at)) {
+    const dot = join(at, '.git')
+    if (existsSync(dot)) {
+      let gitdir = dot
+      try {
+        const named = /^gitdir: (.+)$/m.exec(readFileSync(dot, 'utf8'))?.[1]?.trim()
+        if (named) gitdir = resolvePath(at, named)
+      } catch {
+        // A folder: the main checkout's own git folder.
+      }
+      let common = gitdir
+      try {
+        common = resolvePath(realish(gitdir), readFileSync(join(gitdir, 'commondir'), 'utf8').trim())
+      } catch {
+        // None: the git folder is its own common one.
+      }
+      return [...new Set([...(basename(common) === '.git' ? [dirname(common)] : []), common, gitdir])]
+    }
+    if (dirname(at) === at) return []
+  }
+}
+
+/**
  * What a run names that muster runs or trusts outside a confined agent, for `hostHeld`: the module `MUSTER_MODULE` names (a
  * daemon's workers get the one it runs), with `--task-worktree` the repository and the `--cwd` it was found from (a link the
- * agent could point at another repository), the repository `--worktree` names (`git worktree add` runs its hooks), and each
- * `PATH` folder, where muster's git, the check and the next run's agent are found.
+ * agent could point at another repository), the repository `--worktree` names and its git folders (`git worktree add` runs its
+ * hooks), and each `PATH` folder, where muster's git, the check and the next run's agent are found.
  */
 function hostPaths(run: Run, parsed: Parsed, planned: TreePlan | null): (string | undefined)[] {
   const worktree = str(parsed.flags, 'worktree')
   // Only absolute entries: a relative one names a different folder from each working folder, so it names no one folder here.
   const path = (run.io.env.PATH ?? '').split(delimiter).filter((entry) => isAbsolute(entry))
-  return [run.io.env.MUSTER_MODULE, ...(planned ? [planned.repo, resolvePath(str(parsed.flags, 'cwd') ?? process.cwd())] : []), worktree === undefined ? undefined : resolvePath(worktree), ...path]
+  return [run.io.env.MUSTER_MODULE, ...(planned ? [planned.repo, resolvePath(str(parsed.flags, 'cwd') ?? process.cwd())] : []), ...(worktree === undefined ? [] : [resolvePath(worktree), ...gitFolders(worktree)]), ...path]
 }
 
 /** Refuses, before anything is claimed, a confined run on a board whose folder holds what `hostHeld` looks for. */

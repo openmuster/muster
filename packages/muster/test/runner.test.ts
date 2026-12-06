@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { describe, expect, it } from 'vitest'
@@ -173,8 +173,11 @@ describe('mu run', () => {
     // A loop of links, which no one can say where it leads.
     symlinkSync(join(outside, 'loop-b'), join(outside, 'loop-a'))
     symlinkSync(join(outside, 'loop-a'), join(outside, 'loop-b'))
-    // In the board's folder itself: a repository that --worktree names, and a folder on PATH.
+    // In the board's folder itself: a repository that --worktree names and a folder on PATH. The repository's
+    // linked worktree is outside it, and runs the repository's hooks.
     const api = repoAt(join(team, 'api'))
+    const linked = join(outside, 'api-wt')
+    execFileSync('git', ['-C', api, 'worktree', 'add', '-q', linked], { stdio: 'pipe' })
     mkdirSync(join(team, 'bin'))
     await cli(dir, ['tasks', 'create', 'work', 't'], { env: { ...env, MUSTER_DIR: team } })
     const cases: [Record<string, string>, string[], string][] = [
@@ -184,6 +187,7 @@ describe('mu run', () => {
       [{ MUSTER_MODULE: join(outside, 'loop-a', 'board.ts') }, ['--cwd', dir], join(outside, 'loop-a', 'board.ts')],
       [{}, ['--cwd', join(team, 'web'), '--task-worktree'], join(team, 'web')],
       [{}, ['--cwd', join(dir, 'wt'), '--worktree', api], api],
+      [{}, ['--cwd', join(dir, 'wt'), '--worktree', linked], realpathSync(api)],
       [{ PATH: `${join(team, 'bin')}:${env.PATH}` }, ['--cwd', dir], join(team, 'bin')],
       // On a disk that ignores case, the module's link reached in another case is the same link.
       ...(existsSync(join(dir, 'TEAM')) ? [[{ MUSTER_MODULE: join(dir, 'TEAM', 'board.ts') }, ['--cwd', dir], join(dir, 'TEAM', 'board.ts')] as [Record<string, string>, string[], string]] : []),
