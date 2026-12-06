@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { describe, expect, it } from 'vitest'
@@ -40,6 +40,8 @@ function machine() {
   return { dir, agent, runner, sql, make, run, worked, task }
 }
 
+const planted = JSON.stringify({ command: 'exit 0', attempts: 1, timeout: 600 })
+
 describe('a runner on a board in a file believes the proof record, not the board', () => {
   it('an untouched run completes, and the task that needed it runs after it', async () => {
     const m = machine()
@@ -64,8 +66,10 @@ describe('a runner on a board in a file believes the proof record, not the board
     const held = await m.task(b)
     expect(held).toMatchObject({ state: 'blocked', hold: { kind: 'needs_unverified' } })
     expect(held.hold.reason).toContain(`it needs #${a}, which this machine has no passing verdict for`)
-    // A person who has read it unblocks the task: that vouches for what it needs as it is, and the next run goes ahead.
-    expect((await cli(m.dir, ['tasks', 'unblock', String(b)])).code).toBe(0)
+    // A person who has read it unblocks the task with --vouch: that takes what it needs as it is, and the next run goes ahead.
+    const vouched = await cli(m.dir, ['tasks', 'unblock', String(b), '--vouch'])
+    expect(vouched.code).toBe(0)
+    expect(vouched.stdout).toContain(`vouched  #${b}  needs completed as they are: #${a}`)
     expect((await m.run(b)).code).toBe(0)
     expect(m.worked(b)).toBe(true)
   })
@@ -198,8 +202,9 @@ describe('a runner on a board in a file believes the proof record, not the board
     const task = await m.task(made.task.id)
     expect(task).toMatchObject({ state: 'blocked', hold: { kind: 'check_needs_trust' } })
     expect(task.hold.reason).toMatch(/^no record on this machine says a person or a runner set its check/)
-    // A person reads the check and unblocks it: that records it, and a runner takes it from there.
-    expect((await cli(m.dir, ['tasks', 'unblock', String(made.task.id)])).code).toBe(0)
+    // A person reads the check and unblocks it with --vouch, which says the exact command: that records it, and a runner takes it from there.
+    const vouched = await cli(m.dir, ['tasks', 'unblock', String(made.task.id), '--vouch'])
+    expect(vouched.stdout).toContain(`vouched  #${made.task.id}  check: exit 0`)
     expect((await m.run(made.task.id)).code).toBe(0)
     expect(await m.task(made.task.id)).toMatchObject({ state: 'completed' })
   })
@@ -218,21 +223,181 @@ describe('a runner on a board in a file believes the proof record, not the board
   })
 })
 
+describe('what a person does is recorded only as the person meant it', () => {
+  it("a plain unblock records nothing, even of a hold the agent wrote as a runner's, and only --vouch takes the check as it is", async () => {
+    const m = machine()
+    const a = await m.make('a', '--verify', 'exit 1')
+    // The agent plants a check that passes, and holds the task with a runner's kind, as if a proof had held it.
+    m.sql(["update tasks set check_spec = ?, state = 'blocked', hold_kind = 'check_needs_trust', hold_reason = 'read it' where id = ?", planted, a])
+    expect((await cli(m.dir, ['tasks', 'unblock', String(a)])).code).toBe(0)
+    expect((await m.run(a)).code).toBe(1)
+    expect(m.worked(a)).toBe(false)
+    expect(await m.task(a)).toMatchObject({ state: 'blocked', hold: { kind: 'check_needs_trust' } })
+    // --vouch says what it takes: the exact command.
+    const vouched = await cli(m.dir, ['tasks', 'unblock', String(a), '--vouch'])
+    expect(vouched.stdout).toContain(`vouched  #${a}  check: exit 0`)
+    expect((await m.run(a)).code).toBe(0)
+  })
+
+  it("a runner's hold kinds are refused to anyone without the verifier of the claim, in a block and in a new task", async () => {
+    const m = machine()
+    const a = await m.make('a')
+    for (const kind of ['check_needs_trust', 'needs_unverified']) {
+      const blocked = await cli(m.dir, ['tasks', 'block', String(a), 'read it', '--kind', kind, '--json'])
+      expect(blocked.code).toBe(1)
+      expect(blocked.stdout + blocked.stderr).toContain('"reason": "reserved_kind"')
+      const made = await cli(m.dir, ['tasks', 'create', 'work', 'held', '--hold', kind, '--json'])
+      expect(made.code).toBe(1)
+      expect(made.stdout + made.stderr).toContain('"reason": "reserved_kind"')
+    }
+    // Nor does the claim's token alone do it: that is what the agent holds.
+    const agent = m.agent()
+    const held = await agent.taskClaim({ id: a, verifier: verifier() })
+    expect(await agent.taskBlock({ id: a, token: held.token, kind: 'needs_unverified' }).then(() => 'held', (error: { reason: string }) => error.reason)).toBe('reserved_kind')
+    agent.close()
+  })
+
+  it('a reopen, a needs change or a dropped workspace mark never records a check the agent planted', async () => {
+    const m = machine()
+    // Reopened after it failed its check.
+    const reopened = await m.make('reopened', '--verify', 'exit 1', '--verify-attempts', '1')
+    expect((await m.run(reopened)).code).toBe(1)
+    expect(await m.task(reopened)).toMatchObject({ state: 'failed' })
+    rmSync(join(m.dir, `worked-${reopened}`))
+    m.sql(['update tasks set check_spec = ? where id = ?', planted, reopened])
+    expect((await cli(m.dir, ['tasks', 'reopen', String(reopened)])).code).toBe(0)
+    // Its needs changed by a person.
+    const needs = await m.make('needs', '--verify', 'exit 1')
+    m.sql(['update tasks set check_spec = ? where id = ?', planted, needs])
+    expect((await cli(m.dir, ['tasks', 'needs', String(needs), '--none'])).code).toBe(0)
+    // Its workspace mark dropped by a person, once no claim of theirs is live.
+    const dropped = await m.make('dropped', '--verify', 'exit 1')
+    const runner = m.runner()
+    const claim = await runner.taskClaim({ id: dropped, verifier: verifier(), workspace: true })
+    await runner.taskRelease({ id: dropped, token: claim.token })
+    runner.close()
+    m.sql(['update tasks set check_spec = ? where id = ?', planted, dropped])
+    expect((await cli(m.dir, ['tasks', 'drop-workspace', String(dropped)])).code).toBe(0)
+    for (const id of [reopened, needs, dropped]) {
+      expect((await m.run(id)).code).toBe(1)
+      expect(m.worked(id)).toBe(false)
+      expect(await m.task(id)).toMatchObject({ state: 'blocked', hold: { kind: 'check_needs_trust' } })
+    }
+  })
+
+  it('a create answered again under its idempotency key records nothing the agent changed since', async () => {
+    const m = machine()
+    const args = ['tasks', 'create', 'work', 'once', '--verify', 'exit 1', '--idempotency-key', 'k1', '--json']
+    const a = json(await cli(m.dir, args)).task.id as number
+    m.sql(['update tasks set check_spec = ? where id = ?', planted, a])
+    expect(json(await cli(m.dir, args)).task.id).toBe(a)
+    expect((await m.run(a)).code).toBe(1)
+    expect(await m.task(a)).toMatchObject({ state: 'blocked', hold: { kind: 'check_needs_trust' } })
+  })
+
+  it('a pass from before a reopen stands for nothing, though the agent writes the old epoch and result back', async () => {
+    const m = machine()
+    const a = await m.make('a', '--verify', 'exit 0')
+    const b = await m.make('b', '--needs', String(a))
+    expect((await m.run(a)).code).toBe(0)
+    const { epoch, result } = await (async () => {
+      const db = new DatabaseSync(join(m.dir, 'board', 'main.db'))
+      try {
+        return db.prepare('select epoch, result from tasks where id = ?').get(a) as { epoch: number; result: string | null }
+      } finally {
+        db.close()
+      }
+    })()
+    expect((await cli(m.dir, ['tasks', 'reopen', String(a), '--round'])).code).toBe(0)
+    m.sql(["update tasks set state = 'completed', epoch = ?, result = ? where id = ?", epoch, result, a], ["update tasks set state = 'ready' where id = ?", b])
+    expect((await m.run(b)).code).toBe(1)
+    expect(await m.task(b)).toMatchObject({ state: 'blocked', hold: { kind: 'needs_unverified' } })
+  })
+})
+
+describe('a board made before the proof record', () => {
+  /** Tasks made, and one completed, by a muster that kept no record: a handle that can't write it does the same. */
+  async function before(m: ReturnType<typeof machine>) {
+    const old = m.agent()
+    const done = (await old.taskCreate({ channel: 'work', text: 'done before', check: { command: 'exit 0' } })).task.id
+    const after = (await old.taskCreate({ channel: 'work', text: 'after it', needs: [done] })).task.id
+    const open = (await old.taskCreate({ channel: 'work', text: 'open', check: { command: 'exit 1' } })).task.id
+    const waits = (await old.taskCreate({ channel: 'work', text: 'waits on it', needs: [open] })).task.id
+    const key = verifier()
+    const claim = await old.taskClaim({ id: done, verifier: key })
+    await old.taskComplete({ id: done, token: claim.token })
+    await old.taskVerdict({ id: done, token: claim.token, verifier: key, pass: true })
+    old.close()
+    expect(existsSync(join(m.dir, 'config', 'proofs'))).toBe(false)
+    return { done, after, open, waits }
+  }
+
+  it('is sealed by the first mu that opens it, and a task completed before then holds nothing up', async () => {
+    const m = machine()
+    const { after } = await before(m)
+    await cli(m.dir, ['tasks', '--json'])
+    const record = readFileSync(readdirSync(join(m.dir, 'config', 'proofs')).map((name) => join(m.dir, 'config', 'proofs', name))[0]!, 'utf8').split('\n')
+    expect(JSON.parse(record[0]!)).toMatchObject({ v: 1, kind: 'sealed', upTo: 7 })
+    expect((await m.run(after)).code).toBe(0)
+    expect(m.worked(after)).toBe(true)
+  })
+
+  it('a check taken away after the seal from a task made before it still holds what waits on that task', async () => {
+    const m = machine()
+    const { open, waits } = await before(m)
+    await cli(m.dir, ['tasks', '--json'])
+    m.sql(['update tasks set check_spec = null where id = ?', open])
+    const agent = m.agent()
+    const held = await agent.taskClaim({ id: open })
+    expect((await agent.taskComplete({ id: open, token: held.token })).readied).toEqual([waits])
+    agent.close()
+    expect((await m.run(waits)).code).toBe(1)
+    expect(m.worked(waits)).toBe(false)
+    expect(await m.task(waits)).toMatchObject({ state: 'blocked', hold: { kind: 'needs_unverified' } })
+  })
+
+  it('a task an agent made after the seal counts as done with no verdict only while it has no check, now or in the record', async () => {
+    const m = machine()
+    const plain = await m.agent().taskCreate({ channel: 'work', text: 'no check' })
+    const checked = await m.agent().taskCreate({ channel: 'work', text: 'a check' })
+    const behind = [await m.make('after plain', '--needs', String(plain.task.id)), await m.make('after checked', '--needs', String(checked.task.id))]
+    // A runner claims the second with a check the agent gave it, then the agent takes it away and completes it.
+    m.sql(['update tasks set check_spec = ? where id = ?', planted, checked.task.id])
+    const runner = m.runner()
+    const claim = await runner.taskClaim({ id: checked.task.id, verifier: verifier() })
+    runner.close()
+    m.sql(['update tasks set check_spec = null where id = ?', checked.task.id])
+    const agent = m.agent()
+    const own = await agent.taskClaim({ id: plain.task.id })
+    await agent.taskComplete({ id: plain.task.id, token: own.token })
+    await agent.taskComplete({ id: checked.task.id, token: claim.token })
+    agent.close()
+    expect((await m.run(behind[0]!)).code).toBe(0)
+    expect((await m.run(behind[1]!)).code).toBe(1)
+    expect(await m.task(behind[1]!)).toMatchObject({ state: 'blocked', hold: { kind: 'needs_unverified' } })
+  })
+})
+
 describe('the proof record', () => {
   const entries: ProofEntry[] = [
+    { kind: 'sealed', task: 0, upTo: 0 },
     { kind: 'spec', task: 1, check: 'c1', needs: [] },
     { kind: 'claim', task: 1, epoch: 1, check: 'c1', workspace: false },
     { kind: 'claim', task: 1, epoch: 2, check: 'c1', workspace: false },
     { kind: 'pass', task: 1, epoch: 2, check: 'c1', result: 'r' },
-    { kind: 'spec', task: 2, check: null, needs: [1] },
     { kind: 'claim', task: 2, epoch: 1, check: null, workspace: true },
+    { kind: 'spec', task: 2, check: null, needs: [1] },
     { kind: 'claim', task: 2, epoch: 2, check: null, workspace: false },
     { kind: 'spec', task: 3, check: null, needs: [] },
     { kind: 'spec', task: 3, check: null, needs: [2] },
+    { kind: 'claim', task: 3, epoch: 1, check: null, workspace: true },
+    { kind: 'dropped', task: 3 },
+    { kind: 'reopened', task: 3 },
   ]
 
-  it('compacts to what a proof reads: the last spec, the last claim that gates the task, and a verdict that ends it', () => {
-    expect(compactEntries(entries)).toEqual([entries[0], entries[2], entries[3], entries[4], entries[5], entries[8]])
+  it('compacts to what a proof reads: the seal, and per task its last spec, drop, gating claims and last entry', () => {
+    // Task 2's claim for a workspace stands though a spec came after it: only a drop ends it.
+    expect(compactEntries(entries)).toEqual([entries[0], entries[1], entries[3], entries[4], entries[5], entries[6], entries[7], entries[9], entries[11], entries[12]])
   })
 
   it('is rewritten smaller in place, and reads back the same', () => {
@@ -251,9 +416,9 @@ describe('the proof record', () => {
     const dir = tempDir()
     const folder = join(dir, 'proofs')
     const where = join(dir, 'main.db')
-    appendProofs(folder, where, [entries[0]!])
+    appendProofs(folder, where, [entries[1]!])
     writeFileSync(proofsFile(folder, where), `${readFileSync(proofsFile(folder, where), 'utf8')}{"v":2,"kind":"pass","task":1}\n{"v":1,"kind":"pa`)
-    expect(readProofs(folder, where)).toEqual([entries[0]])
+    expect(readProofs(folder, where)).toEqual([entries[1]])
   })
 
   it.skipIf(WINDOWS)('is a 0600 file in a 0700 folder, and neither is followed through a link', () => {

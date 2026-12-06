@@ -289,7 +289,7 @@ export async function verifyUntilDone<R>(options: VerifyOptions<R>): Promise<Ver
     if (expected !== undefined && !sameCheck(expected, task.check)) {
       const reason = changedCheck(expected === null ? 'a check was added' : task.check === null ? 'its check was taken away' : 'its check was changed')
       if (options.guard && !(await options.guard())) return end(false)
-      const held = await team.taskBlock({ id, token: options.token, kind: CHECK_NEEDS_TRUST, reason }).then(() => true, () => false)
+      const held = await team.taskBlock({ id, token: options.token, kind: CHECK_NEEDS_TRUST, reason, ...(options.verifier ? { verifier: options.verifier } : {}) }).then(() => true, () => false)
       return end(false, held ? CHECK_NEEDS_TRUST : undefined)
     }
     if (task.check === null) return end(false)

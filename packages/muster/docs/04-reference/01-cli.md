@@ -97,7 +97,8 @@ tasks
                                  branch is in
   tasks fail <id> <reason> [--kind <kind>]
   tasks block <id> [<reason>] [--kind needs_input]
-  tasks unblock <id>
+  tasks unblock <id> [--vouch]    --vouch: on a board in a file, records
+                                 its check and needs as they are
   tasks answer <id>... <text>    reply in each one's thread and unblock it,
        [--kind needs_input]      all in one write
   tasks answer --channel <channel> <text> [--kind needs_input]

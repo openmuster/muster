@@ -1,4 +1,4 @@
-import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, rmSync, writeSync } from 'node:fs'
+import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, realpathSync, renameSync, rmSync, writeSync } from 'node:fs'
 import { join } from 'node:path'
 import type { ProofEntry } from '../core/tasks.ts'
 import { keyName } from '../serve/token.ts'
@@ -71,7 +71,32 @@ export function appendProofs(folder: string, where: string, entries: readonly Pr
 const isEntry = (value: unknown): value is ProofEntry & { v: number } => {
   if (!value || typeof value !== 'object') return false
   const entry = value as Record<string, unknown>
-  return entry.v === VERSION && ['spec', 'claim', 'pass', 'vouch'].includes(entry.kind as string) && Number.isSafeInteger(entry.task)
+  return entry.v === VERSION && KINDS.has(entry.kind as string) && Number.isSafeInteger(entry.task)
+}
+
+const KINDS = new Set(['sealed', 'spec', 'claim', 'pass', 'vouch', 'reopened', 'dropped'])
+
+/**
+ * Whether the record begins with its seal: read from its first line alone, so a process asks this on opening the
+ * board at the cost of one small read. False for no record, or one that can't be read as this user's own file.
+ */
+export function sealedProofs(folder: string, where: string): boolean {
+  if (!ownFolder(folder, false)) return false
+  let fd: number | null = null
+  try {
+    fd = openSync(proofsFile(folder, where), constants.O_RDONLY | NOFOLLOW)
+    const stat = fstatSync(fd)
+    if (!stat.isFile() || (uid !== null && stat.uid !== uid)) return false
+    const head = Buffer.alloc(512)
+    const length = readSync(fd, head, 0, head.length, 0)
+    const line = head.subarray(0, length).toString('utf8').split('\n')[0]!
+    const parsed = JSON.parse(line) as unknown
+    return isEntry(parsed) && parsed.kind === 'sealed'
+  } catch {
+    return false
+  } finally {
+    if (fd !== null) closeSync(fd)
+  }
 }
 
 /** The record's entries, in the order written. Empty when there is none, or it can't be read as this user's own file. */
@@ -105,22 +130,22 @@ export function readProofs(folder: string, where: string): ProofEntry[] {
 }
 
 /**
- * Only what a proof still reads, per task: its last `spec`, the last claim after it that gates the task (a check or
- * a workspace), and its last entry when that is a `pass` or a `vouch`. A proof of the shorter record is the same.
+ * Only what a proof still reads: the seal first, then per task, in their order, its last `spec`, its last
+ * `dropped`, its last claim for a check after that spec, its last claim for a workspace after that drop, and its
+ * last entry, whatever it is. A proof of the shorter record is the same.
  */
 export function compactEntries(entries: readonly ProofEntry[]): ProofEntry[] {
+  const seal = entries.find((entry) => entry.kind === 'sealed')
   const byTask = new Map<number, ProofEntry[]>()
-  for (const entry of entries) byTask.set(entry.task, [...(byTask.get(entry.task) ?? []), entry])
-  const kept: ProofEntry[] = []
+  for (const entry of entries) if (entry.kind !== 'sealed') byTask.set(entry.task, [...(byTask.get(entry.task) ?? []), entry])
+  const kept: ProofEntry[] = seal ? [seal] : []
   for (const list of byTask.values()) {
-    const spec = list.findLastIndex((entry) => entry.kind === 'spec')
-    const since = list.slice(Math.max(spec, 0))
-    const out: ProofEntry[] = spec >= 0 ? [list[spec]!] : []
-    const gate = since.findLast((entry) => entry.kind === 'claim' && (entry.check !== null || entry.workspace === true))
-    if (gate) out.push(gate)
-    const last = list[list.length - 1]!
-    if ((last.kind === 'pass' || last.kind === 'vouch') && !out.includes(last)) out.push(last)
-    kept.push(...out)
+    const from = list.findLastIndex((entry) => entry.kind === 'spec')
+    const dropped = list.findLastIndex((entry) => entry.kind === 'dropped')
+    const checked = list.findLastIndex((entry, at) => at > from && entry.kind === 'claim' && entry.check !== null)
+    const workspace = list.findLastIndex((entry, at) => at > dropped && entry.kind === 'claim' && entry.workspace)
+    const keep = new Set([list.length - 1, from, dropped, checked, workspace])
+    kept.push(...list.filter((_, at) => keep.has(at)))
   }
   return kept
 }

@@ -28,7 +28,7 @@ import { resolveSync } from '../sync/declare.ts'
 import { fetchFiles } from '../sync/files.ts'
 import { boardKey, retiredKeys } from '../serve/token.ts'
 import { configDir } from '../cli/claims.ts'
-import { appendProofs, compactProofs, readProofs } from './proofs.ts'
+import { appendProofs, compactProofs, readProofs, sealedProofs } from './proofs.ts'
 import { dbRegistry, mintToken, type Registry } from '../serve/tokens.ts'
 import { dbJoins } from '../serve/joins.ts'
 import type { Backend } from './types.ts'
@@ -128,7 +128,19 @@ export function file(options: FileOptions = {}): Backend {
       })
     return readying
   }
-  const ctx = (): Context => ({ db: open(), now: options.now ?? (() => new Date()), alive: options.alive ?? sameProcess, causeKey, causeKeys, ...(options.files ? { files: options.files } : {}) })
+  const ctx = (): Context => {
+    const c: Context = { db: open(), now: options.now ?? (() => new Date()), alive: options.alive ?? sameProcess, causeKey, causeKeys, ...(options.files ? { files: options.files } : {}) }
+    seal(c)
+    return c
+  }
+  // The proof record is sealed by the first process that opens the board and can write it: see `tasks.proofSeal`.
+  // Asked once per process, by its first line; a process that can't write it, as a confined agent, tries once.
+  let sealAsked = false
+  const seal = (c: Context) => {
+    if (sealAsked || options.memory) return
+    sealAsked = true
+    if (!sealedProofs(proofsDir(), where())) appendProofs(proofsDir(), where(), tasks.proofSeal(c))
+  }
   // Cause handles are made and checked with a key of their own, from the board's signing key, so the processes a
   // host wakes on this machine check them too. It is read each time, never kept, so a host and what it wakes
   // agree after the key is rotated; a handle made just before checks with the retired key. A board in memory
@@ -181,10 +193,12 @@ export function file(options: FileOptions = {}): Backend {
     // Quiet by design: a confined agent can't write it, and its own board write must go on as if nothing were there.
     if (kept.length) appendProofs(proofsDir(), where(), kept)
   }
-  const specs = (list: readonly tasks.Task[]) => {
+  /** The `spec` of each task the write made: one answered again under an idempotency key made none, and is left as recorded. */
+  const specs = (list: readonly tasks.Task[], before: number) => {
     const c = ctx()
-    return list.map((task) => tasks.proofSpec(c, task.id))
+    return list.filter((task) => task.id > before).map((task) => tasks.proofSpec(c, task.id))
   }
+  const lastId = () => (ctx().db.raw.prepare('select coalesce(max(id), 0) as id from tasks').get() as { id: number }).id
   const claimEntry = (task: tasks.Task, workspace: boolean): tasks.ProofEntry => ({ kind: 'claim', task: task.id, epoch: task.claim!.epoch, check: task.check ? tasks.checkHash(task.check) : null, workspace })
 
   return {
@@ -272,19 +286,22 @@ export function file(options: FileOptions = {}): Backend {
     cursorGet: async (caller, name) => reads.cursorGet(ctx(), caller, name),
     cursorSet: async (caller, name, seq) => reads.cursorSet(ctx(), caller, name, seq),
     taskCreate: async (caller, request) => {
+      const before = lastId()
       const made = await op(tasks.create)(caller, request)
       const claimed = made.token !== undefined && request.claim?.verifier !== undefined && made.task.claim ? [claimEntry(made.task, false)] : []
-      record([...specs([made.task]), ...claimed])
+      record([...specs([made.task], before), ...claimed])
       return made
     },
     taskPlan: async (caller, request) => {
+      const before = lastId()
       const made = await op(tasks.plan)(caller, request)
-      record(specs(made.tasks))
+      record(specs(made.tasks, before))
       return made
     },
     taskPlanStages: async (caller, request) => {
+      const before = lastId()
       const made = await op(tasks.planStages)(caller, request)
-      record(specs(made.stages.flat()))
+      record(specs(made.stages.flat(), before))
       return made
     },
     taskClaim: async (caller, request) => {
@@ -308,27 +325,31 @@ export function file(options: FileOptions = {}): Backend {
     },
     taskBlock: op(tasks.block),
     taskUnblock: async (caller, request) => {
-      const before = tasks.findTask(ctx(), request.id)
       const done = await op(tasks.unblock)(caller, request)
-      if (done.changed && before?.hold && !options.memory) record(tasks.proofUnblocked(ctx(), request.id, before.hold.kind, readProofs(proofsDir(), where())))
-      return done
+      // Only a person's explicit vouch is recorded, from the record's own proof: never the board's hold, which an agent can write.
+      if (!request.vouch || !done.changed || options.memory) return done
+      const vouched = tasks.proofVouch(ctx(), request.id, readProofs(proofsDir(), where()))
+      record(vouched.entries)
+      return { ...done, vouched: { ...(vouched.check !== undefined ? { check: vouched.check } : {}), needs: vouched.needs } }
     },
     taskAnswer: op(tasks.answer),
     taskReopen: async (caller, request) => {
       const done = await op(tasks.reopen)(caller, request)
-      if (done.changed) record(specs([done.task]))
+      // No earlier verdict stands for it now; its check and needs stay as the record has them.
+      if (done.changed) record([{ kind: 'reopened', task: done.task.id }])
       return done
     },
     taskCancel: op(tasks.cancel),
     taskAssign: op(tasks.assign),
     taskDropWorkspace: async (caller, request) => {
       const done = await op(tasks.dropWorkspace)(caller, request)
-      if (done.changed) record(specs([done.task]))
+      if (done.changed) record([{ kind: 'dropped', task: done.task.id }])
       return done
     },
     taskNeeds: async (caller, request) => {
       const done = await op(tasks.setNeeds)(caller, request)
-      record(specs([done.task]))
+      // The needs this person gave, beside the check the record has: never the board's, which an agent may have changed.
+      if (!options.memory) record([tasks.proofNeeds(ctx(), done.task.id, request.needs, readProofs(proofsDir(), where()))])
       return done
     },
     proof: options.memory ? undefined : async (id: number) => tasks.proof(ctx(), id, readProofs(proofsDir(), where())),
