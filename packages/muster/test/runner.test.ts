@@ -193,6 +193,11 @@ describe('mu run', () => {
     const cfg = repoAt(join(outside, 'cfg'))
     renameSync(join(cfg, '.git', 'config'), join(team, 'cfg.config'))
     symlinkSync(join(team, 'cfg.config'), join(cfg, '.git', 'config'))
+    // And a bare repository outside, its own git folder, whose config is such a link.
+    const bare = join(outside, 'bare.git')
+    execFileSync('git', ['init', '-q', '--bare', bare], { stdio: 'pipe' })
+    renameSync(join(bare, 'config'), join(team, 'bare.config'))
+    symlinkSync(join(team, 'bare.config'), join(bare, 'config'))
     // In the board's folder itself: a repository that --worktree names, and a folder on PATH. The repository's linked worktree is
     // outside it, and git reads the repository's config to add a worktree of that.
     const api = repoAt(join(team, 'api'))
@@ -213,6 +218,7 @@ describe('mu run', () => {
       [{}, ['--cwd', join(dir, 'wt'), '--worktree', join(outside, 'lib-a')], join(realpathSync(join(outside, 'lib-a')), '.git')],
       [{}, ['--cwd', join(dir, 'wt'), '--worktree', join(outside, 'lib-b')], pointer],
       [{}, ['--cwd', join(dir, 'wt'), '--worktree', cfg], join(realpathSync(cfg), '.git', 'config')],
+      [{}, ['--cwd', join(dir, 'wt'), '--worktree', bare], join(realpathSync(bare), 'config')],
       // A part not there yet, in the board's folder, then a `..`: the agent could make that part a link to anywhere.
       [{ MUSTER_MODULE: `${team}/notyet/../../outside/board.ts` }, ['--cwd', dir], `${team}/notyet/../../outside/board.ts`],
       // Out through a link, then back up into the board's folder, to a link the agent could point elsewhere.

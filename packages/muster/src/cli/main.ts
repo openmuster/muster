@@ -2318,19 +2318,21 @@ function hostHeld(boardDir: string, also: readonly (string | undefined)[]): stri
  * that folder's repository. In a main checkout, its `.git` folder and the checkout. With them, the `.git` and `commondir` files
  * themselves: a link to either in the board's folder is the agent's to point at a git folder of its own. And in each git folder,
  * the files git reads to add a worktree, `config`, `config.worktree` and `info/attributes`: a link to one in the board's folder is
- * the agent's to fill with a filter git then runs. A file such config includes (`include.path`, `includeIf`) isn't followed. None
- * outside a repository.
+ * the agent's to fill with a filter git then runs. A file such config includes (`include.path`, `includeIf`) isn't followed. A
+ * bare repository is its own git folder. None outside a repository.
  */
 function gitFolders(path: string): string[] {
-  // Found from where `git -C` would start: the folder as it really is, and up.
+  // Found as git finds it, from where `git -C` would start: the folder as it really is, and up. At each, a `.git` first, then
+  // the folder itself, when it is a git folder (a bare repository, or a `.git` folder named directly).
   for (let at = realish(resolvePath(path)); ; at = dirname(at)) {
     const dot = join(at, '.git')
-    if (existsSync(dot)) {
+    const own = existsSync(dot)
+    if (own || isGitFolder(at)) {
       // Each folder as git reads it, from the folder of the file that names it, and untidied: git follows a `..` in it as the OS
       // does, and so does `walk`.
-      let gitdir = dot
+      let gitdir = own ? dot : at
       try {
-        const named = /^gitdir: (.+)$/m.exec(readFileSync(dot, 'utf8'))?.[1]?.trim()
+        const named = own ? /^gitdir: (.+)$/m.exec(readFileSync(dot, 'utf8'))?.[1]?.trim() : undefined
         if (named) gitdir = isAbsolute(named) ? named : `${at}${sep}${named}`
       } catch {
         // A folder: the main checkout's own git folder.
@@ -2345,9 +2347,18 @@ function gitFolders(path: string): string[] {
       }
       const real = realish(common)
       const read = [...new Set([gitdir, common])].flatMap((folder) => ['config', 'config.worktree', `info${sep}attributes`].map((name) => `${folder}${sep}${name}`))
-      return [...new Set([...(basename(real) === '.git' ? [dirname(real)] : []), common, gitdir, dot, pointer, ...read])]
+      return [...new Set([...(basename(real) === '.git' ? [dirname(real)] : []), common, gitdir, ...(own ? [dot] : []), pointer, ...read])]
     }
     if (dirname(at) === at) return []
+  }
+}
+
+/** Whether `path` is a git folder, as git tells one: a `HEAD` file, and `objects` and `refs` folders. */
+function isGitFolder(path: string): boolean {
+  try {
+    return statSync(join(path, 'HEAD')).isFile() && statSync(join(path, 'objects')).isDirectory() && statSync(join(path, 'refs')).isDirectory()
+  } catch {
+    return false
   }
 }
 
