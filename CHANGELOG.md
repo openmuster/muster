@@ -52,8 +52,8 @@ that way too, when your own Claude settings let it edit files:
   leading or trailing `:` is an empty entry. A command after `--` isn't
   refused: it already runs as you.
 
-When a daemon's module is in the board's folder, each of its workers now
-refuses before it claims a task. So does a confined `mu run` one of its
+When a daemon's module is in the board's folder, each of its local workers
+now refuses before it claims a task. So does a confined `mu run` one of its
 watchers starts. When the daemon's `PATH` has a relative or empty entry, so
 does each worker that runs Claude or Codex confined. The daemon discards a
 worker's output, so nothing says why on the board. Move the module out of
