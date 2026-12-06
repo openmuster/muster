@@ -63,13 +63,15 @@ export const MODEL_USED = 'model.used'
 export type ModelUsage = { model: string; input: number; output: number; cost?: number }
 
 const MODEL_ID = /^[A-Za-z0-9][A-Za-z0-9._:@/-]{0,127}$/
+/** Whether a string is shaped like a model's ID: what a `model.used` event and a task's `model` label hold. */
+export const isModelId = (value: unknown): value is string => typeof value === 'string' && MODEL_ID.test(value)
 const tokenCount = (value: unknown) => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
 
 /** A model call's usage when `value` is exactly one, or null: a model ID, whole token counts, and a cost of 0 to $10,000 if any. */
 export function modelUsage(value: unknown): ModelUsage | null {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) return null
   const { model, input, output, cost, ...rest } = value as Record<string, unknown>
-  if (Object.keys(rest).length > 0 || typeof model !== 'string' || !MODEL_ID.test(model) || !tokenCount(input) || !tokenCount(output)) return null
+  if (Object.keys(rest).length > 0 || !isModelId(model) || !tokenCount(input) || !tokenCount(output)) return null
   if (cost !== undefined && !(typeof cost === 'number' && Number.isFinite(cost) && cost >= 0 && cost <= 10_000)) return null
   return { model, input: input as number, output: output as number, ...(cost !== undefined ? { cost: cost as number } : {}) }
 }

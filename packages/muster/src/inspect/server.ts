@@ -4,8 +4,9 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { Backend } from '../backend/types.ts'
-import { Failure } from '../failure.ts'
+import { Failure, misuse } from '../failure.ts'
 import { actorId, profileName, type Caller } from '../model.ts'
+import { readRunLog } from '../runner/transcripts.ts'
 import { ICON_SVG } from './mark.ts'
 import { ROUTES } from '../serve/server.ts'
 
@@ -39,7 +40,19 @@ function bundlePath(): string {
   }) ?? join(here, '..', '..', 'dist', 'inspect', 'app.js')
 }
 
-export type InspectOptions = { backend: Backend; port?: number; bundle?: string; title?: string; /** Where an error that isn't the board's own answer is said: to whoever started the inspector, not to the page. */ log?: (line: string) => void }
+export type InspectOptions = {
+  backend: Backend
+  port?: number
+  bundle?: string
+  title?: string
+  /** Where an error that isn't the board's own answer is said: to whoever started the inspector, not to the page. */
+  log?: (line: string) => void
+  /** The folder this machine's runs are logged in, for a task's transcript. Left out, the page shows none. */
+  runs?: string
+}
+
+/** The most of a run's stdout, and of its stderr, the page is sent: their ends. */
+export const TRANSCRIPT_BYTES = 64 * 1024
 
 /**
  * The inspector: a page, its bundle, and `/board/*`, a proxy that acts as you. Because it acts as you
@@ -65,6 +78,20 @@ export function inspect(options: InspectOptions): Promise<{ url: string; link: s
     return a.length === b.length && timingSafeEqual(a, b)
   }
 
+  /**
+   * The end of the latest run's log of a task, as this machine logged it for this board, or null. Only for a task
+   * the caller may read, as the board says: a log tells no one more than the board would.
+   */
+  const transcript = async (caller: Caller, request: unknown) => {
+    const task = (request as { id?: unknown } | null)?.id
+    if (typeof task !== 'number' || !Number.isSafeInteger(task) || task < 1) throw misuse('invalid_id', 'A transcript is asked for by a task ID.')
+    if (options.runs === undefined) return null
+    const readable = await options.backend.task(caller, task).catch(() => null)
+    if (readable === null) return null
+    const log = readRunLog(options.runs, { board: options.backend.where, task, limit: TRANSCRIPT_BYTES })
+    return log && { task, started: log.started, agent: log.agent, runs: log.runs, bytes: log.bytes, limit: TRANSCRIPT_BYTES, cut: log.cut, models: log.models.map((model) => model.model), stdout: log.stdout, stderr: log.stderr }
+  }
+
   const server = createServer(async (req: IncomingMessage, res: ServerResponse) => {
     try {
       const host = (req.headers.host ?? '').toLowerCase()
@@ -83,7 +110,7 @@ export function inspect(options: InspectOptions): Promise<{ url: string; link: s
         // Who the page belongs to, as the board names them: what a mention of them reads as, for its notifications.
         if (route === 'whoami') return send(res, 200, { ok: actorId(await options.backend.self(null)) })
         const answering = route === 'joinList' || route === 'joinApprove' || route === 'joinDeny'
-        if (!ALLOWED.has(route) && !answering && route !== 'caller') throw new Failure('not_found', 'No such route.')
+        if (!ALLOWED.has(route) && !answering && route !== 'caller' && route !== 'transcript') throw new Failure('not_found', 'No such route.')
         const chunks: Buffer[] = []
         for await (const chunk of req) chunks.push(chunk as Buffer)
         const body = chunks.length ? (JSON.parse(Buffer.concat(chunks).toString('utf8')) as { args?: unknown[]; as?: string | null }) : {}
@@ -97,6 +124,7 @@ export function inspect(options: InspectOptions): Promise<{ url: string; link: s
         const caller: Caller = await options.backend.self(body.as ? profileName(body.as) : null)
         // What the page may do, so it offers only what the board would take: who it acts as, and what by channel.
         if (route === 'caller') return send(res, 200, { ok: { principal: caller.principal, profile: caller.profile, can: caller.can ?? null } })
+        if (route === 'transcript') return send(res, 200, { ok: await transcript(caller, (body.args ?? [])[0]) })
         const result = await (options.backend[route as (typeof ROUTES)[number]] as (caller: Caller, ...rest: unknown[]) => Promise<unknown>)(caller, ...(body.args ?? []))
         return send(res, 200, { ok: result === undefined ? null : result })
       }

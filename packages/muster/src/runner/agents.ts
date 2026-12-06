@@ -1,8 +1,11 @@
+import { isModelId, modelUsage, type ModelUsage } from '../model.ts'
+
 /** How a run ended, as far as the board cares. */
 export type ExitKind = 'ok' | 'quota' | 'auth' | 'bad_resume' | 'crash' | 'timeout' | 'idle_timeout' | 'stopped'
 
 export type Usage = { input: number; output: number }
-export type Parsed = { sessionId?: string; usage?: Usage; costUsd?: number; terminal: boolean; error?: string }
+/** `models` are the models the agent said answered it, in the shape of a `model.used` event, the one that used the most tokens first. */
+export type Parsed = { sessionId?: string; usage?: Usage; costUsd?: number; models?: ModelUsage[]; terminal: boolean; error?: string }
 
 /** `safe` passes no flag that widens what the agent may do. `bypass` is the agent's own skip-permissions flag, and is always asked for by name. */
 export type PermissionMode = 'safe' | 'bypass'
@@ -48,6 +51,18 @@ const jsonLines = (stdout: string): Record<string, any>[] =>
         return []
       }
     })
+
+/**
+ * The models a run reported, the one that used the most tokens first, each in the shape of a `model.used` event.
+ * They are ranked as reported, then checked: when the one that used the most isn't a model's ID with whole token
+ * counts, none is recorded, rather than a smaller one in its place. Nothing reported is nothing.
+ */
+const reported = (models: { model: unknown; input: unknown; output: unknown; cost?: unknown }[]): ModelUsage[] | undefined => {
+  const used = (model: (typeof models)[number]) => (Number(model.input) || 0) + (Number(model.output) || 0)
+  const checked = [...models].sort((a, b) => used(b) - used(a)).map((model) => modelUsage(model))
+  if (!checked[0]) return undefined
+  return checked.filter((model): model is ModelUsage => model !== null)
+}
 
 const QUOTA = /usage limit|rate limit|quota|5-hour limit|too many requests|credit balance/i
 const AUTH = /not logged in|please run \/login|invalid api key|authentication|unauthorized|invalid_grant|refresh token/i
@@ -102,6 +117,16 @@ export const claude: Agent = {
           ? { input: (event.usage.input_tokens ?? 0) + (event.usage.cache_creation_input_tokens ?? 0) + (event.usage.cache_read_input_tokens ?? 0), output: event.usage.output_tokens ?? 0 }
           : undefined
       if (usage) out.usage = usage
+      // The models that answered, as Claude Code names them: the keys of its per-model usage.
+      const named = reported(
+        Object.entries((event.modelUsage ?? {}) as Record<string, any>).map(([model, used]) => ({
+          model,
+          input: (used?.inputTokens ?? 0) + (used?.cacheCreationInputTokens ?? 0) + (used?.cacheReadInputTokens ?? 0),
+          output: used?.outputTokens ?? 0,
+          ...(typeof used?.costUSD === 'number' ? { cost: used.costUSD } : {}),
+        })),
+      )
+      if (named) out.models = named
       if (event.is_error === true || (typeof event.subtype === 'string' && event.subtype.startsWith('error'))) out.error = String(event.result ?? event.subtype)
     }
     return out
@@ -136,7 +161,10 @@ export const codex: Agent = {
   },
   parse(stdout) {
     const out: Parsed = { terminal: false }
+    // The model, if the thread or a turn names one: what Codex prints of itself, never what it was asked for.
+    let model: string | undefined
     for (const event of jsonLines(stdout)) {
+      if ((event.type === 'thread.started' || event.type === 'turn.started' || event.type === 'turn.completed') && isModelId(event.model)) model = event.model
       if (event.type === 'thread.started' && typeof event.thread_id === 'string') out.sessionId = event.thread_id
       if (event.type === 'turn.completed') {
         out.terminal = true
@@ -145,6 +173,8 @@ export const codex: Agent = {
       }
       if (event.type === 'turn.failed' || event.type === 'error') out.error = String(event.error?.message ?? event.message ?? 'failed')
     }
+    const models = model ? reported([{ model, input: out.usage?.input ?? 0, output: out.usage?.output ?? 0 }]) : undefined
+    if (models) out.models = models
     return out
   },
   classify: classifyBy(/no rollout found for thread id/i),

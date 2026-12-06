@@ -127,7 +127,10 @@ export function reportText(report: Report): string {
   const where = report.channel === null ? '' : ` in #${report.channel}`
   if (report.agents.length === 0) return `no tasks${where} since ${day}`
   const usd = (n: number | null) => (n === null ? '-' : `$${n.toFixed(2)}`)
-  const head = (first: string) => `${first.padEnd(10)}  tasks  1st round  rounds  failed  failing  input  cost      per task`
+  // The model column is there once a task in the report has a model: after the 80 columns the rest fit in.
+  // A server from before models were recorded sends none.
+  const withModels = [...report.agents, ...report.workflows].some((r) => r.models?.length)
+  const head = (first: string) => `${first.padEnd(10)}  tasks  1st round  rounds  failed  failing  input  cost      per task${withModels ? '  model' : ''}`
   const row = (r: ReportRow) =>
     [
       (r.key ?? '(none)').padEnd(10),
@@ -138,7 +141,7 @@ export function reportText(report: Report): string {
       String(r.failing).padStart(7),
       String(r.needsInput).padStart(5),
       (r.costed ? usd(r.cost) : '-').padEnd(8),
-      r.costed ? usd(r.perTask) : '-',
+      ...(withModels ? [(r.costed ? usd(r.perTask) : '-').padEnd(8), r.models?.length ? r.models.join(', ') : '-'] : [r.costed ? usd(r.perTask) : '-']),
     ].join('  ')
   const lines = [`since ${day}${where}`, head('agent'), ...report.agents.map(row)]
   if (report.workflows.length) lines.push(head('workflow'), ...report.workflows.map(row))
