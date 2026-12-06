@@ -1416,6 +1416,32 @@ describe('mu run with outside text', () => {
     }
   }, 30_000)
 
+  it("a run that synced text sandboxes is held when its board's folder holds the config folder, naming it on this machine alone, before the agent starts or a clone is made", async () => {
+    const dir = tempDir()
+    const at = gitRepo(dir)
+    const board = await synced(dir)
+    try {
+      const { mark } = await markOf(dir)
+      const made = await board.task('fix the login redirect')
+      await board.comment(made.issue, 'nico', 'please')
+      // The config folder, which holds board.ts and keys, inside the board's folder a confined agent may write. Bypass asked for refuses nothing before the claim.
+      const config = join(dir, 'board', 'config')
+      const run = await cli(dir, ['run', String(made.id), '--agent', 'claude', '--task-worktree', '--cwd', at, '--bypass-permissions'], { env: { ...notesArgs(dir), MUSTER_CONFIG: config } })
+      expect(run.code).toBe(1)
+      const reason = "its thread has text from gh:user:nico, and its board's folder holds what muster runs or trusts outside the agent's sandbox. Run it with --trust-external, or keep the board in a folder of its own."
+      expect(run.stderr).toContain(`blocked  #${made.id}  ${reason}\n         ${config}`)
+      const after = await one(dir, made.id)
+      expect(after).toMatchObject({ state: 'blocked', hold: { kind: 'sandbox_unavailable', reason } })
+      // The thread is synced elsewhere: it names no folder on this machine, which stderr does.
+      for (const path of [dir, realpathSync(dir)]) expect(after.hold!.reason).not.toContain(path)
+      // No agent started, and no clone was left behind.
+      expect(existsSync(join(dir, 'claude.args'))).toBe(false)
+      expect(existsSync(treeFolder(at, mark, made.id))).toBe(false)
+    } finally {
+      board.close()
+    }
+  }, 30_000)
+
   it('a run that synced text sandboxes is held before its task worktree is made: for its check, and where Claude Code is too old to sandbox', async () => {
     const dir = tempDir()
     const at = gitRepo(dir)
