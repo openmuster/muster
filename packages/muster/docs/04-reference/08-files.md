@@ -26,6 +26,7 @@ muster keeps two folders. Both are readable only by your OS user.
 | --- | --- | --- | --- |
 | `keys/` | Each board's signing key for tokens, and keys retired by `mu token rotate-key` | Yes: anyone with a key can make tokens the board accepts | No |
 | `claims/` | The token for each task you hold, one file per board | Yes | No |
+| `proofs/` | Each board in a file's proof record: one JSON line per check and needs a person set, claim a runner made for a check or an import, verdict that completed a task, and what a person vouched for, with checks and results as hashes. A runner believes it over the board's file. See [What the verifier guards against](../03-guides/26-verify-until-done.md#what-the-verifier-guards-against) | No, but only you may write it: a confined agent, where a sandbox enforces its limits, can't | No |
 | `board.ts` | The default board module: watchers, sync and outgoing webhooks | No, if its secrets are named with `env()` | No |
 | `workflows.json` | The workflows the daemon starts | No | No |
 | `oidc.json` | The workloads a served board trusts, and what each gets | No | No |
@@ -47,6 +48,8 @@ secrets so the unit holds none. Each is readable by you alone (mode 600).
 board to another machine with everything it needs, copy these too:
 
 - `keys/`, or the tokens you gave out stop working there.
+- `proofs/`, or a runner there holds each task with a check once, until
+  a person vouches for it with `mu tasks vouch` and `--vouch`.
 - `board.ts`, `workflows.json` and `oidc.json`, if you use them.
 
 A restored board refuses tokens it made after the backup was taken, and a
