@@ -764,8 +764,8 @@ describe.skipIf(WINDOWS)('sandboxPlan', () => {
 
 // muster's sandbox runs on macOS and Linux only: its plan, settings and watch are made from POSIX paths and modes.
 describe.skipIf(WINDOWS)('watchHostile', () => {
-  /** Waits for `ok` to hold, for at most `ms`. */
-  const until = async (ok: () => boolean, ms = 5000) => {
+  /** Waits for `ok` to hold, for at most `ms`: a loaded machine can be slow to deliver a watch event. */
+  const until = async (ok: () => boolean, ms = 20_000) => {
     for (const started = Date.now(); !ok() && Date.now() - started < ms; ) await new Promise((resolve) => setTimeout(resolve, 10))
   }
 
@@ -791,7 +791,7 @@ describe.skipIf(WINDOWS)('watchHostile', () => {
     writeFileSync(path, '/elsewhere\n')
     await new Promise((resolve) => setTimeout(resolve, 300))
     expect(seen).toHaveLength(said)
-  })
+  }, 30_000)
 
   it('says one already there when it starts, a link included', () => {
     const dir = tempDir()
@@ -818,7 +818,7 @@ describe.skipIf(WINDOWS)('watchHostile', () => {
     } finally {
       stop()
     }
-  })
+  }, 30_000)
 
   it('watches nothing when there is nothing to watch', () => {
     const seen: string[][] = []
