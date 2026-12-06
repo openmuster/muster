@@ -1178,6 +1178,12 @@ describe('mu run --sandbox, when the agent makes a commondir in its git folder',
   }
   /** A fake Claude Code that commits a file in its folder, makes `.git/commondir` naming `evil`, then says done. */
   const plants = (dir: string, evil: string, after = [complete]) => sandboxFakes(dir, ['cat >/dev/null', 'echo "$MUSTER_TASK" > on.txt', 'git add on.txt', 'git commit -q -m on', `printf '%s\\n' ${evil} > .git/commondir`, ...after, ...done])
+  /**
+   * As `plants`, with `.git`'s mode set to `mode` in the same process that makes the file: muster stops the agent the moment it sees
+   * one, which could come between two commands.
+   */
+  const plantsClosed = (dir: string, evil: string, mode: number) =>
+    sandboxFakes(dir, ['cat >/dev/null', `node -e 'const fs = require("fs"); fs.writeFileSync(".git/commondir", process.argv[1] + "\\n"); fs.chmodSync(".git", ${mode})' ${evil}`, ...done])
   const HELD = "its run made a commondir file in its git folder, which points git at the config and hooks of a folder the run chose. muster removed it, and ran no git and no check there after it: unblock it to run it again"
   const LEFT = "its run made a commondir file in its git folder, which points git at the config and hooks of a folder the run chose. muster couldn't remove it, and ran no git and no check there after it: delete that file before you run git there (mu run's stderr names it), then unblock it"
   /** A `git` first on PATH for what runs with `env`, that notes each call in `ran` and then runs the real git: what muster runs. */
@@ -1361,7 +1367,7 @@ describe('mu run --sandbox, when the agent makes a commondir in its git folder',
     try {
       // The agent ends without settling, so the task is muster's to hold. At 100, git could still read the file: muster takes a
       // handle on the folder that needs no read bit.
-      const run = await cli(dir, ['run', '1', '--agent', 'claude', '--sandbox', '--cwd', at, '--json'], { env: plants(dir, evil, [`chmod ${mode.toString(8)} .git`]) })
+      const run = await cli(dir, ['run', '1', '--agent', 'claude', '--sandbox', '--cwd', at, '--json'], { env: plantsClosed(dir, evil, mode) })
       expect(run.code, run.stderr).toBe(1)
       expect(statSync(join(at, '.git')).mode & 0o7777).toBe(after)
       expect(existsSync(planted)).toBe(false)
@@ -1382,7 +1388,7 @@ describe('mu run --sandbox, when the agent makes a commondir in its git folder',
     const planted = join(git, 'commondir')
     await cli(dir, ['tasks', 'create', 'work', 't'])
     try {
-      const run = await cli(dir, ['run', '1', '--agent', 'claude', '--sandbox', '--cwd', at, '--json'], { env: plants(dir, evil, ['chmod 000 .git']) })
+      const run = await cli(dir, ['run', '1', '--agent', 'claude', '--sandbox', '--cwd', at, '--json'], { env: plantsClosed(dir, evil, 0o000) })
       expect(run.code, run.stderr).toBe(1)
       // macOS has no handle on a folder with no search bit that doesn't follow a link, so muster changes nothing there. No git can
       // reach the file either.
