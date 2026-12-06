@@ -365,6 +365,19 @@ describe('what a vouch takes is what the person was shown', () => {
 })
 
 describe('the seal', () => {
+  it("a seal that fails leaves the record unsealed and never fails the write the board was opened for", async () => {
+    const m = machine()
+    await m.make('a', '--verify', 'exit 1')
+    rmSync(join(m.dir, 'config', 'proofs'), { recursive: true, force: true })
+    // A row the seal can't read, as a process saw once while twelve opened one old board at once.
+    m.sql(['update tasks set check_spec = ? where id = 1', '{not json'])
+    const posted = await cli(m.dir, ['post', 'general', 'still posts'])
+    expect([posted.code, posted.stderr]).toEqual([0, ''])
+    const folder = join(m.dir, 'config', 'proofs')
+    const lines = existsSync(folder) ? readdirSync(folder).flatMap((name) => readFileSync(join(folder, name), 'utf8').split('\n').filter(Boolean)) : []
+    expect(lines.some((line) => (JSON.parse(line) as { kind: string }).kind === 'sealed')).toBe(false)
+  })
+
   it.skipIf(WINDOWS)("the board's file put behind a link names no new record: the runner still holds a planted check", async () => {
     const m = machine()
     const a = await m.make('a', '--verify', 'exit 1')
