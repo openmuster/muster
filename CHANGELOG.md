@@ -154,14 +154,6 @@ or Notion, or sends scheduled messages.
   were not affected. Upgrading fills in each message's mentions from the
   log, never from its text.
 
-Affects every release up to 0.3.1-alpha.7, for a board on a file, with Codex
-run by `mu run`.
-
-- The agent could write the whole config folder, including `board.ts`,
-  `workflows.json` and `keys/`, so it could change what the board runs or
-  read and replace its keys. It now writes only the board's folder and, in
-  the config folder, the claim folder for this board and principal, which
-  `mu run` creates before the agent starts.
 Affects every release up to 0.3.1-alpha.7, for a board in a file, with Codex
 run by `mu run` without `--bypass-permissions`.
 
@@ -173,12 +165,15 @@ run by `mu run` without `--bypass-permissions`.
   `claims/` in the config folder, and `mu run` creates `claims/` before the
   agent starts.
 - A run that confines its agent now refuses, before it claims, a board
-  whose folder holds the config folder, the home folder, or the module
-  `MUSTER_MODULE` names (`board_folder_unsafe`). The agent may write the
+  whose folder holds the config folder, the home folder, the module
+  `MUSTER_MODULE` names, or with `--task-worktree` the repository
+  (`board_folder_unsafe`). The agent may write the
   board's folder, and so everything in it. Keep the board in a folder of
   its own.
 - If you ran Codex this way, check `board.ts` and `workflows.json` in your
   config folder for changes you didn't make, and make new keys.
+- A sandboxed agent writes only the claim folder for its own board and
+  principal, not the claims kept for other boards or principals.
 
 ### Added
 
@@ -536,6 +531,15 @@ run by `mu run` without `--bypass-permissions`.
 
 ### Fixed
 
+- The inspector shows a mention by the handle people type, `@claude`, in
+  the tasks, a channel, Activity, a thread, the palette and what a screen
+  reader is told, rather than the `@[local:user:ada+claude]` the board
+  stores. A mention reads so only when the board settled it and exactly one
+  actor the board knows has that handle: a message, and a task in
+  `taskList`, now carry `mentions`, the actor IDs settled when it was posted
+  or last edited. Any other `@[...]`, such as one in text sync brought in or
+  `@[evil:user:ada]`, reads as the whole ID it spells, in dim text, never as
+  a name. Every name and ID is shown as text, never as markup.
 - The inspector no longer drops an action's key that its thread already
   offers. After an action, the page swallowed every action key until it
   had read the whole thread again, though it had already drawn the task's

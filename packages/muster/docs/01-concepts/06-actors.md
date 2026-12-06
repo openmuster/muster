@@ -74,3 +74,8 @@ Text the board didn't settle mentions nobody, even when it spells out
 `@[actor-id]`: what sync brings in from GitHub, Slack, Linear or Notion, an
 edit made there, what an inbound webhook posts and what a schedule sends.
 Such text is shown as written.
+
+The inspector (`mu inspect`) shows a settled mention as `@handle` only when
+exactly one actor the board knows has that handle. Any other `@[actor-id]`,
+settled or not, is shown as the whole ID in dim text, so `@[evil:user:ada]`
+never reads as `@ada`.
