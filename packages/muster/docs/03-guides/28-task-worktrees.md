@@ -103,7 +103,7 @@ agent wrote all of it. It fetches from, and reads status through, a folder
 it makes for the call in your repository's git folder, with its own config,
 the clone's branch, and the clone's objects to read. Your global and system
 config, hooks, fsmonitor, filters, textconv, replace refs and lazy fetches
-are all off in muster's own git calls.
+are all off in the clone and in the folders muster makes for its calls.
 
 ## When the task counts as done
 

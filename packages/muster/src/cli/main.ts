@@ -2,7 +2,7 @@ import { createHash, randomBytes } from 'node:crypto'
 import { spawn } from 'node:child_process'
 import { RELEASE_HOSTS, VERSION, releaseTarball } from '../version.ts'
 import { ask as askForUpdate, checkPath, readChecked, updateNotice } from './update.ts'
-import { readFileSync } from 'node:fs'
+import { lstatSync, readFileSync, readlinkSync } from 'node:fs'
 import type { Filter } from '../core/reads.ts'
 import type { CheckRequest, PlanTask, StagedPlan, Task, TaskState } from '../core/tasks.ts'
 import { cursorAhead, Failure, misuse } from '../failure.ts'
@@ -52,7 +52,7 @@ import { AGENTS, generic, isSessionId } from '../runner/agents.ts'
 import { KEEP_LOGS_MS, agentEnv, runLocal } from '../runner/local.ts'
 import { CHECK_NEEDS_TRUST, CHECK_UNAVAILABLE, UNVERIFIED, UNVERIFIED_REPLY, verifyUntilDone } from '../runner/verify.ts'
 import { failIdle, idleTimeout } from '../runner/idle.ts'
-import { boardMark, closeTree, importBranch, importReason, listTrees, movedReason, movedRefs, openTreeOr, planTree, pruneTrees, refsOf, refuseWritableRoot, repoOf, type TreeRow, workspaceRoot } from '../runner/worktrees.ts'
+import { boardMark, closeTree, importBranch, importReason, listTrees, movedReason, movedRefs, openTreeOr, planTree, pruneTrees, refsOf, refuseWritableRoot, repoOf, type TreePlan, type TreeRow, workspaceRoot } from '../runner/worktrees.ts'
 import { resolve as resolvePath } from 'node:path'
 import { http } from '../backend/http.ts'
 import { openBoard, whereOf } from './open.ts'
@@ -63,7 +63,7 @@ import { armInbound } from '../serve/inbound.ts'
 import { actorId, fileName, INVISIBLE, parseCause, profileName, WAKE_REFUSED, type ModelUsage } from '../model.ts'
 import { fileURLToPath } from 'node:url'
 import { homedir } from 'node:os'
-import { dirname, join, sep } from 'node:path'
+import { delimiter, dirname, isAbsolute, join, sep } from 'node:path'
 
 export type Io = {
   out: (text: string) => void
@@ -2247,20 +2247,177 @@ function realish(path: string): string {
   }
 }
 
+/** The most links a path is followed through, as the OS allows: past it, as at a loop, the path can't be judged. */
+const MAX_LINKS = 40
+
 /**
- * Refuses, before anything is claimed, a confined run on a board whose folder holds what muster runs or trusts outside the agent's
- * sandbox: muster's config folder (`board.ts`, the module `mu serve` and `mu daemon` run, `workflows.json`, `keys/`), the home
- * folder, and what `also` names (the module `MUSTER_MODULE` names, and with `--task-worktree` the repository, which only muster
- * writes). The agent may write the board's folder, and so all of those.
+ * Where `path` leads, followed one part at a time as the OS follows it: each link met on the way, judged by where it sits (its
+ * folder as it really is, in its on-disk case, plus its own name), each folder stepped into that isn't a link, as it really is,
+ * and where the path ends, as far as it exists, with the rest as given. `loop` at a loop or past `MAX_LINKS` links, and `gap` at a
+ * `..` after a part that isn't there, which the OS takes from where that part would lead.
  */
+function walk(path: string): { links: string[]; steps: string[]; end: string } | 'loop' | 'gap' {
+  const links: string[] = []
+  const steps: string[] = []
+  // Absolute, with its `..` kept: the OS takes one from where the link before it led, not from the name.
+  let rest = (isAbsolute(path) ? path : `${process.cwd()}${sep}${path}`).split(sep).filter(Boolean)
+  let at: string = sep
+  while (rest.length) {
+    const part = rest.shift()!
+    if (part === '.') continue
+    if (part === '..') {
+      at = dirname(at)
+      continue
+    }
+    const next = join(at, part)
+    let target: string
+    try {
+      if (!lstatSync(next).isSymbolicLink()) {
+        at = realpathSync.native(next)
+        steps.push(at)
+        continue
+      }
+      target = readlinkSync(next)
+    } catch {
+      // Not there yet, or not to be looked in: the rest is as given, so a part missing in the board's folder ends in it. A `..`
+      // later can't be followed, as no one can say where the missing part leads: it could be made a link to anywhere.
+      if (rest.includes('..')) return 'gap'
+      return { links, steps, end: join(next, ...rest) }
+    }
+    links.push(next)
+    if (links.length > MAX_LINKS) return 'loop'
+    rest = [...target.split(sep).filter(Boolean), ...rest]
+    if (isAbsolute(target)) at = sep
+  }
+  return { links, steps, end: at }
+}
+
+/**
+ * What a board's folder holds that muster runs or trusts outside a confined agent's sandbox, and the agent may then write: muster's
+ * config folder (`board.ts`, the module `mu serve` and `mu daemon` run, `workflows.json`, `keys/`), the home folder, and what `also`
+ * names (`hostPaths`). As given, so the caller can say which. None, undefined; an empty name is no name, as `chooseModule` reads
+ * an empty `MUSTER_MODULE`.
+ *
+ * A path is held when it lies in the folder as given, when any link met on the way to it lies in the folder, when it steps into a
+ * folder inside the folder (and leaves by a `..`), or when where it ends does, the folder taken as given and as it really is. A
+ * link in the board's folder is the agent's to point somewhere else, and so is any other entry there, which it can make a link:
+ * muster, or you, would follow it there. A path that can't be judged (`walk`'s `loop` and `gap`) is held too. The path is walked
+ * as given, as the OS and git follow it, and tidied, as muster names some paths to them (`--worktree`, the module's import).
+ */
+function hostHeld(boardDir: string, also: readonly (string | undefined)[]): string | undefined {
+  return [configDir(), homedir(), ...also.filter((path): path is string => Boolean(path))].find((path) => judge(boardDir, path) !== undefined)
+}
+
+/** Why `hostHeld` holds `path`: `held` when the board's folder holds it, or `walk`'s `loop` or `gap` when it can't be judged. */
+function judge(boardDir: string, path: string): 'held' | 'loop' | 'gap' | undefined {
+  const given = resolvePath(boardDir)
+  const folders = [given, realish(given)]
+  const within = (at: string) => folders.some((folder) => at.startsWith(folder.endsWith(sep) ? folder : folder + sep))
+  const inside = (at: string) => folders.includes(at) || within(at)
+  const walks = [...new Set([path, resolvePath(path)])].map((form) => walk(form))
+  if (inside(resolvePath(path)) || walks.some((walked) => typeof walked !== 'string' && (walked.links.some(inside) || walked.steps.some(within) || inside(walked.end)))) return 'held'
+  return walks.find((walked) => typeof walked === 'string')
+}
+
+/**
+ * The git folders of the worktree `path` is in, read from its files, without running git: the folder its `.git` file names
+ * (`gitdir:`), the common git folder that one names (`commondir`), where the config `git worktree add` reads lives, and
+ * that folder's repository. In a main checkout, its `.git` folder and the checkout. With them, the `.git` and `commondir` files
+ * themselves: a link to either in the board's folder is the agent's to point at a git folder of its own. And in each git folder,
+ * the files git reads to add a worktree, `config`, `config.worktree` and `info/attributes`: a link to one in the board's folder is
+ * the agent's to fill with a filter git then runs. A file such config includes (`include.path`, `includeIf`) isn't followed. A
+ * bare repository is its own git folder. None outside a repository.
+ */
+function gitFolders(path: string): string[] {
+  // Found as git finds it, from where `git -C` would start: the folder as it really is, and up. At each, a `.git` first, then
+  // the folder itself, when it is a git folder (a bare repository, or a `.git` folder named directly).
+  for (let at = realish(resolvePath(path)); ; at = dirname(at)) {
+    const dot = join(at, '.git')
+    const own = existsSync(dot)
+    if (own || isGitFolder(at)) {
+      // Each folder as git reads it, from the folder of the file that names it, and untidied: git follows a `..` in it as the OS
+      // does, and so does `walk`.
+      let gitdir = own ? dot : at
+      try {
+        const named = own ? /^gitdir: (.+)$/m.exec(readFileSync(dot, 'utf8'))?.[1]?.trim() : undefined
+        if (named) gitdir = isAbsolute(named) ? named : `${at}${sep}${named}`
+      } catch {
+        // A folder: the main checkout's own git folder.
+      }
+      const pointer = `${gitdir}${sep}commondir`
+      let common = gitdir
+      try {
+        const named = readFileSync(pointer, 'utf8').trim()
+        common = isAbsolute(named) ? named : `${gitdir}${sep}${named}`
+      } catch {
+        // None: the git folder is its own common one.
+      }
+      const real = realish(common)
+      const read = [...new Set([gitdir, common])].flatMap((folder) => ['config', 'config.worktree', `info${sep}attributes`].map((name) => `${folder}${sep}${name}`))
+      return [...new Set([...(basename(real) === '.git' ? [dirname(real)] : []), common, gitdir, ...(own ? [dot] : []), pointer, ...read])]
+    }
+    if (dirname(at) === at) return []
+  }
+}
+
+/** Whether `path` is a git folder, as git tells one: a `HEAD` file, and `objects` and `refs` folders. */
+function isGitFolder(path: string): boolean {
+  try {
+    return statSync(join(path, 'HEAD')).isFile() && statSync(join(path, 'objects')).isDirectory() && statSync(join(path, 'refs')).isDirectory()
+  } catch {
+    return false
+  }
+}
+
+/**
+ * What a run names that muster runs or trusts outside a confined agent, for `hostHeld`:
+ * - the module `MUSTER_MODULE` names, and the one `MUSTER_HOST_MODULE` names: the module of the `mu daemon` or `mu serve` that
+ *   started this run, as a workflow worker or from a watcher's command;
+ * - with `--task-worktree`, the `--cwd` given (git runs there to find the repository, so it is checked before git is) and, once
+ *   `planned` has it, the repository;
+ * - the repository `--worktree` names, and its git folders (`git worktree add` reads its config, and a filter it names runs);
+ * - each absolute `PATH` folder, where muster's git, the check and the next run's agent are found. A relative or empty entry names
+ *   no one folder: an agent's run refused it before (`refuseRelativePath`), and a command after `--` isn't checked for it.
+ */
+function hostPaths(run: Run, parsed: Parsed, planned?: TreePlan | null): (string | undefined)[] {
+  const cwd = resolvePath(str(parsed.flags, 'cwd') ?? process.cwd())
+  const worktree = str(parsed.flags, 'worktree')
+  const path = (run.io.env.PATH ?? '').split(delimiter).filter((entry) => isAbsolute(entry))
+  return [
+    run.io.env.MUSTER_MODULE,
+    run.io.env.MUSTER_HOST_MODULE,
+    ...(on(parsed.flags, 'task-worktree') ? [cwd] : []),
+    planned?.repo,
+    ...(worktree === undefined ? [] : [worktree, ...gitFolders(worktree)]),
+    ...path,
+  ]
+}
+
+/** Refuses, before anything is claimed, a confined run on a board whose folder holds what `hostHeld` looks for. */
 function refuseHostFolder(boardDir: string, also: readonly (string | undefined)[]): void {
-  const folder = realish(resolvePath(boardDir))
-  const held = [configDir(), homedir(), ...also.filter((path): path is string => path !== undefined)].find((path) => {
-    const real = realish(resolvePath(path))
-    return real === folder || real.startsWith(folder.endsWith(sep) ? folder : folder + sep)
-  })
+  const held = hostHeld(boardDir, also)
   if (held === undefined) return
-  throw new Failure('board_folder_unsafe', `The board's folder ${boardDir} holds ${held}, which a confined agent may then write, and muster runs or trusts it outside the agent's sandbox.`, { hint: 'Keep the board in a folder of its own: --dir <dir> or MUSTER_DIR.', exit: 2 })
+  const why = judge(boardDir, held)
+  const message =
+    why === 'held'
+      ? `The board's folder ${boardDir} holds ${held}, which a confined agent may then write, and muster runs or trusts it outside the agent's sandbox.`
+      : `${held} can't be judged against the board's folder ${boardDir}: ${why === 'gap' ? "it has a `..` after a part that isn't there, which a confined agent could make a link to anywhere" : `its links loop, or pass ${MAX_LINKS}`}.`
+  throw new Failure('board_folder_unsafe', message, { hint: why === 'held' ? 'Keep the board in a folder of its own: --dir <dir> or MUSTER_DIR.' : 'Name that path another way, or run with --bypass-permissions.', exit: 2 })
+}
+
+/**
+ * Refuses, before anything is claimed, a confined agent's run whose `PATH` has a relative entry, or an empty one (a leading,
+ * trailing or doubled `:`), which is the folder a program runs in. Such an entry names a folder found from wherever a program runs,
+ * the agent's working folder among them, which it may write: muster's git, the check and the next run's agent would be found
+ * there, outside the sandbox. It names no one folder `hostHeld` could look at, on any board. Claude is confined too: its safe mode
+ * may still write the working folder, as the person's own settings allow. A command after `--` isn't: it runs as you already.
+ */
+function refuseRelativePath(path: string | undefined): void {
+  if (path === undefined || path.split(delimiter).every((entry) => isAbsolute(entry))) return
+  throw new Failure('path_relative', "PATH has a relative or empty entry, which names a folder found from wherever a program runs: a confined agent may write such a folder, and muster would run what it put there outside the agent's sandbox.", {
+    hint: 'Take relative and empty entries out of PATH, or run with --bypass-permissions.',
+    exit: 2,
+  })
 }
 
 /** Starts an agent on a task and stays with it: renews the claim while it works, and settles what it left unsettled. */
@@ -2270,6 +2427,13 @@ async function runAgent(run: Run, parsed: Parsed, onKind?: (kind: string) => voi
   if (!agent) throw misuse('unknown_agent', named ? `No agent "${named}".` : 'Name an agent: --agent claude, --agent codex, or a command after "--".', `Known agents: ${Object.keys(AGENTS).join(', ')}.`)
   const where = str(parsed.flags, 'runner') ?? 'local'
   const idleMs = idleTimeout(str(parsed.flags, 'idle-timeout'), run.io.env.MUSTER_IDLE_TIMEOUT, agent, where)
+  // Before the first git call, which planTree makes in --cwd: what the run names must not lead into the board's folder, which a
+  // confined agent may write, through a link it could point at another repository. The repository git finds is checked below.
+  const boardDir = boardDirOf(run)
+  if (where === 'local' && !on(parsed.flags, 'bypass-permissions')) {
+    if (named !== undefined) refuseRelativePath(run.io.env.PATH)
+    if (boardDir !== null) refuseHostFolder(boardDir, hostPaths(run, parsed))
+  }
   const planned = planTree({ on: on(parsed.flags, 'task-worktree'), cwd: resolvePath(str(parsed.flags, 'cwd') ?? process.cwd()), where, worktree: str(parsed.flags, 'worktree'), base: str(parsed.flags, 'base'), root: str(parsed.flags, 'worktree-root') ?? run.io.env.MUSTER_WORKTREE_ROOT, boardDir: boardDirOf(run) })
   // Checked before the board is asked anything: starting a sandbox needs only where the board is.
   if (where !== 'local') return runInCloud(run, parsed, where, agent)
@@ -2281,7 +2445,7 @@ async function runAgent(run: Run, parsed: Parsed, onKind?: (kind: string) => voi
   // not board.ts (the module `mu serve` and `mu daemon` run), workflows.json or keys/.
   const granted = me.mode === 'file' ? [resolvePath(me.where, '..'), join(configDir(), 'claims')] : []
   // Before the claim: a confined agent may write the board's folder, so it must not hold what muster runs or trusts outside the agent.
-  if (me.mode === 'file' && !on(parsed.flags, 'bypass-permissions')) refuseHostFolder(granted[0]!, [run.io.env.MUSTER_MODULE, planned?.repo])
+  if (me.mode === 'file' && !on(parsed.flags, 'bypass-permissions')) refuseHostFolder(granted[0]!, hostPaths(run, parsed, planned))
   for (const folder of granted) mkdirSync(folder, { recursive: true, mode: 0o700 })
   // Before the claim: a confined agent that could write where task worktrees go could change another task's.
   if (planned && !on(parsed.flags, 'bypass-permissions')) refuseWritableRoot(planned, granted)
@@ -3282,6 +3446,11 @@ async function dispatch(name: string, command: (typeof commands)[string], parsed
     // The default module is for the board nothing else chose: a daemon installed for one keeps running it.
     if ('skipped' in choice && choice.skipped && (name === 'serve' || verb === 'run')) io.err(`info: ${choice.skipped.path} isn't run: ${choice.skipped.because} chose the board. Pass --module to run it.`)
     const found = choice.module
+    // The module this process runs, named in its own environment: the workflow workers it starts inherit it, and its watchers'
+    // commands are given it (WATCHER_ENV). A `mu run` either starts then refuses a board whose folder holds it. A variable of
+    // muster's own, read only by that check (hostPaths): as MUSTER_MODULE, it would make every mu a worker or a command runs take
+    // the host's module for its own, and refuse what goes with no module, such as a watcher's `as` (MUSTER_PROFILE).
+    if (found && (name === 'serve' || verb === 'run')) process.env.MUSTER_HOST_MODULE = found.path
     let module: Module | undefined
     if (found) {
       try {

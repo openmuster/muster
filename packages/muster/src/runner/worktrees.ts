@@ -45,6 +45,17 @@ const tryGit = (cwd: string, args: string[]): string | null => {
   }
 }
 
+/**
+ * Makes `path` a linked worktree of `repo` on a new branch, for `mu run --worktree`, with git as muster runs it: no hook runs
+ * (the repository's `post-checkout` would run here, outside any agent's sandbox), nor fsmonitor, and no `GIT_*` variable of this
+ * process's own reaches git. Nor is your global or system config read, as for task clones: `SAFE` doesn't turn off a filter it
+ * names, which runs here, and it may include a file in the board's folder. A filter such as Git LFS's could also take where to
+ * fetch from the branch checked out (`.lfsconfig`), which an agent may have written. So a filter set only there doesn't run.
+ */
+export function addWorktree(repo: string, branch: string, path: string, from?: string) {
+  run(['-C', repo, 'worktree', 'add', '-b', branch, path, ...(from ? [from] : [])], dirname(path), gitEnv())
+}
+
 /** The repository's git folder: `.git`, or a bare repository's own folder. */
 const commonOf = (repo: string) => real(git(repo, ['rev-parse', '--path-format=absolute', '--git-common-dir']))
 

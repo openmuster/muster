@@ -3,7 +3,7 @@ import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { addSpend } from '../src/cli/spend.ts'
 import type { Board } from '../src/index.ts'
-import { BIN, cli, memoryBoard, tempDir } from './helpers.ts'
+import { ABSOLUTE_PATH, BIN, cli, memoryBoard, tempDir } from './helpers.ts'
 
 /** Commands on the agent's PATH, `mu` among them, written as shell scripts. */
 function fakes(dir: string, scripts: Record<string, string>) {
@@ -13,7 +13,7 @@ function fakes(dir: string, scripts: Record<string, string>) {
     writeFileSync(join(bin, name), `#!/bin/sh\n${body}\n`)
     chmodSync(join(bin, name), 0o755)
   }
-  return { PATH: `${bin}:${process.env.PATH}` }
+  return { PATH: `${bin}:${ABSOLUTE_PATH}` }
 }
 
 const json = (ran: { stdout: string }) => JSON.parse(ran.stdout)

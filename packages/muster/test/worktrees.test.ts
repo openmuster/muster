@@ -7,7 +7,7 @@ import { boardMark, closeTree, defaultRoot, importBranch, listTrees, movedRefs, 
 import { board, file } from '../src/index.ts'
 import { fold, tables } from '../src/store/fold.ts'
 import { openDb } from '../src/store/sqlite.ts'
-import { BIN, cli, cliStart, clock, memoryBoard, reason, tempDir } from './helpers.ts'
+import { ABSOLUTE_PATH, BIN, cli, cliStart, clock, memoryBoard, reason, tempDir } from './helpers.ts'
 
 /** The board the library tests make task clones for, and another one. */
 const BOARD = '/boards/main.db'
@@ -668,7 +668,7 @@ function fakes(dir: string) {
   mkdirSync(bin, { recursive: true })
   writeFileSync(join(bin, 'mu'), `#!/bin/sh\nexec ${process.execPath} ${BIN} "$@"\n`)
   chmodSync(join(bin, 'mu'), 0o755)
-  return { PATH: `${bin}:${process.env.PATH}` }
+  return { PATH: `${bin}:${ABSOLUTE_PATH}` }
 }
 
 const json = (ran: { stdout: string }) => JSON.parse(ran.stdout)
