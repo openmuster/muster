@@ -2180,8 +2180,9 @@ const commondirReason = (held: boolean, removed: boolean) => {
  * Holds a task whose run made a hostile `commondir` (see `commonByShape`: the Linux sandbox can't keep the agent from making one in
  * its git folder), with kind `commondir_created`, as heldRefs does. Asked only once the agent has exited, before muster runs any git
  * or check for the run, with what was met since the agent started (`seen`: what the watcher saw, see watchHostile, and what
- * muster's git refused) and where one would be (`spots`, the plan's `commondirs`). Each there now is removed (removeHostile, which
- * gives the folder it is in its write bit back first), nothing is brought in, and the task's worktree is kept. One that can't be
+ * muster's git judged hostile) and where one would be (`spots`, the plan's `commondirs`). Each there now is removed (removeHostile:
+ * as it is first, then, still there, with its folder's owner bits given back through a handle that never follows a link, and
+ * removed again), nothing is brought in, and the task's worktree is kept. One that can't be
  * removed stays, and every later run there is refused. The thread gets a fixed reason, and only this machine's stderr gets the
  * paths, with how to delete one muster couldn't.
  */
