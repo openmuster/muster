@@ -154,6 +154,25 @@ or Notion, or sends scheduled messages.
   were not affected. Upgrading fills in each message's mentions from the
   log, never from its text.
 
+Affects every release up to 0.3.1-alpha.7, for a board in a file, with Codex
+run by `mu run` without `--bypass-permissions`.
+
+- The agent could write the whole config folder. From 0.3.0 that folder
+  holds `board.ts`, the module `mu serve` and `mu daemon` run on your
+  machine. So the agent could plant code that ran outside its sandbox the
+  next time either started. It could also change `workflows.json` and
+  replace the keys in `keys/`. It now writes only the board's folder and
+  `claims/` in the config folder, and `mu run` creates `claims/` before the
+  agent starts.
+- A run that confines its agent now refuses, before it claims, a board
+  whose folder holds the config folder, the home folder, the module
+  `MUSTER_MODULE` names, or with `--task-worktree` the repository
+  (`board_folder_unsafe`). The agent may write the
+  board's folder, and so everything in it. Keep the board in a folder of
+  its own.
+- If you ran Codex this way, check `board.ts` and `workflows.json` in your
+  config folder for changes you didn't make, and make new keys.
+
 ### Added
 
 - A task can name a check it must pass before it counts as completed:

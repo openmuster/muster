@@ -44,7 +44,7 @@ import { e2b } from '../runner/e2b.ts'
 import { SANDBOX_ENV, cloudflare, vercel, type BaseRecord, type CloudRun, type CloudRunner } from '../runner/cloud.ts'
 import { BUNDLE, BUNDLE_MAX, branchState, commentOnPullRequest, githubRepo, openPullRequest, pushBundle } from '../runner/github.ts'
 import { githubApp, installationToken, type GithubApp } from '../runner/github-app.ts'
-import { cpSync, existsSync, mkdirSync, readdirSync, renameSync, statSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, readdirSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs'
 import { basename } from 'node:path'
 import { inspect } from '../inspect/server.ts'
 import { spawn as spawnProcess } from 'node:child_process'
@@ -63,7 +63,7 @@ import { armInbound } from '../serve/inbound.ts'
 import { actorId, fileName, INVISIBLE, parseCause, profileName, WAKE_REFUSED, type ModelUsage } from '../model.ts'
 import { fileURLToPath } from 'node:url'
 import { homedir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { dirname, join, sep } from 'node:path'
 
 export type Io = {
   out: (text: string) => void
@@ -2237,6 +2237,32 @@ const estimateLine = (e: Estimate): string => {
 /** What the board says when it couldn't answer, rather than answering no: a task claimed meanwhile is given back, not failed. */
 const RELEASE_ON = new Set(['network_error', 'busy', 'bad_answer', 'unauthorized', 'internal'])
 
+/** `path` as it really is, for one that may not exist yet: its nearest folder that does, resolved, with the rest after it. */
+function realish(path: string): string {
+  try {
+    return realpathSync.native(path)
+  } catch {
+    const parent = dirname(path)
+    return parent === path ? path : join(realish(parent), basename(path))
+  }
+}
+
+/**
+ * Refuses, before anything is claimed, a confined run on a board whose folder holds what muster runs or trusts outside the agent's
+ * sandbox: muster's config folder (`board.ts`, the module `mu serve` and `mu daemon` run, `workflows.json`, `keys/`), the home
+ * folder, and what `also` names (the module `MUSTER_MODULE` names, and with `--task-worktree` the repository, which only muster
+ * writes). The agent may write the board's folder, and so all of those.
+ */
+function refuseHostFolder(boardDir: string, also: readonly (string | undefined)[]): void {
+  const folder = realish(resolvePath(boardDir))
+  const held = [configDir(), homedir(), ...also.filter((path): path is string => path !== undefined)].find((path) => {
+    const real = realish(resolvePath(path))
+    return real === folder || real.startsWith(folder.endsWith(sep) ? folder : folder + sep)
+  })
+  if (held === undefined) return
+  throw new Failure('board_folder_unsafe', `The board's folder ${boardDir} holds ${held}, which a confined agent may then write, and muster runs or trusts it outside the agent's sandbox.`, { hint: 'Keep the board in a folder of its own: --dir <dir> or MUSTER_DIR.', exit: 2 })
+}
+
 /** Starts an agent on a task and stays with it: renews the claim while it works, and settles what it left unsettled. */
 async function runAgent(run: Run, parsed: Parsed, onKind?: (kind: string) => void, onCost?: (cost: number) => void): Promise<number> {
   const named = str(parsed.flags, 'agent')
@@ -2251,8 +2277,12 @@ async function runAgent(run: Run, parsed: Parsed, onKind?: (kind: string) => voi
   const cloudOnly = (['repo', 'template', 'push', 'detach', 'no-install'] as const).find((flag) => (flag === 'repo' || flag === 'template' ? str(parsed.flags, flag) !== undefined : on(parsed.flags, flag)))
   if (cloudOnly) throw misuse(cloudOnly === 'push' ? 'push_unsupported' : 'unknown_flag', `--${cloudOnly} is for a cloud runner, and this run is on this machine.`, 'Add --runner vercel, --runner cloudflare or --runner e2b, or leave it out.')
   const me = await run.team.whoami()
-  // A sandboxed agent writes the board's file and its own claim: both must be in reach.
-  const granted = me.mode === 'file' ? [resolvePath(me.where, '..'), configDir()] : []
+  // A sandboxed agent writes the board's file and its own claim: both must be in reach. Of the config folder it gets only the claims,
+  // not board.ts (the module `mu serve` and `mu daemon` run), workflows.json or keys/.
+  const granted = me.mode === 'file' ? [resolvePath(me.where, '..'), join(configDir(), 'claims')] : []
+  // Before the claim: a confined agent may write the board's folder, so it must not hold what muster runs or trusts outside the agent.
+  if (me.mode === 'file' && !on(parsed.flags, 'bypass-permissions')) refuseHostFolder(granted[0]!, [run.io.env.MUSTER_MODULE, planned?.repo])
+  for (const folder of granted) mkdirSync(folder, { recursive: true, mode: 0o700 })
   // Before the claim: a confined agent that could write where task worktrees go could change another task's.
   if (planned && !on(parsed.flags, 'bypass-permissions')) refuseWritableRoot(planned, granted)
   const cwd = resolvePath(str(parsed.flags, 'cwd') ?? process.cwd())
@@ -2307,7 +2337,7 @@ async function runAgent(run: Run, parsed: Parsed, onKind?: (kind: string) => voi
     envAllow: (run.io.env.MUSTER_AGENT_ENV ?? '').split(',').filter((name) => /^[A-Z][A-Z0-9_]*$/.test(name)),
     permissionMode: on(parsed.flags, 'bypass-permissions') ? 'bypass' : 'safe',
     ...(on(parsed.flags, 'full') ? { full: true } : {}),
-    // A sandboxed agent settles its task by writing the board's file and its own claim: both must be in reach.
+    // A sandboxed agent settles its task by writing the board's file and its own claim: both must be in reach, and nothing else of the config folder.
     ...(me.mode === 'file' || tree ? { writable: [...granted, ...(tree?.writable ?? [])] } : {}),
     ...(str(parsed.flags, 'model') ? { model: str(parsed.flags, 'model')! } : {}),
     ...(resume ? { resume } : {}),
