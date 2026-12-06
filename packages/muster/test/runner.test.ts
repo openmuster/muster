@@ -3,7 +3,7 @@ import { join } from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { describe, expect, it } from 'vitest'
 import { agentEnv, claude, codex, generic } from '../src/index.ts'
-import { BIN, cli, cliStart, tempDir } from './helpers.ts'
+import { ABSOLUTE_PATH, BIN, cli, cliStart, tempDir } from './helpers.ts'
 
 /** A folder of fake agent CLIs, and a `mu` they can call, put first on PATH. */
 function fakes(dir: string, scripts: Record<string, string>) {
@@ -14,7 +14,7 @@ function fakes(dir: string, scripts: Record<string, string>) {
     writeFileSync(join(bin, name), `#!/bin/sh\n${body}\n`)
     chmodSync(join(bin, name), 0o755)
   }
-  return { PATH: `${bin}:${process.env.PATH}` }
+  return { PATH: `${bin}:${ABSOLUTE_PATH}` }
 }
 
 const task = async (dir: string, state = '--state') => JSON.parse((await cli(dir, ['tasks', state, 'all', '--json'])).stdout).tasks[0]

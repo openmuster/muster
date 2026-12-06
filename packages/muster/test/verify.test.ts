@@ -7,7 +7,7 @@ import { board, file, listen, mint } from '../src/index.ts'
 import { fold, tables } from '../src/store/fold.ts'
 import { openDb } from '../src/store/sqlite.ts'
 import { judgeVerdict, runCheck, verifyUntilDone } from '../src/runner/verify.ts'
-import { BIN, clock, cli, memoryBoard, reason, tempDir } from './helpers.ts'
+import { ABSOLUTE_PATH, BIN, clock, cli, memoryBoard, reason, tempDir } from './helpers.ts'
 
 const verifier = () => randomBytes(24).toString('base64url')
 const env = { PATH: process.env.PATH ?? '/usr/bin:/bin' }
@@ -391,7 +391,7 @@ function fakes(dir: string, scripts: Record<string, string> = {}) {
     writeFileSync(join(bin, name), `#!/bin/sh\n${body}\n`)
     chmodSync(join(bin, name), 0o755)
   }
-  return { PATH: `${bin}:${process.env.PATH}` }
+  return { PATH: `${bin}:${ABSOLUTE_PATH}` }
 }
 
 const json = (ran: { stdout: string }) => JSON.parse(ran.stdout)

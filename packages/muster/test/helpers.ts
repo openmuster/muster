@@ -1,7 +1,7 @@
 import { execFile, spawn } from 'node:child_process'
 import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { delimiter, isAbsolute, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { randomBytes } from 'node:crypto'
 import { afterAll } from 'vitest'
@@ -19,6 +19,12 @@ export function clock(start = '2026-01-01T00:00:00.000Z') {
 }
 
 export const tempDir = () => mkdtempSync(join(tmpdir(), 'muster-test-'))
+
+/**
+ * This machine's PATH, its absolute entries only: a confined agent's `mu run` refuses a relative or empty one (`path_relative`), so
+ * one on a developer's PATH (`./node_modules/.bin`, a stray `:`) would fail tests that are about something else.
+ */
+export const ABSOLUTE_PATH = (process.env.PATH ?? '').split(delimiter).filter((entry) => isAbsolute(entry)).join(delimiter)
 
 /** Which backend the suite runs on: the file in this process, or the same board behind `mu serve`. */
 export const HTTP = process.env.MUSTER_BACKEND === 'http'
@@ -62,7 +68,7 @@ export function cli(dir: string, args: string[], options: { input?: string; env?
     const child = execFile(
       process.execPath,
       [BIN, ...args],
-      { env: { PATH: process.env.PATH, HOME: dir, MUSTER_DIR: join(dir, 'board'), MUSTER_CONFIG: join(dir, 'config'), USER: 'ada', LOGNAME: 'ada', ...options.env }, ...(options.cwd ? { cwd: options.cwd } : {}) },
+      { env: { PATH: ABSOLUTE_PATH, HOME: dir, MUSTER_DIR: join(dir, 'board'), MUSTER_CONFIG: join(dir, 'config'), USER: 'ada', LOGNAME: 'ada', ...options.env }, ...(options.cwd ? { cwd: options.cwd } : {}) },
       (error, stdout, stderr) => {
         const failed = error as (Error & { code?: number | string; signal?: NodeJS.Signals }) | null
         resolve({ code: failed ? (typeof failed.code === 'number' ? failed.code : null) : 0, signal: failed?.signal ?? null, stdout, stderr })
@@ -75,7 +81,7 @@ export function cli(dir: string, args: string[], options: { input?: string; env?
 /** Starts the CLI and leaves it running, for commands that wait. */
 export function cliStart(dir: string, args: string[], extra: Record<string, string> = {}) {
   const child = spawn(process.execPath, [BIN, ...args], {
-    env: { PATH: process.env.PATH, HOME: dir, MUSTER_DIR: join(dir, 'board'), MUSTER_CONFIG: join(dir, 'config'), USER: 'ada', LOGNAME: 'ada', ...extra },
+    env: { PATH: ABSOLUTE_PATH, HOME: dir, MUSTER_DIR: join(dir, 'board'), MUSTER_CONFIG: join(dir, 'config'), USER: 'ada', LOGNAME: 'ada', ...extra },
     stdio: ['ignore', 'pipe', 'pipe'],
   })
   let stdout = ''

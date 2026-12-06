@@ -12,7 +12,7 @@ import { fillResults, pushesTask } from '../src/daemon/steps.ts'
 import { RETRY_MOST } from '../src/core/deliveries.ts'
 import { board, file, linear, loadWorkflows, type Board, type WatchContext } from '../src/index.ts'
 import * as module from '../../../templates/queue/board.ts'
-import { BIN, cliStart, tempDir } from './helpers.ts'
+import { ABSOLUTE_PATH, BIN, cliStart, tempDir } from './helpers.ts'
 
 const queue = resolve(dirname(fileURLToPath(import.meta.url)), '../../../templates/queue')
 const SECRET = 'whsec'
@@ -70,7 +70,7 @@ function setup(options: { mu?: (dir: string) => string } = {}) {
   }
   // The daemon's own environment: a file-mode board, the sandboxes' address, and the cloud settings its workers need.
   const daemonEnv: NodeJS.ProcessEnv = {
-    PATH: `${bin}:${process.env.PATH}`,
+    PATH: `${bin}:${ABSOLUTE_PATH}`,
     HOME: dir,
     USER: process.env.USER,
     LOGNAME: process.env.LOGNAME,
