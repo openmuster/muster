@@ -346,8 +346,9 @@ function commonOf(repo: string): string {
  * too. git takes config, objects and refs from there, and never reads a `commondir` in the repository's `.git`, which a sandboxed
  * agent on Linux could make between muster's look and git's. The view has a copy of HEAD, so git takes it as a git folder; the
  * checkout's HEAD is `main-worktree/HEAD` through it, which holds for a repository whose refs are in a reftable too. Removed after.
+ * git is found as `gitIn` finds it, never in `repo` or `also`.
  */
-function repoGit(repo: string, args: string[]): string {
+function repoGit(repo: string, args: string[], also: string[] = []): string {
   const common = commonOf(repo)
   const views = join(common, 'muster')
   mkdirSync(views, { recursive: true, mode: 0o700 })
@@ -355,15 +356,15 @@ function repoGit(repo: string, args: string[]): string {
   try {
     writeFileSync(join(view, 'commondir'), `${common}\n`)
     writeFileSync(join(view, 'HEAD'), small(join(common, 'HEAD')) ?? 'ref: refs/heads/main\n')
-    return run(['-C', repo, ...args], repo, gitEnv({ GIT_DIR: view, GIT_COMMON_DIR: common }))
+    return run(['-C', repo, ...args], repo, gitEnv({ GIT_DIR: view, GIT_COMMON_DIR: common }), also)
   } finally {
     rmSync(view, { recursive: true, force: true })
   }
 }
 /** `repoGit`, or null when git fails. A hostile `commondir` throws, as for `tryGit`. */
-const tryRepoGit = (repo: string, args: string[]): string | null => {
+const tryRepoGit = (repo: string, args: string[], also: string[] = []): string | null => {
   try {
-    return repoGit(repo, args)
+    return repoGit(repo, args, also)
   } catch (error) {
     if (error instanceof Failure) throw error
     return null
@@ -384,11 +385,12 @@ function found(cwd: string): { repo: string; common: string } {
   const folders = gitFoldersByShape(cwd)
   if (folders === undefined) throw new Failure('not_a_repo', `${cwd} isn't in a git repository.`, { hint: 'Give --cwd a folder in the repository.' })
   const common = real(folders.common)
-  return { repo: bare(common) ? common : dirname(common), common }
+  // git runs here from the git folder, so the folder named is ruled out too: a git an agent left there isn't run.
+  return { repo: bare(common, [cwd]) ? common : dirname(common), common }
 }
 
 /** Whether a repository is bare, as its config says: through a view, git takes any repository for a worktree of one. */
-const bare = (repo: string) => tryRepoGit(repo, ['config', '--bool', 'core.bare']) === 'true'
+const bare = (repo: string, also: string[] = []) => tryRepoGit(repo, ['config', '--bool', 'core.bare'], also) === 'true'
 
 /** Where a relative root is taken from: the main checkout, or beside a bare repository's folder, as it has none. */
 const home = (repo: string) => (bare(repo) ? dirname(repo) : repo)
