@@ -1612,19 +1612,20 @@ describe.skipIf(WINDOWS)('mu run --sandbox, when the agent makes a commondir in 
     const launch = join(dir, 'launch.cjs')
     writeFileSync(launch, `require('node:child_process').spawn(process.execPath, [${JSON.stringify(observer)}, ...process.argv.slice(2)], { detached: true, stdio: 'ignore' }).unref()\n`)
     const [when, ready] = [join(dir, 'removed'), join(dir, 'ready')]
-    // Left alone, this agent would sleep for 25 seconds after making the file, then say done. A SIGTERM would leave a mark.
+    // Left alone, this agent would sleep for 120 seconds after making the file, then say done. A SIGTERM would leave a mark.
     const body = [
       'cat >/dev/null',
       `"${process.execPath}" ${launch} "$PWD/.git/commondir" $$ ${when} ${ready}`,
       `while [ ! -e ${ready} ]; do sleep 0.05; done`,
       `trap 'touch ${join(dir, 'termed')}' TERM`,
       `printf '%s\\n' ${evil} > .git/commondir`,
-      'sleep 25',
+      'sleep 120',
       complete,
       ...done,
     ]
     const run = await cli(dir, ['run', '1', '--agent', 'claude', '--sandbox', '--task-worktree', '--cwd', at, '--json'], { env: sandboxFakes(dir, body) })
-    expect(Date.now() - started).toBeLessThan(15_000)
+    // About 2 s alone and past 15 s on a busy machine, where the observer's wait takes a core: well short of the agent's sleep.
+    expect(Date.now() - started).toBeLessThan(60_000)
     const planted = join(treeFolder(at, mark, 1), '.git', 'commondir')
     expect(run.code, run.stderr).toBe(1)
     const stopped = run.stderr.indexOf(`stopped  #1  its agent made ${planted}: muster killed it, and removes that file once it has exited`)
@@ -1639,7 +1640,7 @@ describe.skipIf(WINDOWS)('mu run --sandbox, when the agent makes a commondir in 
     expect(existsSync(join(dir, 'monitored'))).toBe(false)
     expect(rev(at, `muster/${m}/1`)).toBe(rev(at, 'main'))
     expect(await byId(dir, 1)).toMatchObject({ state: 'blocked', hold: { kind: 'commondir_created', reason: HELD } })
-  }, 40_000)
+  }, 90_000)
 
   it("whose hold the board can't write: a run muster stopped for the file is failed, never given back to be claimed again", async () => {
     const dir = tempDir()
