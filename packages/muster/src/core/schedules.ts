@@ -222,7 +222,8 @@ function sendDue(ctx: Context, id: number, now: number, stopped: ((token: string
         channel: row.channel,
         thread: row.thread ?? 'self',
         // Kept off every platform as the token or request that made it said, or as its thread is, as a reply would be.
-        data: { re: row.thread, replyTo: null, text: row.text, labels: {}, attachments: [], noSync: made.no_sync === 1 || root?.noSync === true, mentions: [], schedule: { id, n: fired, slot: new Date(slot).toISOString(), next } },
+        // Its words are the board's: whoever set the schedule wrote them.
+        data: { re: row.thread, replyTo: null, text: row.text, labels: {}, attachments: [], noSync: made.no_sync === 1 || root?.noSync === true, mentions: [], untrusted: null, schedule: { id, n: fired, slot: new Date(slot).toISOString(), next } },
       },
       at,
     )

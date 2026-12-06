@@ -115,6 +115,16 @@ function Link(props: { href: string; go: (href: string) => void; on?: boolean; c
  * What makes a row something to open: a click, or Enter once the keyboard has reached it (by Tab, or by
  * J and K). `key` names the row, so the keyboard can come back to it when its thread is closed.
  */
+/**
+ * The mark on a message whose words came from outside the board, as text: where they came from, as `mu read`
+ * says it. Nothing for words written on the board.
+ */
+const Untrusted = (props: { message: Message }) => {
+  const mark = props.message.untrusted
+  if (!mark) return null
+  return <span className="untrusted"> · untrusted: {mark.via} {mark.source}{mark.author ? `, by ${mark.author}` : ''} </span>
+}
+
 /** A task's state: its glyph, then its name. The glyph is for the eye; a screen reader says the name. */
 const State = (props: { state: Shown }) => (
   <>
@@ -666,7 +676,7 @@ function App() {
             {loadingThreads && <Skeleton kind="thread" />}
             {(state.threads[view.path] ?? []).map((item) => (
               <div key={item.message.id} className={thread === item.message.id ? 'thread on' : 'thread'} {...opens(`thread-${item.message.id}`, openRow(`thread-${item.message.id}`, item.message.id))}>
-                <div className="by" title={when(item.message.at)}>#{item.message.id} {who(item.message.by)} · {ago(item.message.at)} {item.task && <code className="state"><State state={item.task.state} /></code>}</div>
+                <div className="by" title={when(item.message.at)}>#{item.message.id} {who(item.message.by)} · {ago(item.message.at)} <Untrusted message={item.message} />{item.task && <code className="state"><State state={item.task.state} /></code>}</div>
                 <div className="text"><Said text={item.message.text} mentions={item.message.mentions} known={state.names} /></div>
                 {item.replies > 0 && <div className="meta">{item.replies} {item.replies === 1 ? 'reply' : 'replies'}</div>}
               </div>
@@ -748,7 +758,7 @@ function App() {
           <div className="messages">
             {[state.open.message, ...state.open.replies].map((message) => (
               <article key={message.id}>
-                <div className="by">{who(message.by)} · {when(message.at)}</div>
+                <div className="by">{who(message.by)} · {when(message.at)}<Untrusted message={message} /></div>
                 {/* A task's two lines are there from the first paint, so a claim arriving fills them rather than pushing the text. */}
                 {message.id === task?.id && (
                   <div className="by holder">
