@@ -5,7 +5,7 @@ import { dirname, join, relative } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { boardHost, claude, claudeSettings, codex, generic, runLocal, sandboxPlan, sandboxSupport, secretIn, type Agent, type SandboxPlan } from '../src/index.ts'
 import { reason, tempDir } from './helpers.ts'
-import { originsOf } from '../src/runner/sandbox.ts'
+import { originsOf, watchAbsent, type Removed } from '../src/runner/sandbox.ts'
 import { openTree } from '../src/runner/worktrees.ts'
 
 const base = { cwd: '/home/ada/dev/app', home: '/home/ada', path: '/usr/bin', config: '/home/ada/.config/muster', writable: ['/home/ada/board'], cache: '/tmp/c' }
@@ -140,6 +140,30 @@ describe('sandboxPlan', () => {
     expect(inside.locked).toContain(inBoard)
   })
 
+  it("a commondir that isn't there is locked on macOS and left open on Linux, and noted on both for muster to look for after the run; a linked worktree's is locked on both", () => {
+    const dir = realpathSync(tempDir())
+    const home = join(dir, 'home')
+    const repo = join(dir, 'repo')
+    mkdirSync(repo)
+    git(repo, 'init', '-q', '-b', 'main')
+    git(repo, 'commit', '-q', '--allow-empty', '-m', 'x')
+    const plain = join(repo, '.git', 'commondir')
+    // On Linux a closed path that isn't there becomes a file git inside the sandbox can't read, and every git there dies on it.
+    expect(sandboxPlan({ ...base, home, cwd: repo, platform: 'linux' })).toMatchObject({ absent: [plain], locked: expect.not.arrayContaining([plain]) })
+    expect(sandboxPlan({ ...base, home, cwd: repo, platform: 'darwin' })).toMatchObject({ absent: [plain], locked: expect.arrayContaining([plain]) })
+    expect(existsSync(plain)).toBe(false)
+    // A task's clone is a plain repository of its own.
+    const tree = openTree({ repo, board: 'cd'.repeat(8), task: 1 })
+    const clone = join(tree.path, '.git', 'commondir')
+    expect(sandboxPlan({ ...base, home, cwd: tree.path, platform: 'linux' })).toMatchObject({ absent: [clone], locked: expect.not.arrayContaining([clone]) })
+    expect(sandboxPlan({ ...base, home, cwd: tree.path, platform: 'darwin' })).toMatchObject({ absent: [clone], locked: expect.arrayContaining([clone]) })
+    // A linked worktree's git folder has one, which names the common folder: locked wherever it runs, and nothing to look for.
+    const wt = join(dir, 'wt')
+    git(repo, 'worktree', 'add', '-q', '-b', 'b', wt)
+    const linked = join(realpathSync(join(repo, '.git', 'worktrees', 'wt')), 'commondir')
+    for (const platform of ['darwin', 'linux'] as const) expect(sandboxPlan({ ...base, home, cwd: wt, platform }), platform).toMatchObject({ absent: [], locked: expect.arrayContaining([linked]) })
+  })
+
   it("muster's own folder in the repository's git folder is locked, before muster makes it: its lock, and the view it brings a task's branch in through", () => {
     const dir = realpathSync(tempDir())
     const repo = join(dir, 'repo')
@@ -210,14 +234,18 @@ describe('sandboxPlan', () => {
       expect(originsOf(tree.path, tree.path, [])).toEqual([bare])
     })
 
-    it("is locked where the run writes: a confined agent can't change which objects its clone, or any repository, borrows", () => {
+    it("is locked where the run writes: a confined agent can't change which objects its clone borrows, on either system", () => {
       const dir = realpathSync(tempDir())
       const repo = repoIn(dir, 'repo')
       const tree = openTree({ repo, board: BOARD, task: 1 })
-      expect(sandboxPlan({ ...base, home: join(dir, 'home'), cwd: tree.path }).locked).toContain(alternatesOf(tree.path))
-      // A repository that borrows nothing yet: none can be added.
-      expect(existsSync(join(repo, '.git', 'objects', 'info', 'alternates'))).toBe(false)
-      expect(sandboxPlan({ ...base, home: join(dir, 'home'), cwd: repo }).locked).toContain(join(repo, '.git', 'objects', 'info', 'alternates'))
+      for (const platform of ['darwin', 'linux'] as const) expect(sandboxPlan({ ...base, home: join(dir, 'home'), cwd: tree.path, platform }).locked, platform).toContain(alternatesOf(tree.path))
+      // A repository that borrows nothing yet: none can be added on macOS. On Linux the sandbox would put a file there git can't read,
+      // and warn on every command, so it is left open: one the agent adds gains it nothing.
+      const none = join(repo, '.git', 'objects', 'info', 'alternates')
+      expect(existsSync(none)).toBe(false)
+      expect(sandboxPlan({ ...base, home: join(dir, 'home'), cwd: repo, platform: 'darwin' }).locked).toContain(none)
+      expect(sandboxPlan({ ...base, home: join(dir, 'home'), cwd: repo, platform: 'linux' }).locked).not.toContain(none)
+      expect(existsSync(none)).toBe(false)
     })
   })
 
@@ -697,6 +725,76 @@ describe('sandboxPlan', () => {
     const started = Date.now()
     expect(sandboxPlan({ ...base, cwd }).claudeMd).toBeUndefined()
     expect(Date.now() - started).toBeLessThan(5000)
+  })
+})
+
+describe('watchAbsent', () => {
+  /** Waits for `ok` to hold, for at most `ms`. */
+  const until = async (ok: () => boolean, ms = 5000) => {
+    for (const started = Date.now(); !ok() && Date.now() - started < ms; ) await new Promise((resolve) => setTimeout(resolve, 10))
+  }
+
+  it('removes a file it watches for the moment one is made, says so each time, and nothing once stopped', async () => {
+    const git = join(tempDir(), '.git')
+    mkdirSync(git)
+    const path = join(git, 'commondir')
+    const seen: Removed[][] = []
+    // Looked at once a minute, so only the folder's watch can see it in time.
+    const stop = watchAbsent({ absent: [path] }, (made) => seen.push(made), 60_000)
+    try {
+      expect(seen).toEqual([])
+      writeFileSync(path, '/elsewhere\n')
+      await until(() => seen.length === 1)
+      expect(seen).toEqual([[{ path }]])
+      expect(existsSync(path)).toBe(false)
+      writeFileSync(path, '/elsewhere\n')
+      await until(() => seen.length === 2)
+      expect(seen).toEqual([[{ path }], [{ path }]])
+      expect(existsSync(path)).toBe(false)
+    } finally {
+      stop()
+    }
+    // Stopped, it leaves what comes later to the look after the run.
+    writeFileSync(path, '/elsewhere\n')
+    await new Promise((resolve) => setTimeout(resolve, 300))
+    expect(existsSync(path)).toBe(true)
+    expect(seen).toHaveLength(2)
+  })
+
+  it('removes one already there when it starts, a link as a link, never what it points to', () => {
+    const dir = tempDir()
+    mkdirSync(join(dir, '.git'))
+    const path = join(dir, '.git', 'commondir')
+    writeFileSync(join(dir, 'kept'), 'mine\n')
+    symlinkSync(join(dir, 'kept'), path)
+    const seen: Removed[][] = []
+    watchAbsent({ absent: [path] }, (made) => seen.push(made), 60_000)()
+    expect(seen).toEqual([[{ path }]])
+    expect(existsSync(path)).toBe(false)
+    expect(readFileSync(join(dir, 'kept'), 'utf8')).toBe('mine\n')
+  })
+
+  it('looks every so often besides, for a folder it could not watch', async () => {
+    const later = join(tempDir(), 'later')
+    const path = join(later, 'commondir')
+    const seen: Removed[][] = []
+    // The folder isn't there to watch when it starts: only the look every 20ms can see the file.
+    const stop = watchAbsent({ absent: [path] }, (made) => seen.push(made), 20)
+    try {
+      mkdirSync(later)
+      writeFileSync(path, '/elsewhere\n')
+      await until(() => seen.length === 1)
+      expect(seen).toEqual([[{ path }]])
+      expect(existsSync(path)).toBe(false)
+    } finally {
+      stop()
+    }
+  })
+
+  it('watches nothing when its plan saw nothing absent', () => {
+    const seen: Removed[][] = []
+    watchAbsent({ absent: [] }, (made) => seen.push(made))()
+    expect(seen).toEqual([])
   })
 })
 

@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from 'node:child_process'
-import { accessSync, closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs'
+import { accessSync, closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, watch, type FSWatcher } from 'node:fs'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { Failure } from '../failure.ts'
 import { PACKAGE_ROOT } from '../version.ts'
@@ -57,6 +57,12 @@ export type SandboxPlan = {
   readable: string[]
   /** Paths inside a writable folder that stay read-only: what would run outside the sandbox later. */
   locked: string[]
+  /**
+   * Files that weren't there when the plan was made, and that muster watches for while the agent runs and looks for again once it
+   * exits, before it runs git or a check there: a `commondir` in the run's git folder, which the Linux sandbox can't keep the agent
+   * from making. See `watchAbsent` and `removeAbsent`.
+   */
+  absent: string[]
   /** Never read, never written. */
   secrets: string[]
   /** The hosts the agent may reach. */
@@ -317,8 +323,12 @@ export function isThisMachine(host: string): boolean {
  * the task clones made from the repository and its linked worktrees, which are locked whole where the agent writes, unless it works
  * inside one. `readable`
  * is what the agent may read and not write beyond its own folders: the objects its task's clone borrows from the repository.
+ * `platform` is the system whose sandbox the plan is for: this machine's, unless given.
  */
-export function sandboxPlan(options: { cwd: string; home: string; path: string; config: string; writable: string[]; cache: string; hosts?: string[]; hiddenEnv?: string[]; outside?: boolean; treeRoots?: string[]; readable?: string[] }): SandboxPlan {
+export function sandboxPlan(options: { cwd: string; home: string; path: string; config: string; writable: string[]; cache: string; hosts?: string[]; hiddenEnv?: string[]; outside?: boolean; treeRoots?: string[]; readable?: string[]; platform?: NodeJS.Platform }): SandboxPlan {
+  // On Linux the sandbox closes a path that isn't there by making an empty file at it, with /dev/null over it that the agent can't
+  // open: git dies on a `commondir` it can't read, inside the sandbox and outside it while the run lasts.
+  const linux = (options.platform ?? process.platform) === 'linux'
   // Resolved first: containment is checked by segment, and `/home/ada/.`, `x/../.ssh` and `//.cargo` would slip past it.
   const home = resolve(options.home)
   const cwd = resolve(options.cwd)
@@ -330,12 +340,33 @@ export function sandboxPlan(options: { cwd: string; home: string; path: string; 
   const top = found?.[2]
   const pointer = join(cwd, '.git')
   const locked: string[] = []
+  const absent: string[] = []
   // `muster` holds muster's own lock and the view it brings a task's branch in through: written by muster alone.
   if (commonDir) for (const name of ['hooks', 'config', 'config.worktree', 'info', 'modules', 'muster']) locked.push(join(commonDir, name))
-  if (gitDir) for (const name of ['hooks', 'config', 'config.worktree', 'commondir', 'gitdir']) locked.push(join(gitDir, name))
-  // Which objects a repository borrows, there or not yet: changed, a later git reads objects from a folder the agent chose, and a later
-  // run in a task's clone can't tell which repository the clone came from. A commit, gc, repack or fetch never writes it.
-  for (const git of new Set([gitDir, commonDir])) if (git) locked.push(join(git, 'objects', 'info', 'alternates'))
+  // A git folder with a `commondir` takes its config, hooks, objects and refs from the folder that file names: one the agent made
+  // names a config an unsandboxed git runs. A linked worktree's git folder has one, and it is locked. One that isn't there is locked
+  // too, except on Linux (see `linux`), and noted in `absent` on every platform (Codex gets no locks anywhere): muster removes one
+  // the moment it sees it and stops the agent, looks again before it runs git or a check there, and holds the task.
+  if (gitDir) {
+    for (const name of ['hooks', 'config', 'config.worktree', 'commondir', 'gitdir']) {
+      const path = join(gitDir, name)
+      if (name === 'commondir' && kind(path) === undefined) {
+        absent.push(path)
+        if (linux) continue
+      }
+      locked.push(path)
+    }
+  }
+  // Which objects a repository borrows: changed, a later git reads objects from a folder the agent chose, and a later run in a task's
+  // clone can't tell which repository the clone came from. A commit, gc, repack or fetch never writes it. A task's clone always has
+  // one. One that isn't there is locked too, except on Linux, where git inside the sandbox warns on every command that it can't read
+  // what the sandbox puts there. A repository that borrows nothing gains nothing from one the agent adds: the agent writes its objects
+  // folder anyway, and `originsOf` takes a repository one names only when it lies outside the folders the run writes and its own
+  // config records the clone, and then only to add locks.
+  for (const git of new Set([gitDir, commonDir])) {
+    const alternates = git && join(git, 'objects', 'info', 'alternates')
+    if (alternates && (!linux || kind(alternates) !== undefined)) locked.push(alternates)
+  }
   // A worktree's pointer file names its git folder: rewritten, the next git outside the sandbox runs a folder the agent made.
   if (kind(pointer)?.isFile()) locked.push(pointer)
   // A `.git` that is not this run's own git folder is one the agent could make, with a config an unsandboxed git would run: when this
@@ -427,6 +458,7 @@ export function sandboxPlan(options: { cwd: string; home: string; path: string; 
     // mu's own package too, so the agent runs the same `mu`: a global install under home sits in a folder nothing else here opens.
     readable: clear([cwd, ...writable, ...(commonDir ? [commonDir] : []), ...(gitDir ? [gitDir] : []), ...(options.readable ?? []).map((path) => resolve(path)), ...git, ...tools, ...(PACKAGE_ROOT ? [PACKAGE_ROOT] : [])], secrets),
     locked: [...new Set(locked.flatMap(forms))],
+    absent,
     // After `clear`: the install folder that holds one stays readable.
     secrets: [...new Set([...secrets, ...npmrcs])],
     hosts: options.hosts ?? [],
@@ -434,6 +466,61 @@ export function sandboxPlan(options: { cwd: string; home: string; path: string; 
     // Node 22 says on stderr that using a proxy from the environment is experimental, before any code of ours runs: only a flag hides it.
     env: { MUSTER_SANDBOXED: '1', NODE_USE_ENV_PROXY: '1', NODE_OPTIONS: '--disable-warning=UNDICI-EHPA', npm_config_cache: join(cache, 'npm'), XDG_CACHE_HOME: cache },
     ...claudeMdOf(cwd),
+  }
+}
+
+/** A file of a plan's `absent` that the agent made, and why it is still there, when it is. */
+export type Removed = { path: string; left?: string }
+
+/**
+ * What the agent made of what its plan saw absent (`absent`), each removed as it is: a link as a link and a folder whole, never
+ * resolved first. Each comes with why it is still there, when it is. The paths are this machine's, never a thread's.
+ */
+export function removeAbsent(plan: Pick<SandboxPlan, 'absent'>): Removed[] {
+  return plan.absent
+    .filter((path) => kind(path) !== undefined)
+    .map((path) => {
+      try {
+        rmSync(path, { recursive: true, force: true })
+      } catch (error) {
+        return { path, left: error instanceof Error ? error.message : String(error) }
+      }
+      return kind(path) === undefined ? { path } : { path, left: 'it is still there' }
+    })
+}
+
+/**
+ * Watches for the files of a plan's `absent` while the agent runs, and removes each the moment it is there (see `removeAbsent`),
+ * then says what it removed to `seen`, every time it does. On Linux a `commondir` the agent makes is live on the host until then:
+ * git a person runs in that repository, such as the one a shell prompt runs, would follow it. The folders that hold them are
+ * watched, which Linux reports for writes made inside the sandbox too, and they are looked at every `everyMs` besides, for a
+ * filesystem whose watching reports nothing. Gives back what stops it all, for when the agent has exited.
+ */
+export function watchAbsent(plan: Pick<SandboxPlan, 'absent'>, seen: (made: Removed[]) => void, everyMs = 1000): () => void {
+  if (!plan.absent.length) return () => {}
+  let over = false
+  const look = () => {
+    if (over) return
+    const made = removeAbsent(plan)
+    if (made.length) seen(made)
+  }
+  const watchers: FSWatcher[] = []
+  for (const folder of new Set(plan.absent.map((path) => dirname(path)))) {
+    try {
+      // A folder that can't be watched (gone, or past the system's limit on watches) is left to the look every `everyMs`.
+      watchers.push(watch(folder, { persistent: false }, look).on('error', () => {}))
+    } catch {
+      // As above.
+    }
+  }
+  const timer = setInterval(look, everyMs)
+  timer.unref()
+  // What the agent made before the folders were watched.
+  look()
+  return () => {
+    over = true
+    clearInterval(timer)
+    for (const watcher of watchers) watcher.close()
   }
 }
 

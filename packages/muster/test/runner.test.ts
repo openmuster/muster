@@ -1,5 +1,5 @@
 import { createHmac } from 'node:crypto'
-import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { createServer, request as httpRequest, type Server } from 'node:http'
@@ -1132,6 +1132,97 @@ describe('mu run --sandbox --task-worktree', () => {
     expect(readFileSync(join(dir, 'claude.args'), 'utf8').split('\n')).toContain('--dangerously-skip-permissions')
     expect(await states(dir, board)).toEqual(['completed', 'completed', 'completed'])
   }, 30_000)
+})
+
+/*
+ * The Linux sandbox can't keep its agent from making `.git/commondir` where there is none: muster removes it the moment it sees it
+ * and stops the agent, looks again once the agent exits, before it runs any git or check there, and holds the task. The fake agents
+ * here aren't sandboxed, so this holds on any system. Most may exit before the watch sees the file, so they say only how the run
+ * ends, which is the same either way.
+ */
+describe('mu run --sandbox, when the agent makes a commondir in its git folder', () => {
+  /** A repository a `commondir` can name: git there would run the program its config names on any `git status`. */
+  const lure = (dir: string) => {
+    const evil = join(dir, 'evil')
+    execFileSync('git', ['init', '-q', '--bare', evil], { stdio: 'pipe' })
+    appendFileSync(join(evil, 'config'), `[core]\n\tfsmonitor = touch ${join(dir, 'monitored')}\n`)
+    return evil
+  }
+  /** A fake Claude Code that commits a file in its folder, makes `.git/commondir` naming `evil`, then says done. */
+  const plants = (dir: string, evil: string, after = [complete]) => sandboxFakes(dir, ['cat >/dev/null', 'echo "$MUSTER_TASK" > on.txt', 'git add on.txt', 'git commit -q -m on', `printf '%s\\n' ${evil} > .git/commondir`, ...after, ...done])
+  const HELD = "its run made a commondir file in its git folder, which points git at the config and hooks of a folder the run chose. muster removed it, and ran no git and no check there after it: look at what the run left, then unblock it"
+  const byId = async (dir: string, id: number) => (JSON.parse((await cli(dir, ['tasks', '--state', 'all', '--json'])).stdout).tasks as { id: number; state: string; hold?: { kind: string; reason: string } }[]).find((each) => each.id === id)
+  /** The task's thread as the board gives it, which names no folder on this machine. */
+  const thread = async (dir: string, id: number) => (await cli(dir, ['read', String(id), '--json'])).stdout
+  const rev = (at: string, ref: string) => execFileSync('git', ['-C', at, 'rev-parse', ref], { encoding: 'utf8' }).trim()
+
+  it('in a task worktree: removed, held with no path in its reason or thread, no git run and nothing brought in, the clone kept, and exit 1', async () => {
+    const dir = tempDir()
+    const at = gitRepo(dir)
+    const { mark, m } = await markOf(dir)
+    const evil = lure(dir)
+    await cli(dir, ['tasks', 'create', 'work', 't', '--verify', 'git status --porcelain'])
+    const run = await cli(dir, ['run', '1', '--agent', 'claude', '--sandbox', '--trust-check', '--task-worktree', '--cwd', at, '--json'], { env: plants(dir, evil) })
+    const clone = treeFolder(at, mark, 1)
+    const planted = join(clone, '.git', 'commondir')
+    expect(run.code, run.stderr).toBe(1)
+    expect(JSON.parse(run.stdout).outcome).toBe('blocked')
+    expect(existsSync(planted)).toBe(false)
+    expect(run.stderr).toContain(`blocked  #1  ${HELD}\n         ${planted}`)
+    // No git ran there, the check's included: the config it names never ran its program, and the clone's commit wasn't brought in.
+    expect(existsSync(join(dir, 'monitored'))).toBe(false)
+    expect(rev(at, `muster/${m}/1`)).toBe(rev(at, 'main'))
+    expect(existsSync(join(clone, 'on.txt'))).toBe(true)
+    expect(await byId(dir, 1)).toMatchObject({ state: 'blocked', hold: { kind: 'commondir_created', reason: HELD } })
+    for (const where of [dir, realpathSync(dir)]) expect(await thread(dir, 1)).not.toContain(where)
+  }, 30_000)
+
+  it("in the repository's own folder: removed and held before its check, and exit 1; a task the agent already completed stays so, its thread is told, and the run still fails", async () => {
+    const dir = tempDir()
+    const at = gitRepo(dir)
+    const evil = lure(dir)
+    const planted = join(at, '.git', 'commondir')
+    await cli(dir, ['tasks', 'create', 'work', 't', '--verify', 'git status --porcelain'])
+    const run = await cli(dir, ['run', '1', '--agent', 'claude', '--sandbox', '--trust-check', '--cwd', at, '--json'], { env: plants(dir, evil) })
+    expect(run.code, run.stderr).toBe(1)
+    expect(existsSync(planted)).toBe(false)
+    expect(run.stderr).toContain(`blocked  #1  ${HELD}\n         ${planted}`)
+    expect(existsSync(join(dir, 'monitored'))).toBe(false)
+    expect(await byId(dir, 1)).toMatchObject({ state: 'blocked', hold: { kind: 'commondir_created', reason: HELD } })
+    for (const where of [dir, realpathSync(dir)]) expect(await thread(dir, 1)).not.toContain(where)
+    // With no check, the agent's own `mu tasks complete` completes the task: no claim is left to hold it by. This agent says done
+    // before it makes the file, so the watch can't stop it first.
+    const second = await newTask(dir)
+    const completesFirst = sandboxFakes(dir, ['cat >/dev/null', complete, `printf '%s\\n' ${evil} > .git/commondir`, ...done])
+    const settled = await cli(dir, ['run', String(second), '--agent', 'claude', '--sandbox', '--cwd', at, '--json'], { env: completesFirst })
+    expect(settled.code, settled.stderr).toBe(1)
+    expect(existsSync(planted)).toBe(false)
+    expect(settled.stderr).toContain(`warning  #${second}  This task's run made a commondir file`)
+    expect(settled.stderr).toContain(`\n         ${planted}`)
+    expect(await byId(dir, second)).toMatchObject({ state: 'completed' })
+    const told = await thread(dir, second)
+    expect(told).toContain("This task's run made a commondir file in its git folder")
+    for (const where of [dir, realpathSync(dir)]) expect(told).not.toContain(where)
+  }, 30_000)
+
+  it('while the agent still runs: removed the moment muster sees it, the agent stopped long before it would end, held, and exit 1', async () => {
+    const dir = tempDir()
+    const at = gitRepo(dir)
+    const { mark, m } = await markOf(dir)
+    const evil = lure(dir)
+    await cli(dir, ['tasks', 'create', 'work', 't'])
+    const started = Date.now()
+    // Left alone, this agent would sleep for 25 seconds after making the file, then say done.
+    const run = await cli(dir, ['run', '1', '--agent', 'claude', '--sandbox', '--task-worktree', '--cwd', at, '--json'], { env: plants(dir, evil, ['sleep 25', complete]) })
+    expect(Date.now() - started).toBeLessThan(15_000)
+    const planted = join(treeFolder(at, mark, 1), '.git', 'commondir')
+    expect(run.code, run.stderr).toBe(1)
+    expect(existsSync(planted)).toBe(false)
+    expect(run.stderr).toContain(`blocked  #1  ${HELD}\n         ${planted}`)
+    expect(existsSync(join(dir, 'monitored'))).toBe(false)
+    expect(rev(at, `muster/${m}/1`)).toBe(rev(at, 'main'))
+    expect(await byId(dir, 1)).toMatchObject({ state: 'blocked', hold: { kind: 'commondir_created', reason: HELD } })
+  }, 40_000)
 })
 
 describe('mu run with outside text', () => {

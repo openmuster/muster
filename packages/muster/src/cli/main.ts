@@ -50,7 +50,7 @@ import { inspect } from '../inspect/server.ts'
 import { spawn as spawnProcess } from 'node:child_process'
 import { AGENTS, generic, isSessionId, type Agent, type Unsandboxed } from '../runner/agents.ts'
 import { KEEP_LOGS_MS, agentEnv, ensureWorktree, runLocal } from '../runner/local.ts'
-import { boardHost, clonesOf, isThisMachine, liesIn, objectsOf, originsOf, sandboxPlan, secretIn, worktreesOf, type SandboxPlan } from '../runner/sandbox.ts'
+import { boardHost, clonesOf, isThisMachine, liesIn, objectsOf, originsOf, removeAbsent, sandboxPlan, secretIn, watchAbsent, worktreesOf, type Removed, type SandboxPlan } from '../runner/sandbox.ts'
 import { outsideAuthors } from '../runner/outside.ts'
 import { CHECK_NEEDS_TRUST, CHECK_UNAVAILABLE, UNVERIFIED, UNVERIFIED_REPLY, verifyUntilDone } from '../runner/verify.ts'
 import { failIdle, idleTimeout } from '../runner/idle.ts'
@@ -2139,6 +2139,35 @@ async function heldImport(run: Run, me: Holder, task: number, token: string, bro
   return true
 }
 
+/** The hold a task gets when its sandboxed run made a `commondir` in its git folder: see `heldCommondir`. */
+const COMMONDIR_CREATED = 'commondir_created'
+
+/** Why a task is held as `commondir_created`, for its hold or its thread: a fixed phrase that names no folder. */
+const commondirReason = (held: boolean, removed: boolean) => {
+  const said = `run made a commondir file in its git folder, which points git at the config and hooks of a folder the run chose. muster ${removed ? 'removed it' : "couldn't remove it"}, and ran no git and no check there after it`
+  return (held ? `its ${said}: look at what the run left, then unblock it` : `This task's ${said}: look at what the run left.`).slice(0, 900)
+}
+
+/**
+ * Holds a task whose sandboxed run made what its plan saw absent (`absent`: a `commondir` in its git folder, which the Linux sandbox
+ * can't stop), with kind `commondir_created`, as heldRefs does. Asked once the agent exits, before muster runs any git or check for
+ * the run, with what the watcher removed while the agent ran (`seen`, see watchAbsent): what is there now is removed without
+ * following a link, nothing is brought in, and the task's worktree is kept. The thread gets a fixed reason, and only this machine's
+ * stderr gets the path, with why it couldn't be removed, when it couldn't.
+ */
+async function heldCommondir(run: Run, me: Holder, task: number, token: string, plan: SandboxPlan | undefined, seen: Removed[]): Promise<boolean> {
+  // Each path once, as it was last found: one the watcher couldn't remove may be gone now.
+  const made = [...new Map([...seen, ...(plan ? removeAbsent(plan) : [])].map((each) => [each.path, each])).values()]
+  if (!made.length) return false
+  const removed = made.every((each) => each.left === undefined)
+  const held = await run.team.taskBlock({ id: task, token, kind: COMMONDIR_CREATED, reason: commondirReason(true, removed) }).then(() => true, () => false)
+  if (held) dropClaim(me, task)
+  else await run.team.reply({ to: task, text: commondirReason(false, removed) }).catch(() => {})
+  const paths = made.map((each) => (each.left ? `${each.path}: not removed, ${redact(each.left)}` : each.path))
+  run.io.err(`${held ? 'blocked' : 'warning'}  #${task}  ${commondirReason(held, removed)}\n         ${paths.join('\n         ')}`)
+  return true
+}
+
 /**
  * Completes a task in a task workspace that waits only on its import: once the refs check passes and the branch
  * is in (`refsMoved`, which holds the task otherwise), its runner answers with the verifier. A task with a
@@ -2505,7 +2534,12 @@ async function runClaimed(run: Run, parsed: Parsed, agent: Agent, me: Holder, cw
   // its branch is not brought in.
   let passed = false
   const pastUs = async () => !passed && (lost || (await run.team.task(task).then((now) => now?.state === 'completed', () => false)))
-  const refsMoved = async () => (moved ||= refsBefore && tree && planned ? (await heldRefs(run, me, task, token, movedRefs(planned.repo, refsBefore))) || (!(await pastUs()) && (await heldImport(run, me, task, token, () => importBranch(planned.repo, tree)))) : false)
+  // First of all, in any sandboxed run: a `commondir` the agent made in its git folder where the plan saw none (the Linux sandbox
+  // can't stop that) would point the git muster runs there, and the check, at a config the agent chose. One the watcher removed
+  // while the agent ran is in `seen`. Such a run exits non-zero.
+  let planted = false
+  const seen: Removed[] = []
+  const refsMoved = async () => (moved ||= (planted ||= await heldCommondir(run, me, task, token, sandbox, seen)) || (refsBefore && tree && planned ? (await heldRefs(run, me, task, token, movedRefs(planned.repo, refsBefore))) || (!(await pastUs()) && (await heldImport(run, me, task, token, () => importBranch(planned.repo, tree)))) : false))
   const leaseS = (Date.parse(claimed.task.claim!.until) - Date.now()) / 1000
   const env: Record<string, string> = { MUSTER_TASK: String(task), ...(me.profile ? { MUSTER_PROFILE: me.profile } : {}), ...pairs(list(parsed.flags, 'env'), 'env') }
   // With the board's address goes what its owner said of the network it is on, or the agent's own mu would refuse it,
@@ -2528,7 +2562,7 @@ async function runClaimed(run: Run, parsed: Parsed, agent: Agent, me: Holder, cw
   } catch (error) {
     return giveBack(error)
   }
-  const start = (resume: string | undefined, again?: string) => runLocal({
+  const launch = (resume: string | undefined, again?: string) => runLocal({
     agent,
     prompt: agentPrompt(task, me.profile, claimed.task.rounds) + (tree ? `\nYou are in a git clone of your own, on branch ${tree.branch}: commit your work there, as only what is committed is kept on the branch.` : '') + (again ? `\n${again}` : ''),
     cwd: at,
@@ -2551,6 +2585,15 @@ async function runClaimed(run: Run, parsed: Parsed, agent: Agent, me: Holder, cw
     ...(idleMs ? { idleMs, onIdleWarning: (silent: number) => run.io.err(`warning  #${task}  ${agent.name} has printed nothing for ${span(silent)}: it is stopped at ${span(idleMs)}`) } : {}),
     signal: run.io.stop,
   })
+  // While the agent runs, a `commondir` it makes is removed the moment it is seen, and the agent is stopped: on Linux, git a person
+  // runs in that repository meanwhile, such as a shell prompt's, would follow it. Watched until the agent has exited, through the
+  // grace it gets to stop, so one made again meanwhile goes too.
+  const start = (resume: string | undefined, again?: string) => {
+    const running = launch(resume, again)
+    const unwatch = sandbox ? watchAbsent(sandbox, (made) => (seen.push(...made), running.stop())) : undefined
+    if (unwatch) void running.done.then(unwatch)
+    return running
+  }
   const started = start(asked ?? remembered)
   let lost = false
   // A check still running when the claim is lost is stopped: its verdict would be for someone else's claim.
@@ -2628,7 +2671,8 @@ async function runClaimed(run: Run, parsed: Parsed, agent: Agent, me: Holder, cw
     const settle = async () => {
       // An agent that never started did no work: the task goes back, and nothing counts against it.
       if (result.notStarted) return run.team.taskRelease({ id: task, token }).then(() => 'released')
-      if (result.kind === 'stopped') return run.team.taskRelease({ id: task, token }).then(() => 'released')
+      // One muster stopped for a `commondir` it made, whose hold didn't land, is failed, never given back as if a person stopped it.
+      if (result.kind === 'stopped' && !planted) return run.team.taskRelease({ id: task, token }).then(() => 'released')
       if (result.kind === 'idle_timeout') return failIdle(run.team, task, token, idleMs!).then(() => 'failed')
       if (result.kind === 'quota' || result.kind === 'auth') {
         return run.team.taskFail({ id: task, token, reason: `the agent stopped on ${result.kind === 'quota' ? 'a usage limit' : 'a sign-in error'}: ${result.parsed.error ?? 'see its log'}`.slice(0, 900), counts: false }).then(() => 'failed')
@@ -2661,6 +2705,8 @@ async function runClaimed(run: Run, parsed: Parsed, agent: Agent, me: Holder, cw
   if (Object.keys(labels).length) await run.team.label({ id: task, set: labels }).catch(() => {})
   const document = { task, outcome, kind: result.kind, code: result.code, ...(result.parsed.sessionId ? { session: result.parsed.sessionId } : {}), ...(result.parsed.costUsd !== undefined ? { cost: result.parsed.costUsd } : {}), ...(result.parsed.usage ? { tokens: result.parsed.usage } : {}), ...(checked.used.length ? { judge: checked.used } : {}), log: result.stdoutPath, ...(lost ? { lost: true } : {}) }
   print(run, document, () => [`${outcome}  #${task}  ${agent.name} ${result.kind}`, ...(spend.cost !== undefined ? [`cost   $${spend.cost.toFixed(4)}`] : []), `log    ${result.stdoutPath}`].join('\n'))
+  // A run muster stopped for a `commondir` it made fails as one that made it and exited.
+  if (planted) return 1
   if (result.kind === 'stopped') return stopCode(run.io.stop)
   return outcome === 'completed' ? 0 : 1
 }

@@ -220,6 +220,7 @@ claimed answers `task_ready`, with the claim to run first.
 | `timeout_too_long` | The run wouldn't fit in the longest an E2B sandbox lives: an hour, or `MUSTER_E2B_MAX_LIFETIME` |
 | `sandbox_unsupported` | A sandboxed run was asked of an agent muster can't confine, or without a sandbox plan |
 | `sandbox_unavailable` | `--sandbox` was asked on a machine that can't sandbox Claude Code (`mu doctor` says why), or with a Claude Code older than the first that can. No task was claimed. Or git can't list the folder's git config, or expand an include's name in it. The task was given back. Also a hold's kind: `--bypass-permissions` on a task with outside text runs sandboxed, and couldn't here, or its working folder (its task worktree's included, checked before it is made) holds your secrets, or its task worktrees would go in the board's folder, so the task was blocked with why. The reason names no folder: `mu run`'s stderr does |
+| `commondir_created` | A hold's kind, not an error: a sandboxed run's agent created `.git/commondir` in its repository, which the Linux sandbox can't stop. muster removed it the moment it saw it, or once the agent exited, and stopped the agent. It ran no git and no check there and brought nothing in, and `mu run` exited 1. The reason names no folder: `mu run`'s stderr does |
 | `sandbox_and_bypass` | `--sandbox` was given with `--bypass-permissions` |
 | `sandbox_and_full` | `--sandbox` was given with `--full` |
 | `allow_host_needs_sandbox` | `--allow-host` was given without `--sandbox`, so nothing limits the agent's network |
