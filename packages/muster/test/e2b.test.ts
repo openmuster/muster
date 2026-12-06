@@ -371,12 +371,23 @@ describe('the E2B runner', () => {
     expect(run.id).toBe('sbx_e2b_1')
   })
 
-  it("a repository goes in the home of the template's user, and nowhere a sandbox's answer could send it", async () => {
+  it("a repository goes in the home of the template's user, and nowhere a sandbox's answer could send it; without one the agent starts in a folder of its own there", async () => {
     const e = standIn({ home: '/root' })
     await e.runner().start({ ...plain, repo: 'https://github.com/acme/web.git' })
     expect(e.log.find((entry) => entry.run?.includes("'git' 'clone'")).run).toContain("'/root/web'")
     const odd = standIn({ home: '/tmp/$(curl evil)' })
     await odd.runner().start({ ...plain, repo: 'https://github.com/acme/web.git' })
     expect(odd.log.find((entry) => entry.run?.includes("'git' 'clone'")).run).toContain("'/home/user/web'")
+    // E2B starts a command in the home folder, which holds mu's config folder: a confined mu run there is refused.
+    for (const [home, work] of [['/root', '/root/work'], ['/tmp/$(curl evil)', '/home/user/work']]) {
+      const none = standIn({ home })
+      await none.runner().start(plain)
+      const runs = none.log.filter((entry) => entry.run)
+      const made = runs.findIndex((each) => each.run === `mkdir -p '${work}'`)
+      const started = runs.findIndex((each) => each.options.background)
+      expect(made, home).toBeGreaterThan(-1)
+      expect(started, home).toBeGreaterThan(made)
+      expect(runs[started].options.cwd, home).toBe(work)
+    }
   })
 })

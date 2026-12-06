@@ -121,6 +121,14 @@ describe('cloud runners', () => {
     expect(calls[4][1].args[1]).toBe(`printf %s 'it'\\''s a prompt with '\\''quotes'\\''' | 'claude' '--print' '--output-format' 'stream-json' '--verbose' '--strict-mcp-config' '--disable-slash-commands' '--tools' 'Bash,Read,Edit,Write,Grep,Glob'`)
     await run.stop()
     expect(calls.at(-1)).toEqual(['stop'])
+    // Without a repository it starts in a folder of its own, made first: the image's home folder, where Vercel's own
+    // image starts a command, holds mu's config folder, and a confined mu run there is refused.
+    const inRepo = calls[4][1].args[1]
+    calls.length = 0
+    await vercel({ Sandbox }).start({ task: request.task, agent: request.agent, prompt: request.prompt, board: request.board, setup: request.setup })
+    const bare = calls.find(([kind, command]) => kind === 'run' && command.detached)[1]
+    expect(bare.cwd).toBeUndefined()
+    expect(bare.args[1]).toBe(`mkdir -p "$HOME/work" && cd "$HOME/work" && ${inRepo}`)
   })
 
   it('vercel: a setup step that fails ends the sandbox and starts no agent', async () => {

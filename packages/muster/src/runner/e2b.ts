@@ -298,7 +298,15 @@ export function e2b(options: { sdk: E2bSdk; apiKey: string; domain?: string; tem
         }
         // The template decides who its user is, and so where a repository goes.
         const home = (await sh('printf %s "$HOME"', { timeoutMs: MINUTE })).stdout.trim()
-        const dir = repoName ? `${/^\/[\w./-]+$/.test(home) ? home.replace(/\/$/, '') : '/home/user'}/${repoName}` : undefined
+        const base = /^\/[\w./-]+$/.test(home) ? home.replace(/\/$/, '') : '/home/user'
+        const dir = repoName ? `${base}/${repoName}` : undefined
+        // Without a repository the agent starts in a folder of its own, made first: E2B starts a command in the home
+        // folder, which holds mu's config folder, so a confined `mu run` there is refused (cwd_holds_config).
+        const work = dir ?? `${base}/work`
+        if (!dir) {
+          const made = await sh(`mkdir -p ${shellQuote(work)}`, { timeoutMs: MINUTE })
+          if (made.exitCode !== 0) throw new Failure('runner_setup_failed', `Making the agent's folder in the sandbox failed (exit ${made.exitCode}).`, { hint: 'The sandbox was removed.' })
+        }
 
         if (dir) {
           // GitHub's token, when there is one, is stored and on github.com only while this one command of ours
@@ -353,8 +361,9 @@ export function e2b(options: { sdk: E2bSdk; apiKey: string; domain?: string; tem
         if (who.exitCode !== 0) throw new Failure('runner_setup_failed', "The sandbox couldn't reach the board as the agent, so the run was stopped before the agent started.", { hint: 'The board has to be at an HTTPS address E2B can reach, and mu has to be in the sandbox: MUSTER_E2B_TEMPLATE names a template built from templates/e2b-runner.' })
 
         const { bin, args } = request.agent.command({ permissionMode: request.permissionMode ?? 'safe' })
-        // The prompt goes in on stdin through a shell, so no part of it is ever read as a flag. The agent starts in the repository.
-        let agent = await sandbox.commands.run(`printf %s ${shellQuote(request.prompt)} | ${[bin, ...args].map(shellQuote).join(' ')}`, { background: true, timeoutMs: lifetime, ...(dir ? { cwd: dir } : {}) })
+        // The prompt goes in on stdin through a shell, so no part of it is ever read as a flag. The agent starts in the repository,
+        // or without one in its own folder.
+        let agent = await sandbox.commands.run(`printf %s ${shellQuote(request.prompt)} | ${[bin, ...args].map(shellQuote).join(' ')}`, { background: true, timeoutMs: lifetime, cwd: work })
         const pid = agent.pid
         const waitable = typeof agent.wait === 'function'
 
