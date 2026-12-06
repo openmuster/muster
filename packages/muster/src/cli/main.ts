@@ -2358,8 +2358,8 @@ function gitFolders(path: string): string[] {
  * - with `--task-worktree`, the `--cwd` given (git runs there to find the repository, so it is checked before git is) and, once
  *   `planned` has it, the repository;
  * - the repository `--worktree` names, and its git folders (`git worktree add` reads its config, and a filter it names runs);
- * - each absolute `PATH` folder, where muster's git, the check and the next run's agent are found. A relative or empty entry was
- *   refused before (`refuseRelativePath`).
+ * - each absolute `PATH` folder, where muster's git, the check and the next run's agent are found. A relative or empty entry names
+ *   no one folder: an agent's run refused it before (`refuseRelativePath`), and a command after `--` isn't checked for it.
  */
 function hostPaths(run: Run, parsed: Parsed, planned?: TreePlan | null): (string | undefined)[] {
   const cwd = resolvePath(str(parsed.flags, 'cwd') ?? process.cwd())

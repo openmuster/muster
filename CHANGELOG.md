@@ -50,11 +50,11 @@ Every release up to 0.3.1-alpha.8 also missed this, for Codex run by
   refused: it already runs as you.
 
 When a daemon's module is in the board's folder, each of its workers now
-refuses before it claims a task. So does each one that runs Claude or Codex
-confined when the daemon's `PATH` has a relative or empty entry, and so does
-a confined `mu run` one of its watchers starts. The daemon
-discards a worker's output, so nothing says why on the board. Move the
-module out of the board's folder, and take such entries out of `PATH`.
+refuses before it claims a task. So does a confined `mu run` one of its
+watchers starts. When the daemon's `PATH` has a relative or empty entry, so
+does each worker that runs Claude or Codex confined. The daemon discards a
+worker's output, so nothing says why on the board. Move the module out of
+the board's folder, and take such entries out of `PATH`.
 
 If you ran Codex this way, check whether a link in the board's folder points
 somewhere you didn't set. Then check the module and the other files such a
