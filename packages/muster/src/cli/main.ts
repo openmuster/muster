@@ -2556,6 +2556,9 @@ function hostPaths(run: Run, parsed: Parsed, planned?: TreePlan | null): (string
 // Read as muster's own program lookup reads it (program.ts), so a folder it finds git or an agent in is one checked here.
 const pathEntries = (run: Run) => pathFolders(pathOf(run.io.env)).filter((entry) => isAbsolute(entry))
 
+/** Why `walk` can't judge a path, as `judge` says: a `..` after a part that isn't there (`gap`), else links that loop. No path in it. */
+const cantJudge = (why: string | undefined) => (why === 'gap' ? "it has a `..` after a part that isn't there, which a confined agent could make a link to anywhere" : `its links loop, or pass ${MAX_LINKS}`)
+
 /**
  * Refuses, before anything is claimed, a confined run on a board whose folder holds what `hostHeld` looks for. A path that is one
  * of `entries`, the run's `PATH`, is named as one, so the person knows where to look.
@@ -2568,7 +2571,7 @@ function refuseHostFolder(boardDir: string, also: readonly (string | undefined)[
   const message =
     why === 'held'
       ? `The board's folder ${boardDir} holds ${entry ? `a PATH entry, ${held}` : held}, which a confined agent may then write, and muster runs or trusts it outside the agent's sandbox.`
-      : `${entry ? `A PATH entry, ${held},` : held} can't be judged against the board's folder ${boardDir}: ${why === 'gap' ? "it has a `..` after a part that isn't there, which a confined agent could make a link to anywhere" : `its links loop, or pass ${MAX_LINKS}`}.`
+      : `${entry ? `A PATH entry, ${held},` : held} can't be judged against the board's folder ${boardDir}: ${cantJudge(why)}.`
   throw new Failure('board_folder_unsafe', message, { hint: why === 'held' ? 'Keep the board in a folder of its own: --dir <dir> or MUSTER_DIR.' : 'Name that path another way, or run with --bypass-permissions, which runs the agent unconfined.', exit: 2 })
 }
 
@@ -2802,8 +2805,14 @@ async function runClaimed(run: Run, parsed: Parsed, agent: Agent, me: Holder, cw
   const exposed = switched ? exposedRoot(planned, me, writable) : undefined
   if (exposed) return hold(`the task worktrees would go ${exposed.why}. Run it with --trust-external, or put them elsewhere with --worktree-root <dir>.`, exposed.root)
   // Confined now, the agent may write the board's folder: one that holds what muster runs or trusts outside the agent is held, as --sandbox refuses it.
-  const unsafe = switched && run.team.backend.kind === 'file' && writable?.[0] ? hostHeld(writable[0], hostPaths(run, parsed, planned)) : undefined
-  if (unsafe) return hold("its board's folder holds what muster runs or trusts outside the agent's sandbox. Run it with --trust-external, or keep the board in a folder of its own.", unsafe)
+  // A path that can't be judged (`judge`'s loop or gap) is said to be one, as the refusal before the claim says it.
+  const boardFolder = switched && run.team.backend.kind === 'file' ? writable?.[0] : undefined
+  const unsafe = boardFolder ? hostHeld(boardFolder, hostPaths(run, parsed, planned)) : undefined
+  if (boardFolder && unsafe) {
+    const why = judge(boardFolder, unsafe)
+    if (why === 'held') return hold("its board's folder holds what muster runs or trusts outside the agent's sandbox. Run it with --trust-external, or keep the board in a folder of its own.", unsafe)
+    return hold(`a path the run names can't be judged against its board's folder: ${cantJudge(why)}. Run it with --trust-external, or name that path another way.`, unsafe)
+  }
   // Confined now, the agent may write a folder a relative or empty PATH entry names, where muster's git and the next run's agent would
   // be found: held as `path_relative`, as --sandbox refuses it. No one folder to name.
   if (switched && relativeIn(pathOf(run.io.env))) return hold("its PATH has a relative or empty entry, which names a folder found from wherever a program runs: a confined agent may write such a folder, and muster would run what it put there outside the agent's sandbox. Take relative and empty entries out of PATH, or run it with --trust-external.", undefined, 'path_relative')

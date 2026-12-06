@@ -2421,6 +2421,28 @@ describe.skipIf(WINDOWS)('mu run with outside text', () => {
     }
   }, 30_000)
 
+  it("a run that synced text sandboxes is held, saying why, when a path it names can't be judged against its board's folder: never said to be in it", async () => {
+    const dir = tempDir()
+    const at = gitRepo(dir)
+    const board = await synced(dir)
+    try {
+      const made = await board.task('fix the login redirect')
+      await board.comment(made.issue, 'nico', 'please')
+      // A PATH entry with a `..` after a part that isn't there, outside the board's folder: a confined agent could make that part a
+      // link to anywhere. Spelled out, as join would tidy the `..` away.
+      const gap = `${dir}${sep}no-such${sep}..${sep}elsewhere${sep}bin`
+      const env = notesArgs(dir)
+      const run = await cli(dir, ['run', String(made.id), '--agent', 'claude', '--cwd', at, '--bypass-permissions'], { env: { ...env, PATH: `${gap}${delimiter}${env.PATH}` } })
+      expect(run.code, run.stderr).toBe(1)
+      const reason = "its thread has text from gh:user:nico, and a path the run names can't be judged against its board's folder: it has a `..` after a part that isn't there, which a confined agent could make a link to anywhere. Run it with --trust-external, or name that path another way."
+      expect(run.stderr).toContain(`blocked  #${made.id}  ${reason}\n         ${gap}`)
+      expect(await one(dir, made.id)).toMatchObject({ state: 'blocked', hold: { kind: 'sandbox_unavailable', reason } })
+      expect(existsSync(join(dir, 'claude.args'))).toBe(false)
+    } finally {
+      board.close()
+    }
+  }, 30_000)
+
   it('a run that synced text sandboxes is held before its task worktree is made: for its check, and where Claude Code is too old to sandbox', async () => {
     const dir = tempDir()
     const at = gitRepo(dir)
