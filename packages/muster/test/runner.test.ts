@@ -3,7 +3,7 @@ import { delimiter, join, sep } from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { describe, expect, it } from 'vitest'
 import { agentEnv, claude, codex, generic } from '../src/index.ts'
-import { ABSOLUTE_PATH, BIN, cli, cliStart, tempDir, WINDOWS } from './helpers.ts'
+import { ABSOLUTE_PATH, BIN, cli, cliStart, tempDir, WINDOWS, workFolder } from './helpers.ts'
 
 /**
  * A folder of fake agent CLIs, and a `mu` they can call, put first on PATH. It is beside `dir`, never in it:
@@ -78,6 +78,7 @@ describe('mu run', () => {
   // The stand-in agent CLI is a #!/bin/sh script started by name, which Windows can't do.
   it.skipIf(WINDOWS)('starts the agent with a pointer to its task; the agent reads, logs and completes it itself', async () => {
     const dir = tempDir()
+    const work = workFolder(dir)
     const env = fakes(dir, {
       claude: [
         'prompt=$(cat)',
@@ -90,7 +91,7 @@ describe('mu run', () => {
       ].join('\n'),
     })
     await cli(dir, ['tasks', 'create', 'work', 'the secret brief text'])
-    const run = await cli(dir, ['run', '1', '--agent', 'claude', '--cwd', dir, '--as', 'worker', '--json'], { env })
+    const run = await cli(dir, ['run', '1', '--agent', 'claude', '--cwd', work, '--as', 'worker', '--json'], { env })
     expect(run.code).toBe(0)
     expect(JSON.parse(run.stdout)).toMatchObject({ task: 1, outcome: 'completed', kind: 'ok', session: 'sess-42', cost: 0.1234, tokens: { input: 900, output: 100 } })
     const prompt = readFileSync(join(dir, 'prompt.txt'), 'utf8')
@@ -105,16 +106,17 @@ describe('mu run', () => {
     expect(prompt).not.toContain('round')
     // Sent back for another round, the agent is told so: it carries on from the earlier work, with what was asked since.
     await cli(dir, ['tasks', 'reopen', '1', '--round'])
-    expect((await cli(dir, ['run', '1', '--agent', 'claude', '--cwd', dir, '--as', 'worker', '--json'], { env })).code).toBe(0)
+    expect((await cli(dir, ['run', '1', '--agent', 'claude', '--cwd', work, '--as', 'worker', '--json'], { env })).code).toBe(0)
     expect(readFileSync(join(dir, 'prompt.txt'), 'utf8')).toContain('This is round 2')
   })
 
   // The stand-in agent CLI is a #!/bin/sh script started by name, which Windows can't do.
   it.skipIf(WINDOWS)("a sandboxed agent may write the board's folder and its claims, never the config folder that holds board.ts and keys", async () => {
     const dir = tempDir()
+    const work = workFolder(dir)
     const env = fakes(dir, { codex: [`cat >/dev/null; echo "$@" > ${dir}/codex.args`, 'mu tasks complete $MUSTER_TASK "done" >/dev/null', `echo '{"type":"turn.completed","usage":{}}'`].join('\n') })
     await cli(dir, ['tasks', 'create', 'work', 't'])
-    const run = await cli(dir, ['run', '1', '--agent', 'codex', '--cwd', dir], { env })
+    const run = await cli(dir, ['run', '1', '--agent', 'codex', '--cwd', work], { env })
     expect(run.code).toBe(0)
     const args = readFileSync(join(dir, 'codex.args'), 'utf8')
     expect(args).toContain(`--add-dir ${join(dir, 'config', 'claims')}`)
@@ -158,6 +160,7 @@ describe('mu run', () => {
   // The stand-in agent CLI is a #!/bin/sh script started by name, which Windows can't do, and the links it plants need a privilege Windows doesn't give by default.
   it.skipIf(WINDOWS)("refuses, before it claims, a board's folder that holds a link on the way to what muster runs, a --worktree repository or a PATH folder; an empty MUSTER_MODULE names nothing", async () => {
     const dir = tempDir()
+    const work = workFolder(dir)
     const env = fakes(dir, { codex: [`cat >/dev/null; touch ${dir}/codex.ran`, 'mu tasks complete $MUSTER_TASK "done" >/dev/null', `echo '{"type":"turn.completed","usage":{}}'`].join('\n') })
     const repoAt = (path: string) => {
       mkdirSync(path, { recursive: true })
@@ -266,13 +269,13 @@ describe('mu run', () => {
     // Without a relative PATH entry this machine's PATH may have, which a confined run refuses.
     const absolute = env.PATH.split(':').filter((entry) => entry.startsWith('/')).join(':')
     // A module not there yet, outside the board's folder, is not held: where it would be is outside too.
-    const later = await cli(dir, ['run', '1', '--agent', 'codex', '--cwd', dir, '--json'], { env: { ...env, PATH: absolute, MUSTER_DIR: team, MUSTER_MODULE: join(outside, 'later', 'board.ts') } })
+    const later = await cli(dir, ['run', '1', '--agent', 'codex', '--cwd', work, '--json'], { env: { ...env, PATH: absolute, MUSTER_DIR: team, MUSTER_MODULE: join(outside, 'later', 'board.ts') } })
     expect([later.code, later.stderr]).toEqual([0, ''])
     expect(existsSync(join(dir, 'codex.ran'))).toBe(true)
     rmSync(join(dir, 'codex.ran'))
     // An empty MUSTER_MODULE is no module, as the daemon reads it: not the folder `mu run` is started in, here the board's.
     const second = JSON.parse((await cli(dir, ['tasks', 'create', 'work', 'u', '--json'], { env: { ...env, MUSTER_DIR: team } })).stdout).task.id
-    const run = await cli(dir, ['run', String(second), '--agent', 'codex', '--cwd', dir], { env: { ...env, PATH: absolute, MUSTER_DIR: team, MUSTER_MODULE: '' }, cwd: team })
+    const run = await cli(dir, ['run', String(second), '--agent', 'codex', '--cwd', work], { env: { ...env, PATH: absolute, MUSTER_DIR: team, MUSTER_MODULE: '' }, cwd: team })
     expect([run.code, run.stderr]).toEqual([0, ''])
     expect(existsSync(join(dir, 'codex.ran'))).toBe(true)
     // Some 20 whole `mu run`s, refused or not: about 13 s alone, and past 30 s on a busy machine.
@@ -328,13 +331,14 @@ describe('mu run', () => {
   // The stand-in agent CLI is a #!/bin/sh script started by name, which Windows can't do.
   it.skipIf(WINDOWS)("refuses, before it claims, a confined agent's run whose PATH has a relative or empty entry, on any board", async () => {
     const dir = tempDir()
+    const work = workFolder(dir)
     const env = fakes(dir, { codex: [`cat >/dev/null; touch ${dir}/codex.ran`, 'mu tasks complete $MUSTER_TASK "done" >/dev/null', `echo '{"type":"turn.completed","usage":{}}'`].join('\n') })
     const absolute = env.PATH.split(':').filter((entry) => entry.startsWith('/')).join(':')
     await cli(dir, ['tasks', 'create', 'work', 't'])
     // A relative entry, and an empty one, leading or trailing, which is the folder a program runs in: each names a folder found
     // from wherever a program runs, the agent's working folder among them.
     for (const path of [`.:${absolute}`, `:${absolute}`, `${absolute}:`, `bin:${absolute}`]) {
-      const run = await cli(dir, ['run', '1', '--agent', 'codex', '--cwd', dir, '--json'], { env: { ...env, PATH: path } })
+      const run = await cli(dir, ['run', '1', '--agent', 'codex', '--cwd', work, '--json'], { env: { ...env, PATH: path } })
       const error = run.stderr ? JSON.parse(run.stderr).error : null
       expect([run.code, error?.reason, error?.message, error?.hint], path).toEqual([
         2,
@@ -347,24 +351,108 @@ describe('mu run', () => {
       expect((await task(dir)).state).toBe('ready')
     }
     // Claude too: its safe mode may write the working folder, as the person's own settings allow.
-    const claude = await cli(dir, ['run', '1', '--agent', 'claude', '--cwd', dir, '--json'], { env: { ...env, PATH: `.:${absolute}` } })
+    const claude = await cli(dir, ['run', '1', '--agent', 'claude', '--cwd', work, '--json'], { env: { ...env, PATH: `.:${absolute}` } })
     expect([claude.code, claude.stderr ? JSON.parse(claude.stderr).error.reason : null]).toEqual([2, 'path_relative'])
     // On a board elsewhere too, refused before it is asked anything: this address answers nothing.
-    const remote = await cli(dir, ['run', '1', '--agent', 'codex', '--cwd', dir, '--json'], { env: { ...env, PATH: `.:${absolute}`, MUSTER_DIR: '', MUSTER_URL: 'http://127.0.0.1:9', MUSTER_TOKEN: 'mt_x', MUSTER_INSECURE_HTTP: '1' } })
+    const remote = await cli(dir, ['run', '1', '--agent', 'codex', '--cwd', work, '--json'], { env: { ...env, PATH: `.:${absolute}`, MUSTER_DIR: '', MUSTER_URL: 'http://127.0.0.1:9', MUSTER_TOKEN: 'mt_x', MUSTER_INSECURE_HTTP: '1' } })
     expect([remote.code, remote.stderr ? JSON.parse(remote.stderr).error.reason : null]).toEqual([2, 'path_relative'])
     // Every entry absolute: the run goes ahead.
-    const ran = await cli(dir, ['run', '1', '--agent', 'codex', '--cwd', dir], { env: { ...env, PATH: absolute } })
+    const ran = await cli(dir, ['run', '1', '--agent', 'codex', '--cwd', work], { env: { ...env, PATH: absolute } })
     expect([ran.code, ran.stderr]).toEqual([0, ''])
     expect(existsSync(join(dir, 'codex.ran'))).toBe(true)
     rmSync(join(dir, 'codex.ran'))
     // An agent run with --bypass-permissions isn't confined: nothing it can write is in a sandbox to begin with.
     const second = JSON.parse((await cli(dir, ['tasks', 'create', 'work', 'u', '--json'])).stdout).task.id
-    const bypass = await cli(dir, ['run', String(second), '--agent', 'codex', '--cwd', dir, '--bypass-permissions'], { env: { ...env, PATH: `.:${absolute}` } })
+    const bypass = await cli(dir, ['run', String(second), '--agent', 'codex', '--cwd', work, '--bypass-permissions'], { env: { ...env, PATH: `.:${absolute}` } })
     expect([bypass.code, bypass.stderr]).toEqual([0, ''])
     expect(existsSync(join(dir, 'codex.ran'))).toBe(true)
     // Nor is a command after --: it runs as you, on this machine, already.
     const third = JSON.parse((await cli(dir, ['tasks', 'create', 'work', 'v', '--json'])).stdout).task.id
-    const command = await cli(dir, ['run', String(third), '--cwd', dir, '--', 'sh', '-c', 'cat >/dev/null; mu tasks complete $MUSTER_TASK ok >/dev/null'], { env: { ...env, PATH: `.:${absolute}` } })
+    const command = await cli(dir, ['run', String(third), '--cwd', work, '--', 'sh', '-c', 'cat >/dev/null; mu tasks complete $MUSTER_TASK ok >/dev/null'], { env: { ...env, PATH: `.:${absolute}` } })
+    expect([command.code, command.stderr]).toEqual([0, ''])
+  })
+
+  // Runs on Windows too: each run is refused before an agent would start, so the stand-in agent is never run.
+  it("refuses, before it claims, a confined agent's run whose working folder is, holds or lies inside muster's config folder, a home folder's by default", async () => {
+    const dir = tempDir()
+    const env = fakes(dir, { codex: [`cat >/dev/null; touch '${dir}/codex.ran'`, 'mu tasks complete $MUSTER_TASK "done" >/dev/null', `echo '{"type":"turn.completed","usage":{}}'`].join('\n') })
+    const config = join(dir, 'config')
+    mkdirSync(join(config, 'keys'), { recursive: true })
+    await cli(dir, ['tasks', 'create', 'work', 't'])
+    const unconfined = 'or run with --bypass-permissions, which runs the agent unconfined.'
+    const message = (cwd: string, relation: string, at = config) => `The working folder ${cwd} ${relation} muster's config folder ${at}, which a confined agent may then write, and muster runs or trusts what it holds outside the agent's sandbox.`
+    const named = `MUSTER_CONFIG names that config folder. Run from the project's own folder, --cwd <project>, ${unconfined}`
+    // Refused before anything is made: no claim, and no claims folder.
+    const refused = async (run: Awaited<ReturnType<typeof cli>>, expected: [string, string], at = config) => {
+      const error = run.stderr ? JSON.parse(run.stderr).error : null
+      expect([run.code, error?.reason, error?.message, error?.hint]).toEqual([2, 'cwd_holds_config', ...expected])
+      expect(existsSync(join(dir, 'codex.ran'))).toBe(false)
+      expect(existsSync(join(at, 'claims'))).toBe(false)
+      expect(await task(dir)).toMatchObject({ state: 'ready' })
+    }
+    const cases: [string, string][] = [
+      [dir, 'holds'],
+      [config, 'is'],
+      [join(config, 'keys'), 'lies inside'],
+    ]
+    for (const [cwd, relation] of cases) await refused(await cli(dir, ['run', '1', '--agent', 'codex', '--cwd', cwd, '--json'], { env }), [message(cwd, relation), named])
+    // Your home folder holds muster's config folder by default, and the hint says so.
+    const home = join(dir, '.config', 'muster')
+    const byDefault = await cli(dir, ['run', '1', '--agent', 'codex', '--cwd', dir, '--json'], { env: { ...env, MUSTER_CONFIG: undefined } })
+    await refused(byDefault, [message(dir, 'holds', home), `A working folder of your home folder holds muster's config folder by default. Run from the project's own folder, --cwd <project>, ${unconfined}`], home)
+  })
+
+  // The stand-in agent CLI is a #!/bin/sh script started by name, which Windows can't do, the links need a privilege Windows doesn't
+  // give by default, and --task-worktree runs are tested elsewhere only, as in worktrees.test.ts.
+  it.skipIf(WINDOWS)("refuses a working folder that holds muster's config folder through a link, a loop of links, and where a task's clone goes; runs one beside it, with --bypass-permissions, or a command after --", async () => {
+    const dir = tempDir()
+    const env = fakes(dir, { codex: [`cat >/dev/null; touch ${dir}/codex.ran`, 'mu tasks complete $MUSTER_TASK "done" >/dev/null', `echo '{"type":"turn.completed","usage":{}}'`].join('\n') })
+    const config = join(dir, 'config')
+    mkdirSync(config)
+    // A link outside, to the folder that holds the config folder, and a loop of links, which no one can say where it leads.
+    symlinkSync(dir, `${dir}-link`)
+    symlinkSync(`${dir}-loop-b`, `${dir}-loop-a`)
+    symlinkSync(`${dir}-loop-a`, `${dir}-loop-b`)
+    await cli(dir, ['tasks', 'create', 'work', 't'])
+    const unconfined = 'or run with --bypass-permissions, which runs the agent unconfined.'
+    // Refused before anything is made: no claim, and no claims folder.
+    const refused = async (run: Awaited<ReturnType<typeof cli>>, expected: [string, string]) => {
+      const error = run.stderr ? JSON.parse(run.stderr).error : null
+      expect([run.code, error?.reason, error?.message, error?.hint]).toEqual([2, 'cwd_holds_config', ...expected])
+      expect(existsSync(join(dir, 'codex.ran'))).toBe(false)
+      expect(existsSync(join(config, 'claims'))).toBe(false)
+      expect(await task(dir)).toMatchObject({ state: 'ready' })
+    }
+    const linked = await cli(dir, ['run', '1', '--agent', 'codex', '--cwd', `${dir}-link`, '--json'], { env })
+    await refused(linked, [`The working folder ${dir}-link holds muster's config folder ${config}, which a confined agent may then write, and muster runs or trusts what it holds outside the agent's sandbox.`, `MUSTER_CONFIG names that config folder. Run from the project's own folder, --cwd <project>, ${unconfined}`])
+    // A working folder beside the config folder runs.
+    const beside = JSON.parse((await cli(dir, ['tasks', 'create', 'work', 'v', '--json'])).stdout).task.id
+    const ran = await cli(dir, ['run', String(beside), '--agent', 'codex', '--cwd', workFolder(dir)], { env })
+    expect([ran.code, ran.stderr]).toEqual([0, ''])
+    expect(existsSync(join(dir, 'codex.ran'))).toBe(true)
+    // What that run made, so the next refusal can show it made nothing.
+    rmSync(join(dir, 'codex.ran'))
+    rmSync(join(config, 'claims'), { recursive: true })
+    // A working folder that can't be judged is refused too.
+    const looped = await cli(dir, ['run', '1', '--agent', 'codex', '--cwd', `${dir}-loop-a`, '--json'], { env })
+    await refused(looped, [`The working folder ${dir}-loop-a can't be judged against muster's config folder ${config}: its links loop, or pass 40.`, 'Name that path another way, or run with --bypass-permissions, which runs the agent unconfined.'])
+    // Where a task's clone goes counts too, as its agent works there.
+    const repo = join(dir, 'web')
+    mkdirSync(repo)
+    for (const args of [['init', '-q', '-b', 'main'], ['-c', 'user.email=ada@example.com', '-c', 'user.name=Ada', '-c', 'commit.gpgsign=false', 'commit', '-q', '--allow-empty', '-m', 'first']]) execFileSync('git', ['-C', repo, ...args], { stdio: 'pipe' })
+    const clones = JSON.parse((await cli(dir, ['run', '1', '--agent', 'codex', '--cwd', repo, '--task-worktree', '--worktree-root', join(config, 'trees'), '--json'], { env })).stderr).error
+    expect(clones.reason).toBe('cwd_holds_config')
+    expect(clones.message.startsWith(`The task worktrees' folder ${join(config, 'trees')}${sep}`)).toBe(true)
+    expect(clones.message).toContain(` lies inside muster's config folder ${config}, `)
+    expect(clones.hint).toBe(`MUSTER_CONFIG names that config folder. Put task worktrees elsewhere, --worktree-root <dir> or MUSTER_WORKTREE_ROOT, ${unconfined}`)
+    expect(await task(dir)).toMatchObject({ state: 'ready' })
+    // Run with --bypass-permissions, the agent may write anything already: nothing is refused.
+    const bypass = await cli(dir, ['run', '1', '--agent', 'codex', '--cwd', dir, '--bypass-permissions'], { env })
+    expect(bypass.code).toBe(0)
+    expect(existsSync(join(dir, 'codex.ran'))).toBe(true)
+    // A command after `--` runs as you already: nothing is refused.
+    const second = JSON.parse((await cli(dir, ['tasks', 'create', 'work', 'u', '--json'])).stdout).task.id
+    const command = await cli(dir, ['run', String(second), '--cwd', dir, '--', 'sh', '-c', 'cat >/dev/null; mu tasks complete $MUSTER_TASK ok >/dev/null'], { env })
     expect([command.code, command.stderr]).toEqual([0, ''])
   })
 
@@ -431,9 +519,10 @@ describe('mu run', () => {
   // The stand-in agent CLI is a #!/bin/sh script started by name, which Windows can't do.
   it.skipIf(WINDOWS)('an agent that ends without settling its task has it failed for it, and that counts', async () => {
     const dir = tempDir()
+    const work = workFolder(dir)
     const env = fakes(dir, { claude: `cat >/dev/null; echo '{"type":"result","subtype":"success","is_error":false}'` })
     await cli(dir, ['tasks', 'create', 'work', 't'])
-    const run = await cli(dir, ['run', '1', '--agent', 'claude', '--cwd', dir, '--json'], { env })
+    const run = await cli(dir, ['run', '1', '--agent', 'claude', '--cwd', work, '--json'], { env })
     expect([run.code, JSON.parse(run.stdout).outcome]).toEqual([1, 'failed'])
     expect(await task(dir)).toMatchObject({ state: 'failed', reason: 'the agent ended without settling the task', attempts: 1 })
   })
@@ -441,9 +530,10 @@ describe('mu run', () => {
   // The stand-in agent CLI is a #!/bin/sh script started by name, which Windows can't do.
   it.skipIf(WINDOWS)('a usage limit fails the task without counting against it', async () => {
     const dir = tempDir()
+    const work = workFolder(dir)
     const env = fakes(dir, { claude: `cat >/dev/null; echo '{"type":"result","subtype":"error_during_execution","is_error":true,"result":"Claude usage limit reached"}'; exit 1` })
     await cli(dir, ['tasks', 'create', 'work', 't'])
-    const run = await cli(dir, ['run', '1', '--agent', 'claude', '--cwd', dir, '--json'], { env })
+    const run = await cli(dir, ['run', '1', '--agent', 'claude', '--cwd', work, '--json'], { env })
     expect(JSON.parse(run.stdout)).toMatchObject({ outcome: 'failed', kind: 'quota' })
     expect(await task(dir)).toMatchObject({ state: 'failed', attempts: 0, reason: expect.stringContaining('usage limit') })
   })
@@ -629,11 +719,12 @@ describe('mu run', () => {
   // The stand-in agent CLI is a #!/bin/sh script started by name, which Windows can't do.
   it.skipIf(WINDOWS)('an agent that worked a task before resumes its own session; another agent, or --fresh, starts clean', async () => {
     const dir = tempDir()
+    const work = workFolder(dir)
     const record = (name: string) => `cat >/dev/null; echo "$@" >> '${dir}'/${name}.args; echo '{"type":"result","subtype":"success","is_error":false,"session_id":"sess-1"}'`
     const env = fakes(dir, { claude: record('claude'), codex: `cat >/dev/null; echo "$@" >> '${dir}'/codex.args; echo '{"type":"thread.started","thread_id":"th-1"}'; echo '{"type":"turn.completed","usage":{}}'` })
     await cli(dir, ['tasks', 'create', 'work', 't'])
     const again = async (...extra: string[]) => {
-      await cli(dir, ['run', '1', '--cwd', dir, ...extra], { env })
+      await cli(dir, ['run', '1', '--cwd', work, ...extra], { env })
       await cli(dir, ['tasks', 'reopen', '1'])
     }
     await again('--agent', 'claude')
@@ -668,9 +759,10 @@ describe('mu run', () => {
   // The stand-in agent CLI is a #!/bin/sh script started by name, which Windows can't do.
   it.skipIf(WINDOWS)('a session it was asked for by --resume and no longer has fails the run, and is not remembered', async () => {
     const dir = tempDir()
+    const work = workFolder(dir)
     const env = staleAware(dir)
     await cli(dir, ['tasks', 'create', 'work', 't'])
-    const run = await cli(dir, ['run', '1', '--agent', 'claude', '--cwd', dir, '--resume', 'c95ba2d4-gone', '--json'], { env })
+    const run = await cli(dir, ['run', '1', '--agent', 'claude', '--cwd', work, '--resume', 'c95ba2d4-gone', '--json'], { env })
     expect([run.code, JSON.parse(run.stdout).kind, JSON.parse(run.stdout).outcome]).toEqual([1, 'bad_resume', 'failed'])
     expect(resumed(dir)).toEqual([true])
     const after = await task(dir)
@@ -683,10 +775,11 @@ describe('mu run', () => {
   // The stand-in agent CLI is a #!/bin/sh script started by name, which Windows can't do.
   it.skipIf(WINDOWS)('a remembered session the agent no longer has, as from another sandbox, is dropped and the task run fresh at once', async () => {
     const dir = tempDir()
+    const work = workFolder(dir)
     const env = staleAware(dir)
     await cli(dir, ['tasks', 'create', 'work', 't'])
     await cli(dir, ['label', '1', 'session=c95ba2d4-gone', 'agent=claude'])
-    const run = await cli(dir, ['run', '1', '--agent', 'claude', '--cwd', dir, '--json'], { env })
+    const run = await cli(dir, ['run', '1', '--agent', 'claude', '--cwd', work, '--json'], { env })
     expect([run.code, JSON.parse(run.stdout).outcome, JSON.parse(run.stdout).session]).toEqual([0, 'completed', 'new-1'])
     // Once with the stale session, once fresh: no more.
     expect(resumed(dir)).toEqual([true, false])
@@ -697,10 +790,11 @@ describe('mu run', () => {
   // The stand-in agent CLI is a #!/bin/sh script started by name, which Windows can't do.
   it.skipIf(WINDOWS)('a worker does the same: a remembered stale session costs no attempt', async () => {
     const dir = tempDir()
+    const work = workFolder(dir)
     const env = staleAware(dir)
     await cli(dir, ['tasks', 'create', 'work', 't'])
     await cli(dir, ['label', '1', 'session=c95ba2d4-gone', 'agent=claude'])
-    const run = await cli(dir, ['run', '--ready', 'work', '--loop', '--wait', '1s', '--agent', 'claude', '--cwd', dir], { env })
+    const run = await cli(dir, ['run', '--ready', 'work', '--loop', '--wait', '1s', '--agent', 'claude', '--cwd', work], { env })
     expect(run.code).toBe(0)
     expect(resumed(dir)).toEqual([true, false])
     expect(await task(dir)).toMatchObject({ state: 'completed', attempts: 0, labels: { session: 'new-1' } })
@@ -709,15 +803,16 @@ describe('mu run', () => {
   // The stand-in agent CLI is a #!/bin/sh script started by name, which Windows can't do.
   it.skipIf(WINDOWS)('a session label that is not shaped like an ID is never passed to the agent, and neither is a bad --resume', async () => {
     const dir = tempDir()
+    const work = workFolder(dir)
     const env = fakes(dir, { claude: `cat >/dev/null; echo "$@" >> '${dir}'/args; echo '{"type":"result","subtype":"success","is_error":false}'` })
     await cli(dir, ['tasks', 'create', 'work', 't'])
     await cli(dir, ['label', '1', 'session=--dangerously-skip-permissions', 'agent=claude'])
-    await cli(dir, ['run', '1', '--agent', 'claude', '--cwd', dir], { env })
+    await cli(dir, ['run', '1', '--agent', 'claude', '--cwd', work], { env })
     const args = readFileSync(join(dir, 'args'), 'utf8')
     expect(args).not.toContain('--resume')
     expect(args).not.toContain('--dangerously-skip-permissions')
     await cli(dir, ['tasks', 'reopen', '1'])
-    const bad = await cli(dir, ['run', '1', '--agent', 'claude', '--cwd', dir, '--resume=--model x', '--json'], { env })
+    const bad = await cli(dir, ['run', '1', '--agent', 'claude', '--cwd', work, '--resume=--model x', '--json'], { env })
     expect([bad.code, JSON.parse(bad.stderr).error.reason]).toEqual([2, 'invalid_session'])
   }, 30_000)
 })

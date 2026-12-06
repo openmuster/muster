@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { generic, runLocal } from '../src/index.ts'
 import { findProgram, programFor } from '../src/runner/program.ts'
 import { boardMark, listTrees, openTree, removeTree, repoOf } from '../src/runner/worktrees.ts'
-import { cli, tempDir, WINDOWS } from './helpers.ts'
+import { cli, tempDir, WINDOWS, workFolder } from './helpers.ts'
 
 const NAME = 'fakeagent'
 const FILE = WINDOWS ? `${NAME}.exe` : NAME
@@ -55,14 +55,15 @@ describe('a program muster starts by name, with its cwd in the agent\'s tree', (
 
   it('mu run says so, and gives the task back, when the only claude is in the agent\'s folder', async () => {
     const dir = tempDir()
-    const bin = join(dir, 'node_modules', '.bin')
+    const work = workFolder(dir)
+    const bin = join(work, 'node_modules', '.bin')
     mkdirSync(bin, { recursive: true })
     const planted = join(bin, WINDOWS ? 'claude.exe' : 'claude')
     writeFileSync(planted, `#!/bin/sh\ntouch '${dir}/planted-ran'\n`)
     chmodSync(planted, 0o755)
     await cli(dir, ['tasks', 'create', 'work', 'fix it'])
     // PATH holds that folder alone, so a claude installed on this machine is never found, let alone started.
-    const ran = await cli(dir, ['run', '1', '--agent', 'claude', '--cwd', dir, '--json'], { env: { PATH: bin } })
+    const ran = await cli(dir, ['run', '1', '--agent', 'claude', '--cwd', work, '--json'], { env: { PATH: bin } })
     expect(ran.code).toBe(1)
     expect(JSON.parse(ran.stdout)).toMatchObject({ task: 1, outcome: 'released', refused: 'program_in_tree' })
     expect(ran.stderr).toContain('claude not started (program_in_tree)')
