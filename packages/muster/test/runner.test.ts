@@ -198,6 +198,8 @@ describe('mu run', () => {
     await cli(dir, ['tasks', 'create', 'work', 't'], { env: { ...env, MUSTER_DIR: team } })
     const cases: [Record<string, string>, string[], string][] = [
       [{ MUSTER_MODULE: join(team, 'board.ts') }, ['--cwd', dir], join(team, 'board.ts')],
+      // The module of the daemon or server that started this run.
+      [{ MUSTER_HOST_MODULE: join(team, 'board.ts') }, ['--cwd', dir], join(team, 'board.ts')],
       [{ MUSTER_CONFIG: join(team, 'config') }, ['--cwd', dir], join(team, 'config')],
       [{ MUSTER_MODULE: join(outside, 'm', 'board.ts') }, ['--cwd', dir], join(outside, 'm', 'board.ts')],
       [{ MUSTER_MODULE: join(outside, 'loop-a', 'board.ts') }, ['--cwd', dir], join(outside, 'loop-a', 'board.ts')],
@@ -329,11 +331,15 @@ describe('mu run', () => {
     const dir = tempDir()
     const env = fakes(dir, { claude: [`env > ${dir}/env.txt`, 'mu tasks complete $MUSTER_TASK "done" >/dev/null', `echo '{"type":"result","subtype":"success","is_error":false}'`].join('\n') })
     await cli(dir, ['tasks', 'create', 'work', 't'])
-    await cli(dir, ['run', '1', '--agent', 'claude'], { env: { ...env, SECRET_OF_MINE: 'x', NODE_EXTRA_CA_CERTS: '/sandbox/ca.pem', IS_SANDBOX: '1', MUSTER_AGENT_ENV: 'NODE_EXTRA_CA_CERTS,IS_SANDBOX,not a name,PATH' } })
+    // The modules this run checks the board's folder against are muster's to know, not the agent's.
+    const modules = { MUSTER_MODULE: join(dir, 'mine.ts'), MUSTER_HOST_MODULE: join(dir, 'host.ts') }
+    await cli(dir, ['run', '1', '--agent', 'claude'], { env: { ...env, ...modules, SECRET_OF_MINE: 'x', NODE_EXTRA_CA_CERTS: '/sandbox/ca.pem', IS_SANDBOX: '1', MUSTER_AGENT_ENV: 'NODE_EXTRA_CA_CERTS,IS_SANDBOX,not a name,PATH' } })
     const seen = readFileSync(join(dir, 'env.txt'), 'utf8')
     expect(seen).toContain('NODE_EXTRA_CA_CERTS=/sandbox/ca.pem')
     expect(seen).toContain('IS_SANDBOX=1')
     expect(seen).not.toContain('SECRET_OF_MINE')
+    expect(seen).not.toContain('MUSTER_MODULE')
+    expect(seen).not.toContain('MUSTER_HOST_MODULE')
   })
 
   it('an agent that ends without settling its task has it failed for it, and that counts', async () => {

@@ -2350,7 +2350,8 @@ function gitFolders(path: string): string[] {
 
 /**
  * What a run names that muster runs or trusts outside a confined agent, for `hostHeld`:
- * - the module `MUSTER_MODULE` names, which `mu daemon` and `mu serve` set to the one they run for their workers and watchers;
+ * - the module `MUSTER_MODULE` names, and the one `MUSTER_HOST_MODULE` names: the module of the `mu daemon` or `mu serve` that
+ *   started this run, as a workflow worker or from a watcher's command;
  * - with `--task-worktree`, the `--cwd` given (git runs there to find the repository, so it is checked before git is) and, once
  *   `planned` has it, the repository;
  * - the repository `--worktree` names, and its git folders (`git worktree add` reads its config, and a filter it names runs);
@@ -2363,6 +2364,7 @@ function hostPaths(run: Run, parsed: Parsed, planned?: TreePlan | null): (string
   const path = (run.io.env.PATH ?? '').split(delimiter).filter((entry) => isAbsolute(entry))
   return [
     run.io.env.MUSTER_MODULE,
+    run.io.env.MUSTER_HOST_MODULE,
     ...(on(parsed.flags, 'task-worktree') ? [cwd] : []),
     planned?.repo,
     ...(worktree === undefined ? [] : [worktree, ...gitFolders(worktree)]),
@@ -3419,8 +3421,10 @@ async function dispatch(name: string, command: (typeof commands)[string], parsed
     if ('skipped' in choice && choice.skipped && (name === 'serve' || verb === 'run')) io.err(`info: ${choice.skipped.path} isn't run: ${choice.skipped.because} chose the board. Pass --module to run it.`)
     const found = choice.module
     // The module this process runs, named in its own environment: the workflow workers it starts inherit it, and its watchers'
-    // commands are given it (WATCHER_ENV). A `mu run` either starts then refuses a board whose folder holds it.
-    if (found && (name === 'serve' || verb === 'run')) process.env.MUSTER_MODULE = found.path
+    // commands are given it (WATCHER_ENV). A `mu run` either starts then refuses a board whose folder holds it. A variable of
+    // muster's own, read only by that check (hostPaths): as MUSTER_MODULE, it would make every mu a worker or a command runs take
+    // the host's module for its own, and refuse what goes with no module, such as a watcher's `as` (MUSTER_PROFILE).
+    if (found && (name === 'serve' || verb === 'run')) process.env.MUSTER_HOST_MODULE = found.path
     let module: Module | undefined
     if (found) {
       try {

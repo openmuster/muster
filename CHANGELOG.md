@@ -27,8 +27,9 @@ for what its folder held. 0.3.1-alpha.8 refused one, but missed these cases:
 - `mu daemon --module` and `mu serve --module` didn't tell their workflow
   workers, or the commands their watchers run, which module they run. So a
   `mu run` either started never checked it, and its agent could change the
-  module the next start runs. Both now get it as `MUSTER_MODULE`. A `mu run`
-  you start yourself still knows only `MUSTER_MODULE`.
+  module the next start runs. Both now get it as `MUSTER_HOST_MODULE`, a
+  variable of muster's own that only this check reads. A `mu run` you start
+  yourself still knows only `MUSTER_MODULE`.
 - The repository `--worktree` names wasn't checked, nor the main repository
   of a linked worktree it names, nor the `.git` and `commondir` files that
   lead there. muster runs `git worktree add` there, which reads its config.

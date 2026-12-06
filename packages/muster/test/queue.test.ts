@@ -446,7 +446,7 @@ describe('the queue template: its board module, run by mu', () => {
    * the process (loaded before the CLI), noting each call.
    */
   function muEnv(dir: string, bin: string, daemonEnv: NodeJS.ProcessEnv) {
-    writeFileSync(join(bin, 'worker'), `#!/bin/sh\nprintf '%s\\n' "$MUSTER_MODULE" >> ${dir}/modules.txt\nprintf '%s\\n' "$*" >> ${dir}/workers.txt\n`)
+    writeFileSync(join(bin, 'worker'), `#!/bin/sh\nprintf '%s\\n' "$MUSTER_HOST_MODULE" >> ${dir}/modules.txt\nprintf '%s\\n' "$*" >> ${dir}/workers.txt\n`)
     chmodSync(join(bin, 'worker'), 0o755)
     const stand = join(dir, 'linear-api.mjs')
     writeFileSync(
