@@ -9,29 +9,37 @@ versions are affected.
 
 Affects every release up to 0.3.1-alpha.8, for a board in a file, with Codex
 run by `mu run` without `--bypass-permissions`. That includes the workflow
-workers `mu daemon` and `mu serve` start. The agent may write the board's
-folder, and muster runs or trusts some of what it holds outside the agent.
-Before 0.3.1-alpha.8, `mu run` refused no board for what its folder held.
-0.3.1-alpha.8 refused one, but missed these cases:
+workers `mu daemon` and `mu serve` start, and a `mu run` their watchers start.
+The agent may write the board's folder, and muster runs or trusts some of what
+it holds outside the agent. Before 0.3.1-alpha.8, `mu run` refused no board
+for what its folder held. 0.3.1-alpha.8 refused one, but missed these cases:
 
-- A link in the board's folder that points out wasn't refused. muster judged
-  only where the link ended, which was outside. The agent could point the
-  link at a module, config folder or repository of its own, and muster, or
-  you, would follow it later. A path now counts as given and where its links
-  end. With `--task-worktree`, the `--cwd` you gave counts too.
+- A link in the board's folder on the way to what muster runs wasn't
+  refused. muster judged only where the links ended, which was outside. The
+  agent could point the link at a module, config folder or repository of its
+  own, and muster, or you, would follow it later. A path now counts as given
+  and at every link on the way to where it ends. That includes a link in the
+  middle of a chain, and one reached in another letter case. A loop of links
+  is refused too.
+- With `--task-worktree`, a `--cwd` that is a link in the board's folder
+  wasn't refused, and muster ran `git rev-parse` there before it claimed. It
+  is now refused before muster runs git anywhere.
 - `mu daemon --module` and `mu serve --module` didn't tell their workflow
-  workers which module they run, so a worker never checked it. Its agent
-  could change the module the next start runs. Workers now get it as
-  `MUSTER_MODULE`. Any other `mu run`, one you start or one a watcher's
-  command starts, still knows only `MUSTER_MODULE`.
-- The repository `--worktree` names wasn't checked. muster runs
-  `git worktree add` there, with its hooks. Nor was a folder on `PATH`, where
-  muster finds git, the check and the next run's agent. Both now count, for
-  each absolute `PATH` folder.
+  workers, or the commands their watchers run, which module they run. So a
+  `mu run` either started never checked it, and its agent could change the
+  module the next start runs. Both now get it as `MUSTER_MODULE`. A `mu run`
+  you start yourself still knows only `MUSTER_MODULE`.
+- The repository `--worktree` names wasn't checked, nor the main repository
+  of a linked worktree it names. muster runs `git worktree add` there, with
+  its hooks. Nor was a folder on `PATH`, where muster finds git, the check
+  and the next run's agent. All of them now count. A relative `PATH` entry,
+  an empty one included, counts as found from `--cwd` and from the folder
+  `mu run` started in.
 
 When a daemon's module is in the board's folder, each of its workers now
-refuses before it claims a task. The daemon discards a worker's output, so
-nothing says why on the board. Move the module out of the board's folder.
+refuses before it claims a task, and so does a confined `mu run` one of its
+watchers starts. The daemon discards a worker's output, so nothing says why
+on the board. Move the module out of the board's folder.
 
 If you ran Codex this way, check whether a link in the board's folder points
 somewhere you didn't set. Then check the module and the other files such a
