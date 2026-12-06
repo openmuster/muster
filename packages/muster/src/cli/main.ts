@@ -2661,7 +2661,9 @@ async function runClaimed(run: Run, parsed: Parsed, agent: Agent, me: Holder, cw
   // (heldModes). Another folder is as before the agent: how to let muster look (heldUnsafe). Gives whether the run counts as planted.
   const heldUnjudged = async (path: string, unjudged: string): Promise<boolean> => {
     const folder = unjudged === 'EACCES' ? closedFolder(path) : undefined
-    const closed = folder ?? path
+    let closed = folder ?? path
+    // With no sandbox every folder counts as the agent's: an unsandboxed agent can write every folder you can, and a chmod-only
+    // line would re-arm a file nobody checked.
     if (sandbox && !liesIn(closed, [sandbox.cwd, ...sandbox.writable])) {
       await heldUnsafe(run, me, task, token, path, unjudged, true)
       return false
@@ -2677,6 +2679,8 @@ async function runClaimed(run: Run, parsed: Parsed, agent: Agent, me: Holder, cw
           seen.set(hostile, undefined)
           return heldCommondir(run, me, task, token, spots(), seen)
         }
+        // It opened `folder`, but one further in is closed too: that one is named, never the folder it just opened.
+        closed = closedFolder(path) ?? path
       }
     }
     return heldModes(run, me, task, token, closed, false)
