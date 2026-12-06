@@ -380,7 +380,7 @@ What it doesn't protect:
   task's clone or your repository had a `commondir` file git never makes,
   or muster couldn't look in it. muster ran no agent and no git there, and
   removed nothing. Run the command on `mu run`'s stderr: it deletes the
-  file, or, for a folder muster couldn't look in, gives that folder its
-  owner's bits back. Then `mu tasks unblock` the task.
+  file, or, for a folder or file muster couldn't read, gives the owner's
+  bits back. Then `mu tasks unblock` the task.
 - **The branch has no commits.** The agent left its work uncommitted. The
   clone is kept: commit there by hand, or tell the agent to commit.
