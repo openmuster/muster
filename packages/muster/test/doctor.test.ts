@@ -17,6 +17,18 @@ const checksOf = async (dir: string, env: Record<string, string> = {}) => {
 }
 const named = (checks: Check[], name: string) => checks.find((check) => check.name === name)!
 const mode = (path: string) => (statSync(path).mode & 0o777).toString(8)
+/** A folder of stand-in tools that exit 0, put first on PATH, with Node after it and nothing else. */
+const tools = (dir: string, names: string[]) => {
+  const bin = join(dir, 'tools')
+  mkdirSync(bin, { recursive: true })
+  for (const name of names) {
+    writeFileSync(join(bin, name), '#!/bin/sh\nexit 0\n')
+    chmodSync(join(bin, name), 0o755)
+  }
+  return { PATH: `${bin}:${dirname(process.execPath)}` }
+}
+/** What `mu doctor` says on Linux without bwrap, as on a CI runner: what is missing, and what to install. */
+const NO_BWRAP = "missing bwrap, so mu run --sandbox can't run here. Install them: sudo apt install bubblewrap socat"
 
 describe('mu doctor', () => {
   it('on a new board says every check is ok, a line each, and exits 0', async () => {
@@ -36,6 +48,19 @@ describe('mu doctor', () => {
     expect(json.code).toBe(0)
     expect(json.checks.map((check) => check.name)).toEqual(names)
     expect(json.checks.every((check) => check.ok && typeof check.detail === 'string' && check.fix === undefined)).toBe(true)
+  })
+
+  it('on a new board with no bwrap on PATH, as on a Linux machine without it, still says every check is ok and exits 0', async () => {
+    const dir = tempDir()
+    await cli(dir, ['post', 'dev', 'hello'])
+    await cli(dir, ['token', 'create', '--all'])
+    const env = tools(dir, ['socat'])
+    const ran = await doctor(dir, [], env)
+    expect([ran.code, ran.stderr, ran.stdout.trimEnd().split('\n').at(-1)]).toEqual([0, '', 'every check is ok'])
+    const json = await checksOf(dir, env)
+    expect(json.code).toBe(0)
+    expect(json.checks.filter((check) => !check.ok || check.fix !== undefined)).toEqual([])
+    if (process.platform === 'linux') expect(named(json.checks, 'sandbox').detail).toBe(NO_BWRAP)
   })
 
   it('reads a machine with no board yet and makes nothing', async () => {
@@ -231,17 +256,6 @@ export default board({
   })
 
   describe('the sandbox check', () => {
-    /** A folder of stand-in tools that exit 0, put first on PATH, with Node after it and nothing else. */
-    const tools = (dir: string, names: string[]) => {
-      const bin = join(dir, 'tools')
-      mkdirSync(bin, { recursive: true })
-      for (const name of names) {
-        writeFileSync(join(bin, name), '#!/bin/sh\nexit 0\n')
-        chmodSync(join(bin, name), 0o755)
-      }
-      return { PATH: `${bin}:${dirname(process.execPath)}` }
-    }
-
     it.runIf(process.platform === 'darwin' || process.platform === 'linux')('says this machine can sandbox an agent, after agents', async () => {
       const dir = tempDir()
       const env = process.platform === 'linux' ? tools(dir, ['bwrap', 'socat']) : {}
@@ -252,23 +266,25 @@ export default board({
       expect(named(checks, 'sandbox')).toEqual({ name: 'sandbox', ok: true, detail: expect.any(String) })
     })
 
-    it.runIf(process.platform === 'linux')("says what to install when it can't, and exits 1", async () => {
+    it.runIf(process.platform === 'linux')("says what to install when it can't, and stays ok: exits 0", async () => {
       const dir = tempDir()
       const env = tools(dir, ['socat'])
       const ran = await doctor(dir, [], env)
-      expect(ran.code).toBe(1)
-      expect(ran.stdout).toMatch(/^problem {2}sandbox /m)
-      expect(ran.stdout).toContain('sudo apt install bubblewrap socat')
-      expect((await checksOf(dir, env)).code).toBe(1)
+      expect(ran.code).toBe(0)
+      expect(ran.stdout).toContain(`ok       sandbox  ${NO_BWRAP}\n`)
+      expect(ran.stdout).not.toMatch(/^problem/m)
+      const { code, checks } = await checksOf(dir, env)
+      expect(code).toBe(0)
+      expect(named(checks, 'sandbox')).toEqual({ name: 'sandbox', ok: true, detail: NO_BWRAP })
     })
 
     it('is ok where there is no sandbox at all, since nothing there can fix it', () => {
       expect(sandboxResult('win32', () => undefined)).toEqual({ name: 'sandbox', ok: true, detail: 'no sandbox for win32: mu run --sandbox runs on macOS, Linux or WSL' })
     })
 
-    it('is a problem on Linux without bwrap, with the fix', () => {
-      const result = sandboxResult('linux', (bin) => (bin === 'socat' ? '/usr/bin/socat' : undefined))
-      expect(result).toMatchObject({ name: 'sandbox', ok: false, fix: 'Install them: sudo apt install bubblewrap socat' })
+    it('is ok on Linux without bwrap or socat, and says what is missing and what to install, on one line', () => {
+      expect(sandboxResult('linux', (bin) => (bin === 'socat' ? '/usr/bin/socat' : undefined))).toEqual({ name: 'sandbox', ok: true, detail: NO_BWRAP })
+      expect(sandboxResult('linux', () => undefined)).toEqual({ name: 'sandbox', ok: true, detail: "missing bwrap and socat, so mu run --sandbox can't run here. Install them: sudo apt install bubblewrap socat" })
     })
   })
 

@@ -34,7 +34,8 @@ without `--bypass-permissions`.
   and later an AppArmor profile for bwrap. Claude Code needs 2.1.336 or
   later.
 - `mu doctor` has a `sandbox` check: it says whether this machine can run
-  `mu run --sandbox`, and what to install when it can't. A
+  `mu run --sandbox`, and what to install when it can't. It is never a
+  problem, so `mu doctor` doesn't exit 1 on a machine without a sandbox. A
   `sandbox_unavailable` for the machine points to it.
 - `--trust-external` keeps `--bypass-permissions` on a task that has text
   from another platform or an inbound webhook, and leaves out the warning

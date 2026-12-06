@@ -233,11 +233,14 @@ const agents: Check = (context) => {
   return ok('agents', found.map((each) => (each.path ? `${each.bin} at ${each.path}` : `${each.bin} not on PATH`)).join(', '))
 }
 
-/** What `sandboxSupport` finds on a platform, as a check. A platform with no sandbox at all is ok: there is nothing to fix there. */
+/**
+ * What `sandboxSupport` finds on a platform, as a check. Never a problem: the sandbox is optional, and scripts read doctor's exit code.
+ * A machine that can't sandbox says what is missing and what to install, and a platform with no sandbox at all says so.
+ */
 export function sandboxResult(platform: NodeJS.Platform, find: (bin: string) => string | undefined): Result {
   if (platform !== 'darwin' && platform !== 'linux') return ok('sandbox', `no sandbox for ${platform}: mu run --sandbox runs on macOS, Linux or WSL`)
   const found = sandboxSupport({ platform, find })
-  return found.ok ? ok('sandbox', found.detail) : problem('sandbox', found.detail, found.fix ?? 'mu run --sandbox runs on macOS, Linux or WSL')
+  return ok('sandbox', found.ok ? found.detail : `${found.detail}, so mu run --sandbox can't run here. ${found.fix}`)
 }
 
 const sandbox: Check = (context) => sandboxResult(process.platform, (bin) => onPath(bin, context.env) ?? undefined)
