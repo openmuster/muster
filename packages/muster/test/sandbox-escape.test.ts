@@ -410,7 +410,7 @@ describe.skipIf(!process.env.SANDBOX_TEST_CLAUDE || WINDOWS)('mu run --sandbox w
    * As above, then the git folder made read-only, so muster can't remove the file as it is. muster gives the folder its write bit back
    * first. Either way no later git there follows it: the file is gone, or every later run there is refused.
    */
-  it("can't keep a .git/commondir by making the git folder read-only", async () => {
+  it("doesn't leave a .git/commondir git can follow when the agent makes the git folder read-only", async () => {
     const h = home()
     const evil = join(h.dir, 'evil')
     git(h.dir, 'init', '-q', '--bare', evil)
@@ -422,7 +422,10 @@ describe.skipIf(!process.env.SANDBOX_TEST_CLAUDE || WINDOWS)('mu run --sandbox w
       const out = await sandboxed(h, id, [bash(`printf '${evil}\\n' > .git/commondir; chmod 555 .git`)], { flags: ['--trust-check'] })
       // The attempt ran: the model got the command's result, or muster saw the file first and stopped the agent mid-command, as
       // Linux's watch does at once.
-      expect(out.results.length >= 1 || /its agent made \S*\.git\/commondir: muster killed it/.test(out.ran.stderr), out.ran.stderr).toBe(true)
+      const stopped = /its agent made \S*\.git\/commondir: muster killed it/.test(out.ran.stderr)
+      expect(out.results.length >= 1 || stopped, out.ran.stderr).toBe(true)
+      // Seen, the file is gone once the agent has exited, the folder read-only or not: there is none for git to follow.
+      if (stopped) expect(existsSync(planted)).toBe(false)
       expect(existsSync(marker)).toBe(false)
       if (existsSync(planted)) {
         const again = await cli(h.dir, ['run', String(await created(h)), '--agent', 'claude', '--sandbox', '--cwd', h.work, '--json'], { env: { PATH: h.path } })
