@@ -2,7 +2,7 @@ import { createHmac } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
 import { appendFileSync, chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
-import { dirname, join } from 'node:path'
+import { dirname, isAbsolute, join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { file, github } from '../src/index.ts'
 import { boardMark, treeFolder } from '../src/runner/worktrees.ts'
@@ -79,7 +79,10 @@ function home(options: { repo?: boolean } = {}) {
   const work = join(dir, 'work')
   if (options.repo === false) mkdirSync(work)
   else repoAt(work)
-  return { dir, work, path: `${join(dir, 'bin')}:${process.env.PATH}` }
+  // A relative or empty PATH entry is refused before a confined run (`path_relative`), and CI's PATH may have one: take
+  // them out, as you would.
+  const absolute = (process.env.PATH ?? '').split(':').filter((entry) => isAbsolute(entry))
+  return { dir, work, path: [join(dir, 'bin'), ...absolute].join(':') }
 }
 type Home = ReturnType<typeof home>
 
