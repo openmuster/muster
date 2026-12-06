@@ -1921,9 +1921,12 @@ describe.skipIf(WINDOWS)('mu run --sandbox, when the agent makes a commondir in 
       // handle on the folder that needs no read bit.
       const run = await cli(dir, ['run', '1', '--agent', 'claude', '--sandbox', '--cwd', at, '--json'], { env: plantsClosed(dir, evil, mode) })
       expect(run.code, run.stderr).toBe(1)
-      // Linux's watch can see the file and stop the agent before its chmod, the next call: then the folder keeps its mode. The
-      // handle muster takes on a closed folder is tested without that race in sandbox.test.ts.
-      expect(statSync(join(at, '.git')).mode & 0o7777).toBe(existsSync(join(at, 'closed')) ? after : 0o755)
+      // Linux's watch can see the file and stop the agent before its chmod, the next call: then the folder keeps its mode. Or between
+      // the chmod and the marker after it: then muster gave the bits back. The handle muster takes on a closed folder is tested without
+      // that race in sandbox.test.ts.
+      const left = statSync(join(at, '.git')).mode & 0o7777
+      if (existsSync(join(at, 'closed'))) expect(left).toBe(after)
+      else expect([after, 0o755]).toContain(left)
       expect(existsSync(planted)).toBe(false)
       expect(run.stderr).toContain(`blocked  #1  ${HELD}\n         ${planted}`)
       expect(existsSync(join(dir, 'monitored'))).toBe(false)
