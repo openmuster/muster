@@ -680,6 +680,27 @@ describe("a git folder's commondir, judged by its shape", () => {
     expect(gitFoldersByShape(join(dirname(at), 'wt'))?.gitDir).toBe(join(main, 'worktrees', 'wt'))
   })
 
+  it("refuses where it can't look for one, never taking that for no repository: a .git or a linked worktree's git folder with no bits", () => {
+    const at = repo()
+    const main = join(at, '.git')
+    const wt = join(dirname(at), 'wt')
+    git(at, 'worktree', 'add', '-q', wt, '-b', 'wt')
+    const own = join(main, 'worktrees', 'wt')
+    // A .git with none, with one planted, and a linked worktree's own folder, with the commondir git made in it.
+    for (const [folder, from, planted] of [[main, at, false], [main, at, true], [own, wt, false]] as const) {
+      if (planted) writeFileSync(join(main, 'commondir'), '/elsewhere\n')
+      chmodSync(folder, 0o000)
+      try {
+        expect(() => gitFoldersByShape(from)).toThrow(unsafeAt(join(folder, 'commondir')))
+      } finally {
+        chmodSync(folder, 0o755)
+        if (planted) rmSync(join(main, 'commondir'))
+      }
+    }
+    expect(gitFoldersByShape(at)).toEqual({ gitDir: main, common: main })
+    expect(gitFoldersByShape(wt)?.gitDir).toBe(own)
+  })
+
   it("refuses a .git that is a git folder only through its commondir, and one in a task clone's .git", () => {
     const dir = tempDir()
     const evil = join(dir, 'evil')

@@ -206,10 +206,12 @@ export function gitFoldersByShape(cwd: string): { gitDir: string; common: string
     if (kind?.isFile()) {
       // A file names the git folder, as a linked worktree's or a submodule's does. git fails, and looks no higher, when it names none.
       const named = /^gitdir: (.+?)\s*$/m.exec(small(dotGit) ?? '')?.[1]
-      const dir = named === undefined ? undefined : resolve(at, named)
-      if (dir === undefined || !headIn(dir)) return undefined
+      if (named === undefined) return undefined
+      const dir = resolve(at, named)
+      // Its `commondir` is judged first, before its HEAD: one muster can't look at (the folder's bits taken away) refuses, never
+      // reads as no repository.
       const common = commonByShape(dir)
-      return complete(common) ? { gitDir: dir, common } : undefined
+      return headIn(dir) && complete(common) ? { gitDir: dir, common } : undefined
     }
     // A `.git` folder is never a linked worktree's, so any `commondir` in it is hostile, whatever else it holds: with a HEAD, git
     // would take it for a git folder and follow it.
