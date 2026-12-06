@@ -853,16 +853,17 @@ describe('removeHostile', () => {
     expect(removeHostile([path])).toEqual([{ path }])
     expect(existsSync(path)).toBe(false)
     expect(statSync(git).mode & 0o777).toBe(0o755)
-    // Not even readable: still found, but a folder muster can't open keeps its mode, and what is in it is left, and said.
+    // Not even readable, so muster can't open it: still found, and changed by its path, as lstat sees the same folder of this user's
+    // before and after. It gets back only what removing needs.
     writeFileSync(path, '/elsewhere\n')
     chmodSync(git, 0o000)
     try {
-      expect(removeHostile([path])).toEqual([{ path, left: expect.any(String) }])
-      expect(statSync(git).mode & 0o777).toBe(0o000)
+      expect(removeHostile([path])).toEqual([{ path }])
+      expect(statSync(git).mode & 0o777).toBe(0o300)
     } finally {
       chmodSync(git, 0o755)
     }
-    expect(existsSync(path)).toBe(true)
+    expect(existsSync(path)).toBe(false)
   })
 
   it('never follows a link where a folder was expected, and gives folders back no deeper than 16, leaving what is deeper and saying so', () => {
@@ -899,42 +900,25 @@ describe('removeHostile', () => {
     }
   })
 
-  it('with the agent still running, only unlinks: no mode is changed, and a folder is left for once it has exited', () => {
-    const git = join(tempDir(), '.git')
-    mkdirSync(git)
-    const path = join(git, 'commondir')
-    writeFileSync(path, '/elsewhere\n')
-    expect(removeHostile([path], { live: true })).toEqual([{ path }])
-    expect(existsSync(path)).toBe(false)
-    mkdirSync(path)
-    expect(removeHostile([path], { live: true })).toEqual([{ path, left: expect.any(String) }])
-    rmSync(path, { recursive: true })
-    writeFileSync(path, '/elsewhere\n')
-    chmodSync(git, 0o555)
-    try {
-      expect(removeHostile([path], { live: true })).toEqual([{ path, left: expect.any(String) }])
-      expect(statSync(git).mode & 0o777).toBe(0o555)
-    } finally {
-      chmodSync(git, 0o755)
-    }
-  })
-
-  it("says why one is still there when its folder is reached through a link, which muster won't change the mode of", () => {
+  it('never removes one through a link put in place of its folder: the folder the link names keeps the file and its mode, and why is said', () => {
     const dir = tempDir()
-    const real = join(dir, 'real')
-    mkdirSync(real)
-    const path = join(real, 'commondir')
-    writeFileSync(path, '/elsewhere\n')
-    chmodSync(real, 0o555)
-    symlinkSync(real, join(dir, '.git'))
-    const via = join(dir, '.git', 'commondir')
-    try {
-      const [left] = removeHostile([via])
-      expect(left).toMatchObject({ path: via, left: expect.stringMatching(/EACCES|permission/i) })
-      expect(lstatSync(path).isFile()).toBe(true)
-      expect(statSync(real).mode & 0o777).toBe(0o555)
-    } finally {
-      chmodSync(real, 0o755)
+    for (const mode of [0o755, 0o555, 0o000]) {
+      const real = join(dir, `real-${mode.toString(8)}`)
+      mkdirSync(real)
+      const path = join(real, 'commondir')
+      writeFileSync(path, '/elsewhere\n')
+      chmodSync(real, mode)
+      const git = join(dir, `git-${mode.toString(8)}`)
+      symlinkSync(real, git)
+      const via = join(git, 'commondir')
+      try {
+        expect(removeHostile([via])).toEqual([{ path: via, left: expect.stringContaining('is a link, not a folder') }])
+        expect(statSync(real).mode & 0o777).toBe(mode)
+        chmodSync(real, 0o755)
+        expect(lstatSync(path).isFile()).toBe(true)
+      } finally {
+        chmodSync(real, 0o755)
+      }
     }
   })
 })

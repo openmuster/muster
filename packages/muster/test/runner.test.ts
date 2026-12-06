@@ -4,7 +4,7 @@ import { dirname, join } from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { createServer, request as httpRequest, type Server } from 'node:http'
 import { connect, type Socket } from 'node:net'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { agentEnv, board as open, claude, codex, file, generic, github, runLocal, sandboxPlan } from '../src/index.ts'
 import { boardMark, treeFolder } from '../src/runner/worktrees.ts'
 import { BIN, cli, cliStart, clock, tempDir } from './helpers.ts'
@@ -1215,24 +1215,51 @@ describe('mu run --sandbox, when the agent makes a commondir in its git folder',
     for (const where of [dir, realpathSync(dir)]) expect(told).not.toContain(where)
   }, 30_000)
 
-  it('while the agent still runs: the file removed the moment muster sees it, before the agent is gone, the agent killed with no grace, held, and exit 1', async () => {
+  it('while the agent still runs: the agent killed with no grace the moment muster sees it, the file removed only once it has exited, held, and exit 1', async () => {
     const dir = tempDir()
     const at = gitRepo(dir)
     const { mark, m } = await markOf(dir)
     const evil = lure(dir)
     await cli(dir, ['tasks', 'create', 'work', 't'])
     const started = Date.now()
+    // The agent first leaves a process of its own in a session of its own, which a real sandbox never lets outlive it. That process
+    // waits for the file, then notes whether it went while the agent's process was still there: running, or ended and not yet reaped,
+    // which muster does before it handles the exit.
+    const observer = join(dir, 'observe.cjs')
+    writeFileSync(observer, [
+      "const { existsSync, writeFileSync } = require('node:fs')",
+      'const [file, pid, mark, ready] = process.argv.slice(2)',
+      'const until = Date.now() + 30_000',
+      "writeFileSync(ready, '')",
+      'while (!existsSync(file) && Date.now() < until) {}',
+      'while (existsSync(file) && Date.now() < until) {}',
+      'let there = true',
+      'try { process.kill(Number(pid), 0) } catch { there = false }',
+      "writeFileSync(mark, there ? 'while the agent was there' : 'after the agent was gone')",
+    ].join('\n'))
+    const launch = join(dir, 'launch.cjs')
+    writeFileSync(launch, `require('node:child_process').spawn(process.execPath, [${JSON.stringify(observer)}, ...process.argv.slice(2)], { detached: true, stdio: 'ignore' }).unref()\n`)
+    const [when, ready] = [join(dir, 'removed'), join(dir, 'ready')]
     // Left alone, this agent would sleep for 25 seconds after making the file, then say done. A SIGTERM would leave a mark.
-    const run = await cli(dir, ['run', '1', '--agent', 'claude', '--sandbox', '--task-worktree', '--cwd', at, '--json'], { env: plants(dir, evil, [`trap 'touch ${join(dir, 'termed')}' TERM`, 'sleep 25', complete]) })
+    const body = [
+      'cat >/dev/null',
+      `"${process.execPath}" ${launch} "$PWD/.git/commondir" $$ ${when} ${ready}`,
+      `while [ ! -e ${ready} ]; do sleep 0.05; done`,
+      `trap 'touch ${join(dir, 'termed')}' TERM`,
+      `printf '%s\\n' ${evil} > .git/commondir`,
+      'sleep 25',
+      complete,
+      ...done,
+    ]
+    const run = await cli(dir, ['run', '1', '--agent', 'claude', '--sandbox', '--task-worktree', '--cwd', at, '--json'], { env: sandboxFakes(dir, body) })
     expect(Date.now() - started).toBeLessThan(15_000)
     const planted = join(treeFolder(at, mark, 1), '.git', 'commondir')
     expect(run.code, run.stderr).toBe(1)
-    // Removed by the watch itself, before muster killed the agent and so before its exit was handled: said before the hold, which
-    // comes after it.
-    const stopped = run.stderr.indexOf(`stopped  #1  its agent made ${planted}: muster removed it, and killed the agent`)
+    const stopped = run.stderr.indexOf(`stopped  #1  its agent made ${planted}: muster killed it, and removes that file once it has exited`)
     expect(stopped, run.stderr).toBeGreaterThanOrEqual(0)
     expect(stopped).toBeLessThan(run.stderr.indexOf('blocked  #1  '))
     expect(existsSync(join(dir, 'termed'))).toBe(false)
+    await vi.waitFor(() => expect(readFileSync(when, 'utf8')).toBe('after the agent was gone'), { timeout: 5_000 })
     // Its agent was stopped for the file, which is what the run says it ended on, not a stop a person asked for.
     expect(JSON.parse(run.stdout)).toMatchObject({ outcome: 'blocked', kind: 'commondir_created' })
     expect(existsSync(planted)).toBe(false)
@@ -1274,20 +1301,25 @@ describe('mu run --sandbox, when the agent makes a commondir in its git folder',
     expect(run.stderr).toContain(`blocked  #1  ${HELD}\n         ${planted}`)
     expect(await byId(dir, 1)).toMatchObject({ state: 'blocked', hold: { kind: 'commondir_created', reason: HELD } })
   }, 30_000)
-  it("made, then its git folder made read-only: muster gives the folder its write bit back, removes the file, holds the task, and exits 1", async () => {
+  it.each([0o555, 0o000])("made, then its git folder's mode set to %o: muster gives the folder its write bit back, removes the file, holds the task, and exits 1", async (mode) => {
     const dir = tempDir()
     const at = gitRepo(dir)
     const evil = lure(dir)
     const planted = join(at, '.git', 'commondir')
     await cli(dir, ['tasks', 'create', 'work', 't'])
-    // The agent ends without settling, so the task is muster's to hold.
-    const run = await cli(dir, ['run', '1', '--agent', 'claude', '--sandbox', '--cwd', at, '--json'], { env: plants(dir, evil, ['chmod 555 .git']) })
-    expect(run.code, run.stderr).toBe(1)
-    expect(existsSync(planted)).toBe(false)
-    expect(statSync(join(at, '.git')).mode & 0o777).toBe(0o755)
-    expect(run.stderr).toContain(`blocked  #1  ${HELD}\n         ${planted}`)
-    expect(existsSync(join(dir, 'monitored'))).toBe(false)
-    expect(await byId(dir, 1)).toMatchObject({ state: 'blocked', hold: { kind: 'commondir_created', reason: HELD } })
+    try {
+      // The agent ends without settling, so the task is muster's to hold. At 000 muster can't open the folder, and changes it by its path.
+      const run = await cli(dir, ['run', '1', '--agent', 'claude', '--sandbox', '--cwd', at, '--json'], { env: plants(dir, evil, [`chmod ${mode.toString(8)} .git`]) })
+      expect(run.code, run.stderr).toBe(1)
+      // Only what removing needs is given back: the owner's write and search bits. With them, the file can be looked for again.
+      expect(statSync(join(at, '.git')).mode & 0o777).toBe(mode | 0o300)
+      expect(existsSync(planted)).toBe(false)
+      expect(run.stderr).toContain(`blocked  #1  ${HELD}\n         ${planted}`)
+      expect(existsSync(join(dir, 'monitored'))).toBe(false)
+      expect(await byId(dir, 1)).toMatchObject({ state: 'blocked', hold: { kind: 'commondir_created', reason: HELD } })
+    } finally {
+      chmodSync(join(at, '.git'), 0o755)
+    }
   }, 30_000)
 
   it.runIf(process.platform === 'darwin')("one muster can't remove (here flagged immutable): held with how to delete it, and every later run there refused before its claim, with no git run", async () => {

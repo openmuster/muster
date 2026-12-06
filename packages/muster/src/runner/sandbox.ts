@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from 'node:child_process'
-import { accessSync, closeSync, constants, existsSync, fchmodSync, fstatSync, lstatSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, unlinkSync, watch, type FSWatcher } from 'node:fs'
+import { accessSync, chmodSync, closeSync, constants, existsSync, fchmodSync, fstatSync, lstatSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, watch, type FSWatcher } from 'node:fs'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { Failure } from '../failure.ts'
 import { PACKAGE_ROOT } from '../version.ts'
@@ -488,25 +488,42 @@ const present = (path: string) => {
   }
 }
 
+/** Whether `info` is the folder `seen` was, by device and inode, and this user's. */
+const sameOwnFolder = (info: { dev: number; ino: number; uid: number; isDirectory(): boolean } | undefined, seen: { dev: number; ino: number }) =>
+  info !== undefined && info.isDirectory() && info.dev === seen.dev && info.ino === seen.ino && (process.getuid === undefined || info.uid === process.getuid())
+
 /**
- * Gives a folder its owner's `bits` back, when it lacks them: through a handle opened without following a link, and only when the
- * handle is the folder lstat saw (by device and inode) and this user's. Whether it is that folder.
+ * Gives a folder its owner's `bits` back, when it lacks them, and says whether it is a real folder of this user's: never through a
+ * link. Through a handle opened without following one, when the handle is the folder lstat saw (by device and inode) and this
+ * user's. One muster can't open, as its read bit was taken away (`chmod 000 .git`), is changed by its path: only when lstat sees the
+ * same folder of this user's before the change and after it. Anything else is left as it is.
  */
 function reopen(dir: string, bits: number): boolean {
   const seen = kind(dir)
-  if (!seen?.isDirectory()) return false
-  let fd: number | undefined
+  if (seen === undefined || !sameOwnFolder(seen, seen)) return false
+  let fd: number
   try {
     fd = openSync(dir, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW)
+  } catch (error) {
+    if ((error as { code?: string }).code !== 'EACCES') return false
+    try {
+      const before = kind(dir)
+      if (!sameOwnFolder(before, seen)) return false
+      if ((before!.mode & bits) !== bits) chmodSync(dir, (before!.mode & 0o7777) | bits)
+      return sameOwnFolder(kind(dir), seen)
+    } catch {
+      return false
+    }
+  }
+  try {
     const info = fstatSync(fd)
-    if (info.dev !== seen.dev || info.ino !== seen.ino || (process.getuid !== undefined && info.uid !== process.getuid())) return false
+    if (!sameOwnFolder(info, seen)) return false
     if ((info.mode & bits) !== bits) fchmodSync(fd, (info.mode & 0o7777) | bits)
     return true
   } catch {
-    // One muster can't open (its owner took away even its read bit) keeps its mode: what is in it is left, and said.
     return false
   } finally {
-    if (fd !== undefined) closeSync(fd)
+    closeSync(fd)
   }
 }
 
@@ -533,21 +550,19 @@ export type Removed = { path: string; left?: string }
  * whole, never resolved first. Each comes with why it is still there, when it is: then `commonByShape` in worktrees.ts refuses every
  * later run there. The paths are this machine's, never a thread's.
  *
- * With `live`, the agent may still be running: each is unlinked, which never follows a link and leaves a folder, and no mode is
- * changed. Otherwise it is asked once the agent has exited, and nothing sandboxed outlives it (Claude Code's Linux sandbox runs each
- * command under bwrap with --die-with-parent), so the tree is still. The folder each is in gets its owner's write and search bits back
- * first, when an agent took them away (`chmod 555 .git`), and so does one that is a folder, with its own folders (see `reopenTree`).
- * Nothing wider is changed.
+ * Asked only once the agent has exited, never while it runs: nothing sandboxed outlives it (Claude Code's Linux sandbox runs each
+ * command under bwrap with --die-with-parent), so the tree is still. The folder each is in must be a real folder, not a link an agent
+ * put in place of `.git`. It gets its owner's write and search bits back first, when it is this user's and an agent took them away
+ * (`chmod 555 .git`, `chmod 000 .git`; see `reopen`). So does one that is a folder, with its own folders (see `reopenTree`). Nothing
+ * wider is changed.
  */
-export function removeHostile(paths: readonly string[], options: { live?: boolean } = {}): Removed[] {
+export function removeHostile(paths: readonly string[]): Removed[] {
   return [...new Set(paths)].filter(present).map((path) => {
     try {
-      if (options.live) unlinkSync(path)
-      else {
-        reopen(dirname(path), 0o300)
-        if (kind(path)?.isDirectory()) reopenTree(path)
-        rmSync(path, { recursive: true, force: true })
-      }
+      if (!kind(dirname(path))?.isDirectory()) return { path, left: `${dirname(path)} is a link, not a folder: muster removes nothing through it` }
+      reopen(dirname(path), 0o300)
+      if (kind(path)?.isDirectory()) reopenTree(path)
+      rmSync(path, { recursive: true, force: true })
     } catch (error) {
       return { path, left: error instanceof Error ? error.message : String(error) }
     }
