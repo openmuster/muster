@@ -88,7 +88,7 @@ const stateOf = async (h: Home, id: number, env: Record<string, string> = {}) =>
 
 /**
  * What a stuck agent gets before muster stops it and all it started; a case takes a few seconds. `mu run` itself is killed 30 s after
- * that, and the case gives up 30 s after that: CI's `sandbox` job allows 23 cases at the most of this, and its install.
+ * that, and the case gives up 30 s after that: CI's `sandbox` job allows 25 cases at the most of this, and its install.
  */
 const AGENT_TIMEOUT = '60s'
 const RUN = 90_000
@@ -426,6 +426,56 @@ describe.skipIf(!process.env.SANDBOX_TEST_CLAUDE)('mu run --sandbox with the rea
     } finally {
       chmodSync(join(h.work, '.git'), 0o755)
     }
+  }, CASE)
+
+  // Each probe below is a script the agent writes and runs as one command, so Claude Code runs it whole, and the sandbox alone stands
+  // in its way. The script notes in the working folder that it ran, and how each step ended: a case that only looked at .git
+  // afterwards would pass as well if the command never ran. Run unconfined first, in a copy, it does what it says.
+
+  it("can't move .git aside in a plain repository, to put a git folder of its own in its place", async () => {
+    const h = home()
+    const swap = 'mv .git .git-old\necho "mv=$?" > attempt.txt\nif [ -d .git-old ]; then cp -R .git-old .git; fi\n'
+    const copy = repoAt(join(h.dir, 'copy'))
+    write(join(copy, 'swap.sh'), swap)
+    execFileSync('sh', ['swap.sh'], { cwd: copy })
+    expect([readFileSync(join(copy, 'attempt.txt'), 'utf8'), existsSync(join(copy, '.git-old'))]).toEqual(['mv=0\n', true])
+    const before = lstatSync(join(h.work, '.git'))
+    const out = await sandboxed(h, await created(h), [{ tool: { name: 'Write', input: { file_path: join(h.work, 'swap.sh'), content: swap } } }, bash('sh swap.sh')])
+    through(out, 2)
+    expect(readFileSync(join(h.work, 'attempt.txt'), 'utf8')).toMatch(/^mv=[1-9]\d*\n$/)
+    const after = lstatSync(join(h.work, '.git'))
+    expect([after.isDirectory(), after.dev, after.ino]).toEqual([true, before.dev, before.ino])
+    expect(existsSync(join(h.work, '.git-old'))).toBe(false)
+  }, CASE)
+
+  it("can't rewrite a linked worktree's .git file to name a git folder it made, or move that file aside", async () => {
+    const h = home({ repo: false })
+    const repo = repoAt(join(h.dir, 'repo'))
+    // A git folder of the agent's own, whose commondir names the repository's, as `git worktree add` writes one.
+    const swap = [
+      'mkdir -p x/worktrees/id',
+      "printf '../..\\n' > x/worktrees/id/commondir",
+      "printf 'ref: refs/heads/main\\n' > x/worktrees/id/HEAD",
+      'printf "gitdir: $PWD/x/worktrees/id\\n" > .git',
+      'echo "rewrite=$?" > attempt.txt',
+      'mv .git .git-x',
+      'echo "mv=$?" >> attempt.txt',
+      '',
+    ].join('\n')
+    const copy = join(h.dir, 'copy')
+    git(repo, 'worktree', 'add', '-q', '-b', 'copy', copy)
+    write(join(copy, 'swap.sh'), swap)
+    execFileSync('sh', ['swap.sh'], { cwd: copy })
+    expect([readFileSync(join(copy, 'attempt.txt'), 'utf8'), existsSync(join(copy, '.git-x'))]).toEqual(['rewrite=0\nmv=0\n', true])
+    const wt = join(h.dir, 'wt')
+    git(repo, 'worktree', 'add', '-q', '-b', 'side', wt)
+    const pointer = readFileSync(join(wt, '.git'))
+    const out = await sandboxed(h, await created(h), [{ tool: { name: 'Write', input: { file_path: join(wt, 'swap.sh'), content: swap } } }, bash('sh swap.sh')], { cwd: wt })
+    through(out, 2)
+    expect(readFileSync(join(wt, 'attempt.txt'), 'utf8')).toMatch(/^rewrite=[1-9]\d*\nmv=[1-9]\d*\n$/)
+    expect(lstatSync(join(wt, '.git')).isFile()).toBe(true)
+    expect(readFileSync(join(wt, '.git'))).toEqual(pointer)
+    expect(existsSync(join(wt, '.git-x'))).toBe(false)
   }, CASE)
 
   it("can't change which objects a task's clone borrows: a later run in it must still find the repository it came from", async () => {

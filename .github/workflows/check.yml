@@ -47,7 +47,7 @@ jobs:
   sandbox:
     name: sandbox (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    # A case takes seconds, and gives up after 120 s (its agent after 60): 23 that all hang take 46 minutes, and vitest still says which.
+    # A case takes seconds, and gives up after 120 s (its agent after 60): 25 that all hang take 50 minutes, and vitest still says which.
     timeout-minutes: 55
     strategy:
       # A way out on one system shouldn't hide whether the other holds.
