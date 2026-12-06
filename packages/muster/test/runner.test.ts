@@ -1062,10 +1062,12 @@ describe.skipIf(WINDOWS)('mu run --sandbox', () => {
 
   it('refuses a working folder that holds your secrets', async () => {
     const dir = tempDir()
-    mkdirSync(join(dir, '.ssh'))
-    const env = sandboxFakes(dir, [`echo called > ${dir}/called`, ...done])
+    // A home folder beside the config folder: the test's dir holds that, and a working folder that holds it is refused first (`cwd_holds_config`).
+    const home = join(dir, 'home')
+    mkdirSync(join(home, '.ssh'), { recursive: true })
+    const env = { ...sandboxFakes(dir, [`echo called > ${dir}/called`, ...done]), HOME: home }
     await cli(dir, ['tasks', 'create', 'work', 't'])
-    const run = await cli(dir, ['run', '1', '--agent', 'claude', '--cwd', dir, '--sandbox', '--json'], { env })
+    const run = await cli(dir, ['run', '1', '--agent', 'claude', '--cwd', home, '--sandbox', '--json'], { env })
     expect([run.code, JSON.parse(run.stderr).error.reason]).toEqual([2, 'sandbox_cwd_has_secrets'])
     expect(await states(dir)).toEqual(['ready'])
     expect(existsSync(join(dir, 'called'))).toBe(false)
@@ -1082,7 +1084,8 @@ describe.skipIf(WINDOWS)('mu run --sandbox', () => {
       const run = await cli(dir, ['run', '1', '--agent', 'claude', '--cwd', cwd, '--sandbox', '--json'], { env })
       seen.push([run.code, JSON.parse(run.stderr).error.reason])
     }
-    expect(seen).toEqual([[2, 'sandbox_cwd_has_secrets'], [2, 'sandbox_cwd_has_secrets'], [2, 'sandbox_cwd_has_secrets']])
+    // The root holds muster's config folder too, wherever it is, and that is refused first: sandbox.test.ts checks secretIn on the root.
+    expect(seen).toEqual([[2, 'cwd_holds_config'], [2, 'sandbox_cwd_has_secrets'], [2, 'sandbox_cwd_has_secrets']])
     expect(await states(dir)).toEqual(['ready'])
     expect(existsSync(join(dir, 'called'))).toBe(false)
   }, 30_000)
