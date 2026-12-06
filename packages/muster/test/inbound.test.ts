@@ -9,6 +9,7 @@ import { board, env, Failure, listen, type InboundOptions } from '../src/index.t
 import { sign } from '../src/daemon/hooks.ts'
 import { LIMITS } from '../src/serve/limits.ts'
 import { armInbound, checkInbound, refusal } from '../src/serve/inbound.ts'
+import { outsideAuthors } from '../src/runner/outside.ts'
 import { cli, cliStart, clock, tempDir } from './helpers.ts'
 
 const SECRET = 'alerts-secret-0123456789abcdef'
@@ -129,6 +130,14 @@ describe('a signed delivery', () => {
     expect([first.status, again.body]).toEqual([200, first.body])
     const { tasks } = await team.taskList({ channel: 'ops/alerts' })
     expect(tasks.map((task) => [task.id, task.state, task.hold?.kind])).toEqual([[first.body.ok!.id, 'blocked', 'inbound']])
+  })
+
+  it("is outside text: the webhook is an author of the task's thread, as a run reads it", async () => {
+    const { team, deliver } = await served({ alerts: { ...ALERTS, creates: 'task', ready: true } })
+    const body = JSON.stringify(PAYLOAD)
+    const made = await deliver('alerts', body, signed(body))
+    expect(made.status).toBe(200)
+    expect(await outsideAuthors(team, made.body.ok!.id)).toEqual(['inbound:alerts'])
   })
 
   it('makes a task ready at once when the module says ready: true', async () => {

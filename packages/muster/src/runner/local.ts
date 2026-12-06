@@ -2,6 +2,8 @@ import { spawn } from 'node:child_process'
 import { execFileSync } from 'node:child_process'
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs'
 import { dirname, join } from 'node:path'
+import { Failure } from '../failure.ts'
+import { signingOff, type SandboxPlan } from './sandbox.ts'
 import type { Agent, ExitKind, Parsed, PermissionMode } from './agents.ts'
 import { idleWatch } from './idle.ts'
 import { agentLogs } from './logs.ts'
@@ -21,6 +23,8 @@ export type RunRequest = {
   permissionMode?: PermissionMode
   /** Folders beside `cwd` the agent must be able to write: the board's, so its own `mu` commands work in a sandbox. */
   writable?: string[]
+  /** What a `sandboxed` run is allowed; its `env` is added to the agent's environment. */
+  sandbox?: SandboxPlan
   /** Load the person's whole agent setup instead of the lean one. */
   full?: boolean
   model?: string
@@ -81,6 +85,13 @@ export function agentEnv(agent: Agent, request: Pick<RunRequest, 'env' | 'envAll
   return { ...env, ...request.env }
 }
 
+/** What a sandboxed agent's environment holds: the plan's, then signing turned off on top of the whole. */
+const sandboxEnv = (env: Record<string, string>, plan: SandboxPlan) => {
+  // NODE_OPTIONS is the one the plan adds to rather than replaces: the run's own may carry flags it needs.
+  const all = { ...env, ...plan.env, ...(env.NODE_OPTIONS && plan.env.NODE_OPTIONS ? { NODE_OPTIONS: `${env.NODE_OPTIONS} ${plan.env.NODE_OPTIONS}` } : {}) }
+  return { ...all, ...signingOff(all) }
+}
+
 export function ensureWorktree(cwd: string, worktree: NonNullable<RunRequest['worktree']>) {
   if (existsSync(join(cwd, '.git'))) return
   mkdirSync(dirname(cwd), { recursive: true })
@@ -89,6 +100,9 @@ export function ensureWorktree(cwd: string, worktree: NonNullable<RunRequest['wo
 
 /** Runs an agent to its end in its own process group, and says how it ended. */
 export function runLocal(request: RunRequest): { pid: number; done: Promise<RunResult>; stop(): void } {
+  const sandboxed = request.permissionMode === 'sandboxed'
+  if (sandboxed && !request.agent.sandboxes) throw new Failure('sandbox_unsupported', `${request.agent.name} can't run sandboxed: muster only knows how to confine Claude Code and Codex.`, { hint: 'Run it with the default permissions, or pick one of those agents.' })
+  if (sandboxed && !request.sandbox) throw new Failure('sandbox_unsupported', 'A sandboxed run needs a sandbox plan.')
   if (request.worktree) ensureWorktree(request.cwd, request.worktree)
   if (request.keepLogsMs !== undefined) pruneLogs(dirname(request.logDir), request.keepLogsMs, (request.now ?? Date.now)())
   // A log is everything the agent printed, and so everything it read: its owner's alone, whatever the folder above allows.
@@ -97,8 +111,8 @@ export function runLocal(request: RunRequest): { pid: number; done: Promise<RunR
   const stdoutPath = join(request.logDir, 'stdout.log')
   const stderrPath = join(request.logDir, 'stderr.log')
   const logs = agentLogs(stdoutPath, stderrPath)
-  const { bin, args } = request.agent.command({ permissionMode: request.permissionMode ?? 'safe', ...(request.full ? { full: true } : {}), ...(request.writable ? { writable: request.writable } : {}), ...(request.resume ? { resume: request.resume } : {}), ...(request.model ? { model: request.model } : {}) })
-  const child = spawn(bin, args, { cwd: request.cwd, env: agentEnv(request.agent, request), stdio: 'pipe', detached: true })
+  const { bin, args } = request.agent.command({ permissionMode: request.permissionMode ?? 'safe', ...(request.full ? { full: true } : {}), ...(request.writable ? { writable: request.writable } : {}), ...(request.sandbox ? { sandbox: request.sandbox } : {}), ...(request.resume ? { resume: request.resume } : {}), ...(request.model ? { model: request.model } : {}) })
+  const child = spawn(bin, args, { cwd: request.cwd, env: sandboxed ? sandboxEnv(agentEnv(request.agent, request), request.sandbox!) : agentEnv(request.agent, request), stdio: 'pipe', detached: true })
   logs.attach(child)
   child.stdin!.on('error', () => {})
   child.stdin!.end(request.prompt)

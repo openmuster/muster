@@ -516,3 +516,12 @@ describe('cloud runners', () => {
     expect(created).toBe(false)
   })
 })
+
+describe('a cloud run is never sandboxed by muster', () => {
+  it('its request does not accept the sandboxed permission mode', () => {
+    // A type test: `pnpm typecheck` fails if this stops being an error.
+    // @ts-expect-error a cloud sandbox is its own, and 'sandboxed' is a local mode
+    const request: Parameters<ReturnType<typeof vercel>['start']>[0]['permissionMode'] = 'sandboxed'
+    expect(request).toBe('sandboxed')
+  })
+})

@@ -131,6 +131,7 @@ agents
                                  a clone per task, on muster/<board>/<task>
        [--idle-timeout 30m|off]  stop an agent that prints nothing that long
        [--env K=V]... [--bypass-permissions] [--loop] [--budget <usd>]
+       [--sandbox [--allow-host <host>]...] [--trust-external]
        [--trust-check]           run a task's check: on a file board, or
                                  after a confined agent
        [--estimate]              say what the ready tasks may cost; start none
@@ -141,6 +142,8 @@ agents
   An agent that worked the task before resumes its session; --fresh won't.
   To pick one up by its ID: --resume <session>.
   Claude Code starts lean (a shell and files); --full loads your whole setup.
+  --sandbox runs Claude Code or Codex in its own sandbox on this machine.
+  On a task with outside text, bypass runs sandboxed unless --trust-external.
   run <id> --runner vercel|cloudflare|e2b --agent <a> [--repo <clone url>]
                                  the same, in a cloud sandbox
        [--safe]                  keep the agent's permission prompts on there

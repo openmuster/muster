@@ -11,7 +11,7 @@ import type { Host } from '../watch/host.ts'
 import { processStart } from '../process.ts'
 import { cursor, duration, GLOBAL, id, list, on, pairs, parse, str, type Flags, type Parsed, type Spec, distance } from './args.ts'
 import { findPage, pageText, readPages, searchDocs } from './docs.ts'
-import { dropClaim, heldClaim, keepClaim, type Holder } from './claims.ts'
+import { claimFolder, dropClaim, heldClaim, keepClaim, type Holder } from './claims.ts'
 import { eventLine, messageLines, outageText, reportText, shownState, span, taskRow, taskState, jsonText, terminalText, threadLines, who } from './format.ts'
 import { FAILING_PAUSE, clashWithWorkflows, daemonWorkflows, runDaemon } from '../daemon/daemon.ts'
 import { keepSecret, redact } from '../config/redact.ts'
@@ -37,7 +37,7 @@ import { PLAIN, painter, type Paint } from './colour.ts'
 import { DOCTOR_SPEC, doctor, doctorText } from './doctor.ts'
 import { JUDGE_SPEC, judgeCommand } from './judge.ts'
 import { addSpend, type Spend } from './spend.ts'
-import { mkdtempSync } from 'node:fs'
+import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { conformance } from '../conformance.ts'
 import { e2b } from '../runner/e2b.ts'
@@ -48,11 +48,13 @@ import { cpSync, existsSync, mkdirSync, readdirSync, realpathSync, renameSync, s
 import { basename } from 'node:path'
 import { inspect } from '../inspect/server.ts'
 import { spawn as spawnProcess } from 'node:child_process'
-import { AGENTS, generic, isSessionId } from '../runner/agents.ts'
-import { KEEP_LOGS_MS, agentEnv, runLocal } from '../runner/local.ts'
+import { AGENTS, generic, isSessionId, type Agent, type Unsandboxed } from '../runner/agents.ts'
+import { KEEP_LOGS_MS, agentEnv, ensureWorktree, runLocal } from '../runner/local.ts'
+import { boardHost, clonesOf, isThisMachine, liesIn, objectsOf, originsOf, removeAbsent, sandboxPlan, secretIn, watchAbsent, worktreesOf, type Removed, type SandboxPlan } from '../runner/sandbox.ts'
+import { outsideAuthors } from '../runner/outside.ts'
 import { CHECK_NEEDS_TRUST, CHECK_UNAVAILABLE, UNVERIFIED, UNVERIFIED_REPLY, verifyUntilDone } from '../runner/verify.ts'
 import { failIdle, idleTimeout } from '../runner/idle.ts'
-import { boardMark, closeTree, importBranch, importReason, listTrees, movedReason, movedRefs, openTreeOr, planTree, pruneTrees, refsOf, refuseWritableRoot, repoOf, type TreeRow, workspaceRoot } from '../runner/worktrees.ts'
+import { DEFAULT_ROOT, SIBLING_ROOT, boardMark, closeTree, importBranch, importReason, listTrees, movedReason, movedRefs, openTreeOr, planTree, pruneTrees, refsOf, refuseWritableRoot, repoOf, treeFolder, type TreePlan, type TreeRow, workspaceRoot } from '../runner/worktrees.ts'
 import { resolve as resolvePath } from 'node:path'
 import { http } from '../backend/http.ts'
 import { openBoard, whereOf } from './open.ts'
@@ -63,7 +65,7 @@ import { armInbound } from '../serve/inbound.ts'
 import { actorId, fileName, INVISIBLE, parseCause, profileName, WAKE_REFUSED, type ModelUsage } from '../model.ts'
 import { fileURLToPath } from 'node:url'
 import { homedir } from 'node:os'
-import { dirname, join, sep } from 'node:path'
+import { dirname, isAbsolute, join, sep } from 'node:path'
 
 export type Io = {
   out: (text: string) => void
@@ -1027,7 +1029,7 @@ const commands: Record<string, Command> = {
   },
 
   run: {
-    spec: { value: ['agent', 'cwd', 'worktree', 'branch', 'base', 'worktree-root', 'model', 'timeout', 'idle-timeout', 'lease', 'ready', 'wait', 'resume', 'budget', 'runner', 'repo', 'by', 'template'], many: ['label', 'from', 'env'], bool: ['bypass-permissions', 'safe', 'loop', 'fresh', 'full', 'detach', 'no-install', 'push', 'estimate', 'trust-check', 'task-worktree'] },
+    spec: { value: ['agent', 'cwd', 'worktree', 'branch', 'base', 'worktree-root', 'model', 'timeout', 'idle-timeout', 'lease', 'ready', 'wait', 'resume', 'budget', 'runner', 'repo', 'by', 'template'], many: ['label', 'from', 'env', 'allow-host'], bool: ['bypass-permissions', 'safe', 'loop', 'fresh', 'full', 'detach', 'no-install', 'push', 'estimate', 'trust-check', 'task-worktree', 'sandbox', 'trust-external'] },
     async run(run, parsed) {
       // Checked here, on what was typed: a cloud worker passes its flags on to each task it runs by ID.
       refuseByWithoutReady(parsed)
@@ -2137,6 +2139,35 @@ async function heldImport(run: Run, me: Holder, task: number, token: string, bro
   return true
 }
 
+/** The hold a task gets when its sandboxed run made a `commondir` in its git folder: see `heldCommondir`. */
+const COMMONDIR_CREATED = 'commondir_created'
+
+/** Why a task is held as `commondir_created`, for its hold or its thread: a fixed phrase that names no folder. */
+const commondirReason = (held: boolean, removed: boolean) => {
+  const said = `run made a commondir file in its git folder, which points git at the config and hooks of a folder the run chose. muster ${removed ? 'removed it' : "couldn't remove it"}, and ran no git and no check there after it`
+  return (held ? `its ${said}: look at what the run left, then unblock it` : `This task's ${said}: look at what the run left.`).slice(0, 900)
+}
+
+/**
+ * Holds a task whose sandboxed run made what its plan saw absent (`absent`: a `commondir` in its git folder, which the Linux sandbox
+ * can't stop), with kind `commondir_created`, as heldRefs does. Asked once the agent exits, before muster runs any git or check for
+ * the run, with what the watcher removed since the agent started (`seen`, see watchAbsent): what is there now is removed without
+ * following a link, nothing is brought in, and the task's worktree is kept. The thread gets a fixed reason, and only this machine's
+ * stderr gets the path, with why it couldn't be removed, when it couldn't.
+ */
+async function heldCommondir(run: Run, me: Holder, task: number, token: string, plan: SandboxPlan | undefined, seen: Removed[]): Promise<boolean> {
+  // Each path once, as it was last found: one the watcher couldn't remove may be gone now.
+  const made = [...new Map([...seen, ...(plan ? removeAbsent(plan) : [])].map((each) => [each.path, each])).values()]
+  if (!made.length) return false
+  const removed = made.every((each) => each.left === undefined)
+  const held = await run.team.taskBlock({ id: task, token, kind: COMMONDIR_CREATED, reason: commondirReason(true, removed) }).then(() => true, () => false)
+  if (held) dropClaim(me, task)
+  else await run.team.reply({ to: task, text: commondirReason(false, removed) }).catch(() => {})
+  const paths = made.map((each) => (each.left ? `${each.path}: not removed, ${redact(each.left)}` : each.path))
+  run.io.err(`${held ? 'blocked' : 'warning'}  #${task}  ${commondirReason(held, removed)}\n         ${paths.join('\n         ')}`)
+  return true
+}
+
 /**
  * Completes a task in a task workspace that waits only on its import: once the refs check passes and the branch
  * is in (`refsMoved`, which holds the task otherwise), its runner answers with the verifier. A task with a
@@ -2248,17 +2279,21 @@ function realish(path: string): string {
 }
 
 /**
- * Refuses, before anything is claimed, a confined run on a board whose folder holds what muster runs or trusts outside the agent's
- * sandbox: muster's config folder (`board.ts`, the module `mu serve` and `mu daemon` run, `workflows.json`, `keys/`), the home
- * folder, and what `also` names (the module `MUSTER_MODULE` names, and with `--task-worktree` the repository, which only muster
- * writes). The agent may write the board's folder, and so all of those.
+ * What a board's folder holds that muster runs or trusts outside a confined agent's sandbox, and the agent may then write: muster's
+ * config folder (`board.ts`, the module `mu serve` and `mu daemon` run, `workflows.json`, `keys/`), the home folder, and what `also`
+ * names (the module `MUSTER_MODULE` names, and with `--task-worktree` the repository, which only muster writes). None, undefined.
  */
-function refuseHostFolder(boardDir: string, also: readonly (string | undefined)[]): void {
+function hostHeld(boardDir: string, also: readonly (string | undefined)[]): string | undefined {
   const folder = realish(resolvePath(boardDir))
-  const held = [configDir(), homedir(), ...also.filter((path): path is string => path !== undefined)].find((path) => {
+  return [configDir(), homedir(), ...also.filter((path): path is string => path !== undefined)].find((path) => {
     const real = realish(resolvePath(path))
     return real === folder || real.startsWith(folder.endsWith(sep) ? folder : folder + sep)
   })
+}
+
+/** Refuses, before anything is claimed, a confined run on a board whose folder holds what `hostHeld` looks for. */
+function refuseHostFolder(boardDir: string, also: readonly (string | undefined)[]): void {
+  const held = hostHeld(boardDir, also)
   if (held === undefined) return
   throw new Failure('board_folder_unsafe', `The board's folder ${boardDir} holds ${held}, which a confined agent may then write, and muster runs or trusts it outside the agent's sandbox.`, { hint: 'Keep the board in a folder of its own: --dir <dir> or MUSTER_DIR.', exit: 2 })
 }
@@ -2269,23 +2304,149 @@ async function runAgent(run: Run, parsed: Parsed, onKind?: (kind: string) => voi
   const agent = named !== undefined ? AGENTS[named] : parsed.rest.length ? generic(parsed.rest[0]!, parsed.rest.slice(1)) : undefined
   if (!agent) throw misuse('unknown_agent', named ? `No agent "${named}".` : 'Name an agent: --agent claude, --agent codex, or a command after "--".', `Known agents: ${Object.keys(AGENTS).join(', ')}.`)
   const where = str(parsed.flags, 'runner') ?? 'local'
+  const sandboxed = on(parsed.flags, 'sandbox')
+  const allowHost = list(parsed.flags, 'allow-host')
+  if (sandboxed && where !== 'local') throw misuse('unknown_flag', `--sandbox is for a run on this machine, and this run is on ${where}.`, 'A cloud runner is a sandbox already: leave --sandbox out.')
+  if (allowHost.length && where !== 'local') throw misuse('unknown_flag', `--allow-host is for a sandboxed run on this machine, and this run is on ${where}.`, 'A cloud runner has its own network rules: leave --allow-host out.')
+  if (on(parsed.flags, 'trust-external') && where !== 'local') throw misuse('unknown_flag', `--trust-external keeps bypass for a run on this machine, and this run is on ${where}.`, "A cloud runner's sandbox is the boundary there: leave --trust-external out.")
   const idleMs = idleTimeout(str(parsed.flags, 'idle-timeout'), run.io.env.MUSTER_IDLE_TIMEOUT, agent, where)
-  const planned = planTree({ on: on(parsed.flags, 'task-worktree'), cwd: resolvePath(str(parsed.flags, 'cwd') ?? process.cwd()), where, worktree: str(parsed.flags, 'worktree'), base: str(parsed.flags, 'base'), root: str(parsed.flags, 'worktree-root') ?? run.io.env.MUSTER_WORKTREE_ROOT, boardDir: boardDirOf(run) })
+  const treeRootFlag = str(parsed.flags, 'worktree-root') ?? run.io.env.MUSTER_WORKTREE_ROOT
+  const planned = planTree({ on: on(parsed.flags, 'task-worktree'), cwd: resolvePath(str(parsed.flags, 'cwd') ?? process.cwd()), where, worktree: str(parsed.flags, 'worktree'), base: str(parsed.flags, 'base'), root: treeRootFlag, boardDir: boardDirOf(run) })
   // Checked before the board is asked anything: starting a sandbox needs only where the board is.
   if (where !== 'local') return runInCloud(run, parsed, where, agent)
   // These are about a sandbox: on this machine they would do nothing, so they are refused, not ignored.
   const cloudOnly = (['repo', 'template', 'push', 'detach', 'no-install'] as const).find((flag) => (flag === 'repo' || flag === 'template' ? str(parsed.flags, flag) !== undefined : on(parsed.flags, flag)))
   if (cloudOnly) throw misuse(cloudOnly === 'push' ? 'push_unsupported' : 'unknown_flag', `--${cloudOnly} is for a cloud runner, and this run is on this machine.`, 'Add --runner vercel, --runner cloudflare or --runner e2b, or leave it out.')
+  if (allowHost.length && !sandboxed) throw misuse('allow_host_needs_sandbox', '--allow-host names a host the sandbox may reach, and there is no sandbox.', "Add --sandbox: without it the agent's network isn't limited.")
   const me = await run.team.whoami()
-  // A sandboxed agent writes the board's file and its own claim: both must be in reach. Of the config folder it gets only the claims,
-  // not board.ts (the module `mu serve` and `mu daemon` run), workflows.json or keys/.
-  const granted = me.mode === 'file' ? [resolvePath(me.where, '..'), join(configDir(), 'claims')] : []
-  // Before the claim: a confined agent may write the board's folder, so it must not hold what muster runs or trusts outside the agent.
-  if (me.mode === 'file' && !on(parsed.flags, 'bypass-permissions')) refuseHostFolder(granted[0]!, [run.io.env.MUSTER_MODULE, planned?.repo])
-  for (const folder of granted) mkdirSync(folder, { recursive: true, mode: 0o700 })
-  // Before the claim: a confined agent that could write where task worktrees go could change another task's.
-  if (planned && !on(parsed.flags, 'bypass-permissions')) refuseWritableRoot(planned, granted)
   const cwd = resolvePath(str(parsed.flags, 'cwd') ?? process.cwd())
+  // A sandboxed agent settles its task with its own claim, which `mu` keeps in the config folder for any board, and on a board that is a file by writing the board's folder too:
+  // those must be in reach, and nothing else of the config folder (board.ts, workflows.json, keys/, the claims kept for other boards and principals).
+  const writable = me.mode === 'file' ? [resolvePath(me.where, '..'), claimFolder(me)] : [claimFolder(me)]
+  for (const folder of writable ?? []) mkdirSync(folder, { recursive: true, mode: 0o700 })
+  // Before the claim: a confined agent may write the board's folder, so it must not hold what muster runs or trusts outside the agent.
+  if (me.mode === 'file' && !on(parsed.flags, 'bypass-permissions')) refuseHostFolder(writable[0]!, [run.io.env.MUSTER_MODULE, planned?.repo])
+  if (sandboxed) {
+    if (on(parsed.flags, 'bypass-permissions')) throw misuse('sandbox_and_bypass', '--sandbox and --bypass-permissions ask for opposite things.')
+    if (on(parsed.flags, 'full')) throw misuse('sandbox_and_full', '--sandbox loads none of your Claude Code setup: leave --full out.')
+    // Checked before the claim. Only what --allow-host names is held to a pattern: the board's own host is what its address says.
+    for (const host of allowHost) if (!/^(\*\.)?[A-Za-z0-9.-]+$/.test(host)) throw misuse('invalid_host', `"${host}" isn't a host name.`, 'Give a name or address only, such as registry.npmjs.org or *.example.com: no scheme, port or path.')
+    if (!agent.sandboxes) throw misuse('sandbox_unsupported', '--sandbox needs an agent muster can sandbox.', 'Use --agent claude or --agent codex.')
+  }
+  // Before the claim: a confined agent may write the folders above, and task worktrees in one would be every task's agent's to change. Bypassed, it may write anything.
+  if (planned && !on(parsed.flags, 'bypass-permissions')) refuseWritableRoot(planned, writable)
+  // Where task worktrees go in this repository, which a sandbox locks where its agent may write: the default folders, this run's,
+  // and every task clone made from it. Only a sandbox needs them: --sandbox, or a bypassed run outside text sandboxes.
+  const roots = sandboxed || on(parsed.flags, 'bypass-permissions') ? treeRoots(cwd, treeRootFlag, writable, str(parsed.flags, 'worktree')) : []
+  // The cache folders a sandboxed run makes: before the claim for --sandbox, or after it when outside text sandboxes a bypassed run. Removed however the run ends.
+  const caches: string[] = []
+  try {
+    // The board's own host first: a sandboxed `mu` must reach it.
+    const ready = sandboxed ? sandboxFor(run, agent, cwd, writable, roots, [...boardHost(run.io.env.MUSTER_URL), ...allowHost], caches) : undefined
+    if (ready && 'secret' in ready) throw misuse('sandbox_cwd_has_secrets', `--sandbox can't open a working folder that holds your secrets (${ready.secret}).`, "Run it in the repository's folder: --cwd <repo>.")
+    if (ready && 'detail' in ready) throw new Failure('sandbox_unavailable', ready.message, { hint: ready.hint, next: ready.next })
+    return await runClaimed(run, parsed, agent, me, cwd, writable, ready?.plan, caches, { planned, idleMs, roots }, onKind, onCost)
+  } finally {
+    for (const cache of caches) rmSync(cache, { recursive: true, force: true })
+  }
+}
+
+/**
+ * Where a run's task worktrees go, when that lies in a folder the run lets a confined agent write (the board's folder, as for a board
+ * kept in the repository with `--dir ./.muster`, or its claims): one task's agent could then change another's worktree. And why, with
+ * no path, fit for a thread.
+ */
+function exposedRoot(planned: TreePlan | null, me: Holder, writable: string[] | undefined): { root: string; why: string } | undefined {
+  if (!planned || !writable?.length) return undefined
+  const root = workspaceRoot({ repo: planned.repo, boardDir: null, root: planned.root })
+  if (!liesIn(root, writable)) return undefined
+  const inside = liesIn(root, [claimFolder(me)]) ? 'the folder muster keeps its claims in' : "the board's folder"
+  return { root, why: `inside ${inside}, which a confined agent may write: one task's agent could change another's worktree` }
+}
+
+/**
+ * The folders task worktrees go in for the repository `cwd` is in, and the one `worktree` names (`--worktree`: a first round makes
+ * its worktree at `cwd` only after the claim, and a `cwd` already in another repository keeps that one's): both defaults, as which
+ * one a run takes depends on where its board is, and `root` when it is named; each task clone made from the repository, wherever it went, as an earlier run may have named
+ * another root; and the repository's linked worktrees, which a run in a clone doesn't see from there. In a task's clone, a
+ * repository of its own, those of the repository it was made from too, when that one confirms it
+ * (`originsOf`): they only ever add locks. Each repository is asked on its own, so one that fails
+ * costs only its own folders. None outside a repository but an absolute `root`.
+ */
+function treeRoots(cwd: string, root: string | undefined, writable: string[], worktree?: string): string[] {
+  // Each looked up on its own: a `cwd` not made yet, or a folder in no repository, costs only its own.
+  const here = [...new Set([cwd, ...(worktree !== undefined ? [resolvePath(worktree)] : [])].flatMap((from) => {
+    try {
+      return [repoOf(from)]
+    } catch {
+      return []
+    }
+  }))]
+  if (!here.length) return root && isAbsolute(root) ? [root] : []
+  const of = (repo: string): string[] => {
+    try {
+      return [...[DEFAULT_ROOT, SIBLING_ROOT, ...(root ? [root] : [])].map((one) => workspaceRoot({ repo, boardDir: null, root: one })), ...clonesOf(repo), ...worktreesOf(repo)]
+    } catch {
+      return []
+    }
+  }
+  const origin = (git: string): string[] => {
+    try {
+      return of(repoOf(git))
+    } catch {
+      return []
+    }
+  }
+  const found = here.flatMap((repo) => {
+    try {
+      return originsOf(repo, cwd, writable)
+    } catch {
+      // A hint that can't be read is no origin: the repository here keeps its own folders.
+      return []
+    }
+  })
+  return [...new Set([...here.flatMap(of), ...found.flatMap(origin)])]
+}
+
+/** Why a sandboxed run can't start here: its working folder holds a secret, or this machine (or the agent installed on it) can't be sandboxed. */
+type Unsandboxable = { secret: string } | Unsandboxed
+
+/**
+ * Makes a run's sandbox plan, once the folder the agent works in is known: with outside text in the thread, the folder `at` (a task
+ * worktree opened after the claim, or the working folder), what that folder grants beyond the run's own writable folders, and what
+ * it reads and doesn't write (the objects a task's clone borrows from the repository).
+ */
+type MakePlan = (outside: boolean, at: string, granted: string[], borrowed: string[]) => SandboxPlan
+
+/**
+ * Makes a sandboxed run ready on this machine: for --sandbox before the claim, or after it for a bypassed run outside text sandboxes.
+ * Checks its working folder holds no secret and that the agent can be sandboxed here, and says why not if not. Then it says on stderr
+ * why the run is sandboxed (`announce`, when it wasn't asked for) and what the sandbox leaves open, as the agent says, and makes the run's cache folder,
+ * which `caches` keeps for the caller to remove. The plan itself is made after the claim, once a worktree exists for git to be asked about.
+ */
+function sandboxFor(run: Run, agent: Agent, cwd: string, writable: string[] | undefined, roots: string[], hosts: string[], caches: string[], announce?: string): { plan: MakePlan } | Unsandboxable {
+  // Without this the plan drops the working folder from what the agent may read, and the run fails in a way that is hard to read.
+  const secret = secretIn(cwd, homedir(), configDir())
+  if (secret) return { secret }
+  const env = agentEnv(agent, { env: {}, envAllow: [] }, run.io.env)
+  const cant = agent.cantSandbox?.(env)
+  if (cant) return cant
+  if (announce) run.io.err(announce)
+  const loopback = boardHost(run.io.env.MUSTER_URL).find(isThisMachine)
+  if (loopback) run.io.err(`network  the agent can reach every port on ${loopback}, not only the board's`)
+  for (const line of agent.sandboxNotes?.({ hosts, path: env.PATH ?? '', home: homedir() }) ?? []) run.io.err(line)
+  const cache = mkdtempSync(join(tmpdir(), 'muster-cache-'))
+  caches.push(cache)
+  // With outside text in the thread, the instruction files at the folder's root are locked too.
+  return { plan: (outside, at, granted, borrowed) => sandboxPlan({ cwd: at, home: homedir(), path: env.PATH ?? '', config: configDir(), writable: [...(writable ?? []), ...granted], cache, hosts, hiddenEnv: agent.model ? [agent.model.keyEnv] : [], outside, treeRoots: roots, readable: borrowed }) }
+}
+
+/**
+ * Claims the task and runs the agent on it to the end, in the plan's sandbox when there is one. `caches` takes the cache folder of a
+ * run that outside text sandboxes here, for the caller to remove.
+ */
+async function runClaimed(run: Run, parsed: Parsed, agent: Agent, me: Holder, cwd: string, writable: string[] | undefined, makePlan: MakePlan | undefined, caches: string[], how: { planned: TreePlan | null; idleMs: number; roots: string[] }, onKind?: (kind: string) => void, onCost?: (cost: number) => void): Promise<number> {
+  const { planned, idleMs, roots } = how
   const worktree = str(parsed.flags, 'worktree')
   const verifier = newVerifier()
   // For a task workspace, the import is part of finishing: the agent's `complete` leaves the task verifying until it is in.
@@ -2300,10 +2461,69 @@ async function runAgent(run: Run, parsed: Parsed, onKind?: (kind: string) => voi
     run.io.err(`failed   #${task}  ${unfilled}`)
     return 1
   }
+  // What goes wrong before the agent starts gives the task back, so it is taken again later rather than held until its lease runs out.
+  const giveBack = async (error: unknown): Promise<never> => {
+    await run.team.taskRelease({ id: task, token }).catch(() => {})
+    dropClaim(me, task)
+    throw error
+  }
+  // Text synced in from another platform, or posted by an inbound webhook, is instructions no one on the board wrote. It is looked
+  // for only where it changes how the agent runs: a bypass not trusted with it, a sandbox, or a command muster can't sandbox, which
+  // is warned of unless the text is trusted.
+  // Inside a cloud runner, the runner's sandbox is the boundary: one that says which it is (MUSTER_RUNNER), or an older one that only
+  // says it is a sandbox (IS_SANDBOX=1).
+  const bypass = on(parsed.flags, 'bypass-permissions')
+  const trusted = on(parsed.flags, 'trust-external')
+  const inRunner = Boolean(run.io.env.MUSTER_RUNNER) || run.io.env.IS_SANDBOX === '1'
+  const asks = !inRunner && ((!agent.sandboxes && !trusted) || makePlan !== undefined || (bypass && !trusted))
+  const authors = asks ? await outsideAuthors(run.team, task).catch(giveBack) : []
+  // Outside text makes a bypassed run a sandboxed one: confined, the agent may write the board's folder, and task worktrees there would
+  // be every task's agent's to change. Held before its worktree is made; the thread gets why, and this machine where.
+  const switched = authors.length > 0 && agent.sandboxes && bypass && !trusted
+  // A switched run that can't be sandboxed as it should is held, never released: taken again, it would meet the same machine. Held,
+  // it waits for a person, who can run it with --trust-external. The thread is read by everyone on it and may be synced elsewhere:
+  // it gets why, and only this machine's stderr gets where.
+  const hold = async (why: string, path?: string): Promise<number> => {
+    const reason = `its thread has text from ${authors[0]}, and ${why}`.slice(0, 900)
+    await run.team.taskBlock({ id: task, token, kind: 'sandbox_unavailable', reason }).catch(giveBack)
+    dropClaim(me, task)
+    run.io.err(`blocked  #${task}  ${reason}${path ? `\n         ${path}` : ''}`)
+    return 1
+  }
+  const exposed = switched ? exposedRoot(planned, me, writable) : undefined
+  if (exposed) return hold(`the task worktrees would go ${exposed.why}. Run it with --trust-external, or put them elsewhere with --worktree-root <dir>.`, exposed.root)
+  // Confined now, the agent may write the board's folder: one that holds what muster runs or trusts outside the agent is held, as --sandbox refuses it.
+  const unsafe = switched && run.team.backend.kind === 'file' && writable?.[0] ? hostHeld(writable[0], [run.io.env.MUSTER_MODULE, planned?.repo]) : undefined
+  if (unsafe) return hold("its board's folder holds what muster runs or trusts outside the agent's sandbox. Run it with --trust-external, or keep the board in a folder of its own.", unsafe)
+  // The folder a sandboxed run's task worktree goes in is checked before it is made, as --sandbox checked only its working folder,
+  // before the claim: a clone made in a secret folder would be the one every later run of the task picks up.
+  const future = (makePlan || switched) && planned ? treeFolder(planned.repo, boardMark(me.where), task, planned.root) : undefined
+  const secret = future ? secretIn(future, homedir(), configDir()) : undefined
+  if (secret && makePlan) return giveBack(misuse('sandbox_cwd_has_secrets', `--sandbox can't open a working folder that holds your secrets (${secret}).`, 'Give the task worktrees another folder: --worktree-root <dir>.'))
+  if (secret) return hold(`its working folder holds secrets, which a sandbox can't open. Run it with --trust-external, or put its task worktrees elsewhere with --worktree-root <dir>.`, secret)
+  let plan = makePlan
+  // A switched run is made ready before its task worktree is made, so a task held here leaves no clone behind. The folder it is
+  // checked for is the one its worktree goes in, which openTreeOr makes or picks up at that path.
+  if (switched) {
+    const from = `${authors[0]}${authors.length > 1 ? ` and ${authors.length - 1} more` : ''}`
+    // Its network is the board's host alone: --allow-host is for --sandbox.
+    let ready: ReturnType<typeof sandboxFor>
+    try {
+      ready = sandboxFor(run, agent, future ?? cwd, writable, roots, boardHost(run.io.env.MUSTER_URL), caches, `sandboxed #${task}  its thread has text from ${from}; --trust-external runs it as asked`)
+    } catch (error) {
+      return giveBack(error)
+    }
+    if ('secret' in ready) return hold("its working folder holds secrets, which a sandbox can't open. Run it with --trust-external, or in the repository's folder.", ready.secret)
+    if (!('plan' in ready)) return hold(`this machine can't sandbox ${agent.name}: ${ready.detail}. Run it with --trust-external, or where it can be sandboxed.`)
+    // Confined now, the agent can change what a check later runs outside the sandbox: the check is asked for trust as for any confined run.
+    if (await refusedCheck(run, me, claimed.task, token, { confined: true, trusted: trustsChecks(run, parsed) })) return 1
+    plan = ready.plan
+  }
   // A task worktree of its own, made or picked up after the claim, so two runs never make one for one task.
   const tree = planned ? await openTreeOr(planned, task, me.where, { hold: (reason, detail) => heldTree(run, me, task, token, reason, detail), release: () => run.team.taskRelease({ id: task, token }).then(() => dropClaim(me, task)) }) : null
   if (tree === false) return 1
   const at = tree?.path ?? cwd
+  if (authors.length && !agent.sandboxes) run.io.err(`warning  #${task}  its thread has text from ${authors[0]}, and ${agent.name} runs unsandboxed`)
   // What the run must leave as it was, compared after each run of the agent and before each check and verdict,
   // whatever the agent's own sandbox allowed; then the branch is brought in from the clone, its objects checked.
   // Once either fails, the task is held, and nothing more is answered.
@@ -2314,7 +2534,12 @@ async function runAgent(run: Run, parsed: Parsed, onKind?: (kind: string) => voi
   // its branch is not brought in.
   let passed = false
   const pastUs = async () => !passed && (lost || (await run.team.task(task).then((now) => now?.state === 'completed', () => false)))
-  const refsMoved = async () => (moved ||= refsBefore && tree && planned ? (await heldRefs(run, me, task, token, movedRefs(planned.repo, refsBefore))) || (!(await pastUs()) && (await heldImport(run, me, task, token, () => importBranch(planned.repo, tree)))) : false)
+  // First of all, in any sandboxed run: a `commondir` the agent made in its git folder where the plan saw none (the Linux sandbox
+  // can't stop that) would point the git muster runs there, and the check, at a config the agent chose. One the watcher removed
+  // since the agent started is in `seen`. Such a run exits non-zero.
+  let planted = false
+  const seen: Removed[] = []
+  const refsMoved = async () => (moved ||= (planted ||= await heldCommondir(run, me, task, token, sandbox, seen)) || (refsBefore && tree && planned ? (await heldRefs(run, me, task, token, movedRefs(planned.repo, refsBefore))) || (!(await pastUs()) && (await heldImport(run, me, task, token, () => importBranch(planned.repo, tree)))) : false))
   const leaseS = (Date.parse(claimed.task.claim!.until) - Date.now()) / 1000
   const env: Record<string, string> = { MUSTER_TASK: String(task), ...(me.profile ? { MUSTER_PROFILE: me.profile } : {}), ...pairs(list(parsed.flags, 'env'), 'env') }
   // With the board's address goes what its owner said of the network it is on, or the agent's own mu would refuse it,
@@ -2327,18 +2552,31 @@ async function runAgent(run: Run, parsed: Parsed, onKind?: (kind: string) => voi
   if (asked !== undefined && !isSessionId(asked)) throw misuse('invalid_session', `"${asked}" isn't a session ID.`)
   // The label is one anyone who may label can set: a value that isn't shaped like an ID is ignored, never passed on.
   const remembered = on(parsed.flags, 'fresh') || before.agent !== agent.name || !isSessionId(before.session) ? undefined : before.session
-  const start = (resume: string | undefined, again?: string) => runLocal({
+  const requested = worktree ? { repo: resolvePath(worktree), branch: str(parsed.flags, 'branch') ?? `task-${task}` } : undefined
+  // A plan asks git about the folder, so a first round's worktree is made before it.
+  if (requested && plan) ensureWorktree(at, requested)
+  // A plan that can't be made (git can't expand an include in the folder's config) stops the run before the agent starts.
+  let sandbox: SandboxPlan | undefined
+  try {
+    sandbox = plan?.(authors.length > 0, at, tree ? tree.writable : [], tree && planned ? objectsOf(planned.repo) : [])
+  } catch (error) {
+    return giveBack(error)
+  }
+  const launch = (resume: string | undefined, again?: string) => runLocal({
     agent,
     prompt: agentPrompt(task, me.profile, claimed.task.rounds) + (tree ? `\nYou are in a git clone of your own, on branch ${tree.branch}: commit your work there, as only what is committed is kept on the branch.` : '') + (again ? `\n${again}` : ''),
     cwd: at,
-    ...(worktree ? { worktree: { repo: resolvePath(worktree), branch: str(parsed.flags, 'branch') ?? `task-${task}` } } : {}),
+    ...(requested ? { worktree: requested } : {}),
     env,
     // Names a runner gave for this place: what the sandbox set that the agent must still see.
     envAllow: (run.io.env.MUSTER_AGENT_ENV ?? '').split(',').filter((name) => /^[A-Z][A-Z0-9_]*$/.test(name)),
-    permissionMode: on(parsed.flags, 'bypass-permissions') ? 'bypass' : 'safe',
-    ...(on(parsed.flags, 'full') ? { full: true } : {}),
-    // A sandboxed agent settles its task by writing the board's file and its own claim: both must be in reach, and nothing else of the config folder.
-    ...(me.mode === 'file' || tree ? { writable: [...granted, ...(tree?.writable ?? [])] } : {}),
+    permissionMode: sandbox ? 'sandboxed' : bypass ? 'bypass' : 'safe',
+    ...(sandbox ? { sandbox } : {}),
+    // A sandboxed run is always lean: --full is refused with --sandbox, and dropped when outside text sandboxes a run.
+    ...(on(parsed.flags, 'full') && !sandbox ? { full: true } : {}),
+    // A sandboxed agent settles its task with its own claim, and on a board that is a file by writing the board's folder: those must be in reach, and nothing else of the config folder (board.ts, workflows.json, keys/).
+    // In a task worktree, the agent also writes its own clone.
+    ...(writable || tree ? { writable: [...(writable ?? []), ...(tree ? tree.writable : [])] } : {}),
     ...(str(parsed.flags, 'model') ? { model: str(parsed.flags, 'model')! } : {}),
     ...(resume ? { resume } : {}),
     logDir: join(configDir(), 'runs', `${task}-${Date.now()}`),
@@ -2347,118 +2585,145 @@ async function runAgent(run: Run, parsed: Parsed, onKind?: (kind: string) => voi
     ...(idleMs ? { idleMs, onIdleWarning: (silent: number) => run.io.err(`warning  #${task}  ${agent.name} has printed nothing for ${span(silent)}: it is stopped at ${span(idleMs)}`) } : {}),
     signal: run.io.stop,
   })
-  const started = start(asked ?? remembered)
-  let lost = false
-  // A check still running when the claim is lost is stopped: its verdict would be for someone else's claim.
-  const lostClaim = new AbortController()
-  const renewing = setInterval(
-    () => {
-      run.team.taskRenew({ id: task, token, lease: Math.max(30, Math.round(leaseS)) }).catch((error: unknown) => {
-        // The agent settling its own task ends the claim too: that isn't a loss.
-        if (error instanceof Failure && error.reason === 'claim_lost') {
-          lost = true
-          lostClaim.abort()
-        }
-      })
-    },
-    Math.max(10_000, (leaseS * 1000) / 3),
-  )
-  // What the agent's runs before the last one spent: the last run's is added once the run is over.
-  let costBefore = 0
-  let tokensBefore = 0
-  let result = await started.done
-  // A session remembered from a label may live only where the agent last ran, such as a cloud sandbox that is
-  // gone: it is forgotten, and the agent starts again fresh under the same claim, so the task loses no attempt.
-  // A session asked for by --resume is not second-guessed: that run fails, and says why.
-  if (result.kind === 'bad_resume' && asked === undefined && remembered !== undefined && !run.io.stop.aborted) {
-    await run.team.label({ id: task, unset: ['session', 'agent'] }).catch(() => {})
-    if (result.parsed.costUsd !== undefined) {
-      costBefore += result.parsed.costUsd
-      onCost?.(result.parsed.costUsd)
-    }
-    if (result.parsed.usage) tokensBefore += result.parsed.usage.input + result.parsed.usage.output
-    result = await start(undefined).done
+  // From the agent's first start until muster's own steps for the run are over (the refs check, the import, the check, the clone
+  // closed), a `commondir` the agent made is removed the moment it is seen, and an agent still running is stopped: on Linux, git a
+  // person runs in that repository meanwhile, such as a shell prompt's, would follow it.
+  let current: ReturnType<typeof launch> | undefined
+  const unwatch = sandbox ? watchAbsent(sandbox, (made) => (seen.push(...made), current?.stop())) : () => {}
+  const start = (resume: string | undefined, again?: string) => {
+    const running = launch(resume, again)
+    current = running
+    // An agent that has exited is never signalled again: its process group's ID may be another's by then.
+    void running.done.then(() => {
+      if (current === running) current = undefined
+    })
+    return running
   }
-  if (await refsMoved()) clearInterval(renewing)
-  // A task with a check is verifying once the agent says done: the check runs here, under this claim, and a fail sends the agent back.
-  const checked = await verifyUntilDone({
-    guard: async () => !(await refsMoved()),
-    expected: claimed.task.check,
-    team: run.team, task, token, verifier, epoch: claimed.task.claim!.epoch, cwd: at, env: agentEnv(agent, { env, envAllow: (run.io.env.MUSTER_AGENT_ENV ?? '').split(',').filter((name) => /^[A-Z][A-Z0-9_]*$/.test(name)) }),
-    signal: AbortSignal.any([run.io.stop, lostClaim.signal]), run: result, describe: (ran) => ({ kind: ran.kind, log: ran.stdoutPath }),
-    again: async (attempt, attempts) => {
+  let lost = false
+  try {
+    const started = start(asked ?? remembered)
+    // A check still running when the claim is lost is stopped: its verdict would be for someone else's claim.
+    const lostClaim = new AbortController()
+    const renewing = setInterval(
+      () => {
+        run.team.taskRenew({ id: task, token, lease: Math.max(30, Math.round(leaseS)) }).catch((error: unknown) => {
+          // The agent settling its own task ends the claim too: that isn't a loss.
+          if (error instanceof Failure && error.reason === 'claim_lost') {
+            lost = true
+            lostClaim.abort()
+          }
+        })
+      },
+      Math.max(10_000, (leaseS * 1000) / 3),
+    )
+    // What the agent's runs before the last one spent: the last run's is added once the run is over.
+    let costBefore = 0
+    let tokensBefore = 0
+    let result = await started.done
+    // A session remembered from a label may live only where the agent last ran, such as a cloud sandbox that is
+    // gone: it is forgotten, and the agent starts again fresh under the same claim, so the task loses no attempt.
+    // A session asked for by --resume is not second-guessed: that run fails, and says why.
+    if (result.kind === 'bad_resume' && asked === undefined && remembered !== undefined && !run.io.stop.aborted) {
+      await run.team.label({ id: task, unset: ['session', 'agent'] }).catch(() => {})
       if (result.parsed.costUsd !== undefined) {
         costBefore += result.parsed.costUsd
         onCost?.(result.parsed.costUsd)
       }
       if (result.parsed.usage) tokensBefore += result.parsed.usage.input + result.parsed.usage.output
-      // Its `mu tasks complete` let go of the kept claim: kept again, the agent's next try settles with it.
-      keep(run, me, task, { token, until: new Date(Date.now() + leaseS * 1000).toISOString() })
-      // The same session picked up, so the agent remembers what it did and reads what the check said.
-      result = await start(isSessionId(result.parsed.sessionId) ? result.parsed.sessionId : undefined, sendBack(task, attempt, attempts)).done
-      return result
-    },
-  })
-  if (checked.stopped && !lost) result = { ...result, kind: 'stopped' }
-  passed ||= checked.passed === true
-  // Only a task claimed with no check waits on its import alone: one whose check was taken away was held above.
-  if (tree && !checked.stopped && claimed.task.check === null) passed ||= await passImport(run, task, token, verifier, claimed.task.claim!.epoch, refsMoved)
-  await refsMoved()
-  clearInterval(renewing)
-  onKind?.(checked.hold ?? result.kind)
-  if (result.parsed.costUsd !== undefined) onCost?.(result.parsed.costUsd)
-  // What the judge's model used is the task's spend too: its tokens always, its dollars when the judge knew them.
-  const judged = spendOf(checked.used)
-  if (judged.cost !== undefined) onCost?.(judged.cost)
-  const after = await run.team.task(task)
-  const stillOurs = after?.state === 'claimed' && after.claim?.epoch === claimed.task.claim!.epoch
-  // A task that owed this runner a verdict and is completed without one is said, never taken as done: the clone is
-  // kept. Nor is a run that lost its claim ever done: on a board in a file, the agent may have written the loss.
-  const unverified = (lost || claimed.task.check !== null || tree !== null) && !passed && after?.state === 'completed'
-  if (unverified) {
-    if (!checked.unverified) await run.team.reply({ to: task, text: UNVERIFIED_REPLY }).catch(() => {})
-    run.io.err(`warning  #${task}  completed without this runner's verdict: see mu read ${task}`)
-  }
-  let outcome: string = unverified ? UNVERIFIED : lost && !passed ? 'claim_lost' : (after?.state ?? 'gone')
-  if (stillOurs) {
-    const settle = async () => {
-      // An agent that never started did no work: the task goes back, and nothing counts against it.
-      if (result.notStarted) return run.team.taskRelease({ id: task, token }).then(() => 'released')
-      if (result.kind === 'stopped') return run.team.taskRelease({ id: task, token }).then(() => 'released')
-      if (result.kind === 'idle_timeout') return failIdle(run.team, task, token, idleMs!).then(() => 'failed')
-      if (result.kind === 'quota' || result.kind === 'auth') {
-        return run.team.taskFail({ id: task, token, reason: `the agent stopped on ${result.kind === 'quota' ? 'a usage limit' : 'a sign-in error'}: ${result.parsed.error ?? 'see its log'}`.slice(0, 900), counts: false }).then(() => 'failed')
-      }
-      const why = result.kind === 'timeout' ? 'the agent ran out of time' : result.kind === 'ok' ? 'the agent ended without settling the task' : `the agent ended early (${result.kind}${result.code !== null ? `, exit ${result.code}` : ''})`
-      return run.team.taskFail({ id: task, token, reason: why }).then(() => 'failed')
+      result = await start(undefined).done
     }
-    outcome = await settle().catch(() => 'unsettled')
+    if (await refsMoved()) clearInterval(renewing)
+    // A task with a check is verifying once the agent says done: the check runs here, under this claim, and a fail sends the agent back.
+    const checked = await verifyUntilDone({
+      guard: async () => !(await refsMoved()),
+      expected: claimed.task.check,
+      team: run.team, task, token, verifier, epoch: claimed.task.claim!.epoch, cwd: at, env: agentEnv(agent, { env, envAllow: (run.io.env.MUSTER_AGENT_ENV ?? '').split(',').filter((name) => /^[A-Z][A-Z0-9_]*$/.test(name)) }),
+      signal: AbortSignal.any([run.io.stop, lostClaim.signal]), run: result, describe: (ran) => ({ kind: ran.kind, log: ran.stdoutPath }),
+      again: async (attempt, attempts) => {
+        if (result.parsed.costUsd !== undefined) {
+          costBefore += result.parsed.costUsd
+          onCost?.(result.parsed.costUsd)
+        }
+        if (result.parsed.usage) tokensBefore += result.parsed.usage.input + result.parsed.usage.output
+        // Its `mu tasks complete` let go of the kept claim: kept again, the agent's next try settles with it.
+        keep(run, me, task, { token, until: new Date(Date.now() + leaseS * 1000).toISOString() })
+        // The same session picked up, so the agent remembers what it did and reads what the check said.
+        result = await start(isSessionId(result.parsed.sessionId) ? result.parsed.sessionId : undefined, sendBack(task, attempt, attempts)).done
+        return result
+      },
+    })
+    if (checked.stopped && !lost) result = { ...result, kind: 'stopped' }
+    passed ||= checked.passed === true
+    // Only a task claimed with no check waits on its import alone: one whose check was taken away was held above.
+    if (tree && !checked.stopped && claimed.task.check === null) passed ||= await passImport(run, task, token, verifier, claimed.task.claim!.epoch, refsMoved)
+    await refsMoved()
+    clearInterval(renewing)
+    // How the agent's run ended, as told: one muster stopped for a `commondir` it made is that, not a stop a person asked for.
+    const kind: string = result.kind === 'stopped' && planted && !run.io.stop.aborted ? COMMONDIR_CREATED : result.kind
+    onKind?.(checked.hold ?? kind)
+    if (result.parsed.costUsd !== undefined) onCost?.(result.parsed.costUsd)
+    // What the judge's model used is the task's spend too: its tokens always, its dollars when the judge knew them.
+    const judged = spendOf(checked.used)
+    if (judged.cost !== undefined) onCost?.(judged.cost)
+    const after = await run.team.task(task)
+    const stillOurs = after?.state === 'claimed' && after.claim?.epoch === claimed.task.claim!.epoch
+    // A task that owed this runner a verdict and is completed without one is said, never taken as done: the clone is
+    // kept. Nor is a run that lost its claim ever done: on a board in a file, the agent may have written the loss.
+    const unverified = (lost || claimed.task.check !== null || tree !== null) && !passed && after?.state === 'completed'
+    if (unverified) {
+      if (!checked.unverified) await run.team.reply({ to: task, text: UNVERIFIED_REPLY }).catch(() => {})
+      run.io.err(`warning  #${task}  completed without this runner's verdict: see mu read ${task}`)
+    }
+    let outcome: string = unverified ? UNVERIFIED : lost && !passed ? 'claim_lost' : (after?.state ?? 'gone')
+    if (stillOurs) {
+      const settle = async () => {
+        // An agent that never started did no work: the task goes back, and nothing counts against it.
+        if (result.notStarted) return run.team.taskRelease({ id: task, token }).then(() => 'released')
+        // A stopped one goes back. One muster stopped for a `commondir` it made, whose hold didn't land, is failed below: its kind says so.
+        if (kind === 'stopped') return run.team.taskRelease({ id: task, token }).then(() => 'released')
+        if (result.kind === 'idle_timeout') return failIdle(run.team, task, token, idleMs!).then(() => 'failed')
+        if (result.kind === 'quota' || result.kind === 'auth') {
+          return run.team.taskFail({ id: task, token, reason: `the agent stopped on ${result.kind === 'quota' ? 'a usage limit' : 'a sign-in error'}: ${result.parsed.error ?? 'see its log'}`.slice(0, 900), counts: false }).then(() => 'failed')
+        }
+        const why = result.kind === 'timeout' ? 'the agent ran out of time' : result.kind === 'ok' ? 'the agent ended without settling the task' : `the agent ended early (${kind}${result.code !== null ? `, exit ${result.code}` : ''})`
+        return run.team.taskFail({ id: task, token, reason: why }).then(() => 'failed')
+      }
+      outcome = await settle().catch(() => 'unsettled')
+    }
+    if (tree && planned && !lost) {
+      const closed = closeTree(planned.repo, tree, outcome === 'completed' && !moved)
+      if (closed.detail) run.io.err(`warning  #${task}  ${redact(closed.detail)}`)
+      await run.team.reply({ to: task, text: closed.text }).catch(() => {})
+    }
+    dropClaim(me, task)
+    const labels: Record<string, string> = {}
+    // What this run spent is added to what the task's earlier runs spent, so a task run again after a hold keeps both.
+    const spend: Spend = {
+      ...(result.parsed.costUsd !== undefined || costBefore > 0 || judged.cost !== undefined ? { cost: costBefore + (result.parsed.costUsd ?? 0) + (judged.cost ?? 0) } : {}),
+      ...(result.parsed.usage || tokensBefore > 0 || judged.tokens > 0 ? { tokens: tokensBefore + (result.parsed.usage ? result.parsed.usage.input + result.parsed.usage.output : 0) + judged.tokens } : {}),
+    }
+    await addSpend(run.team, task, spend).catch((error: Error) => run.io.err(`warning  #${task}  what this run spent wasn't added to its labels: ${redact(error.message)}`))
+    // A run that couldn't resume names the session it couldn't find: that one is not remembered again.
+    if (result.parsed.sessionId && result.kind !== 'bad_resume') {
+      labels.session = result.parsed.sessionId
+      labels.agent = agent.name
+    }
+    // A session the agent no longer has is forgotten, so the next run starts fresh instead of failing the same way.
+    if (result.kind === 'bad_resume') await run.team.label({ id: task, unset: ['session', 'agent'] }).catch(() => {})
+    if (Object.keys(labels).length) await run.team.label({ id: task, set: labels }).catch(() => {})
+    const document = { task, outcome, kind, code: result.code, ...(result.parsed.sessionId ? { session: result.parsed.sessionId } : {}), ...(result.parsed.costUsd !== undefined ? { cost: result.parsed.costUsd } : {}), ...(result.parsed.usage ? { tokens: result.parsed.usage } : {}), ...(checked.used.length ? { judge: checked.used } : {}), log: result.stdoutPath, ...(lost ? { lost: true } : {}) }
+    print(run, document, () => [`${outcome}  #${task}  ${agent.name} ${kind}`, ...(spend.cost !== undefined ? [`cost   $${spend.cost.toFixed(4)}`] : []), `log    ${result.stdoutPath}`].join('\n'))
+    // A stop a person asked for (Ctrl-C, or SIGTERM) keeps its exit code, so --loop stops as they asked, even with a `commondir`
+    // seen as well: its hold stands.
+    if (kind === 'stopped') return stopCode(run.io.stop)
+    // A run that made a `commondir` fails, whether muster stopped its agent for it or the agent had exited.
+    if (planted) return 1
+    return outcome === 'completed' ? 0 : 1
+  } finally {
+    // Nothing sandboxed outlives the agent to make one later: Claude Code's Linux sandbox runs each command under bwrap with
+    // --new-session, --die-with-parent and --unshare-pid, so it goes with its command and with Claude Code.
+    unwatch()
   }
-  if (tree && planned && !lost) {
-    const closed = closeTree(planned.repo, tree, outcome === 'completed' && !moved)
-    if (closed.detail) run.io.err(`warning  #${task}  ${redact(closed.detail)}`)
-    await run.team.reply({ to: task, text: closed.text }).catch(() => {})
-  }
-  dropClaim(me, task)
-  const labels: Record<string, string> = {}
-  // What this run spent is added to what the task's earlier runs spent, so a task run again after a hold keeps both.
-  const spend: Spend = {
-    ...(result.parsed.costUsd !== undefined || costBefore > 0 || judged.cost !== undefined ? { cost: costBefore + (result.parsed.costUsd ?? 0) + (judged.cost ?? 0) } : {}),
-    ...(result.parsed.usage || tokensBefore > 0 || judged.tokens > 0 ? { tokens: tokensBefore + (result.parsed.usage ? result.parsed.usage.input + result.parsed.usage.output : 0) + judged.tokens } : {}),
-  }
-  await addSpend(run.team, task, spend).catch((error: Error) => run.io.err(`warning  #${task}  what this run spent wasn't added to its labels: ${redact(error.message)}`))
-  // A run that couldn't resume names the session it couldn't find: that one is not remembered again.
-  if (result.parsed.sessionId && result.kind !== 'bad_resume') {
-    labels.session = result.parsed.sessionId
-    labels.agent = agent.name
-  }
-  // A session the agent no longer has is forgotten, so the next run starts fresh instead of failing the same way.
-  if (result.kind === 'bad_resume') await run.team.label({ id: task, unset: ['session', 'agent'] }).catch(() => {})
-  if (Object.keys(labels).length) await run.team.label({ id: task, set: labels }).catch(() => {})
-  const document = { task, outcome, kind: result.kind, code: result.code, ...(result.parsed.sessionId ? { session: result.parsed.sessionId } : {}), ...(result.parsed.costUsd !== undefined ? { cost: result.parsed.costUsd } : {}), ...(result.parsed.usage ? { tokens: result.parsed.usage } : {}), ...(checked.used.length ? { judge: checked.used } : {}), log: result.stdoutPath, ...(lost ? { lost: true } : {}) }
-  print(run, document, () => [`${outcome}  #${task}  ${agent.name} ${result.kind}`, ...(spend.cost !== undefined ? [`cost   $${spend.cost.toFixed(4)}`] : []), `log    ${result.stdoutPath}`].join('\n'))
-  if (result.kind === 'stopped') return stopCode(run.io.stop)
-  return outcome === 'completed' ? 0 : 1
 }
 
 /** `mu worktrees`: the task worktrees of the repository here, and `prune` for those of tasks that are over. */
@@ -2817,7 +3082,7 @@ async function cloudTask(run: Run, parsed: Parsed, where: string, agent: (typeof
     agent: { ...agent, command: () => ({ bin: 'mu', args: inner }) },
     prompt: '',
     // A claim made for it here is the one it takes there: the claim's token, for this task alone.
-    env: { MUSTER_AGENT_ENV: passed.join(','), ...(held.claimToken ? { MUSTER_CLAIM_TOKEN: held.claimToken } : {}), ...(parseCause(run.io.env.MUSTER_CAUSE) ? { MUSTER_CAUSE: run.io.env.MUSTER_CAUSE! } : {}) },
+    env: { MUSTER_AGENT_ENV: passed.join(','), MUSTER_RUNNER: runner.name, ...(held.claimToken ? { MUSTER_CLAIM_TOKEN: held.claimToken } : {}), ...(parseCause(run.io.env.MUSTER_CAUSE) ? { MUSTER_CAUSE: run.io.env.MUSTER_CAUSE! } : {}) },
     board: { url, token },
     ...(modelKey ? { model: { key: modelKey } } : {}),
     ...(repo ? { repo, install: !on(parsed.flags, 'no-install') } : {}),

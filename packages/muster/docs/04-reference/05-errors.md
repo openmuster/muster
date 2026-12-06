@@ -198,7 +198,7 @@ claimed answers `task_ready`, with the claim to run first.
 | `not_a_repo` | `mu run --task-worktree` or `mu worktrees` in a folder that isn't in a git repository |
 | `unknown_base` | `--base` names no branch, tag or commit in the repository |
 | `worktree_taken` | A task's worktree folder is there already and isn't the clone muster made for it, a folder on the way to it is a link or isn't yours, or the branch `muster/<board>/<task>` is there and muster didn't make it for this board's task, or it doesn't start from `--base` |
-| `worktree_root_writable` | `mu run --task-worktree` without `--bypass-permissions`, when the folder task worktrees go in is inside one the agent is given, such as the board's. Pass `--worktree-root` outside it |
+| `worktree_root_writable` | `mu run --task-worktree` without `--bypass-permissions`, when the folder task worktrees go in is inside one the agent is given, such as the board's. No task was claimed. Pass `--worktree-root` outside it |
 | `board_folder_unsafe` | `mu run` without `--bypass-permissions` on a board in a file, when the board's folder holds muster's config folder, the home folder, the module `MUSTER_MODULE` names, or with `--task-worktree` the repository. The agent may write the board's folder, and muster runs or trusts those outside the agent. No task was claimed. Keep the board in a folder of its own: `--dir <dir>` or `MUSTER_DIR` |
 | `runner_not_installed` | The runner's package isn't installed |
 | `agent_token_missing` | A cloud run was started with no name for the agent and no token made for it |
@@ -218,6 +218,14 @@ claimed answers `task_ready`, with the claim to run first.
 | `runner_secrets_full` | The E2B project holds as many secrets as its plan allows, so this run's credential couldn't be stored |
 | `detach_unsupported` | `--detach` was asked of an E2B run, whose stored credentials only `mu run` removes |
 | `timeout_too_long` | The run wouldn't fit in the longest an E2B sandbox lives: an hour, or `MUSTER_E2B_MAX_LIFETIME` |
+| `sandbox_unsupported` | A sandboxed run was asked of an agent muster can't confine, or without a sandbox plan |
+| `sandbox_unavailable` | `--sandbox` was asked on a machine that can't sandbox Claude Code (`mu doctor` says why), or with a Claude Code older than the first that can. No task was claimed. Or git can't list the folder's git config, or expand an include's name in it. The task was given back. Also a hold's kind: `--bypass-permissions` on a task with outside text runs sandboxed, and couldn't here, or its working folder (its task worktree's included, checked before it is made) holds your secrets, or its task worktrees would go in the board's folder, so the task was blocked with why. The reason names no folder: `mu run`'s stderr does |
+| `commondir_created` | A hold's kind, not an error: a sandboxed run's agent created `.git/commondir` in its repository, which the Linux sandbox can't stop. muster removed it the moment it saw it, or once the agent exited, and stopped the agent. It ran no git and no check there and brought nothing in, and `mu run` exited 1. The reason names no folder: `mu run`'s stderr does |
+| `sandbox_and_bypass` | `--sandbox` was given with `--bypass-permissions` |
+| `sandbox_and_full` | `--sandbox` was given with `--full` |
+| `allow_host_needs_sandbox` | `--allow-host` was given without `--sandbox`, so nothing limits the agent's network |
+| `invalid_host` | A `--allow-host` value isn't a host name: a name or address, optionally starting `*.`, with no scheme, port or path |
+| `sandbox_cwd_has_secrets` | `--sandbox` was asked in a working folder that is your home folder, or holds or sits inside a folder of your secrets. With `--task-worktree`, also when the task's worktree would go in such a folder: the task was given back before its worktree was made |
 | `runner_setup_failed` | A step that prepares the sandbox failed; the sandbox was removed |
 | `push_unsupported` | `--push` was asked of a run that can't push: `--runner local`, `--detach`, `--ready` without `--loop`, or an SDK or runner Worker too old |
 | `push_failed` | Pushing the agent's branch from the sandbox failed |

@@ -673,7 +673,44 @@ Specified as they are built: see `docs/`. Their rules in brief:
   own bot, before it is sent again; where there is no way to look, it is
   recorded as `unconfirmed` and never sent twice.
 - **Runners**: start an agent for a task locally or in a cloud sandbox. A
-  cloud runner reaches the board only through `mu serve`.
+  cloud runner reaches the board only through `mu serve`. A run on this
+  machine has three modes: `safe` (the agent's own prompts, the default),
+  `sandboxed` (`--sandbox`) and `bypass` (`--bypass-permissions`). Two parts
+  of it:
+
+  - **The plan:** a sandboxed run is worked out once, as a `SandboxPlan`, from
+    where it runs: the folders it writes (the working folder, the board's
+    folder when the board is a file, its own claims, an npm cache made for
+    the run, and, for Claude Code, a worktree's shared objects and refs), what
+    it reads under the home folder (each `PATH` entry there, as given and
+    through its links, but none in a folder the agent writes, the install
+    folder of one in a version manager's tree, and muster's own package), the
+    secrets it never reads (with each opened install folder's `etc/npmrc`),
+    the paths it can't write (git's hooks and config, the config files git
+    includes from a folder the agent writes, as git expands their names and
+    through includes git doesn't read now, the hooks folder git says it runs,
+    which `core.hooksPath` can put in the working folder, with the top folder
+    there that holds it, `.claude`, `.mcp.json`), and the hosts it reaches:
+    the board's host and each `--allow-host`. An include marked
+    `:(optional)` is locked as written and unmarked. A config git can't
+    list, or an include name it can't expand, stops the run. Claude Code
+    gets all of it as `--restricted` and `--settings`, with the working
+    folder's `CLAUDE.md` read by muster (a regular file of at most 100 KB).
+    Codex gets only the writable folders and the hosts, as `workspace-write`
+    with its network opened whole when any host is allowed: it reads your
+    files, has no file locks, and muster doesn't hide the model key from it.
+    `--sandbox` runs only Claude Code and Codex.
+  - **The outside rule:** `mu run` reads the task's thread once, when it
+    claims the task. When sync wrote a message or an edit in it, or an
+    inbound webhook posted a message, a `--bypass-permissions` run is
+    sandboxed instead (lean, with `--full` dropped, and, for Claude Code,
+    `CLAUDE.md` and `AGENTS.md` locked), or the task is blocked with the kind
+    `sandbox_unavailable` where it can't be. `--trust-external` keeps bypass.
+    `MUSTER_RUNNER` (a cloud runner's own run) and `IS_SANDBOX=1` skip the
+    rule: no thread is read, and bypass stays. Dev containers set
+    `IS_SANDBOX=1` too, so set it only where the container is the boundary.
+    Text synced in after the claim, text a workflow quotes into a task, and
+    label values from a platform don't count.
 - **Known secrets**: a process remembers each secret it reads, 8 characters
   or longer: what an `env()` names, the token it reaches a board with, and
   the tokens a run makes for its agent and pushes with. Text muster writes
@@ -735,7 +772,7 @@ Specified as they are built: see `docs/`. Their rules in brief:
 Built and covered by tests, some of it only against stand-ins (listed further
 down): sections 3 to 7, typed blocks and schemas, files, private
 channels, budgets a board keeps, compaction (`mu board compact`), `mu report` on how tasks went and an
-estimate before a worker starts, backups; `mu doctor`, which checks a machine's setup and changes nothing;
+estimate before a worker starts, backups; `mu doctor`, which checks a machine's setup, says whether it can sandbox an agent, and changes nothing;
 `mu completion` for zsh, bash and fish, made from the help; `mu docs`, the
 shipped docs offline with a BM25 search, also on the MCP tool;
 `mu inbox` and the `for` filter;
@@ -774,6 +811,17 @@ one of which needed the other three (56 seconds, each task taken once, the
 dependent one last); and the LaunchAgent, loaded for a scratch board, where it
 sent a scheduled message, was restarted by launchd after being killed, and was
 removed again.
+
+Run for real on 5 Dec 2026, on macOS with Claude Code 2.1.337: `mu run --sandbox`
+in a new worktree, where the agent edited a file, committed and completed its
+task; a run whose working folder held the board's keys, refused before it
+claimed; and outside text sandboxing a bypassed run. For that, a signed
+inbound webhook made a task on a board served on this machine, and
+`mu run --bypass-permissions` on it said why it ran sandboxed. The agent
+declined the task's request to write `CLAUDE.md` and blocked the task, so
+the lock on instruction files wasn't reached live; the escape suite covers it
+against a scripted model. Not run live: Linux, Codex with `--sandbox`,
+Windows, and a task with text from sync.
 
 Run for real on 22 Nov 2026: GitHub sync, against a live private repository
 reached through a tunnel. Issues, comments both ways, edits, deletes, state,
