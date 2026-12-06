@@ -396,10 +396,17 @@ describe('mu run', () => {
       [join(config, 'keys'), 'lies inside'],
     ]
     for (const [cwd, relation] of cases) await refused(await cli(dir, ['run', '1', '--agent', 'codex', '--cwd', cwd, '--json'], { env }), [message(cwd, relation), named])
-    // Your home folder holds muster's config folder by default, and the hint says so.
+    // Your home folder holds muster's config folder by default, and the hint says so, of the home folder alone.
     const home = join(dir, '.config', 'muster')
     const byDefault = await cli(dir, ['run', '1', '--agent', 'codex', '--cwd', dir, '--json'], { env: { ...env, MUSTER_CONFIG: undefined } })
     await refused(byDefault, [message(dir, 'holds', home), `A working folder of your home folder holds muster's config folder by default. Run from the project's own folder, --cwd <project>, ${unconfined}`], home)
+    mkdirSync(join(dir, '.config'))
+    const below = await cli(dir, ['run', '1', '--agent', 'codex', '--cwd', join(dir, '.config'), '--json'], { env: { ...env, MUSTER_CONFIG: undefined } })
+    await refused(below, [message(join(dir, '.config'), 'holds', home), `Run from the project's own folder, --cwd <project>, ${unconfined}`], home)
+    // XDG_CONFIG_HOME, when it puts the config folder there, is named instead.
+    const xdg = join(dir, 'xdg', 'muster')
+    const moved = await cli(dir, ['run', '1', '--agent', 'codex', '--cwd', dir, '--json'], { env: { ...env, MUSTER_CONFIG: undefined, XDG_CONFIG_HOME: join(dir, 'xdg') } })
+    await refused(moved, [message(dir, 'holds', xdg), `XDG_CONFIG_HOME names the folder that holds that config folder. Run from the project's own folder, --cwd <project>, ${unconfined}`], xdg)
   })
 
   // The stand-in agent CLI is a #!/bin/sh script started by name, which Windows can't do, the links need a privilege Windows doesn't
