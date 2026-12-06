@@ -324,6 +324,12 @@ Replace it anyway. Where everything muster keeps lives is on
     and `!` aliases. Check what your config names with
     `git config --show-origin --list`, and review what the agent wrote
     before you run git in that folder.
+  - On Linux, the sandbox can't stop the agent from creating
+    `.git/commondir` in a repository that isn't a linked worktree. That
+    file points git at the config and hooks of a folder the agent chose.
+    muster removes it the moment it sees it, stops the agent, and fails
+    the run. For that instant, git you run yourself in that repository
+    could follow it. To be safe, don't run git there until the run ends.
   - The agent can move any branch or tag, `main` included. In a worktree it
     writes all of the repository's `refs/`. In a plain repository it writes
     `.git/refs`, `HEAD` and `packed-refs`, which sit in the working folder.

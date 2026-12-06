@@ -229,6 +229,18 @@ Two kinds of git config still run what the agent wrote:
 Check what your config names with `git config --show-origin --list`, and
 review what the agent wrote before you run git in that folder.
 
+On Linux, the sandbox can't stop the agent from creating `.git/commondir` in
+a repository that isn't a linked worktree, a task's clone included. That
+file points git at the config and hooks of a folder the agent chose. muster
+watches for it while the agent runs, removes it the moment it sees it, and
+stops the agent. It looks again once the agent exits, before it runs git
+there. It then holds the task with the kind `commondir_created`, and
+`mu run` exits 1.
+
+For an instant, until muster sees that file, git you run yourself in that
+repository could follow it. To be safe, don't run git there until the run
+ends.
+
 A hook that runs files or config from the working folder still runs what
 the agent wrote there. Hook runners such as lint-staged, lefthook and the
 pre-commit framework read their config from it. A hook that runs your tests
@@ -450,6 +462,7 @@ Use something else when:
 | `sandbox_unavailable` naming a Claude Code version | Claude Code is older than 2.1.336. Run `claude update` |
 | `sandbox_unavailable` naming git's config or an include | git can't list the folder's config, or can't expand the name in one of its includes, read now or not. The cause can be a line it can't parse, includes nested more than 10 deep, or a name such as `~ada/` for a user this machine doesn't have. muster can't tell which file git would read, so it gives the task back. Fix the config or the include |
 | `sandbox_cwd_has_secrets` | The working folder is your home folder, or holds or sits inside a folder of your secrets. Pass the repository's folder with `--cwd <repo>` |
+| A task blocked with the kind `commondir_created` | On Linux, the agent created `.git/commondir` in its repository. muster removed it, ran no git and no check there, and `mu run` exited 1. Its stderr names the file. Look at what the agent left, then run `mu tasks unblock <id>` |
 | `npm install` can't reach the registry | The registry isn't open. Add `--allow-host registry.npmjs.org` |
 | `git push` fails | Your keys and credentials are closed to the agent. Push from your own shell after the run, once you have reviewed the diff: a `pre-push` hook can run files the agent changed. `git push --no-verify` skips that hook |
 | A tool on `PATH` fails with "operation not permitted" | Its folder holds shims, and `mu run` named it in a `note` line. A shim runs its tool through the version manager's files under your home folder, which are closed. Put the tool's own install folder's `bin` on `PATH` for the run, as `mise activate` does |

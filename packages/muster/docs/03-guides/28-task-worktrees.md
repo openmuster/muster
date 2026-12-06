@@ -93,6 +93,14 @@ verdict, it does two things:
 Either hold comes before the check runs and with no verdict written, and
 the task is never completed.
 
+A sandboxed run checks one thing first. On Linux, the sandbox can't stop
+the agent from creating `.git/commondir` in its clone, which would point git
+there at the config and hooks of a folder the agent chose. muster watches
+for one while the agent runs, and looks again once it exits. If the agent
+made one, muster removes it, stops the agent, and holds the task with kind
+`commondir_created`. It runs no git and no check in the clone, brings
+nothing in, and keeps the clone. `mu run` names the file on stderr alone.
+
 muster is the one writer of a task branch in your repository, and records
 each commit it sets one to. So a branch another task's run brought in while
 this one ran, whichever board it is for, is not taken for this agent's
@@ -178,7 +186,7 @@ can write undoes it: reopen it, or bring its branch in by hand.
 | Completes | Kept, with the clone's commits | Removed | The branch, and `git diff --stat` from the base |
 | Completes, with changes it didn't commit | Kept | Kept, so nothing is lost | The same, and that the clone was kept |
 | Fails, is released or canceled | Kept, with the clone's commits | Kept, for a look | That the clone is kept |
-| Is held as `refs_changed` or `import_refused` | As muster last set it | Kept, for a look | Why it was held |
+| Is held as `refs_changed`, `import_refused` or `commondir_created` | As muster last set it | Kept, for a look | Why it was held |
 
 A branch is never deleted. The thread is told the branch name and the paths
 of changed files in the repository, never a folder on your machine. The
@@ -307,7 +315,11 @@ What it doesn't protect:
   - a worktree of your repository that `git worktree add` made
 
   muster finds the clones from what it records in your repository's
-  config, wherever their root is.
+  config, wherever their root is. On Linux, the agent can create
+  `.git/commondir` in its own clone: see
+  [What muster checks after the run](#what-muster-checks-after-the-run).
+  Until muster removes it, git you run in the clone could follow it. Don't
+  run git there until the run ends.
 - Codex gets no locks, as muster can't lock files for it. It may write all
   of its working folder and, on a board that is a file, all of the board's
   folder. A Codex run whose working folder is your repository can write the
@@ -353,5 +365,9 @@ What it doesn't protect:
   `mu run`'s stderr. Look at the clone, then prune it with `--force` or fix
   it, and `mu tasks unblock` the task. Its next `mu run --task-worktree`
   brings the branch in again.
+- **`commondir_created`.** On Linux, the sandboxed agent created
+  `.git/commondir` in its clone. muster removed it, ran no git and no check
+  there, and brought nothing in. `mu run`'s stderr names the file. Look at
+  the clone, then `mu tasks unblock` the task.
 - **The branch has no commits.** The agent left its work uncommitted. The
   clone is kept: commit there by hand, or tell the agent to commit.
