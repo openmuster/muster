@@ -2354,14 +2354,13 @@ function gitFolders(path: string): string[] {
  * - with `--task-worktree`, the `--cwd` given (git runs there to find the repository, so it is checked before git is) and, once
  *   `planned` has it, the repository;
  * - the repository `--worktree` names, and its git folders (`git worktree add` reads its config, and a filter it names runs);
- * - each `PATH` folder, where muster's git, the check and the next run's agent are found.
+ * - each absolute `PATH` folder, where muster's git, the check and the next run's agent are found. A relative or empty entry was
+ *   refused before (`refuseRelativePath`).
  */
 function hostPaths(run: Run, parsed: Parsed, planned?: TreePlan | null): (string | undefined)[] {
   const cwd = resolvePath(str(parsed.flags, 'cwd') ?? process.cwd())
   const worktree = str(parsed.flags, 'worktree')
-  // A relative entry is found from the folder a program runs in: the run's, and this process's. An empty one is that folder.
-  const from = (base: string, entry: string) => (entry === '' || entry === '.' ? base : `${base}${sep}${entry}`)
-  const path = run.io.env.PATH === undefined ? [] : run.io.env.PATH.split(delimiter).flatMap((entry) => (isAbsolute(entry) ? [entry] : [from(cwd, entry), from(process.cwd(), entry)]))
+  const path = (run.io.env.PATH ?? '').split(delimiter).filter((entry) => isAbsolute(entry))
   return [
     run.io.env.MUSTER_MODULE,
     ...(on(parsed.flags, 'task-worktree') ? [cwd] : []),
@@ -2378,6 +2377,20 @@ function refuseHostFolder(boardDir: string, also: readonly (string | undefined)[
   throw new Failure('board_folder_unsafe', `The board's folder ${boardDir} holds ${held}, which a confined agent may then write, and muster runs or trusts it outside the agent's sandbox.`, { hint: 'Keep the board in a folder of its own: --dir <dir> or MUSTER_DIR.', exit: 2 })
 }
 
+/**
+ * Refuses, before anything is claimed, a confined run whose `PATH` has a relative entry, or an empty one (a leading, trailing or
+ * doubled `:`), which is the folder a program runs in. Such an entry names a folder found from wherever a program runs, the agent's
+ * working folder among them, which it may write: muster's git, the check and the next run's agent would be found there, outside
+ * the sandbox. It names no one folder `hostHeld` could look at, on any board.
+ */
+function refuseRelativePath(path: string | undefined): void {
+  if (path === undefined || path.split(delimiter).every((entry) => isAbsolute(entry))) return
+  throw new Failure('path_relative', "PATH has a relative or empty entry, which names a folder found from wherever a program runs: a confined agent may write such a folder, and muster would run what it put there outside the agent's sandbox.", {
+    hint: 'Take relative and empty entries out of PATH, or run with --bypass-permissions.',
+    exit: 2,
+  })
+}
+
 /** Starts an agent on a task and stays with it: renews the claim while it works, and settles what it left unsettled. */
 async function runAgent(run: Run, parsed: Parsed, onKind?: (kind: string) => void, onCost?: (cost: number) => void): Promise<number> {
   const named = str(parsed.flags, 'agent')
@@ -2388,7 +2401,10 @@ async function runAgent(run: Run, parsed: Parsed, onKind?: (kind: string) => voi
   // Before the first git call, which planTree makes in --cwd: what the run names must not lead into the board's folder, which a
   // confined agent may write, through a link it could point at another repository. The repository git finds is checked below.
   const boardDir = boardDirOf(run)
-  if (where === 'local' && boardDir !== null && !on(parsed.flags, 'bypass-permissions')) refuseHostFolder(boardDir, hostPaths(run, parsed))
+  if (where === 'local' && !on(parsed.flags, 'bypass-permissions')) {
+    refuseRelativePath(run.io.env.PATH)
+    if (boardDir !== null) refuseHostFolder(boardDir, hostPaths(run, parsed))
+  }
   const planned = planTree({ on: on(parsed.flags, 'task-worktree'), cwd: resolvePath(str(parsed.flags, 'cwd') ?? process.cwd()), where, worktree: str(parsed.flags, 'worktree'), base: str(parsed.flags, 'base'), root: str(parsed.flags, 'worktree-root') ?? run.io.env.MUSTER_WORKTREE_ROOT, boardDir: boardDirOf(run) })
   // Checked before the board is asked anything: starting a sandbox needs only where the board is.
   if (where !== 'local') return runInCloud(run, parsed, where, agent)

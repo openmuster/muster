@@ -189,13 +189,12 @@ describe('mu run', () => {
     const pointer = `${/^gitdir: (.+)$/m.exec(readFileSync(join(outside, 'lib-b', '.git'), 'utf8'))![1]!.trim()}/commondir`
     renameSync(pointer, join(team, 'lib-b.commondir'))
     symlinkSync(join(team, 'lib-b.commondir'), pointer)
-    // In the board's folder itself: a repository that --worktree names, a folder on PATH, and a working folder. The repository's
-    // linked worktree is outside it, and runs the repository's hooks.
+    // In the board's folder itself: a repository that --worktree names, and a folder on PATH. The repository's linked worktree is
+    // outside it, and git reads the repository's config to add a worktree of that.
     const api = repoAt(join(team, 'api'))
     const linked = join(outside, 'api-wt')
     execFileSync('git', ['-C', api, 'worktree', 'add', '-q', linked], { stdio: 'pipe' })
     mkdirSync(join(team, 'bin'))
-    mkdirSync(join(team, 'work'))
     await cli(dir, ['tasks', 'create', 'work', 't'], { env: { ...env, MUSTER_DIR: team } })
     const cases: [Record<string, string>, string[], string][] = [
       [{ MUSTER_MODULE: join(team, 'board.ts') }, ['--cwd', dir], join(team, 'board.ts')],
@@ -214,9 +213,6 @@ describe('mu run', () => {
       // As the OS follows it, this one leads elsewhere. Tidied, as muster imports the module, it leads to the board's folder.
       [{ MUSTER_MODULE: `${outside}/away/../m2.ts` }, ['--cwd', dir], `${outside}/away/../m2.ts`],
       [{ PATH: `${join(team, 'bin')}:${env.PATH}` }, ['--cwd', dir], join(team, 'bin')],
-      // A relative PATH entry is found from the run's working folder; an empty one is that folder.
-      [{ PATH: `.:${env.PATH}` }, ['--cwd', join(team, 'work')], join(team, 'work')],
-      [{ PATH: `:${env.PATH}` }, ['--cwd', join(team, 'work')], join(team, 'work')],
       // On a disk that ignores case, the module's link reached in another case is the same link.
       ...(existsSync(join(dir, 'TEAM')) ? [[{ MUSTER_MODULE: join(dir, 'TEAM', 'board.ts') }, ['--cwd', dir], join(dir, 'TEAM', 'board.ts')] as [Record<string, string>, string[], string]] : []),
     ]
@@ -230,17 +226,52 @@ describe('mu run', () => {
       expect(existsSync(join(extra.MUSTER_CONFIG ?? join(dir, 'config'), 'claims')), held).toBe(false)
       expect(JSON.parse((await cli(dir, ['tasks', '--state', 'all', '--json'], { env: at })).stdout).tasks[0]).toMatchObject({ state: 'ready' })
     }
+    // Without a relative PATH entry this machine's PATH may have, which a confined run refuses.
     const absolute = env.PATH.split(':').filter((entry) => entry.startsWith('/')).join(':')
     // A module not there yet, outside the board's folder, is not held: where it would be is outside too.
     const later = await cli(dir, ['run', '1', '--agent', 'codex', '--cwd', dir, '--json'], { env: { ...env, PATH: absolute, MUSTER_DIR: team, MUSTER_MODULE: join(outside, 'later', 'board.ts') } })
     expect([later.code, later.stderr]).toEqual([0, ''])
     expect(existsSync(join(dir, 'codex.ran'))).toBe(true)
     rmSync(join(dir, 'codex.ran'))
-    // An empty MUSTER_MODULE is no module, as the daemon reads it: not the folder `mu run` is started in, here the board's. Its PATH
-    // has no relative entry, which would be found from that folder too.
+    // An empty MUSTER_MODULE is no module, as the daemon reads it: not the folder `mu run` is started in, here the board's.
     const second = JSON.parse((await cli(dir, ['tasks', 'create', 'work', 'u', '--json'], { env: { ...env, MUSTER_DIR: team } })).stdout).task.id
     const run = await cli(dir, ['run', String(second), '--agent', 'codex', '--cwd', dir], { env: { ...env, PATH: absolute, MUSTER_DIR: team, MUSTER_MODULE: '' }, cwd: team })
     expect([run.code, run.stderr]).toEqual([0, ''])
+    expect(existsSync(join(dir, 'codex.ran'))).toBe(true)
+  })
+
+  it('refuses, before it claims, a confined run whose PATH has a relative or empty entry, on any board', async () => {
+    const dir = tempDir()
+    const env = fakes(dir, { codex: [`cat >/dev/null; touch ${dir}/codex.ran`, 'mu tasks complete $MUSTER_TASK "done" >/dev/null', `echo '{"type":"turn.completed","usage":{}}'`].join('\n') })
+    const absolute = env.PATH.split(':').filter((entry) => entry.startsWith('/')).join(':')
+    await cli(dir, ['tasks', 'create', 'work', 't'])
+    // A relative entry, and an empty one, leading or trailing, which is the folder a program runs in: each names a folder found
+    // from wherever a program runs, the agent's working folder among them.
+    for (const path of [`.:${absolute}`, `:${absolute}`, `${absolute}:`, `bin:${absolute}`]) {
+      const run = await cli(dir, ['run', '1', '--agent', 'codex', '--cwd', dir, '--json'], { env: { ...env, PATH: path } })
+      const error = run.stderr ? JSON.parse(run.stderr).error : null
+      expect([run.code, error?.reason, error?.message, error?.hint], path).toEqual([
+        2,
+        'path_relative',
+        "PATH has a relative or empty entry, which names a folder found from wherever a program runs: a confined agent may write such a folder, and muster would run what it put there outside the agent's sandbox.",
+        'Take relative and empty entries out of PATH, or run with --bypass-permissions.',
+      ])
+      expect(existsSync(join(dir, 'codex.ran')), path).toBe(false)
+      expect(existsSync(join(dir, 'config', 'claims')), path).toBe(false)
+      expect((await task(dir)).state).toBe('ready')
+    }
+    // On a board elsewhere too, refused before it is asked anything: this address answers nothing.
+    const remote = await cli(dir, ['run', '1', '--agent', 'codex', '--cwd', dir, '--json'], { env: { ...env, PATH: `.:${absolute}`, MUSTER_DIR: '', MUSTER_URL: 'http://127.0.0.1:9', MUSTER_TOKEN: 'mt_x', MUSTER_INSECURE_HTTP: '1' } })
+    expect([remote.code, remote.stderr ? JSON.parse(remote.stderr).error.reason : null]).toEqual([2, 'path_relative'])
+    // Every entry absolute: the run goes ahead.
+    const ran = await cli(dir, ['run', '1', '--agent', 'codex', '--cwd', dir], { env: { ...env, PATH: absolute } })
+    expect([ran.code, ran.stderr]).toEqual([0, ''])
+    expect(existsSync(join(dir, 'codex.ran'))).toBe(true)
+    rmSync(join(dir, 'codex.ran'))
+    // An agent run with --bypass-permissions isn't confined: nothing it can write is in a sandbox to begin with.
+    const second = JSON.parse((await cli(dir, ['tasks', 'create', 'work', 'u', '--json'])).stdout).task.id
+    const bypass = await cli(dir, ['run', String(second), '--agent', 'codex', '--cwd', dir, '--bypass-permissions'], { env: { ...env, PATH: `.:${absolute}` } })
+    expect([bypass.code, bypass.stderr]).toEqual([0, ''])
     expect(existsSync(join(dir, 'codex.ran'))).toBe(true)
   })
 

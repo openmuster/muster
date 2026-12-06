@@ -33,21 +33,31 @@ for what its folder held. 0.3.1-alpha.8 refused one, but missed these cases:
   of a linked worktree it names, nor the `.git` and `commondir` files that
   lead there. muster runs `git worktree add` there, which reads its config.
   Nor was a folder on `PATH`, where muster finds git, the check and the next
-  run's agent. All of them now count. A relative `PATH` entry, an empty one
-  included, counts as found from `--cwd` and from the folder `mu run`
-  started in.
+  run's agent. All of them now count.
 
-When a daemon's module is in the board's folder, each of its workers now
-refuses before it claims a task, and so does a confined `mu run` one of its
-watchers starts. The daemon discards a worker's output, so nothing says why
-on the board. Move the module out of the board's folder.
+Every release up to 0.3.1-alpha.8 also missed this, for Codex run by
+`mu run` without `--bypass-permissions`, on any board:
+
+- A relative or empty `PATH` entry names a folder found from wherever a
+  program runs, the agent's working folder among them. The agent may write
+  that folder, and muster could find its git, the check or the next run's
+  agent there. `mu run` now refuses such a `PATH` before it claims, with
+  `path_relative`. A leading or trailing `:` is an empty entry.
+
+When a daemon's module is in the board's folder, or its `PATH` has a
+relative or empty entry, each of its workers now refuses before it claims a
+task. So does a confined `mu run` one of its watchers starts. The daemon
+discards a worker's output, so nothing says why on the board. Move the
+module out of the board's folder, and take such entries out of `PATH`.
 
 If you ran Codex this way, check whether a link in the board's folder points
 somewhere you didn't set. Then check the module and the other files such a
 link pointed at for changes you didn't make: `board.ts`, `workflows.json`,
 `keys/`, a repository's `.git/hooks` and `.git/config`, and the programs in a
 folder on `PATH`. If your daemon or server ran a module kept in the board's
-folder, check that module for changes you didn't make too.
+folder, check that module for changes you didn't make too. If your `PATH`
+had a relative or empty entry, check the agent's working folders for
+programs you didn't put there.
 
 ### Changed
 
