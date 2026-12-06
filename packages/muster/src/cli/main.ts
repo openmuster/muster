@@ -2402,7 +2402,7 @@ function refuseHostFolder(boardDir: string, also: readonly (string | undefined)[
     why === 'held'
       ? `The board's folder ${boardDir} holds ${held}, which a confined agent may then write, and muster runs or trusts it outside the agent's sandbox.`
       : `${held} can't be judged against the board's folder ${boardDir}: ${why === 'gap' ? "it has a `..` after a part that isn't there, which a confined agent could make a link to anywhere" : `its links loop, or pass ${MAX_LINKS}`}.`
-  throw new Failure('board_folder_unsafe', message, { hint: why === 'held' ? 'Keep the board in a folder of its own: --dir <dir> or MUSTER_DIR.' : 'Name that path another way, or run with --bypass-permissions.', exit: 2 })
+  throw new Failure('board_folder_unsafe', message, { hint: why === 'held' ? 'Keep the board in a folder of its own: --dir <dir> or MUSTER_DIR.' : 'Name that path another way, or run with --bypass-permissions, which runs the agent unconfined.', exit: 2 })
 }
 
 /**
@@ -2415,7 +2415,7 @@ function refuseHostFolder(boardDir: string, also: readonly (string | undefined)[
 function refuseRelativePath(path: string | undefined): void {
   if (path === undefined || path.split(delimiter).every((entry) => isAbsolute(entry))) return
   throw new Failure('path_relative', "PATH has a relative or empty entry, which names a folder found from wherever a program runs: a confined agent may write such a folder, and muster would run what it put there outside the agent's sandbox.", {
-    hint: 'Take relative and empty entries out of PATH, or run with --bypass-permissions.',
+    hint: 'Take relative and empty entries out of PATH, or run with --bypass-permissions, which runs the agent unconfined.',
     exit: 2,
   })
 }

@@ -244,6 +244,7 @@ describe('mu run', () => {
       const error = run.stderr ? JSON.parse(run.stderr).error : null
       const message = why ? `${held} can't be judged against the board's folder ${team}: ${why}.` : `The board's folder ${team} holds ${held}, which a confined agent may then write, and muster runs or trusts it outside the agent's sandbox.`
       expect([run.code, error?.reason, error?.message], held).toEqual([2, 'board_folder_unsafe', message])
+      if (why) expect(error?.hint, held).toBe('Name that path another way, or run with --bypass-permissions, which runs the agent unconfined.')
       // Refused before anything is made: no claim, and no claims folder.
       expect(existsSync(join(dir, 'codex.ran'))).toBe(false)
       expect(existsSync(join(extra.MUSTER_CONFIG ?? join(dir, 'config'), 'claims')), held).toBe(false)
@@ -277,7 +278,7 @@ describe('mu run', () => {
         2,
         'path_relative',
         "PATH has a relative or empty entry, which names a folder found from wherever a program runs: a confined agent may write such a folder, and muster would run what it put there outside the agent's sandbox.",
-        'Take relative and empty entries out of PATH, or run with --bypass-permissions.',
+        'Take relative and empty entries out of PATH, or run with --bypass-permissions, which runs the agent unconfined.',
       ])
       expect(existsSync(join(dir, 'codex.ran')), path).toBe(false)
       expect(existsSync(join(dir, 'config', 'claims')), path).toBe(false)
