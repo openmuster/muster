@@ -53,15 +53,17 @@ folder, such as your home folder:
   sandbox without `--repo` now starts in a new folder, `work`, in the
   sandbox's home folder.
 
-A workflow's local workers whose `workers.cwd` holds the config folder now
-refuse each task the same way. So does a confined `mu run` that a watcher's
-command starts without `--cwd`, when the daemon's own folder holds it. A
-daemon installed under systemd without a module runs in your home folder.
-The daemon discards a worker's output, so nothing says why on the board. A
-watcher's refusal is in the daemon's log. Point `workers.cwd`, and each such
-`mu run`, at the project's folder. If you ran an agent this way, check
-`keys/`, `proofs/`, `board.ts` and `workflows.json` in the config folder for
-changes you didn't make.
+A workflow's local workers whose `workers.cwd` holds the config folder are
+refused too. Each stops before it takes a task, and the workflow's tasks
+wait. The daemon discards a worker's output, so nothing says why on the
+board. A confined `mu run` that a watcher's command starts without `--cwd`
+is refused when the daemon's own folder holds the config folder. An
+installed daemon runs where `mu daemon install` ran, when there is a module.
+Without one it runs in your home folder under systemd, and in `/` under
+launchd. A watcher's refusal is in the daemon's log. Point `workers.cwd`,
+and each such `mu run`, at the project's folder. If you ran an agent this
+way, check `keys/`, `proofs/`, `board.ts` and `workflows.json` in the config
+folder for changes you didn't make.
 
 ### Added
 
