@@ -245,7 +245,9 @@ and runs no git there. It guards three points, on every platform:
   machine, whatever its flags. muster looks in the working folder, the
   `--worktree` folder and the `--task-worktree` repository. The error names
   the file and how to delete it. A git folder muster can't look in counts
-  as one.
+  as one. Then muster can't tell whether the file there is git's own, so
+  the error gives only a `chmod u+rwx` command for that folder, with
+  nothing to delete. Run it, then run again, and muster judges the file.
 - **While the run lasts:** muster watches for one. The moment it sees one,
   it kills the agent, with no grace period. It removes the file once the
   agent has exited, never through a link put in place of `.git`. If the
@@ -496,7 +498,7 @@ Use something else when:
 | `sandbox_unavailable` naming git's config or an include | git can't list the folder's config, or can't expand the name in one of its includes, read now or not. The cause can be a line it can't parse, includes nested more than 10 deep, or a name such as `~ada/` for a user this machine doesn't have. muster can't tell which file git would read, so it gives the task back. Fix the config or the include |
 | `sandbox_cwd_has_secrets` | The working folder is your home folder, or holds or sits inside a folder of your secrets. Pass the repository's folder with `--cwd <repo>` |
 | A task blocked with the kind `commondir_created` | On Linux, the agent created `.git/commondir` in its repository. muster killed the agent, removed the file, and ran no git and no check there. `mu run` exited 1, or 130/143 when you stopped it. If muster couldn't remove the file, its stderr gives the command that deletes it, or names a link to check first. Delete the file before any git there. Then run `mu tasks unblock <id>` |
-| `commondir_unsafe` from `mu run`, or a task blocked with that kind | A git folder there has a `commondir` file git never makes. muster ran no git there. Delete the file with the command `mu run` printed. When it named a link instead, check where the link leads first. Then run again, or `mu tasks unblock <id>` |
+| `commondir_unsafe` from `mu run`, or a task blocked with that kind | A git folder there has a `commondir` file git never makes, or muster can't look in it. muster ran no git there. Run the command `mu run` printed: it deletes the file, or, for a folder muster can't look in, gives that folder its owner's bits back. When it named a link instead, check where the link leads first. Then run again, or `mu tasks unblock <id>` |
 | `npm install` can't reach the registry | The registry isn't open. Add `--allow-host registry.npmjs.org` |
 | `git push` fails | Your keys and credentials are closed to the agent. Push from your own shell after the run, once you have reviewed the diff: a `pre-push` hook can run files the agent changed. `git push --no-verify` skips that hook |
 | A tool on `PATH` fails with "operation not permitted" | Its folder holds shims, and `mu run` named it in a `note` line. A shim runs its tool through the version manager's files under your home folder, which are closed. Put the tool's own install folder's `bin` on `PATH` for the run, as `mise activate` does |
