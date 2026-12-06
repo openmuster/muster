@@ -958,6 +958,17 @@ const boardOf = async (dir: string, env: Record<string, string> = {}) => {
   return { mark, m: mark.slice(0, 8) }
 }
 const replies = async (dir: string, id: number): Promise<string[]> => json(await cli(dir, ['read', String(id), '--json'])).replies.map((reply: { text: string }) => reply.text)
+/** What a run left to say why it ended as it did: its output, the task's thread and its log file, for a failed assertion's message. */
+const whyRan = async (dir: string, id: number, ran: { stdout: string; stderr: string }) => {
+  const log = (() => {
+    try {
+      return readFileSync(JSON.parse(ran.stdout).log, 'utf8')
+    } catch {
+      return null
+    }
+  })()
+  return JSON.stringify({ stdout: ran.stdout, stderr: ran.stderr, replies: await replies(dir, id), log }, null, 2)
+}
 const tasks = async (dir: string) => json(await cli(dir, ['tasks', '--state', 'all', '--json'])).tasks as Array<{ id: number; state: string; hold?: { kind: string; reason: string } }>
 /** The types of every event on the CLI's board, read in this process. */
 const types = async (dir: string) => {
@@ -1009,7 +1020,7 @@ describe('mu run --task-worktree', () => {
     const ran = await cli(dir, ['run', '1', '--json', '--trust-check', '--task-worktree', '--cwd', at, '--', 'sh', '-c', agent], { env })
     expect(ran.code).toBe(1)
     const [task] = await tasks(dir)
-    expect(task, ran.stderr).toMatchObject({ state: 'blocked', hold: { kind: 'refs_changed' } })
+    expect(task, await whyRan(dir, 1, ran)).toMatchObject({ state: 'blocked', hold: { kind: 'refs_changed' } })
     expect(task!.hold!.reason).toMatch(/^its run changed refs in the repository: refs\/heads\/main, refs\/replace\/[0-9a-f]{40}, refs\/tags\/v9\. muster changed nothing back/)
     expect(JSON.stringify(await replies(dir, 1))).not.toContain(dir)
     expect(existsSync(join(dir, 'checked'))).toBe(false)
@@ -1131,7 +1142,7 @@ describe('mu run --task-worktree', () => {
     await cli(dir, ['tasks', 'create', 'work', 't', '--verify', `test "$(git -C ${at} rev-parse refs/heads/muster/${m}/1)" = "$(git rev-parse HEAD)"`])
     const agent = 'cat >/dev/null; echo on > on.txt; git add on.txt; git commit -q -m on; mu tasks complete $MUSTER_TASK done >/dev/null'
     const ran = await cli(dir, ['run', '1', '--json', '--trust-check', '--task-worktree', '--cwd', at, '--', 'sh', '-c', agent], { env })
-    expect(json(ran), ran.stderr).toMatchObject({ outcome: 'completed' })
+    expect(json(ran), await whyRan(dir, 1, ran)).toMatchObject({ outcome: 'completed' })
     expect((await replies(dir, 1))[0]).toBe('check passed (attempt 1 of 3): exited 0')
   })
 
