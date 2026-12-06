@@ -20,7 +20,9 @@ for what its folder held. 0.3.1-alpha.8 refused one, but missed these cases:
   own, and muster, or you, would follow it later. A path now counts as given
   and at every link on the way to where it ends. That includes a link in the
   middle of a chain, and one reached in another letter case. A loop of links
-  is refused too, and so is a `..` after a part that isn't there yet.
+  is refused too, and so is a `..` after a part that isn't there yet. So is
+  a path that passes through a folder in the board's folder and leaves it by
+  `..`, as the agent could make that folder a link.
 - With `--task-worktree`, a `--cwd` that is a link in the board's folder
   wasn't refused, and muster ran `git rev-parse` there before it claimed. It
   is now refused before muster runs git anywhere.

@@ -180,6 +180,9 @@ describe('mu run', () => {
     mkdirSync(join(dir, 'elsewhere', 'deep'), { recursive: true })
     symlinkSync(join(dir, 'elsewhere', 'deep'), join(outside, 'away'))
     symlinkSync(join(team, 'm2.ts'), join(outside, 'm2.ts'))
+    // A PATH folder outside whose way passes through a folder in the board's folder and leaves by `..`: the agent could make that
+    // folder a link deeper in, and the path would then end in the board's folder.
+    mkdirSync(join(dir, 'elsewhere', 'bin'), { recursive: true })
     // Linked worktrees outside of a repository outside, whose `.git` file, or whose git folder's `commondir` file, is a link to the
     // board's folder: the agent could point it at a git folder of its own.
     const lib = repoAt(join(outside, 'lib'))
@@ -226,6 +229,7 @@ describe('mu run', () => {
       // As the OS follows it, this one leads elsewhere. Tidied, as muster imports the module, it leads to the board's folder.
       [{ MUSTER_MODULE: `${outside}/away/../m2.ts` }, ['--cwd', dir], `${outside}/away/../m2.ts`],
       [{ PATH: `${join(team, 'bin')}:${env.PATH}` }, ['--cwd', dir], join(team, 'bin')],
+      [{ PATH: `${team}/sub/../../elsewhere/bin:${env.PATH}` }, ['--cwd', dir], `${team}/sub/../../elsewhere/bin`],
       // On a disk that ignores case, the module's link reached in another case is the same link.
       ...(existsSync(join(dir, 'TEAM')) ? [[{ MUSTER_MODULE: join(dir, 'TEAM', 'board.ts') }, ['--cwd', dir], join(dir, 'TEAM', 'board.ts')] as [Record<string, string>, string[], string]] : []),
     ]

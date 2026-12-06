@@ -2252,12 +2252,13 @@ const MAX_LINKS = 40
 
 /**
  * Where `path` leads, followed one part at a time as the OS follows it: each link met on the way, judged by where it sits (its
- * folder as it really is, in its on-disk case, plus its own name), and where the path ends, as far as it exists, with the rest as
- * given. Undefined at a loop, past `MAX_LINKS` links, or at a `..` after a part that isn't there, which the OS takes from where
+ * folder as it really is, in its on-disk case, plus its own name), each folder stepped into that isn't a link, as it really is,
+ * and where the path ends, as far as it exists, with the rest as given. Undefined at a loop, past `MAX_LINKS` links, or at a `..` after a part that isn't there, which the OS takes from where
  * that part would lead.
  */
-function walk(path: string): { links: string[]; end: string } | undefined {
+function walk(path: string): { links: string[]; steps: string[]; end: string } | undefined {
   const links: string[] = []
+  const steps: string[] = []
   // Absolute, with its `..` kept: the OS takes one from where the link before it led, not from the name.
   let rest = (isAbsolute(path) ? path : `${process.cwd()}${sep}${path}`).split(sep).filter(Boolean)
   let at: string = sep
@@ -2273,6 +2274,7 @@ function walk(path: string): { links: string[]; end: string } | undefined {
     try {
       if (!lstatSync(next).isSymbolicLink()) {
         at = realpathSync.native(next)
+        steps.push(at)
         continue
       }
       target = readlinkSync(next)
@@ -2280,14 +2282,14 @@ function walk(path: string): { links: string[]; end: string } | undefined {
       // Not there yet, or not to be looked in: the rest is as given, so a part missing in the board's folder ends in it. A `..`
       // later can't be followed, as no one can say where the missing part leads: it could be made a link to anywhere.
       if (rest.includes('..')) return undefined
-      return { links, end: join(next, ...rest) }
+      return { links, steps, end: join(next, ...rest) }
     }
     links.push(next)
     if (links.length > MAX_LINKS) return undefined
     rest = [...target.split(sep).filter(Boolean), ...rest]
     if (isAbsolute(target)) at = sep
   }
-  return { links, end: at }
+  return { links, steps, end: at }
 }
 
 /**
@@ -2296,18 +2298,20 @@ function walk(path: string): { links: string[]; end: string } | undefined {
  * names (`hostPaths`). As given, so the caller can say which. None, undefined; an empty name is no name, as `chooseModule` reads
  * an empty `MUSTER_MODULE`.
  *
- * A path is held when it lies in the folder as given, when any link met on the way to it lies in the folder, or when where it ends
- * does, the folder taken as given and as it really is. A link in the board's folder is the agent's to point somewhere else, and
+ * A path is held when it lies in the folder as given, when any link met on the way to it lies in the folder, when it steps into a
+ * folder inside the folder (and leaves by a `..`), or when where it ends does, the folder taken as given and as it really is. A
+ * link in the board's folder is the agent's to point somewhere else, and so is any other entry there, which it can make a link:
  * muster, or you, would follow it there. A loop, or a chain past `MAX_LINKS`, is held too: it can't be judged. The path is
  * walked as given, as the OS and git follow it, and tidied, as muster names some paths to them (`--worktree`, the module's import).
  */
 function hostHeld(boardDir: string, also: readonly (string | undefined)[]): string | undefined {
   const given = resolvePath(boardDir)
   const folders = [given, realish(given)]
-  const inside = (path: string) => folders.some((folder) => path === folder || path.startsWith(folder.endsWith(sep) ? folder : folder + sep))
+  const within = (path: string) => folders.some((folder) => path.startsWith(folder.endsWith(sep) ? folder : folder + sep))
+  const inside = (path: string) => folders.includes(path) || within(path)
   const held = (path: string) => {
     const walked = walk(path)
-    return walked === undefined || walked.links.some(inside) || inside(walked.end)
+    return walked === undefined || walked.links.some(inside) || walked.steps.some(within) || inside(walked.end)
   }
   return [configDir(), homedir(), ...also.filter((path): path is string => Boolean(path))].find((path) => inside(resolvePath(path)) || held(path) || (resolvePath(path) !== path && held(resolvePath(path))))
 }
