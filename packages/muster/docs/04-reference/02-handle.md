@@ -64,7 +64,10 @@ await team.remove({ id: reply.id })
 | `createChannel` | `path`, `private?` | `{ path, created }` |
 
 A message is `{ id, channel, thread, re, replyTo, by, text, labels, reactions,
-attachments, blocks, revision, deleted, noSync, at, editedAt }`.
+attachments, blocks, mentions, revision, deleted, noSync, at, editedAt }`.
+`mentions` is the actor IDs the board settled when the message was posted or
+last edited. The text spells each one `@[id]`, but only this list says who
+was mentioned: text sync brought in can spell `@[id]` and mentions nobody.
 
 ## Reading
 
@@ -148,7 +151,8 @@ A check is `{ command }` or `{ judge }`, a shell command, with `attempts?`
 (1 to 10, default 3) and `timeout?` in seconds (1 to 3,600, default 600). On
 a task, `check` also has `failed`, how many times it has failed so far.
 `fromRun?: true` marks a check set from inside a run, and a runner runs such
-a check only with `--trust-check`. The board sets it on every check in
+a check only with `--trust-check` (or `MUSTER_TRUST_CHECKS=1`), as it does
+every check on a board in a file. The board sets it on every check in
 `taskCreate`, `taskPlan` and `taskPlanStages` while the caller's principal
 holds a live claim, under any profile. The handle also adds it when
 `MUSTER_TASK` is set. A client may send `fromRun: true`; a `false` is
@@ -328,7 +332,9 @@ run's cause handle), with triage `MUSTER_TRIAGE_PRIORITY` and
 `MUSTER_TRIAGE_LABEL` (never its reason), for a gathered run `MUSTER_BATCH_BY`, `MUSTER_BATCH_KEY`,
 `MUSTER_BATCH_COUNT`, `MUSTER_BATCH_FIRST` and `MUSTER_BATCH_LAST`, and
 `MUSTER_DIR` and
-`MUSTER_BOARD` for the board the handle has; `MUSTER_URL` and
+`MUSTER_BOARD` for the board the handle has, and `MUSTER_HOST_MODULE`, the
+module the host runs, which only `mu run`'s board-folder check reads;
+`MUSTER_URL` and
 `MUSTER_INSECURE_HTTP` are dropped, and on a board in memory so are
 `MUSTER_DIR` and `MUSTER_BOARD`, unless `env` names them. Never the text: what
 a stranger wrote reaches the agent only when it reads the thread. Its output

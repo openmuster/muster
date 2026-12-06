@@ -1,7 +1,7 @@
 import { execFile, spawn } from 'node:child_process'
-import { mkdtempSync } from 'node:fs'
+import { existsSync, mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { delimiter, isAbsolute, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { randomBytes } from 'node:crypto'
 import { afterAll } from 'vitest'
@@ -29,6 +29,17 @@ export const WINDOWS = process.platform === 'win32'
 
 /** What a process told to stop with SIGTERM exits with: 0 when it stops cleanly, nothing on Windows, where it is ended at once. */
 export const STOPPED = WINDOWS ? null : 0
+
+/**
+ * This machine's PATH, its absolute entries only: a confined agent's `mu run` refuses a relative or empty one (`path_relative`), so
+ * one on a developer's PATH (`./node_modules/.bin`, a stray `:`) would fail tests that are about something else. Nor one with a
+ * `..` after a part that isn't there, which `board_folder_unsafe` can't judge.
+ */
+const judged = (entry: string) => entry.split('/').every((part, i, parts) => part !== '..' || existsSync(parts.slice(0, i).join('/') || '/'))
+export const ABSOLUTE_PATH = (process.env.PATH ?? '')
+  .split(delimiter)
+  .filter((entry) => isAbsolute(entry) && judged(entry))
+  .join(delimiter)
 
 /** Which backend the suite runs on: the file in this process, or the same board behind `mu serve`. */
 export const HTTP = process.env.MUSTER_BACKEND === 'http'
@@ -77,13 +88,13 @@ export function systemEnv(home: string): Record<string, string> {
 
 export type Ran = { code: number | null; signal: NodeJS.Signals | null; stdout: string; stderr: string }
 
-/** Runs the CLI from source as a subprocess, on a board and a config folder of the test's own. */
-export function cli(dir: string, args: string[], options: { input?: string; env?: Record<string, string> } = {}): Promise<Ran> {
+/** Runs the CLI from source as a subprocess, on a board and a config folder of the test's own; in `cwd`, when given. */
+export function cli(dir: string, args: string[], options: { input?: string; env?: Record<string, string>; cwd?: string } = {}): Promise<Ran> {
   return new Promise((resolve) => {
     const child = execFile(
       process.execPath,
       [BIN, ...args],
-      { env: { ...systemEnv(dir), PATH: process.env.PATH, HOME: dir, MUSTER_DIR: join(dir, 'board'), MUSTER_CONFIG: join(dir, 'config'), USER: 'ada', LOGNAME: 'ada', ...options.env } },
+      { env: { ...systemEnv(dir), PATH: ABSOLUTE_PATH, HOME: dir, MUSTER_DIR: join(dir, 'board'), MUSTER_CONFIG: join(dir, 'config'), USER: 'ada', LOGNAME: 'ada', ...options.env }, ...(options.cwd ? { cwd: options.cwd } : {}) },
       (error, stdout, stderr) => {
         const failed = error as (Error & { code?: number | string; signal?: NodeJS.Signals }) | null
         resolve({ code: failed ? (typeof failed.code === 'number' ? failed.code : null) : 0, signal: failed?.signal ?? null, stdout, stderr })
@@ -96,7 +107,7 @@ export function cli(dir: string, args: string[], options: { input?: string; env?
 /** Starts the CLI and leaves it running, for commands that wait. */
 export function cliStart(dir: string, args: string[], extra: Record<string, string> = {}) {
   const child = spawn(process.execPath, [BIN, ...args], {
-    env: { ...systemEnv(dir), PATH: process.env.PATH, HOME: dir, MUSTER_DIR: join(dir, 'board'), MUSTER_CONFIG: join(dir, 'config'), USER: 'ada', LOGNAME: 'ada', ...extra },
+    env: { ...systemEnv(dir), PATH: ABSOLUTE_PATH, HOME: dir, MUSTER_DIR: join(dir, 'board'), MUSTER_CONFIG: join(dir, 'config'), USER: 'ada', LOGNAME: 'ada', ...extra },
     stdio: ['ignore', 'pipe', 'pipe'],
   })
   let stdout = ''

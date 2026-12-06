@@ -68,7 +68,13 @@ Each agent `mu run` starts gets:
   your repository, its objects checked (see
   [Give each task a worktree of its own](./28-task-worktrees.md)).
   `--worktree <repo> --branch <name>` only makes `--cwd` a git worktree on a
-  new branch.
+  new branch. muster runs no hook to add it. It adds the worktree without
+  your global and system git config, as it already does for task clones.
+  So a filter set only there, Git LFS for example, doesn't run: run
+  `git lfs pull` in the worktree yourself. A global `safe.directory`
+  doesn't apply either, so a repository owned by another user is refused.
+  A filter defined in your repository's own config still runs when muster
+  adds the worktree.
 - **Its CLI from your `PATH`, never from its own folder.** `mu run` finds
   `claude`, `codex` or the command after `--` by its absolute path on its
   own `PATH`, passing over an entry that isn't absolute (`.`) and any folder
@@ -76,6 +82,9 @@ Each agent `mu run` starts gets:
   or a repository it cloned could leave a program of that name there, and
   Windows looks in the working folder first. When the only match is in there,
   the task is released and `mu run` says so with kind `program_in_tree`.
+  Without `--bypass-permissions`, `--agent claude` and `--agent codex` refuse
+  a `PATH` with a relative or empty entry before claiming anything
+  (`path_relative`).
   `MUSTER_CLAUDE` and `MUSTER_CODEX` name the CLI by its absolute path
   instead. A command given with a folder in it, such as `./agent.sh`, is
   started as given.

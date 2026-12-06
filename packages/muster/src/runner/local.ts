@@ -1,5 +1,4 @@
 import { spawn } from 'node:child_process'
-import { execFileSync } from 'node:child_process'
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import type { Agent, ExitKind, Parsed, PermissionMode } from './agents.ts'
@@ -7,6 +6,7 @@ import { idleWatch } from './idle.ts'
 import { agentLogs } from './logs.ts'
 import { WINDOWS_ENV } from '../process.ts'
 import { PROGRAM_SETTING, programFor, type ProgramRefusal } from './program.ts'
+import { addWorktree } from './worktrees.ts'
 
 export type RunRequest = {
   agent: Agent
@@ -86,10 +86,8 @@ export function agentEnv(agent: Agent, request: Pick<RunRequest, 'env' | 'envAll
 export function ensureWorktree(cwd: string, worktree: NonNullable<RunRequest['worktree']>) {
   if (existsSync(join(cwd, '.git'))) return
   mkdirSync(dirname(cwd), { recursive: true })
-  // By its absolute path: Windows would look for a bare `git` in this process's folder first, which can be the agent's.
-  const git = programFor('git', [process.cwd(), worktree.repo])
-  if ('refused' in git) throw new Error(git.refused.message)
-  execFileSync(git.path, ['-C', worktree.repo, 'worktree', 'add', '-b', worktree.branch, cwd, ...(worktree.from ? [worktree.from] : [])], { stdio: ['ignore', 'pipe', 'pipe'] })
+  // git by its absolute path, as worktrees.ts runs it: Windows would look for a bare `git` in this process's folder first, which can be the agent's.
+  addWorktree(worktree.repo, worktree.branch, cwd, worktree.from)
 }
 
 /** A run whose agent is never started, as its program would come from where the agent could have put it: the log says why. */

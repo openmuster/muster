@@ -12,7 +12,7 @@ import { fillResults, pushesTask } from '../src/daemon/steps.ts'
 import { RETRY_MOST } from '../src/core/deliveries.ts'
 import { board, file, linear, loadWorkflows, type Board, type WatchContext } from '../src/index.ts'
 import * as module from '../../../templates/queue/board.ts'
-import { BIN, cliStart, tempDir, WINDOWS } from './helpers.ts'
+import { ABSOLUTE_PATH, BIN, cliStart, tempDir, WINDOWS } from './helpers.ts'
 
 const queue = resolve(dirname(fileURLToPath(import.meta.url)), '../../../templates/queue')
 const SECRET = 'whsec'
@@ -70,7 +70,7 @@ function setup(options: { mu?: (dir: string) => string } = {}) {
   }
   // The daemon's own environment: a file-mode board, the sandboxes' address, and the cloud settings its workers need.
   const daemonEnv: NodeJS.ProcessEnv = {
-    PATH: `${bin}:${process.env.PATH}`,
+    PATH: `${bin}:${ABSOLUTE_PATH}`,
     HOME: dir,
     USER: process.env.USER,
     LOGNAME: process.env.LOGNAME,
@@ -447,10 +447,11 @@ describe.skipIf(WINDOWS)('the queue template: its board module, run by mu', () =
 
   /**
    * What `mu` runs with: the daemon's environment, the module's Linear secrets, a stand-in for the worker
-   * it starts, and Linear's API stood in for inside the process (loaded before the CLI), noting each call.
+   * it starts, which notes its arguments and the module it was given, and Linear's API stood in for inside
+   * the process (loaded before the CLI), noting each call.
    */
   function muEnv(dir: string, bin: string, daemonEnv: NodeJS.ProcessEnv) {
-    writeFileSync(join(bin, 'worker'), `#!/bin/sh\nprintf '%s\\n' "$*" >> ${dir}/workers.txt\n`)
+    writeFileSync(join(bin, 'worker'), `#!/bin/sh\nprintf '%s\\n' "$MUSTER_HOST_MODULE" >> ${dir}/modules.txt\nprintf '%s\\n' "$*" >> ${dir}/workers.txt\n`)
     chmodSync(join(bin, 'worker'), 0o755)
     const stand = join(dir, 'linear-api.mjs')
     writeFileSync(
@@ -490,6 +491,8 @@ globalThis.fetch = async (url, init) => {
       expect(asked.map((each) => [each.thread, each.by.profile])).toEqual([[card.id, 'intake']])
       expect((await team.readThread({ id: card.id })).message.labels.started).toBe('yes')
       expect(readFileSync(join(dir, 'workers.txt'), 'utf8')).toContain(`--ready cards/card-${asked[0]!.seq}`)
+      // Each worker is told the module the daemon runs, so its `mu run` refuses a board whose folder holds it.
+      expect(new Set(readFileSync(join(dir, 'modules.txt'), 'utf8').split('\n').filter(Boolean))).toEqual(new Set([join(queue, 'board.ts')]))
     } finally {
       daemon.child.kill('SIGTERM')
     }
@@ -522,6 +525,9 @@ globalThis.fetch = async (url, init) => {
       await until(() => linear().some((call) => call.query.includes('commentCreate')))
       const comment = linear().find((call) => call.query.includes('commentCreate'))!
       expect([comment.variables.input.issueId, comment.variables.input.body]).toEqual(['iss-1', `started card: 3 tasks in cards/card-${asked[0]!.seq}`])
+      // The server's workers are told the module it runs too: each notes it before its arguments.
+      await until(() => existsSync(join(dir, 'workers.txt')))
+      expect(new Set(readFileSync(join(dir, 'modules.txt'), 'utf8').split('\n').filter(Boolean))).toEqual(new Set([join(queue, 'board.ts')]))
     } finally {
       serving.child.kill('SIGTERM')
     }

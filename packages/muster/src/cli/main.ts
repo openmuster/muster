@@ -2,7 +2,7 @@ import { createHash, randomBytes } from 'node:crypto'
 import { spawn } from 'node:child_process'
 import { RELEASE_HOSTS, VERSION, releaseTarball } from '../version.ts'
 import { ask as askForUpdate, checkPath, readChecked, updateNotice } from './update.ts'
-import { readFileSync } from 'node:fs'
+import { lstatSync, readFileSync, readlinkSync } from 'node:fs'
 import type { Filter } from '../core/reads.ts'
 import type { CheckRequest, PlanTask, StagedPlan, Task, TaskState } from '../core/tasks.ts'
 import { cursorAhead, Failure, misuse } from '../failure.ts'
@@ -44,15 +44,16 @@ import { e2b } from '../runner/e2b.ts'
 import { SANDBOX_ENV, cloudflare, vercel, type BaseRecord, type CloudRun, type CloudRunner } from '../runner/cloud.ts'
 import { BUNDLE, BUNDLE_MAX, branchState, commentOnPullRequest, githubRepo, openPullRequest, pushBundle } from '../runner/github.ts'
 import { githubApp, installationToken, type GithubApp } from '../runner/github-app.ts'
-import { cpSync, existsSync, mkdirSync, readdirSync, renameSync, statSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, readdirSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs'
 import { basename } from 'node:path'
 import { inspect } from '../inspect/server.ts'
 import { spawn as spawnProcess } from 'node:child_process'
 import { AGENTS, generic, isSessionId } from '../runner/agents.ts'
 import { KEEP_LOGS_MS, agentEnv, runLocal } from '../runner/local.ts'
-import { CHECK_UNAVAILABLE, verifyUntilDone } from '../runner/verify.ts'
+import { CHECK_NEEDS_TRUST, CHECK_UNAVAILABLE, UNVERIFIED, UNVERIFIED_REPLY, verifyUntilDone } from '../runner/verify.ts'
+import { pathFolders, pathOf } from '../runner/program.ts'
 import { failIdle, idleTimeout } from '../runner/idle.ts'
-import { boardMark, closeTree, importBranch, importReason, listTrees, movedReason, movedRefs, openTreeOr, planTree, pruneTrees, refsOf, refuseWritableRoot, repoOf, type TreeRow, workspaceRoot } from '../runner/worktrees.ts'
+import { boardMark, closeTree, importBranch, importReason, listTrees, movedReason, movedRefs, openTreeOr, planTree, pruneTrees, refsOf, refuseWritableRoot, repoOf, type TreePlan, type TreeRow, workspaceRoot } from '../runner/worktrees.ts'
 import { resolve as resolvePath } from 'node:path'
 import { http } from '../backend/http.ts'
 import { openBoard, whereOf } from './open.ts'
@@ -63,7 +64,7 @@ import { armInbound } from '../serve/inbound.ts'
 import { actorId, fileName, INVISIBLE, parseCause, profileName, WAKE_REFUSED, type ModelUsage } from '../model.ts'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { homedir } from 'node:os'
-import { dirname, isAbsolute, join } from 'node:path'
+import { delimiter, dirname, isAbsolute, join, sep } from 'node:path'
 
 export type Io = {
   out: (text: string) => void
@@ -1940,8 +1941,8 @@ async function runTask(run: Run, parsed: Parsed, target: string | undefined, me:
   const claimed = await claimWith(run, parsed, target, me, process.pid, verifier)
   const task = claimed.task.id
   const token = claimed.token
-  // The command is the operator's own, run as they are: only a check set from inside a run needs --trust-check.
-  if (await refusedCheck(run, me, claimed.task, token, { confined: false, trusted: on(parsed.flags, 'trust-check') })) return 1
+  // The command is the operator's own, run as they are: a check set from inside a run, or read from a board in a file, needs trust.
+  if (await refusedCheck(run, me, claimed.task, token, { confined: false, trusted: trustsChecks(run, parsed) })) return 1
   const leaseS = (Date.parse(claimed.task.claim!.until) - Date.now()) / 1000
   const env = { ...run.io.env, MUSTER_TASK: String(task) } as Record<string, string>
   let child = spawn(parsed.rest[0]!, parsed.rest.slice(1), { stdio: ['ignore', run.json ? 2 : 'inherit', 'inherit'], detached: true, env })
@@ -1979,11 +1980,12 @@ async function runTask(run: Run, parsed: Parsed, target: string | undefined, me:
   let exit = await exited()
   const result = str(parsed.flags, 'result')
   // With a check, exit 0 says done, and the check says whether it is: a fail runs the command again, under this claim.
+  // Only the check read at the claim runs: one the command added, changed or took away holds the task.
   let verified: Awaited<ReturnType<typeof verifyUntilDone>> | null = null
-  if (exit.code === 0 && !lost && !run.io.stop.aborted && claimed.task.check !== null) {
+  if (exit.code === 0 && !lost && !run.io.stop.aborted) {
     await run.team.taskComplete({ id: task, token, ...(result !== undefined ? { result } : {}) })
     verified = await verifyUntilDone({
-      team: run.team, task, token, verifier, epoch: claimed.task.claim!.epoch, cwd: process.cwd(), env, signal: AbortSignal.any([run.io.stop, lostClaim.signal]), run: exit,
+      team: run.team, task, token, verifier, epoch: claimed.task.claim!.epoch, cwd: process.cwd(), env, signal: AbortSignal.any([run.io.stop, lostClaim.signal]), run: exit, expected: claimed.task.check,
       describe: (ended) => ({ kind: ended.code === 0 ? 'ok' : 'crash', log: null }),
       again: async () => {
         child = spawn(parsed.rest[0]!, parsed.rest.slice(1), { stdio: ['ignore', run.json ? 2 : 'inherit', 'inherit'], detached: true, env })
@@ -2019,16 +2021,21 @@ async function runTask(run: Run, parsed: Parsed, target: string | undefined, me:
       done('released')
       return stopCode(run.io.stop)
     }
+    if (verified.unverified) {
+      done(UNVERIFIED)
+      run.io.err(`warning  #${task}  completed without this runner's verdict: see mu read ${task}`)
+      return 1
+    }
     const after = await run.team.task(task)
     // A run that ended non-zero after a failed check settles as one would without a check, below.
     if (after?.state === 'completed' || after?.state === 'failed') {
       done(after.state, after.failKind ? { kind: after.failKind } : {})
       return after.state === 'completed' ? 0 : 1
     }
-    // A check that couldn't run held the task: nothing is left to settle.
+    // A check that couldn't run, or that changed since the claim, held the task: nothing is left to settle.
     if (verified.held) {
-      done('blocked', { kind: CHECK_UNAVAILABLE })
-      run.io.err(`blocked  #${task}  its check couldn't run: see mu read ${task}`)
+      done('blocked', { kind: verified.hold })
+      run.io.err(`blocked  #${task}  ${verified.hold === CHECK_NEEDS_TRUST ? 'its check changed after it was claimed' : "its check couldn't run"}: see mu read ${task}`)
       return 1
     }
   }
@@ -2062,23 +2069,36 @@ function newVerifier(): string {
 }
 
 /**
+ * Whether the operator said this runner may run checks on this machine: `--trust-check`, or
+ * `MUSTER_TRUST_CHECKS=1` in the runner's own environment. Never anything on the board, or what an agent is given.
+ */
+const trustsChecks = (run: Run, parsed: Parsed) => on(parsed.flags, 'trust-check') || run.io.env.MUSTER_TRUST_CHECKS === '1'
+
+/** What a held check says to do about it. */
+const TRUST_HINT = 'run with --trust-check, or set MUSTER_TRUST_CHECKS=1 for the runner, once you have read it'
+
+/**
  * Whether a task's check is one this runner won't run, and so the task was held for a person, before any
  * work is done. A check is a command run on this machine, outside the agent's confinement, on code the
- * agent changed: it runs only for a task this runner's own principal made, and, unless the operator said
- * `--trust-check`, only after an agent that wasn't confined (`confined` false) and only when it wasn't set
- * from inside a run. Said on stderr.
+ * agent changed: it runs only for a task this runner's own principal made, and, unless the operator trusts
+ * checks (`trustsChecks`), only on a served board, only after an agent that wasn't confined (`confined`
+ * false), and only when it wasn't set from inside a run. A board in a file is written by every agent that
+ * ran on it, confined or not, so a check read from one may be an agent's. Said on stderr.
  */
 async function refusedCheck(run: Run, me: Holder, task: Task, token: string, how: { confined: boolean; trusted: boolean }): Promise<boolean> {
   if (task.check === null) return false
   const foreign = task.owner.principal !== me.principal
-  const untrusted = !how.trusted && (task.check.fromRun === true || how.confined)
+  const inFile = run.team.backend.kind === 'file'
+  const untrusted = !how.trusted && (task.check.fromRun === true || how.confined || inFile)
   if (!foreign && !untrusted) return false
   const reason = foreign
     ? `its check was set by ${task.owner.principal}, and a runner runs only checks its own principal set`
     : task.check.fromRun
-      ? 'its check was set from inside a run, so it is the agent\'s own: run it with --trust-check if you have read it'
-      : 'this run keeps its agent confined, and its check would run the code the agent changed outside that: run with --trust-check to run it anyway'
-  await run.team.taskBlock({ id: task.id, token, kind: foreign ? 'check_untrusted' : 'check_needs_trust', reason }).catch(() => {})
+      ? `its check was set from inside a run, so it is the agent's own: ${TRUST_HINT}`
+      : how.confined
+        ? `this run keeps its agent confined, and its check would run the code the agent changed outside that: ${TRUST_HINT}`
+        : `the board is a file any agent that ran on it could write, so its check may be an agent's: ${TRUST_HINT}`
+  await run.team.taskBlock({ id: task.id, token, kind: foreign ? 'check_untrusted' : CHECK_NEEDS_TRUST, reason }).catch(() => {})
   dropClaim(me, task.id)
   run.io.err(`blocked  #${task.id}  ${reason}`)
   return true
@@ -2123,11 +2143,11 @@ async function heldImport(run: Run, me: Holder, task: number, token: string, bro
  * is in (`refsMoved`, which holds the task otherwise), its runner answers with the verifier. A task with a
  * check was answered by its check, after the same import.
  */
-async function passImport(run: Run, task: number, token: string, verifier: string, epoch: number, refsMoved: () => Promise<boolean>) {
+async function passImport(run: Run, task: number, token: string, verifier: string, epoch: number, refsMoved: () => Promise<boolean>): Promise<boolean> {
   const now = await run.team.task(task)
-  if (now?.state !== 'claimed' || !now.verifying || now.check !== null || now.claim?.epoch !== epoch) return
-  if (await refsMoved()) return
-  await run.team.taskVerdict({ id: task, token, verifier, pass: true, reason: 'its branch was brought into the repository' }).catch(() => {})
+  if (now?.state !== 'claimed' || !now.verifying || now.check !== null || now.claim?.epoch !== epoch) return false
+  if (await refsMoved()) return false
+  return run.team.taskVerdict({ id: task, token, verifier, pass: true, reason: 'its branch was brought into the repository' }).then((done) => done.task.state === 'completed', () => false)
 }
 
 /** For a board in a file, its folder: a sandboxed agent is given it, to write the board. */
@@ -2218,6 +2238,197 @@ const estimateLine = (e: Estimate): string => {
 /** What the board says when it couldn't answer, rather than answering no: a task claimed meanwhile is given back, not failed. */
 const RELEASE_ON = new Set(['network_error', 'busy', 'bad_answer', 'unauthorized', 'internal'])
 
+/** `path` as it really is, for one that may not exist yet: its nearest folder that does, resolved, with the rest after it. */
+function realish(path: string): string {
+  try {
+    return realpathSync.native(path)
+  } catch {
+    const parent = dirname(path)
+    return parent === path ? path : join(realish(parent), basename(path))
+  }
+}
+
+/** The most links a path is followed through, as the OS allows: past it, as at a loop, the path can't be judged. */
+const MAX_LINKS = 40
+
+/**
+ * Where `path` leads, followed one part at a time as the OS follows it: each link met on the way, judged by where it sits (its
+ * folder as it really is, in its on-disk case, plus its own name), each folder stepped into that isn't a link, as it really is,
+ * and where the path ends, as far as it exists, with the rest as given. `loop` at a loop or past `MAX_LINKS` links, and `gap` at a
+ * `..` after a part that isn't there, which the OS takes from where that part would lead.
+ */
+function walk(path: string): { links: string[]; steps: string[]; end: string } | 'loop' | 'gap' {
+  const links: string[] = []
+  const steps: string[] = []
+  // Absolute, with its `..` kept: the OS takes one from where the link before it led, not from the name.
+  let rest = (isAbsolute(path) ? path : `${process.cwd()}${sep}${path}`).split(sep).filter(Boolean)
+  let at: string = sep
+  while (rest.length) {
+    const part = rest.shift()!
+    if (part === '.') continue
+    if (part === '..') {
+      at = dirname(at)
+      continue
+    }
+    const next = join(at, part)
+    let target: string
+    try {
+      if (!lstatSync(next).isSymbolicLink()) {
+        at = realpathSync.native(next)
+        steps.push(at)
+        continue
+      }
+      target = readlinkSync(next)
+    } catch {
+      // Not there yet, or not to be looked in: the rest is as given, so a part missing in the board's folder ends in it. A `..`
+      // later can't be followed, as no one can say where the missing part leads: it could be made a link to anywhere.
+      if (rest.includes('..')) return 'gap'
+      return { links, steps, end: join(next, ...rest) }
+    }
+    links.push(next)
+    if (links.length > MAX_LINKS) return 'loop'
+    rest = [...target.split(sep).filter(Boolean), ...rest]
+    if (isAbsolute(target)) at = sep
+  }
+  return { links, steps, end: at }
+}
+
+/**
+ * What a board's folder holds that muster runs or trusts outside a confined agent's sandbox, and the agent may then write: muster's
+ * config folder (`board.ts`, the module `mu serve` and `mu daemon` run, `workflows.json`, `keys/`), the home folder, and what `also`
+ * names (`hostPaths`). As given, so the caller can say which. None, undefined; an empty name is no name, as `chooseModule` reads
+ * an empty `MUSTER_MODULE`.
+ *
+ * A path is held when it lies in the folder as given, when any link met on the way to it lies in the folder, when it steps into a
+ * folder inside the folder (and leaves by a `..`), or when where it ends does, the folder taken as given and as it really is. A
+ * link in the board's folder is the agent's to point somewhere else, and so is any other entry there, which it can make a link:
+ * muster, or you, would follow it there. A path that can't be judged (`walk`'s `loop` and `gap`) is held too. The path is walked
+ * as given, as the OS and git follow it, and tidied, as muster names some paths to them (`--worktree`, the module's import).
+ */
+function hostHeld(boardDir: string, also: readonly (string | undefined)[]): string | undefined {
+  return [configDir(), homedir(), ...also.filter((path): path is string => Boolean(path))].find((path) => judge(boardDir, path) !== undefined)
+}
+
+/** Why `hostHeld` holds `path`: `held` when the board's folder holds it, or `walk`'s `loop` or `gap` when it can't be judged. */
+function judge(boardDir: string, path: string): 'held' | 'loop' | 'gap' | undefined {
+  const given = resolvePath(boardDir)
+  const folders = [given, realish(given)]
+  const within = (at: string) => folders.some((folder) => at.startsWith(folder.endsWith(sep) ? folder : folder + sep))
+  const inside = (at: string) => folders.includes(at) || within(at)
+  const walks = [...new Set([path, resolvePath(path)])].map((form) => walk(form))
+  if (inside(resolvePath(path)) || walks.some((walked) => typeof walked !== 'string' && (walked.links.some(inside) || walked.steps.some(within) || inside(walked.end)))) return 'held'
+  return walks.find((walked) => typeof walked === 'string')
+}
+
+/**
+ * The git folders of the worktree `path` is in, read from its files, without running git: the folder its `.git` file names
+ * (`gitdir:`), the common git folder that one names (`commondir`), where the config `git worktree add` reads lives, and
+ * that folder's repository. In a main checkout, its `.git` folder and the checkout. With them, the `.git` and `commondir` files
+ * themselves: a link to either in the board's folder is the agent's to point at a git folder of its own. And in each git folder,
+ * the files git reads to add a worktree, `config`, `config.worktree` and `info/attributes`: a link to one in the board's folder is
+ * the agent's to fill with a filter git then runs. A file such config includes (`include.path`, `includeIf`) isn't followed. A
+ * bare repository is its own git folder. None outside a repository.
+ */
+function gitFolders(path: string): string[] {
+  // Found as git finds it, from where `git -C` would start: the folder as it really is, and up. At each, a `.git` first, then
+  // the folder itself, when it is a git folder (a bare repository, or a `.git` folder named directly).
+  for (let at = realish(resolvePath(path)); ; at = dirname(at)) {
+    const dot = join(at, '.git')
+    const own = existsSync(dot)
+    if (own || isGitFolder(at)) {
+      // Each folder as git reads it, from the folder of the file that names it, and untidied: git follows a `..` in it as the OS
+      // does, and so does `walk`.
+      let gitdir = own ? dot : at
+      try {
+        const named = own ? /^gitdir: (.+)$/m.exec(readFileSync(dot, 'utf8'))?.[1]?.trim() : undefined
+        if (named) gitdir = isAbsolute(named) ? named : `${at}${sep}${named}`
+      } catch {
+        // A folder: the main checkout's own git folder.
+      }
+      const pointer = `${gitdir}${sep}commondir`
+      let common = gitdir
+      try {
+        const named = readFileSync(pointer, 'utf8').trim()
+        common = isAbsolute(named) ? named : `${gitdir}${sep}${named}`
+      } catch {
+        // None: the git folder is its own common one.
+      }
+      const real = realish(common)
+      const read = [...new Set([gitdir, common])].flatMap((folder) => ['config', 'config.worktree', `info${sep}attributes`].map((name) => `${folder}${sep}${name}`))
+      return [...new Set([...(basename(real) === '.git' ? [dirname(real)] : []), common, gitdir, ...(own ? [dot] : []), pointer, ...read])]
+    }
+    if (dirname(at) === at) return []
+  }
+}
+
+/** Whether `path` is a git folder, as git tells one: a `HEAD` file, and `objects` and `refs` folders. */
+function isGitFolder(path: string): boolean {
+  try {
+    return statSync(join(path, 'HEAD')).isFile() && statSync(join(path, 'objects')).isDirectory() && statSync(join(path, 'refs')).isDirectory()
+  } catch {
+    return false
+  }
+}
+
+/**
+ * What a run names that muster runs or trusts outside a confined agent, for `hostHeld`:
+ * - the module `MUSTER_MODULE` names, and the one `MUSTER_HOST_MODULE` names: the module of the `mu daemon` or `mu serve` that
+ *   started this run, as a workflow worker or from a watcher's command;
+ * - with `--task-worktree`, the `--cwd` given (git runs there to find the repository, so it is checked before git is) and, once
+ *   `planned` has it, the repository;
+ * - the repository `--worktree` names, and its git folders (`git worktree add` reads its config, and a filter it names runs);
+ * - each absolute `PATH` folder, where muster's git, the check and the next run's agent are found. A relative or empty entry names
+ *   no one folder: an agent's run refused it before (`refuseRelativePath`), and a command after `--` isn't checked for it.
+ */
+function hostPaths(run: Run, parsed: Parsed, planned?: TreePlan | null): (string | undefined)[] {
+  const cwd = resolvePath(str(parsed.flags, 'cwd') ?? process.cwd())
+  const worktree = str(parsed.flags, 'worktree')
+  const path = pathEntries(run)
+  return [
+    run.io.env.MUSTER_MODULE,
+    run.io.env.MUSTER_HOST_MODULE,
+    ...(on(parsed.flags, 'task-worktree') ? [cwd] : []),
+    planned?.repo,
+    ...(worktree === undefined ? [] : [worktree, ...gitFolders(worktree)]),
+    ...path,
+  ]
+}
+
+/** The absolute entries of the run's `PATH`, each a folder `hostHeld` can judge. */
+// Read as muster's own program lookup reads it (program.ts), so a folder it finds git or an agent in is one checked here.
+const pathEntries = (run: Run) => pathFolders(pathOf(run.io.env)).filter((entry) => isAbsolute(entry))
+
+/**
+ * Refuses, before anything is claimed, a confined run on a board whose folder holds what `hostHeld` looks for. A path that is one
+ * of `entries`, the run's `PATH`, is named as one, so the person knows where to look.
+ */
+function refuseHostFolder(boardDir: string, also: readonly (string | undefined)[], entries: readonly string[] = []): void {
+  const held = hostHeld(boardDir, also)
+  if (held === undefined) return
+  const why = judge(boardDir, held)
+  const entry = entries.includes(held)
+  const message =
+    why === 'held'
+      ? `The board's folder ${boardDir} holds ${entry ? `a PATH entry, ${held}` : held}, which a confined agent may then write, and muster runs or trusts it outside the agent's sandbox.`
+      : `${entry ? `A PATH entry, ${held},` : held} can't be judged against the board's folder ${boardDir}: ${why === 'gap' ? "it has a `..` after a part that isn't there, which a confined agent could make a link to anywhere" : `its links loop, or pass ${MAX_LINKS}`}.`
+  throw new Failure('board_folder_unsafe', message, { hint: why === 'held' ? 'Keep the board in a folder of its own: --dir <dir> or MUSTER_DIR.' : 'Name that path another way, or run with --bypass-permissions, which runs the agent unconfined.', exit: 2 })
+}
+
+/**
+ * Refuses, before anything is claimed, a confined agent's run whose `PATH` has a relative entry, or an empty one (a leading,
+ * trailing or doubled `:`), which is the folder a program runs in. Such an entry names a folder found from wherever a program runs,
+ * the agent's working folder among them, which it may write: muster's git, the check and the next run's agent would be found
+ * there, outside the sandbox. It names no one folder `hostHeld` could look at, on any board. Claude is confined too: its safe mode
+ * may still write the working folder, as the person's own settings allow. A command after `--` isn't: it runs as you already.
+ */
+function refuseRelativePath(path: string | undefined): void {
+  if (path === undefined || path.split(delimiter).every((entry) => isAbsolute(entry))) return
+  throw new Failure('path_relative', "PATH has a relative or empty entry, which names a folder found from wherever a program runs: a confined agent may write such a folder, and muster would run what it put there outside the agent's sandbox.", {
+    hint: 'Take relative and empty entries out of PATH, or run with --bypass-permissions, which runs the agent unconfined.',
+    exit: 2,
+  })
+}
+
 /** Starts an agent on a task and stays with it: renews the claim while it works, and settles what it left unsettled. */
 async function runAgent(run: Run, parsed: Parsed, onKind?: (kind: string) => void, onCost?: (cost: number) => void): Promise<number> {
   const named = str(parsed.flags, 'agent')
@@ -2225,6 +2436,13 @@ async function runAgent(run: Run, parsed: Parsed, onKind?: (kind: string) => voi
   if (!agent) throw misuse('unknown_agent', named ? `No agent "${named}".` : 'Name an agent: --agent claude, --agent codex, or a command after "--".', `Known agents: ${Object.keys(AGENTS).join(', ')}.`)
   const where = str(parsed.flags, 'runner') ?? 'local'
   const idleMs = idleTimeout(str(parsed.flags, 'idle-timeout'), run.io.env.MUSTER_IDLE_TIMEOUT, agent, where)
+  // Before the first git call, which planTree makes in --cwd: what the run names must not lead into the board's folder, which a
+  // confined agent may write, through a link it could point at another repository. The repository git finds is checked below.
+  const boardDir = boardDirOf(run)
+  if (where === 'local' && !on(parsed.flags, 'bypass-permissions')) {
+    if (named !== undefined) refuseRelativePath(pathOf(run.io.env))
+    if (boardDir !== null) refuseHostFolder(boardDir, hostPaths(run, parsed), pathEntries(run))
+  }
   const planned = planTree({ on: on(parsed.flags, 'task-worktree'), cwd: resolvePath(str(parsed.flags, 'cwd') ?? process.cwd()), where, worktree: str(parsed.flags, 'worktree'), base: str(parsed.flags, 'base'), root: str(parsed.flags, 'worktree-root') ?? run.io.env.MUSTER_WORKTREE_ROOT, boardDir: boardDirOf(run) })
   // Checked before the board is asked anything: starting a sandbox needs only where the board is.
   if (where !== 'local') return runInCloud(run, parsed, where, agent)
@@ -2232,8 +2450,12 @@ async function runAgent(run: Run, parsed: Parsed, onKind?: (kind: string) => voi
   const cloudOnly = (['repo', 'template', 'push', 'detach', 'no-install'] as const).find((flag) => (flag === 'repo' || flag === 'template' ? str(parsed.flags, flag) !== undefined : on(parsed.flags, flag)))
   if (cloudOnly) throw misuse(cloudOnly === 'push' ? 'push_unsupported' : 'unknown_flag', `--${cloudOnly} is for a cloud runner, and this run is on this machine.`, 'Add --runner vercel, --runner cloudflare or --runner e2b, or leave it out.')
   const me = await run.team.whoami()
-  // A sandboxed agent writes the board's file and its own claim: both must be in reach.
-  const granted = me.mode === 'file' ? [resolvePath(me.where, '..'), configDir()] : []
+  // A sandboxed agent writes the board's file and its own claim: both must be in reach. Of the config folder it gets only the claims,
+  // not board.ts (the module `mu serve` and `mu daemon` run), workflows.json or keys/.
+  const granted = me.mode === 'file' ? [resolvePath(me.where, '..'), join(configDir(), 'claims')] : []
+  // Before the claim: a confined agent may write the board's folder, so it must not hold what muster runs or trusts outside the agent.
+  if (me.mode === 'file' && !on(parsed.flags, 'bypass-permissions')) refuseHostFolder(granted[0]!, hostPaths(run, parsed, planned), pathEntries(run))
+  for (const folder of granted) mkdirSync(folder, { recursive: true, mode: 0o700 })
   // Before the claim: a confined agent that could write where task worktrees go could change another task's.
   if (planned && !on(parsed.flags, 'bypass-permissions')) refuseWritableRoot(planned, granted)
   const cwd = resolvePath(str(parsed.flags, 'cwd') ?? process.cwd())
@@ -2243,7 +2465,7 @@ async function runAgent(run: Run, parsed: Parsed, onKind?: (kind: string) => voi
   const claimed = await claimWith(run, parsed, parsed.positionals[0], me, process.pid, verifier, planned !== null)
   const task = claimed.task.id
   const token = claimed.token
-  if (await refusedCheck(run, me, claimed.task, token, { confined: !on(parsed.flags, 'bypass-permissions'), trusted: on(parsed.flags, 'trust-check') })) return 1
+  if (await refusedCheck(run, me, claimed.task, token, { confined: !on(parsed.flags, 'bypass-permissions'), trusted: trustsChecks(run, parsed) })) return 1
   // A run's task that quotes earlier steps' results gets them before its agent reads it.
   const unfilled = await filled(run, task, me.principal, token)
   if (unfilled !== null) {
@@ -2260,7 +2482,12 @@ async function runAgent(run: Run, parsed: Parsed, onKind?: (kind: string) => voi
   // Once either fails, the task is held, and nothing more is answered.
   const refsBefore = tree && planned ? refsOf(planned.repo) : null
   let moved = false
-  const refsMoved = async () => (moved ||= refsBefore && tree && planned ? (await heldRefs(run, me, task, token, movedRefs(planned.repo, refsBefore))) || (await heldImport(run, me, task, token, () => importBranch(planned.repo, tree))) : false)
+  // Whether this runner gave the task the passing verdict it owes it, its check's or its import's. A task with
+  // either that is completed otherwise was completed past them, and one whose claim was lost may be anyone's:
+  // its branch is not brought in.
+  let passed = false
+  const pastUs = async () => !passed && (lost || (await run.team.task(task).then((now) => now?.state === 'completed', () => false)))
+  const refsMoved = async () => (moved ||= refsBefore && tree && planned ? (await heldRefs(run, me, task, token, movedRefs(planned.repo, refsBefore))) || (!(await pastUs()) && (await heldImport(run, me, task, token, () => importBranch(planned.repo, tree)))) : false)
   const leaseS = (Date.parse(claimed.task.claim!.until) - Date.now()) / 1000
   const env: Record<string, string> = { MUSTER_TASK: String(task), ...(me.profile ? { MUSTER_PROFILE: me.profile } : {}), ...pairs(list(parsed.flags, 'env'), 'env') }
   // With the board's address goes what its owner said of the network it is on, or the agent's own mu would refuse it,
@@ -2283,7 +2510,7 @@ async function runAgent(run: Run, parsed: Parsed, onKind?: (kind: string) => voi
     envAllow: (run.io.env.MUSTER_AGENT_ENV ?? '').split(',').filter((name) => /^[A-Z][A-Z0-9_]*$/.test(name)),
     permissionMode: on(parsed.flags, 'bypass-permissions') ? 'bypass' : 'safe',
     ...(on(parsed.flags, 'full') ? { full: true } : {}),
-    // A sandboxed agent settles its task by writing the board's file and its own claim: both must be in reach.
+    // A sandboxed agent settles its task by writing the board's file and its own claim: both must be in reach, and nothing else of the config folder.
     ...(me.mode === 'file' || tree ? { writable: [...granted, ...(tree?.writable ?? [])] } : {}),
     ...(str(parsed.flags, 'model') ? { model: str(parsed.flags, 'model')! } : {}),
     ...(resume ? { resume } : {}),
@@ -2329,6 +2556,7 @@ async function runAgent(run: Run, parsed: Parsed, onKind?: (kind: string) => voi
   // A task with a check is verifying once the agent says done: the check runs here, under this claim, and a fail sends the agent back.
   const checked = await verifyUntilDone({
     guard: async () => !(await refsMoved()),
+    expected: claimed.task.check,
     team: run.team, task, token, verifier, epoch: claimed.task.claim!.epoch, cwd: at, env: agentEnv(agent, { env, envAllow: (run.io.env.MUSTER_AGENT_ENV ?? '').split(',').filter((name) => /^[A-Z][A-Z0-9_]*$/.test(name)) }),
     signal: AbortSignal.any([run.io.stop, lostClaim.signal]), run: result, describe: (ran) => ({ kind: ran.kind, log: ran.stdoutPath }),
     again: async (attempt, attempts) => {
@@ -2345,18 +2573,27 @@ async function runAgent(run: Run, parsed: Parsed, onKind?: (kind: string) => voi
     },
   })
   if (checked.stopped && !lost) result = { ...result, kind: 'stopped' }
-  if (tree && !checked.stopped) await passImport(run, task, token, verifier, claimed.task.claim!.epoch, refsMoved)
+  passed ||= checked.passed === true
+  // Only a task claimed with no check waits on its import alone: one whose check was taken away was held above.
+  if (tree && !checked.stopped && claimed.task.check === null) passed ||= await passImport(run, task, token, verifier, claimed.task.claim!.epoch, refsMoved)
   await refsMoved()
   clearInterval(renewing)
   if (result.refused) run.io.err(`warning  #${task}  ${agent.name} not started (${result.refused.kind}): ${result.refused.message}`)
-  onKind?.(checked.held ? CHECK_UNAVAILABLE : result.kind)
+  onKind?.(checked.hold ?? result.kind)
   if (result.parsed.costUsd !== undefined) onCost?.(result.parsed.costUsd)
   // What the judge's model used is the task's spend too: its tokens always, its dollars when the judge knew them.
   const judged = spendOf(checked.used)
   if (judged.cost !== undefined) onCost?.(judged.cost)
   const after = await run.team.task(task)
   const stillOurs = after?.state === 'claimed' && after.claim?.epoch === claimed.task.claim!.epoch
-  let outcome: string = after?.state ?? 'gone'
+  // A task that owed this runner a verdict and is completed without one is said, never taken as done: the clone is
+  // kept. Nor is a run that lost its claim ever done: on a board in a file, the agent may have written the loss.
+  const unverified = (lost || claimed.task.check !== null || tree !== null) && !passed && after?.state === 'completed'
+  if (unverified) {
+    if (!checked.unverified) await run.team.reply({ to: task, text: UNVERIFIED_REPLY }).catch(() => {})
+    run.io.err(`warning  #${task}  completed without this runner's verdict: see mu read ${task}`)
+  }
+  let outcome: string = unverified ? UNVERIFIED : lost && !passed ? 'claim_lost' : (after?.state ?? 'gone')
   if (stillOurs) {
     const settle = async () => {
       // An agent that never started did no work: the task goes back, and nothing counts against it.
@@ -2392,8 +2629,8 @@ async function runAgent(run: Run, parsed: Parsed, onKind?: (kind: string) => voi
   // A session the agent no longer has is forgotten, so the next run starts fresh instead of failing the same way.
   if (result.kind === 'bad_resume') await run.team.label({ id: task, unset: ['session', 'agent'] }).catch(() => {})
   if (Object.keys(labels).length) await run.team.label({ id: task, set: labels }).catch(() => {})
-  const document = { task, outcome, kind: result.kind, code: result.code, ...(result.parsed.sessionId ? { session: result.parsed.sessionId } : {}), ...(result.parsed.costUsd !== undefined ? { cost: result.parsed.costUsd } : {}), ...(result.parsed.usage ? { tokens: result.parsed.usage } : {}), ...(checked.used.length ? { judge: checked.used } : {}), ...(result.refused ? { refused: result.refused.kind } : {}), log: result.stdoutPath, ...(result.refused ? { refused: result.refused.kind } : {}), ...(lost ? { lost: true } : {}) }
-  print(run, document, () => [`${outcome}  #${task}  ${agent.name} ${result.kind}`, ...(labels.cost ? [`cost   $${labels.cost}`] : []), `log    ${result.stdoutPath}`].join('\n'))
+  const document = { task, outcome, kind: result.kind, code: result.code, ...(result.parsed.sessionId ? { session: result.parsed.sessionId } : {}), ...(result.parsed.costUsd !== undefined ? { cost: result.parsed.costUsd } : {}), ...(result.parsed.usage ? { tokens: result.parsed.usage } : {}), ...(checked.used.length ? { judge: checked.used } : {}), ...(result.refused ? { refused: result.refused.kind } : {}), log: result.stdoutPath, ...(lost ? { lost: true } : {}) }
+  print(run, document, () => [`${outcome}  #${task}  ${agent.name} ${result.kind}`, ...(spend.cost !== undefined ? [`cost   $${spend.cost.toFixed(4)}`] : []), `log    ${result.stdoutPath}`].join('\n'))
   if (result.kind === 'stopped') return stopCode(run.io.stop)
   return outcome === 'completed' ? 0 : 1
 }
@@ -3222,6 +3459,11 @@ async function dispatch(name: string, command: (typeof commands)[string], parsed
     // The default module is for the board nothing else chose: a daemon installed for one keeps running it.
     if ('skipped' in choice && choice.skipped && (name === 'serve' || verb === 'run')) io.err(`info: ${choice.skipped.path} isn't run: ${choice.skipped.because} chose the board. Pass --module to run it.`)
     const found = choice.module
+    // The module this process runs, named in its own environment: the workflow workers it starts inherit it, and its watchers'
+    // commands are given it (WATCHER_ENV). A `mu run` either starts then refuses a board whose folder holds it. A variable of
+    // muster's own, read only by that check (hostPaths): as MUSTER_MODULE, it would make every mu a worker or a command runs take
+    // the host's module for its own, and refuse what goes with no module, such as a watcher's `as` (MUSTER_PROFILE).
+    if (found && (name === 'serve' || verb === 'run')) process.env.MUSTER_HOST_MODULE = found.path
     let module: Module | undefined
     if (found) {
       try {

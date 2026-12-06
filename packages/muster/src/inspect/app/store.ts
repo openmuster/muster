@@ -1,6 +1,7 @@
 import type { FeedEvent, ThreadSummary } from '../../core/reads.ts'
 import type { TaskListing, TaskState } from '../../core/tasks.ts'
 import type { By, Message, Permission } from '../../model.ts'
+import { readable, type Names } from './mentions.tsx'
 
 /** What the page shows. Pure: every change is a function from one state to the next. */
 export type State = {
@@ -20,9 +21,11 @@ export type State = {
   error: string | null
   /** Who the page acts as, read with each snapshot: null until known, or when the board won't say. */
   viewer: Viewer | null
+  /** The actors a mention may be shown by name, read with each snapshot: none until the board answers. */
+  names: Names
 }
 
-export const initial: State = { cursor: 0, connected: false, loaded: false, heard: false, channels: [], tasks: [], threads: {}, open: null, activity: [], pending: [], error: null, viewer: null }
+export const initial: State = { cursor: 0, connected: false, loaded: false, heard: false, channels: [], tasks: [], threads: {}, open: null, activity: [], pending: [], error: null, viewer: null, names: new Map() }
 
 export const TABS = ['open', 'waiting', 'ready', 'claimed', 'blocked', 'completed', 'failed', 'canceled', 'all'] as const
 export type Tab = (typeof TABS)[number]
@@ -84,6 +87,13 @@ export const who = (by: By) => {
  * when the board would take it from them, by the board's own rules.
  */
 export type Viewer = { principal: string; profile: string | null; can: Record<string, readonly Permission[]> | null }
+
+/**
+ * Whether the board would take `name` as a profile: lowercase letters, numbers, ".", "_" and "-", as
+ * `profileName` has it. The "as" box holds a name half typed, and the page asks the board only about one it
+ * would take; the board refuses anything else with a 400.
+ */
+export const isProfile = (name: string) => /^[a-z0-9][a-z0-9_.-]{0,63}$/.test(name)
 
 /** A claim this page made: the token the board answered it with, which only its holder settles a task with. */
 export type Kept = { token: string; epoch: number }
@@ -217,7 +227,8 @@ export function refusal(action: TaskAction, id: number, error: { status: number;
 /** What is on the screen, as far as what to announce goes: a view, and the thread open over it. */
 type Watching = { view: 'tasks' | 'activity' | 'joins' | 'channel'; channel: string | null; thread: number | null }
 
-const firstLine = (text: string) => text.split('\n')[0]!.slice(0, 140)
+/** The first line of what a message says, with its mentions as people read them. */
+const firstLine = ({ text, mentions }: { text: string; mentions?: readonly string[] }, known: Names) => readable(text.split('\n')[0]!, mentions, known).slice(0, 140)
 
 /**
  * What a screen reader is told when the board changes under the view you are in, from one state to the
@@ -232,8 +243,8 @@ export function announcements(before: State, after: State, watching: Watching, m
     const had = new Map(before.tasks.map((task) => [task.id, task.state]))
     for (const task of after.tasks) {
       const was = had.get(task.id)
-      if (was === undefined && !mine.has(task.id)) said.push(`new task #${task.id}, ${task.state}: ${firstLine(task.text)}`)
-      else if (was !== undefined && was !== task.state) said.push(`#${task.id} ${task.state}: ${firstLine(task.text)}`)
+      if (was === undefined && !mine.has(task.id)) said.push(`new task #${task.id}, ${task.state}: ${firstLine(task, after.names)}`)
+      else if (was !== undefined && was !== task.state) said.push(`#${task.id} ${task.state}: ${firstLine(task, after.names)}`)
     }
   }
   const channel = watching.view === 'channel' ? watching.channel : null
@@ -241,19 +252,19 @@ export function announcements(before: State, after: State, watching: Watching, m
   if (channel !== null && old) {
     const known = new Set(old.map((item) => item.message.id))
     for (const item of after.threads[channel] ?? []) {
-      if (!known.has(item.message.id) && !mine.has(item.message.id)) said.push(`${who(item.message.by)} in #${channel}: ${firstLine(item.message.text)}`)
+      if (!known.has(item.message.id) && !mine.has(item.message.id)) said.push(`${who(item.message.by)} in #${channel}: ${firstLine(item.message, after.names)}`)
     }
   }
   // The open thread's task changing state, where the list under it doesn't already say so: a channel's.
   if (watching.thread !== null && watching.view !== 'tasks' && watching.view !== 'activity' && before.loaded) {
     const was = before.tasks.find((task) => task.id === watching.thread)
     const now = after.tasks.find((task) => task.id === watching.thread)
-    if (was && now && was.state !== now.state) said.push(`#${now.id} ${now.state}: ${firstLine(now.text)}`)
+    if (was && now && was.state !== now.state) said.push(`#${now.id} ${now.state}: ${firstLine(now, after.names)}`)
   }
   if (watching.thread !== null && before.open?.message.id === watching.thread && after.open?.message.id === watching.thread) {
     const known = new Set(before.open.replies.map((reply) => reply.id))
     for (const reply of after.open.replies) {
-      if (!known.has(reply.id) && !mine.has(reply.id)) said.push(`${who(reply.by)} replied in #${watching.thread}: ${firstLine(reply.text)}`)
+      if (!known.has(reply.id) && !mine.has(reply.id)) said.push(`${who(reply.by)} replied in #${watching.thread}: ${firstLine(reply, after.names)}`)
     }
   }
   return said
@@ -263,7 +274,7 @@ export function announcements(before: State, after: State, watching: Watching, m
 export const newer = (have: Message | undefined, next: Message) => !have || next.revision >= have.revision
 
 export type Action =
-  | { type: 'snapshot'; channels: State['channels']; tasks: TaskListing[]; cursor: number; viewer?: Viewer | null }
+  | { type: 'snapshot'; channels: State['channels']; tasks: TaskListing[]; cursor: number; viewer?: Viewer | null; names?: Names }
   | { type: 'threads'; channel: string; threads: ThreadSummary[] }
   | { type: 'thread'; message: Message; replies: Message[] }
   | { type: 'close' }
@@ -279,7 +290,7 @@ export function reduce(state: State, action: Action): State {
     case 'snapshot':
       // An older snapshot never replaces a newer one.
       if (action.cursor < state.cursor) return state
-      return { ...state, channels: action.channels, tasks: action.tasks, cursor: action.cursor, connected: true, loaded: true, viewer: action.viewer === undefined ? state.viewer : action.viewer }
+      return { ...state, channels: action.channels, tasks: action.tasks, cursor: action.cursor, connected: true, loaded: true, viewer: action.viewer === undefined ? state.viewer : action.viewer, names: action.names ?? state.names }
     case 'threads':
       return { ...state, threads: { ...state.threads, [action.channel]: action.threads } }
     case 'thread': {

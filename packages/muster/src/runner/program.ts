@@ -31,6 +31,18 @@ function variable(from: NodeJS.ProcessEnv, name: string, platform: string): stri
   return key === undefined ? undefined : from[key]
 }
 
+/** `from`'s `PATH` as the system reads it, `Path` on Windows too: what programs are found on, and what `mu run` checks. */
+export const pathOf = (from: NodeJS.ProcessEnv, platform: string = process.platform) => variable(from, 'PATH', platform)
+
+/**
+ * The folders `PATH` names, each as a program is looked for in it: on Windows trimmed and taken out of quotes. An entry that
+ * isn't absolute is kept, as given: the caller passes over it, or refuses it.
+ */
+export function pathFolders(path: string | undefined, platform: string = process.platform): string[] {
+  const windows = platform === 'win32'
+  return (path ?? '').split((windows ? win32 : posix).delimiter).map((entry) => (windows ? entry.trim().replace(/^"(.*)"$/, '$1') : entry))
+}
+
 function runnable(path: string, platform: string): boolean {
   try {
     if (!statSync(path).isFile()) return false
@@ -69,8 +81,7 @@ export function findProgram(name: string, within: string[], from: NodeJS.Process
     : ['']
   const names = windows && /\.(exe|com)$/i.test(name) ? [name] : extensions.map((each) => name + each)
   let inside: string | null = null
-  for (const entry of (variable(from, 'PATH', platform) ?? '').split(paths.delimiter)) {
-    const dir = windows ? entry.trim().replace(/^"(.*)"$/, '$1') : entry
+  for (const dir of pathFolders(pathOf(from, platform), platform)) {
     if (!dir || !paths.isAbsolute(dir)) continue
     for (const each of names) {
       const path = paths.join(dir, each)

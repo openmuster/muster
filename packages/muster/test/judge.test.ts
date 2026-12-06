@@ -7,7 +7,7 @@ import { afterAll, describe, expect, it } from 'vitest'
 import { keepSecret } from '../src/config/redact.ts'
 import { board } from '../src/index.ts'
 import { ModelError, askModel, type Ask } from '../src/llm/anthropic.ts'
-import { BIN, cli, tempDir } from './helpers.ts'
+import { ABSOLUTE_PATH, BIN, cli, tempDir } from './helpers.ts'
 
 // The model is the one thing outside muster here: it is faked at the HTTP boundary, as a server on this
 // machine that `ANTHROPIC_BASE_URL` points at, or as the `fetch` a call is given.
@@ -287,7 +287,7 @@ describe('mu judge as a task check', () => {
     const posix = (path: string) => `'${path.split(sep).join('/')}'`
     writeFileSync(join(bin, 'mu'), `#!/bin/sh\nexec ${posix(process.execPath)} ${posix(BIN)} "$@"\n`)
     chmodSync(join(bin, 'mu'), 0o755)
-    return `${bin}${delimiter}${process.env.PATH}`
+    return `${bin}${delimiter}${ABSOLUTE_PATH}`
   }
 
   it('passes a task through mu run when the model says the goal is met, and sends it back when it says not', async () => {

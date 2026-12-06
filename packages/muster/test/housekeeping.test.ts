@@ -1,7 +1,7 @@
 import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { BIN, cli, tempDir, WINDOWS } from './helpers.ts'
+import { ABSOLUTE_PATH, BIN, cli, tempDir, WINDOWS } from './helpers.ts'
 
 /** Fake agent CLIs, first on PATH: beside `dir`, never in it, as `mu run` won't start one from the agent's folder. */
 function fakes(dir: string, scripts: Record<string, string>) {
@@ -11,7 +11,7 @@ function fakes(dir: string, scripts: Record<string, string>) {
     writeFileSync(join(bin, name), `#!/bin/sh\n${body}\n`)
     chmodSync(join(bin, name), 0o755)
   }
-  return { PATH: `${bin}:${process.env.PATH}` }
+  return { PATH: `${bin}:${ABSOLUTE_PATH}` }
 }
 
 describe('housekeeping', () => {

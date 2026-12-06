@@ -254,6 +254,31 @@ describe('the inspector, in a browser', () => {
     expect(errors).toEqual([])
   })
 
+  it('shows a mention in a thread by the name people type, tells a screen reader that name, and never a forged one or markup', async () => {
+    const { page, team, errors } = await open('/c/general')
+    // Anyone who posts can settle `@[...]` by typing it: an ID made to look like someone's, or one holding markup.
+    const hostile = '<img/src=x/onerror=window.__ran=1>'
+    const asked = await team.as('lead').post({ channel: 'general', text: `@claude can you look? cc @[evil:user:claude] @[${hostile}]` })
+    const said = `@claude can you look? cc @evil:user:claude @${hostile}`
+    await expect.poll(() => page.locator('.rows .thread .text').allTextContents(), { timeout: 5000 }).toContain(said)
+    await page.locator('.rows .thread', { hasText: '@claude can you look' }).click()
+    await page.locator('.pane').waitFor()
+    await team.as('claude').reply({ to: asked.id, text: '@lead on it' })
+    await expect.poll(() => page.locator('.pane article:not(.pending) .text').allTextContents(), { timeout: 5000 }).toEqual([said, '@lead on it'])
+    // Only an actor the board knows by a handle no one else has is named; anything else is its whole ID, in dim.
+    expect(await page.locator('.pane .mention').allTextContents()).toEqual(['@claude', '@lead'])
+    expect(await page.locator('.pane .actor-id').allTextContents()).toEqual(['@evil:user:claude', `@${hostile}`])
+    const ink = (selector: string) => page.locator(selector).first().evaluate((el) => getComputedStyle(el).color)
+    expect(await ink('.pane .actor-id')).not.toBe(await ink('.pane .mention'))
+    // A screen reader hears the names: the reply as it is announced, and the thread as it is read.
+    await expect.poll(() => page.locator('p.sr[role="status"]').textContent()).toContain(`claude via ada replied in #${asked.id}: @lead on it`)
+    expect(await page.locator('.pane .messages').ariaSnapshot()).toContain('@claude can you look? cc @evil:user:claude')
+    expect(await page.locator('body').innerText()).not.toContain('@[')
+    expect(await page.evaluate(() => (window as { __ran?: number }).__ran)).toBeUndefined()
+    expect(await page.locator('.rows img, .pane img').count()).toBe(0)
+    expect(errors).toEqual([])
+  })
+
   it('the activity view lists events newest last, and requests to join says how one is made', async () => {
     const { page, errors } = await open('/activity')
     await expect.poll(() => page.locator('.rows .row .state').allTextContents()).toEqual(expect.arrayContaining(['message.posted', 'task.created', 'task.claimed']))
@@ -413,8 +438,18 @@ describe('the inspector, in a browser', () => {
     expect(await page.getByRole('dialog', { name: 'keys' }).count()).toBe(0)
     await page.keyboard.press('Enter')
     await expect.poll(async () => (await team.taskList({ state: 'all' })).tasks.map((task) => task.text)).toContain('jk? ok')
+    // The "as" box is a text box too. Typed a key at a time, it holds names the board would refuse, such as
+    // "jk?": the page doesn't ask the board who that is, or the board answers 400 to a name half typed.
+    const asked: { as: string | null; status: number }[] = []
+    page.on('response', (response) => {
+      if (new URL(response.url()).pathname === '/board/caller') asked.push({ as: (response.request().postDataJSON() as { as: string | null }).as, status: response.status() })
+    })
     await page.locator('label.as input').pressSequentially('jk?')
     expect(await page.locator('label.as input').inputValue()).toBe('jk?')
+    // A name typed after it is asked about after it: once the board has answered that, it has answered all before.
+    await page.locator('label.as input').fill('reviewer')
+    await expect.poll(() => asked.map((each) => each.as)).toContain('reviewer')
+    expect(asked.filter((each) => each.as === 'jk?' || each.status !== 200)).toEqual([])
     expect(errors).toEqual([])
   })
 
@@ -709,7 +744,9 @@ describe('the inspector, in a browser', () => {
     await page.locator('label.as input').fill('reviewer')
     await page.locator('main textarea').fill('@ada written from this page')
     await page.locator('main button', { hasText: 'send' }).click()
-    await expect.poll(() => page.locator('.rows .thread .text').allTextContents()).toContain('@ada written from this page')
+    // Wait for the post as the board has it, not as it was being sent: the board settles "@ada" to the actor it names,
+    // so the row's words change once the channel is read again, and only a pending row reads "@ada written…".
+    await page.locator('.rows .thread:not(.pending) .text', { hasText: 'written from this page' }).waitFor()
     const asked = await team.as('claude').post({ channel: 'general', text: '@ada can you look at the redirect?' })
     await expect.poll(() => made(page), { timeout: 5000 }).toEqual([{ title: 'claude mentioned you in #general', body: '@ada can you look at the redirect?', tag: `muster-${asked.id}` }])
     // Nothing else came after it.
@@ -949,6 +986,32 @@ describe('the inspector, in a browser', () => {
     await page.keyboard.press('#')
     await actions.getByRole('button', { name: `cancel #${ready.id}` }).click()
     await expect.poll(async () => (await team.task(ready.id))!.state).toBe('canceled')
+    expect(errors).toEqual([])
+  })
+
+  it('takes the next action\'s key as soon as the actions it offers are drawn, while the thread is still being read again', async () => {
+    const { page, team, ready, errors } = await open()
+    await page.locator('.rows .row', { hasText: 'Follow only same-origin paths' }).click()
+    const actions = page.getByRole('group', { name: `actions on #${ready.id}` })
+    await expect.poll(() => actions.getByRole('button').count()).toBe(3)
+    await page.locator('.pane header b').click()
+    // The thread's own read, the last step of each refresh, waits: the task's new state is drawn before it answers.
+    let free = () => {}
+    const held = new Promise<void>((resolve) => (free = resolve))
+    await page.route('**/board/readThread', async (route) => {
+      await held
+      await route.continue()
+    })
+    await page.keyboard.press('c')
+    await expect.poll(async () => (await team.task(ready.id))!.state).toBe('claimed')
+    await expect.poll(() => actions.getByRole('button').allTextContents()).toEqual(['complete', 'renew', 'release', 'block', 'fail', 'cancel'])
+    // What the page shows is what a key does: fail asks, though the claim's refresh hasn't finished.
+    await page.keyboard.press('!')
+    await expect.poll(() => actions.locator('.ask').allTextContents()).toEqual([`fail #${ready.id}?`])
+    await page.keyboard.press('Enter')
+    await expect.poll(async () => (await team.task(ready.id))!.state).toBe('failed')
+    free()
+    await expect.poll(() => actions.getByRole('button').allTextContents()).toEqual(['reopen'])
     expect(errors).toEqual([])
   })
 

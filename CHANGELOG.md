@@ -7,24 +7,70 @@ versions are affected.
 
 ### Security
 
-Affects every release up to 0.3.1-alpha.7, for anyone who keeps run logs or
-daemon logs, or whose outgoing webhooks or watchers give up on an event.
+Affects every release up to 0.3.1-alpha.8, for a board in a file, with an
+agent run by `mu run` without `--bypass-permissions`. That agent is Codex, or
+Claude Code when your own Claude settings let it edit files in the board's
+folder. It includes the workflow workers `mu daemon` and `mu serve` start,
+and a `mu run` their watchers start.
+The agent may write the board's folder, and muster runs or trusts some of what
+it holds outside the agent. Before 0.3.1-alpha.8, `mu run` refused no board
+for what its folder held. 0.3.1-alpha.8 refused one, but missed these cases:
 
-- muster writes `[REDACTED]` in place of a secret it knows, in the text it
-  writes itself, before that text reaches the disk. A secret it knows is one
-  the process read, 8 characters or longer: a value an `env()` in the board
-  module names, the token it reaches a served board with, and the tokens a
-  cloud run makes for its agent and pushes with. It is cut out of an agent's
-  run log as the agent prints it, the note an outgoing webhook or a watcher
-  writes on a thread when it gives up, a host's log lines about watchers,
-  sync and outgoing webhooks, and what git said about a push that failed.
-  Each process knows only what it read: `mu run` cuts its own board token out
-  of a run's log, not the secrets the daemon read. Before, only the push token was cut out of
-  git's output. Text a person or agent posts is stored as written, and what
-  an earlier release wrote stays as it is. See "Secrets in what muster
-  writes" in SECURITY.md.
+- A link in the board's folder on the way to what muster runs wasn't
+  refused. muster judged only where the links ended, which was outside. The
+  agent could point the link at a module, config folder or repository of its
+  own, and muster, or you, would follow it later. A path now counts as given
+  and at every link on the way to where it ends. That includes a link in the
+  middle of a chain, and one reached in another letter case. A loop of links
+  is refused too, and so is a `..` after a part that isn't there yet. So is
+  a path that passes through a folder in the board's folder and leaves it by
+  `..`, as the agent could make that folder a link.
+- With `--task-worktree`, a `--cwd` that is a link in the board's folder
+  wasn't refused, and muster ran `git rev-parse` there before it claimed. It
+  is now refused before muster runs git anywhere.
+- `mu daemon --module` and `mu serve --module` didn't tell their workflow
+  workers, or the commands their watchers run, which module they run. So a
+  `mu run` either started never checked it, and its agent could change the
+  module the next start runs. Both now get it as `MUSTER_HOST_MODULE`, a
+  variable of muster's own that only this check reads. A `mu run` you start
+  yourself still knows only `MUSTER_MODULE`.
+- The repository `--worktree` names wasn't checked, nor the main repository
+  of a linked worktree it names, nor the `.git` and `commondir` files that
+  lead there. muster runs `git worktree add` there, which reads its config.
+  Nor was a folder on `PATH`, where muster finds git, the check and the next
+  run's agent. All of them now count, and so do the git folders' `config`,
+  `config.worktree` and `info/attributes` files. A file that config
+  includes isn't followed.
 
-Affects every release up to 0.3.1-alpha.7 that has `mu run`, on Windows, or
+Every release up to 0.3.1-alpha.8 also missed this, on any board, for Codex
+run by `mu run` without `--bypass-permissions`. It holds for Claude Code run
+that way too, when your own Claude settings let it edit files:
+
+- A relative or empty `PATH` entry names a folder found from wherever a
+  program runs, the agent's working folder among them. The agent may write
+  that folder, and muster could find its git, the check or the next run's
+  agent there. `mu run` now refuses such a `PATH` before it claims, with
+  `path_relative`, for Claude or Codex without `--bypass-permissions`. A
+  leading or trailing `:` is an empty entry. A command after `--` isn't
+  refused: it already runs as you.
+
+When a daemon's module is in the board's folder, each of its local workers
+now refuses before it claims a task. So does a confined `mu run` one of its
+watchers starts. When the daemon's `PATH` has a relative or empty entry, so
+does each worker that runs Claude or Codex confined. The daemon discards a
+worker's output, so nothing says why on the board. Move the module out of
+the board's folder, and take such entries out of `PATH`.
+
+If you ran Codex this way, check whether a link in the board's folder points
+somewhere you didn't set. Then check the module and the other files such a
+link pointed at for changes you didn't make: `board.ts`, `workflows.json`,
+`keys/`, a repository's `.git/hooks` and `.git/config`, and the programs in a
+folder on `PATH`. If your daemon or server ran a module kept in the board's
+folder, check that module for changes you didn't make too. If your `PATH`
+had a relative or empty entry, check the agent's working folders for
+programs you didn't put there.
+
+Affects every release up to 0.3.1-alpha.8 that has `mu run`, on Windows, or
 where `PATH` holds `.` or a folder inside the one the agent works in.
 
 - `mu run` started the agent's CLI (`claude`, `codex`, or the command after
@@ -42,8 +88,89 @@ where `PATH` holds `.` or a folder inside the one the agent works in.
   clone, are found the same way, never inside either; a git found only
   there is refused with `program_in_tree`.
 
+### Added
+
+- muster is tested on Windows: CI runs the test suite there on every
+  change, all but the tests of what Windows doesn't have. A board on a file, the CLI, `mu serve`, the inspector, MCP, sync,
+  webhooks, schedules and `mu daemon run` work as on macOS and Linux. What
+  differs is listed under "On Windows" in the CLI reference: a stop sent from
+  another process ends `mu` at once, `mu daemon install` writes for launchd
+  and systemd only, files aren't made owner-only, a process is known by its
+  pid alone, and commands start without a shell, so they need an `.exe`.
+
+### Changed
+
+- `mu run --worktree` no longer runs your repository's hooks when it adds
+  the worktree, as muster already doesn't for task clones. No fsmonitor
+  runs either, and no `GIT_*` variable from your environment reaches that
+  git.
+- muster adds a `--worktree` worktree without your global and system git
+  config, as it already does for task clones. So a filter set only there,
+  Git LFS for example, doesn't run: run `git lfs pull` in the worktree
+  yourself. A global `safe.directory` doesn't apply either, so a repository
+  owned by another user is refused. A filter set in the repository's own
+  config still runs.
+
+### Fixed
+
+- On Windows: `mu serve` and `mu daemon run` on a project with its own
+  muster no longer crash, as Node's `process.execve` throws there, and a
+  child stands in. A watcher's command and a local agent get `SystemRoot`,
+  `TEMP`, `PATHEXT` and the user's folders, without which programs there
+  don't start, and a command past its timeout is killed. `mu doctor` no
+  longer skips the cursors check by reading every board file as open to
+  others. A claim's or a worker lock's process is found by its pid, where
+  before none was ever found. A module that imports its own file without
+  `.ts` gets the hint that says so. The docs site builds there too.
+- An empty `MUSTER_MODULE` names no module for `mu run`, as for `mu daemon`.
+  Before, `mu run` took it for the folder it started in, and could refuse a
+  board for holding that folder.
+
+## 0.3.1-alpha.8
+
+### Security
+
+Affects every release up to 0.3.1-alpha.7, for anyone who keeps run logs or
+daemon logs, or whose outgoing webhooks or watchers give up on an event.
+
+- muster writes `[REDACTED]` in place of a secret it knows, in the text it
+  writes itself, before that text reaches the disk. A secret it knows is one
+  the process read, 8 characters or longer: a value an `env()` in the board
+  module names, the token it reaches a served board with, and the tokens a
+  cloud run makes for its agent and pushes with. It is cut out of an agent's
+  run log as the agent prints it, the note an outgoing webhook or a watcher
+  writes on a thread when it gives up, a host's log lines about watchers,
+  sync and outgoing webhooks, and what git said about a push that failed.
+  Each process knows only what it read: `mu run` cuts its own board token out
+  of a run's log, not the secrets the daemon read. Before, only the push token was cut out of
+  git's output. Text a person or agent posts is stored as written, and what
+  an earlier release wrote stays as it is. See "Secrets in what muster
+  writes" in SECURITY.md.
+
 Affects no release: a task's check is new since 0.3.1-alpha.7.
 
+- On a board in a file, a runner runs a task's check only when its operator
+  says so, with `--trust-check` or `MUSTER_TRUST_CHECKS=1` in the runner's
+  own environment, confined agent or not. A confined agent is given the
+  board's folder, so it could write the board's file directly: set its own
+  task's check to any command and say done, and its runner ran that
+  command on the host, outside the sandbox, as it re-read the check after
+  the agent; or plant a check, with no `fromRun` mark, on another task for
+  a later run to take as yours. A runner now also keeps the check it
+  claimed the task with and runs only that one: a check changed, added or
+  taken away during the run holds the task with kind `check_needs_trust`,
+  uses no attempt, and runs nothing. A task with a check or a task
+  worktree that turns up completed without the runner's own passing
+  verdict (its check taken away before its agent said done, or its state
+  written in the file) is not taken as done: the run brings no branch in,
+  keeps the clone, says so on the thread, reports `completed_unverified`
+  and exits 1. The completion itself stays on the board. A run that lost
+  its claim, which such an agent can also bring about, is never done
+  either: it reports `claim_lost` or `completed_unverified` and exits 1. A board on a file is only as trusted as the least confined agent that
+  could write it; a served board, where agents hold claim-scoped tokens,
+  keeps the rules below. Importing a task worktree's branch is muster's own
+  step, not a check, and needs no flag. `mu tasks run` on a board in a file
+  needs `--trust-check` for a task with a check too.
 - A runner no longer runs a task's check outside the confinement its agent
   ran in. A check runs the code the agent just changed (`pnpm test` runs
   the tests the agent may have edited), as the runner, so after an agent
@@ -65,7 +192,8 @@ Affects no release: a task's check is new since 0.3.1-alpha.7.
   ignores a `fromRun: false`. An operator who adds a task with a check
   while one of their runners holds a claim is asked for `--trust-check`
   too. An agent that writes a file board directly still isn't marked,
-  which is why the rule above holds for every check after a confined run.
+  which is why every check on a board in a file needs the operator's
+  word (see the first entry).
 - A task's check could be passed without running it. A verdict needed the
   claim's verifier only when the claim had one, and any claim could leave it
   out. So a holder, such as an agent under its runner's principal, could
@@ -149,6 +277,25 @@ or Notion, or sends scheduled messages.
   were not affected. Upgrading fills in each message's mentions from the
   log, never from its text.
 
+Affects every release up to 0.3.1-alpha.7, for a board in a file, with Codex
+run by `mu run` without `--bypass-permissions`.
+
+- The agent could write the whole config folder. From 0.3.0 that folder
+  holds `board.ts`, the module `mu serve` and `mu daemon` run on your
+  machine. So the agent could plant code that ran outside its sandbox the
+  next time either started. It could also change `workflows.json` and
+  replace the keys in `keys/`. It now writes only the board's folder and
+  `claims/` in the config folder, and `mu run` creates `claims/` before the
+  agent starts.
+- A run that confines its agent now refuses, before it claims, a board
+  whose folder holds the config folder, the home folder, the module
+  `MUSTER_MODULE` names, or with `--task-worktree` the repository
+  (`board_folder_unsafe`). The agent may write the
+  board's folder, and so everything in it. Keep the board in a folder of
+  its own.
+- If you ran Codex this way, check `board.ts` and `workflows.json` in your
+  config folder for changes you didn't make, and make new keys.
+
 ### Added
 
 - A task can name a check it must pass before it counts as completed:
@@ -169,9 +316,10 @@ or Notion, or sends scheduled messages.
   `cost` label, which budgets count, when it gives a cost. `mu run` counts
   every run of the agent on the task in `cost` and `tokens`. Only the runner that claimed the task answers its
   check, with a secret it keeps from the agent; a runner runs only its own
-  principal's checks, and a token held to channels can't set one. After a
-  confined agent, or for a check set from inside a run, it runs the check
-  only with `--trust-check`. A task with a check is claimed only by a
+  principal's checks, and a token held to channels can't set one. On a
+  board in a file, after a confined agent, or for a check set from inside
+  a run, it runs the check only with `--trust-check` or
+  `MUSTER_TRUST_CHECKS=1`, and only the check it claimed the task with. A task with a check is claimed only by a
   runner, so a person completes one by running it through `mu tasks run`.
   `mu tasks fail --kind` fails a task with a kind. See "Make a task pass a
   check".
@@ -248,13 +396,6 @@ or Notion, or sends scheduled messages.
   Claude API, with known secrets cut out, as data the model is told not to
   obey, and it can still be argued with. The loop template turns it on for
   new reports with `LOOP_TRIAGE=1`. See "Triage wakes with a model".
-- muster is tested on Windows: CI runs the test suite there on every
-  change, all but the tests of what Windows doesn't have. A board on a file, the CLI, `mu serve`, the inspector, MCP, sync,
-  webhooks, schedules and `mu daemon run` work as on macOS and Linux. What
-  differs is listed under "On Windows" in the CLI reference: a stop sent from
-  another process ends `mu` at once, `mu daemon install` writes for launchd
-  and systemd only, files aren't made owner-only, a process is known by its
-  pid alone, and commands start without a shell, so they need an `.exe`.
 - The inspector has a palette: press `/`, or **jump to or search** in the
   sidebar, to jump to a task by its ID, or to
   a channel, task or thread by a few of its letters, to search every message
@@ -480,6 +621,26 @@ or Notion, or sends scheduled messages.
 
 ### Fixed
 
+- The inspector shows a mention by the handle people type, `@claude`, in
+  the tasks, a channel, Activity, a thread, the palette and what a screen
+  reader is told, rather than the `@[local:user:ada+claude]` the board
+  stores. A mention reads so only when the board settled it and exactly one
+  actor the board knows has that handle: a message, and a task in
+  `taskList`, now carry `mentions`, the actor IDs settled when it was posted
+  or last edited. Any other `@[...]`, such as one in text sync brought in or
+  `@[evil:user:ada]`, reads as the whole ID it spells, in dim text, never as
+  a name. Every name and ID is shown as text, never as markup.
+- The inspector no longer drops an action's key that its thread already
+  offers. After an action, the page swallowed every action key until it
+  had read the whole thread again, though it had already drawn the task's
+  new actions: `c` then `!` could do nothing. A key is now swallowed only
+  while the page still shows the task as it was when the action was sent,
+  so a second press still never sends the action twice.
+- The inspector no longer asks the board who a name half typed in the "as"
+  box is. It asked on each key, and the board answered `400` to a name it
+  wouldn't take as a profile, such as one with a `?`, which the browser
+  logged as an error. A name the board wouldn't take is now no one until it
+  is one.
 - A task's `cost` and `tokens` labels now add up over every run of the
   task. Each `mu run` wrote them afresh, so a task run again, after a hold
   such as `check_unavailable` or a failed attempt, kept only its last run's
@@ -489,15 +650,6 @@ or Notion, or sends scheduled messages.
   meanwhile, under a key of its own, so a write sent again is counted once.
   A run that could not resume a remembered session is counted too. A runner
   killed before it wrote its labels still adds nothing for that run.
-- On Windows: `mu serve` and `mu daemon run` on a project with its own
-  muster no longer crash, as Node's `process.execve` throws there, and a
-  child stands in. A watcher's command and a local agent get `SystemRoot`,
-  `TEMP`, `PATHEXT` and the user's folders, without which programs there
-  don't start, and a command past its timeout is killed. `mu doctor` no
-  longer skips the cursors check by reading every board file as open to
-  others. A claim's or a worker lock's process is found by its pid, where
-  before none was ever found. A module that imports its own file without
-  `.ts` gets the hint that says so. The docs site builds there too.
 - `mu serve`, `team.fetch`, the daemon and a module's host opened the board
   in their own thread, and waited there while another process held the file,
   such as a `mu` command upgrading it: for up to about 48 seconds nothing else

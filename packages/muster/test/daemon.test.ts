@@ -818,6 +818,34 @@ export default board({
     expect([none.code, JSON.parse(none.stderr).error.reason]).toEqual([2, 'unknown_watcher'])
   })
 
+  it("gives a watcher's command the module the daemon runs, so a mu run it starts refuses a board whose folder holds it", async () => {
+    // The command notes what it was given, in the home folder the test gives the daemon, and runs mu doctor: the watcher has an
+    // `as`, so its command has MUSTER_PROFILE, which goes with no module of its own.
+    const { dir, module } = setUp("['sh', process.env.HOME + '/note.sh']")
+    writeFileSync(
+      join(dir, 'note.sh'),
+      [
+        'printf %s "$MUSTER_HOST_MODULE" > "$HOME/module.txt"',
+        'printf %s "${MUSTER_MODULE-none}" > "$HOME/own-module.txt"',
+        `${JSON.stringify(process.execPath)} ${JSON.stringify(BIN)} doctor > "$HOME/doctor.txt" 2>&1`,
+        'touch "$HOME/done"',
+      ].join('\n'),
+    )
+    await cli(dir, ['post', 'general', 'board exists'])
+    const daemon = await running(dir, module)
+    try {
+      await cli(dir, ['post', 'work', 'wake the lead'])
+      for (let i = 0; i < 300 && !existsSync(join(dir, 'done')); i++) await new Promise((resolve) => setTimeout(resolve, 50))
+      expect(readFileSync(join(dir, 'module.txt'), 'utf8')).toBe(module)
+      // Not as MUSTER_MODULE: no mu the command runs takes the host's module for its own.
+      expect(readFileSync(join(dir, 'own-module.txt'), 'utf8')).toBe('none')
+      expect(readFileSync(join(dir, 'doctor.txt'), 'utf8')).not.toContain('goes with no module')
+    } finally {
+      daemon.child.kill('SIGTERM')
+      await daemon.done
+    }
+  }, 30_000)
+
   it('checks a watcher for a profile end to end, on a board where that profile never wrote', async () => {
     const { dir, module } = setUp(REPLY, { channel: 'work', for: 'lead' })
     await cli(dir, ['post', 'general', 'board exists'])
