@@ -324,24 +324,23 @@ Replace it anyway. Where everything muster keeps lives is on
     and `!` aliases. Check what your config names with
     `git config --show-origin --list`, and review what the agent wrote
     before you run git in that folder.
-  - On Linux, the sandbox can't stop the agent from creating
-    `.git/commondir` in a repository that isn't a linked worktree. That
-    file points git at the config and hooks of a folder the agent chose.
-    muster refuses any `commondir` git wouldn't make, before the claim of
-    any local run and before each git command it runs. During a run it
-    kills the agent the moment it sees one, with no grace period. It
-    removes the file once the agent has exited, and fails the run. It
-    never removes one through a link put in place of `.git`. It gives a
-    git folder's owner bits back only through a handle that never follows
-    a link. It leaves a file only when it can't do that. On macOS, that is
-    a folder with no search bit, where no git can reach the file either.
-    On Linux, it is a system without `/proc`. Anywhere, it is a folder of
-    another user. A file it can't remove refuses every
-    later run there until you delete it. `mu run`'s stderr gives a command
-    for that only when no folder on the way is a link.
-    For that instant, git you run yourself in that repository could follow
-    it. To be safe, don't run git there until the run ends. On Linux, run
-    one sandboxed run at a time in a repository's own checkout. Task clones
+  - On Linux, the sandbox can't stop the agent from creating `.git/commondir`
+    in a repository that isn't a linked worktree. That file points git at the
+    config and hooks of a folder the agent chose. muster refuses any
+    `commondir` git wouldn't make, before the claim of any local run and
+    before each git command it runs. During a run it kills the agent the
+    moment it sees one, with no grace period. It removes the file once the
+    agent has exited, and fails the run. It never removes one through a link
+    put in place of `.git`. It gives a git folder's owner bits back only
+    through a handle that never follows a link. It leaves a file only when it
+    can't do that. On macOS, that is a folder with no search bit, where no
+    git can reach the file either. On Linux, it is a system without `/proc`.
+    Anywhere, it is a folder of another user. A file it can't remove refuses
+    every later run there until you delete it. `mu run`'s stderr gives a
+    command for that only when no folder on the way is a link. For that
+    instant, git you run yourself in that repository could follow it. To be
+    safe, don't run git there until the run ends. On Linux, run one sandboxed
+    run at a time in a repository's own checkout. Task clones
     (`--task-worktree`) keep runs apart.
   - The agent can move any branch or tag, `main` included. In a worktree it
     writes all of the repository's `refs/`. In a plain repository it writes
