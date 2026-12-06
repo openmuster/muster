@@ -248,10 +248,11 @@ and runs no git there. It guards three points, on every platform:
   as one.
 - **While the run lasts:** muster watches for one. The moment it sees one,
   it kills the agent, with no grace period. It removes the file once the
-  agent has exited, never through a link put in place of `.git`. First it
-  gives the git folder its owner's read, write and search bits back, in
-  case the agent took one. A folder it can't open, as its read bit is
-  gone, it leaves as it is, with the file in it.
+  agent has exited, never through a link put in place of `.git`. If the
+  agent took the owner's bits from the git folder, muster gives them back
+  through a handle that never follows a link, and removes it then. It
+  leaves a file only where no git can reach it either, such as a folder
+  with no search bit on macOS, or on a system without such a handle.
 - **Before each step:** muster looks again before each git command or check
   it runs there. Its own git reaches your repository through a git folder
   of its own, so a file made after that look is never followed.

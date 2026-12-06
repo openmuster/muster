@@ -331,10 +331,12 @@ Replace it anyway. Where everything muster keeps lives is on
     any local run and before each git command it runs. During a run it
     kills the agent the moment it sees one, with no grace period. It
     removes the file once the agent has exited, and fails the run. It
-    never removes one through a link put in place of `.git`, and changes
-    nothing in a git folder it can't open. A file it can't remove refuses
-    every later run there until you delete it. `mu run`'s stderr gives a
-    command for that only when no folder on the way is a link.
+    never removes one through a link put in place of `.git`. It gives a
+    git folder's owner bits back only through a handle that never follows
+    a link. It leaves a file only where no git can reach it, or on a
+    system without such a handle. A file it can't remove refuses every
+    later run there until you delete it. `mu run`'s stderr gives a command
+    for that only when no folder on the way is a link.
     For that instant, git you run yourself in that repository could follow
     it. To be safe, don't run git there until the run ends. On Linux, run
     one sandboxed run at a time in a repository's own checkout. Task clones
