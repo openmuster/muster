@@ -82,7 +82,7 @@ claimed answers `task_ready`, with the claim to run first.
 | `invalid_from` | Not an owner's ID |
 | `invalid_by` | Not an actor's whole ID, or `--by` with a task named by its ID instead of `--ready` |
 | `invalid_kind` | Not a hold kind |
-| `reserved_kind` | A kind only the board uses: `edited`, `failing` to hold a task, `verify_failed` to fail one |
+| `reserved_kind` | A kind only the board uses: `edited`, `failing` to hold a task, `verify_failed` to fail one. Or a kind only the runner holding the task gives, with its verifier: `check_needs_trust` and `needs_unverified` |
 | `hold_and_claim` | A task made held can't also be claimed as it is made |
 | `invalid_state` | Not a task state |
 | `invalid_plan` | A plan with a missing or repeated key, a task with no text, a need that isn't a key or an ID, or one that waits for a later task. For a staged plan, `data.errors` lists each problem as `{ path, message }`, with a path such as `stages[1][2].title` |
@@ -106,6 +106,10 @@ claimed answers `task_ready`, with the claim to run first.
 | `workspace_required` | The task's work is on a branch in a task worktree that hasn't come into the repository: only `mu run --task-worktree` claims it. A person who manages its channel can drop the mark with `mu tasks drop-workspace` |
 | `verifier_required` | A task with a check, or one whose task worktree's branch is still to come in, is claimed only with a verifier, as `mu run` and `mu tasks run` claim it. Run it through one of them |
 | `not_the_verifier` | The task's check is answered by the runner that claimed it, with its verifier |
+| `check_needs_trust` | `mu run` or `mu tasks run` on a task named by its ID, on a board in a file, when this machine's proof record has another check for the task, or none: it was changed, added or taken away in the board's file, or set where nothing recorded it, as by an agent. The task was claimed and held with that kind. Read the check with `mu tasks vouch <id>`, then `mu tasks unblock <id> --vouch <token>` with the token it prints. See [What the verifier guards against](../03-guides/26-verify-until-done.md#what-the-verifier-guards-against) |
+| `needs_unverified` | `mu run` or `mu tasks run` on a task named by its ID, on a board in a file, when a task it needs was completed without a passing verdict this machine's proof record has. The task was claimed and held with that kind, and its reason names those tasks. Read them, then reopen them, or read them with `mu tasks vouch <id>` and unblock the held task with `--vouch` and the token it prints, which takes them as they are. With `--ready`, the runner holds it and takes the next task |
+| `vouch_changed` | `mu tasks unblock <id> --vouch <token>` when the board no longer gives that token: the task's check, or the round, check or result of a task it needs, changed since `mu tasks vouch` printed it, or the token is another task's. Nothing was unblocked or recorded. Run `mu tasks vouch <id>` again and read what it is now |
+| `vouch_unsupported` | `mu tasks vouch`, or `mu tasks unblock` with `--vouch`, on a served board, which keeps no proof record: it answers its checks itself. Unblock the task without `--vouch` |
 | `invalid_verifier` | A verifier is 32 to 200 characters of base64url |
 | `invalid_verdict` | A verdict passes or fails: give `pass` as true or false. Its `usage`, when given, is `{ model, input, output }` with whole token counts, and `cost` in dollars from 0 to 10,000. A task with no check, waiting only on its import, is never failed: hold it |
 

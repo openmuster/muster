@@ -218,9 +218,9 @@ A check is a command that runs on the runner's machine, so:
 
 On a board in a file the agent can write, which is every `mu run` on this
 machine without a server, the verifier guards against an agent's mistakes
-and against an agent that passes its own work in passing. It doesn't stop
-an agent that sets out to forge the runner's answer: such an agent can call
-the library to claim a task with a verifier of its own, or write the
+and against an agent that passes its own work in passing. Alone, it doesn't
+stop an agent that sets out to forge the runner's answer: such an agent can
+call the library to claim a task with a verifier of its own, or write the
 board's file directly.
 
 A confined agent is given the board's folder, so it can write the board's
@@ -230,10 +230,98 @@ and a task you never made may carry one. A check is a command that runs on
 your machine, so on a board in a file it is code you opt into, each run,
 with `--trust-check` or `MUSTER_TRUST_CHECKS=1`.
 
+### What the proof record adds
+
+A confined agent is given the board's folder and its own claims, not the
+rest of muster's config folder. So for each board in a file, the people and
+runners on this machine keep a proof record there, in `proofs/`. That holds
+only where something enforces the agent's write limits, as Codex's sandbox
+does. Claude's safe mode is the permission settings you gave it, not a
+sandbox, so a command it is allowed runs as you.
+
+The record is sealed the first time a `mu` that can write it opens the
+board and finds no seal in it. The seal notes the check and needs of each
+task not completed that the record has none for, never over one it has. It
+notes each completed task's round, check and result too, so that task
+counts as done only while the board still shows them. After that, the
+people and runners on this machine add:
+
+- the check and needs of each task a person makes;
+- each claim a runner makes for a check or a task workspace's import;
+- each verdict that completed a task;
+- each reopen, each dropped workspace mark, and the needs a person sets,
+  never the check the board shows, which an agent may have changed;
+- what a person vouches for with `mu tasks unblock <id> --vouch <token>`.
+
+It holds checks and results as hashes, never a task's text. When a runner
+claims a task (`mu run`, `mu tasks run`), it reads the record, not the
+board, and holds the task before any work:
+
+- as `check_needs_trust` when its check isn't the one recorded: changed,
+  added or taken away in the file, or set where nothing recorded it, as by
+  an agent;
+- as `needs_unverified` when a task it needs was completed without a
+  verdict the record has. A task with no check counts as done only once
+  what it needs does, so a forged completion further back holds it too.
+
+Only the runner that holds a task, with its verifier, can hold it with
+either kind, so an agent can't make one up through `mu`. It can still write
+one into the file, so a plain `mu tasks unblock` records nothing. To go on,
+read the task, then do one of these:
+
+- Reopen the task the hold names, to have it checked.
+- Run `mu tasks vouch <id>`. It prints the exact check and each task it
+  needs, with its round and its result's hash, and a token for what it
+  printed. Read them: you vouch for what an agent may have written. Then
+  run `mu tasks unblock <id> --vouch <token>`. It records them only if the
+  board still gives that token, and otherwise refuses with
+  `vouch_changed`, so an agent can't change them between your read and
+  your unblock.
+
+So an agent can forge a completion, take a check away, answer a check with
+a verifier of its own, or take a task workspace's mark away. The board
+changes, but no runner starts what waited for that task.
+
+The roadmap asked for a secret only the runner holds. A record the agent
+can't write does that job better. muster assumes, without having confirmed
+it, that a confined agent can read the whole disk: Codex's sandbox, for
+one, confines what it writes. A key the agent can read signs for it too,
+and a signed check that is taken away with its signature leaves no trace.
+The record needs no secret, only that the agent can't write it.
+
+### What the proof record doesn't cover
+
+These are limits, written down:
+
+- **What the board shows.** `mu tasks`, `mu read`, the inspector and
+  reports show the board's word, a forged completion included. The task
+  stays completed on the board.
+- **Watchers.** A watcher on `task.completed` wakes on a forged completion.
+- **Before the seal.** What an agent wrote into the board before the record
+  was sealed is sealed with it. A task completed before then stands while
+  the board shows it as it was at the seal.
+- **`--bypass-permissions`.** That agent is you: it can write the record
+  too. Nothing on a board in a file guards against it.
+- **A config folder the agent can write.** Keep muster's config folder out
+  of the folder the agent works in. `mu run` refuses one in the board's
+  folder, but not one in the working folder.
+- **Other machines.** The record is this machine's and this config
+  folder's. A runner elsewhere, or with another `MUSTER_CONFIG`, has none,
+  and holds every task with a check once.
+
+The record grows by a line per fact. Past 1 MB, `mu board compact` rewrites
+it with only what a runner still reads: the seal, and per task its last
+check and needs, its last claims for a check and for an import, and its last
+entry. A line added while it rewrites may be lost, and then its task is
+held for a person.
+
 The strong form is a board served with
 [`mu serve`](./18-a-board-on-a-server.md), where the agent holds only a
 token held to its channels, as a [sandboxed agent](./06-sandboxed-agents.md)
-does. Such a token can't set a check or answer one.
+does. Such a token can't set a check or answer one, and the board's file is
+out of the agent's reach. muster plans to serve a board in a file to each
+local run's agent this way, so that a confined agent no longer writes the
+file at all.
 
 ## What a check runs
 
@@ -301,9 +389,18 @@ stays `verifying` until its lease runs out.
   started, and that attempt failed. Raise `--verify-timeout`.
 - **The task is held with `check_needs_trust`.** The runner wouldn't run
   its check: the board is a file, the agent ran confined, the check was set
-  from inside a run, or it changed after the claim. The hold's reason says
-  which. Read the check with `mu read`, then `mu tasks unblock` it and run
-  it with `--trust-check`.
+  from inside a run, it changed after the claim, or it isn't the one this
+  machine's proof record has. The hold's reason says which. Read the check
+  with `mu read`, then `mu tasks unblock` it and run it with
+  `--trust-check`. When the reason names the proof record, read it with
+  `mu tasks vouch <id>` and unblock it with the token that prints: a plain
+  unblock doesn't change the record.
+- **The task is held with `needs_unverified`.** A task it needs was completed
+  without a passing verdict this machine recorded, so its work may not be
+  done. Read the tasks the reason names. Reopen them to have them checked, or
+  read them with `mu tasks vouch <id>` and unblock the held task with the
+  token it prints, to take them as they are. See [What the verifier guards
+  against](#what-the-verifier-guards-against).
 - **The task is held with `check_unavailable`.** Its check couldn't run, so
   nothing was judged. The thread's newest reply says why. See
   [When the check can't run](#when-the-check-cant-run).

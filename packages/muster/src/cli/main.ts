@@ -4,7 +4,7 @@ import { RELEASE_HOSTS, VERSION, releaseTarball } from '../version.ts'
 import { ask as askForUpdate, checkPath, readChecked, updateNotice } from './update.ts'
 import { lstatSync, readFileSync, readlinkSync } from 'node:fs'
 import type { Filter } from '../core/reads.ts'
-import type { CheckRequest, PlanTask, StagedPlan, Task, TaskState } from '../core/tasks.ts'
+import type { CheckRequest, PlanTask, Proof, StagedPlan, Task, TaskState, VouchPreview } from '../core/tasks.ts'
 import { cursorAhead, Failure, misuse } from '../failure.ts'
 import { ROOT, board, type Board } from '../handle.ts'
 import type { Host } from '../watch/host.ts'
@@ -51,7 +51,7 @@ import { spawn as spawnProcess } from 'node:child_process'
 import { AGENTS, generic, isSessionId } from '../runner/agents.ts'
 import { KEEP_LOGS_MS, agentEnv, runLocal } from '../runner/local.ts'
 import { noRunLog, readRunLog, runLogFolder, runLogs } from '../runner/transcripts.ts'
-import { CHECK_NEEDS_TRUST, CHECK_UNAVAILABLE, UNVERIFIED, UNVERIFIED_REPLY, verifyUntilDone } from '../runner/verify.ts'
+import { CHECK_NEEDS_TRUST, CHECK_UNAVAILABLE, NEEDS_UNVERIFIED, UNVERIFIED, UNVERIFIED_REPLY, verifyUntilDone } from '../runner/verify.ts'
 import { pathFolders, pathOf } from '../runner/program.ts'
 import { failIdle, idleTimeout } from '../runner/idle.ts'
 import { boardMark, closeTree, importBranch, importReason, listTrees, movedReason, movedRefs, openTreeOr, planTree, pruneTrees, refsOf, refuseWritableRoot, repoOf, type TreePlan, type TreeRow, workspaceRoot } from '../runner/worktrees.ts'
@@ -1586,7 +1586,7 @@ const commands: Record<string, Command> = {
 
   tasks: {
     spec: {
-      value: ['state', 'limit', 'for', 'lease', 'ready', 'wait', 'result', 'kind', 'file', 'idempotency-key', 'by', 'hold', 'reason', 'channel', 'verify', 'judge', 'verify-attempts', 'verify-timeout'],
+      value: ['state', 'limit', 'for', 'lease', 'ready', 'wait', 'result', 'kind', 'file', 'idempotency-key', 'by', 'hold', 'reason', 'channel', 'verify', 'judge', 'verify-attempts', 'verify-timeout', 'vouch'],
       many: ['label', 'needs', 'from', 'attach'],
       bool: ['claim', 'no-sync', 'round', 'pool', 'none', 'no-count', 'latest', 'trust-check'],
     },
@@ -1594,7 +1594,7 @@ const commands: Record<string, Command> = {
   },
 }
 
-const TASK_VERBS = ['create', 'claim', 'renew', 'release', 'complete', 'fail', 'block', 'unblock', 'answer', 'reopen', 'cancel', 'assign', 'drop-workspace', 'needs', 'run', 'plan'] as const
+const TASK_VERBS = ['create', 'claim', 'renew', 'release', 'complete', 'fail', 'block', 'unblock', 'vouch', 'answer', 'reopen', 'cancel', 'assign', 'drop-workspace', 'needs', 'run', 'plan'] as const
 
 /**
  * The flags each verb takes. `tasks` parses the flags of all of them, so without this a flag only another
@@ -1610,7 +1610,8 @@ const TASK_FLAGS: Record<(typeof TASK_VERBS)[number] | 'list', readonly string[]
   complete: ['result'],
   fail: ['reason', 'no-count', 'kind'],
   block: ['reason', 'kind'],
-  unblock: [],
+  unblock: ['vouch'],
+  vouch: [],
   answer: ['channel', 'kind', 'file', 'idempotency-key'],
   reopen: ['round'],
   cancel: [],
@@ -1681,6 +1682,54 @@ function refuseByWithoutReady(parsed: Parsed) {
   }
 }
 
+/** What a vouch takes, a line each: the check's exact command and hash, and each need's epoch and result's hash. */
+function vouchLines(preview: VouchPreview, verb: string): string[] {
+  const short = (hash: string | null) => (hash === null ? 'none' : hash.slice(0, 12))
+  const lines: string[] = []
+  if (preview.check) {
+    const shown = preview.check.check === null ? 'none' : 'judge' in preview.check.check ? `judge ${preview.check.check.judge}` : preview.check.check.command
+    lines.push(`${verb}  #${preview.task}  check: ${shown}  (sha256 ${short(preview.check.hash)})`)
+  }
+  for (const need of preview.needs) lines.push(`${verb}  #${preview.task}  need #${need.id}: completed at epoch ${need.epoch}, result sha256 ${short(need.result)}, check sha256 ${short(need.check)}`)
+  return lines.length ? lines : [`${verb}  #${preview.task}  nothing: the proof record already backs it`]
+}
+
+const shownPreview = (preview: VouchPreview) => {
+  const { entries: _entries, ...shown } = preview
+  return shown
+}
+
+/** Why a proof holds a task, or null for one it doesn't: see `Proof`. */
+function proofHold(proof: Proof): { kind: string; reason: string } | null {
+  if (proof.check === 'unrecorded') return { kind: CHECK_NEEDS_TRUST, reason: "no record on this machine says a person or a runner set its check: an agent may have written it into the board's file, or it was set before muster kept one. A person reads the check with mu tasks vouch, then unblocks the task with the token it gives" }
+  if (proof.check === 'changed') return { kind: CHECK_NEEDS_TRUST, reason: "its check isn't the one recorded when it was set: it was changed, added or taken away in the board's file. A person reads the check with mu tasks vouch, then unblocks the task with the token it gives" }
+  if (proof.unproven.length === 0) return null
+  const ids = proof.unproven.map((need) => `#${need.id}`).join(', ')
+  return { kind: NEEDS_UNVERIFIED, reason: `it needs ${ids}, which this machine has no passing verdict for: completed past its check or import, or not completed at all. A person reads ${proof.unproven.length === 1 ? 'it' : 'them'}, then reopens ${proof.unproven.length === 1 ? 'it' : 'them'}, or unblocks this task with the token mu tasks vouch gives` }
+}
+
+/**
+ * Holds a task a runner just claimed when this machine's proof record says it can't be trusted: its check isn't
+ * the one a person or runner set, or a task it needs was completed without a passing verdict recorded. The board's
+ * own word isn't asked: an agent that writes its file writes that too. A served board has no record to ask, as it
+ * answers its checks itself. Returns the hold, or null.
+ */
+async function heldUnproven(run: Run, me: Holder, task: number, token: string, verifier: string): Promise<{ kind: string; reason: string } | null> {
+  const proof = await run.team.backend.proof?.(task)
+  const hold = proof ? proofHold(proof) : null
+  if (hold === null) return null
+  await run.team.taskBlock({ id: task, token, verifier, ...hold }).catch(() => {})
+  dropClaim(me, task)
+  return hold
+}
+
+/**
+ * The verifier this process claimed each task with, by its ID: a hold only a runner gives (`check_needs_trust`)
+ * is given with it, as the board takes that kind from no one else. Kept here, so what holds a task needn't be
+ * handed it by every caller.
+ */
+const claimedWith = new Map<number, string>()
+
 async function claimWith(run: Run, parsed: Parsed, target: string | undefined, me: Holder, pid: number | undefined, verifier?: string, workspace = false) {
   refuseByWithoutReady(parsed)
   const ready = str(parsed.flags, 'ready')
@@ -1710,7 +1759,13 @@ async function claimWith(run: Run, parsed: Parsed, target: string | undefined, m
     try {
       const claimed = await run.team.taskClaim(request as Parameters<Board['taskClaim']>[0])
       keep(run, me, claimed.task.id, { token: claimed.token, until: claimed.task.claim!.until })
-      return claimed
+      // A runner's claim, on a board in a file: held, before any work, when the proof record says it can't be trusted.
+      if (verifier !== undefined) claimedWith.set(claimed.task.id, verifier)
+      const held = verifier !== undefined ? await heldUnproven(run, me, claimed.task.id, claimed.token, verifier) : null
+      if (held === null) return claimed
+      // Waiting for a ready task, the next one is taken; a task named by its ID is this one.
+      if (ready === undefined) throw new Failure(held.kind, `Task ${claimed.task.id} was held: ${held.reason}.`, { next: [`mu read ${claimed.task.id}`, `mu tasks vouch ${claimed.task.id}`] })
+      run.io.err(`blocked  #${claimed.task.id}  ${held.reason}`)
     } catch (error) {
       if (outage !== null && error instanceof Failure && UNREACHABLE.has(error.reason)) {
         await outage.failed(error)
@@ -1854,9 +1909,20 @@ async function tasks(run: Run, parsed: Parsed): Promise<number | void> {
       dropClaim(me, task)
       return print(run, { ...blocked, outcome: 'blocked' }, () => outcomeLine(run, 'blocked', blocked.task, now()))
     }
+    case 'vouch': {
+      const task = id(target, 'a task')
+      const preview = await run.team.backend.vouchPreview?.(task)
+      if (preview === undefined) throw misuse('vouch_unsupported', 'Vouching is for a board in a file: a served board keeps no proof record, as it answers its checks itself.', 'Unblock it as it is.')
+      if (preview === null) throw new Failure('not_a_task', `${task} isn't a task.`)
+      return print(run, shownPreview(preview), () => [...vouchLines(preview, 'vouch   '), `token    ${preview.token}: mu tasks unblock ${task} --vouch ${preview.token}`].join('\n'))
+    }
     case 'unblock': {
-      const done = await run.team.taskUnblock({ id: id(target, 'a task') })
-      return print(run, { task: done.task, outcome: done.changed ? 'unblocked' : 'unchanged' }, () => outcomeLine(run, done.changed ? 'unblocked' : 'unchanged', done.task, now()))
+      const vouch = str(parsed.flags, 'vouch')
+      if (vouch !== undefined && run.team.backend.kind !== 'file') throw misuse('vouch_unsupported', '--vouch is for a board in a file: a served board keeps no proof record, as it answers its checks itself.', 'Leave out --vouch.')
+      const done = await run.team.taskUnblock({ id: id(target, 'a task'), ...(vouch !== undefined ? { vouch } : {}) })
+      return print(run, { task: done.task, outcome: done.changed ? 'unblocked' : 'unchanged', ...(done.vouched ? { vouched: shownPreview(done.vouched) } : {}) }, () =>
+        [outcomeLine(run, done.changed ? 'unblocked' : 'unchanged', done.task, now()), ...(done.vouched ? vouchLines(done.vouched, 'vouched ') : [])].join('\n'),
+      )
     }
     case 'answer': {
       // The text is the last argument, or --file, or - for stdin; every argument before it names a task.
@@ -2102,7 +2168,8 @@ async function refusedCheck(run: Run, me: Holder, task: Task, token: string, how
       : how.confined
         ? `this run keeps its agent confined, and its check would run the code the agent changed outside that: ${TRUST_HINT}`
         : `the board is a file any agent that ran on it could write, so its check may be an agent's: ${TRUST_HINT}`
-  await run.team.taskBlock({ id: task.id, token, kind: foreign ? 'check_untrusted' : CHECK_NEEDS_TRUST, reason }).catch(() => {})
+  const verifier = claimedWith.get(task.id)
+  await run.team.taskBlock({ id: task.id, token, kind: foreign ? 'check_untrusted' : CHECK_NEEDS_TRUST, reason, ...(verifier ? { verifier } : {}) }).catch(() => {})
   dropClaim(me, task.id)
   run.io.err(`blocked  #${task.id}  ${reason}`)
   return true

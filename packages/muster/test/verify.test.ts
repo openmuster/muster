@@ -583,9 +583,9 @@ describe('mu run with a check', () => {
   it("holds a task whose check another principal set, and runs neither the agent nor the check", async () => {
     const dir = tempDir()
     const env = fakes(dir)
-    // Someone else on the same board: a library caller as another principal.
+    // Someone else on the same board: a library caller as another principal, on this machine, so its check is recorded.
     await cli(dir, ['whoami'])
-    const bob = board({ dir: join(dir, 'board'), principal: 'local:user:bob' })
+    const bob = board({ dir: join(dir, 'board'), principal: 'local:user:bob', proofs: join(dir, 'config', 'proofs') })
     await bob.taskCreate({ channel: 'work', text: 't', check: { command: `touch ${q(dir)}/checked` } })
     bob.close()
     const ran = await cli(dir, ['run', '1', '--trust-check', '--', 'sh', '-c', `touch ${q(dir)}/worked`], { env })

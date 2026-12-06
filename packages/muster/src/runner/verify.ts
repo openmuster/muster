@@ -44,6 +44,12 @@ export const CHECK_UNAVAILABLE = 'check_unavailable'
 export const CHECK_NEEDS_TRUST = 'check_needs_trust'
 
 /**
+ * The hold a runner gives a task it just claimed when a task it needs was completed without a passing verdict
+ * this machine's proof record has: its check or import passed past its runner, or the board's file was written.
+ */
+export const NEEDS_UNVERIFIED = 'needs_unverified'
+
+/**
  * Whether the board's check is the one a runner read when it claimed the task: the same command or judge, the
  * same attempts and timeout, marked from a run or not alike. How often it has failed is the board's to count.
  */
@@ -283,7 +289,7 @@ export async function verifyUntilDone<R>(options: VerifyOptions<R>): Promise<Ver
     if (expected !== undefined && !sameCheck(expected, task.check)) {
       const reason = changedCheck(expected === null ? 'a check was added' : task.check === null ? 'its check was taken away' : 'its check was changed')
       if (options.guard && !(await options.guard())) return end(false)
-      const held = await team.taskBlock({ id, token: options.token, kind: CHECK_NEEDS_TRUST, reason }).then(() => true, () => false)
+      const held = await team.taskBlock({ id, token: options.token, kind: CHECK_NEEDS_TRUST, reason, ...(options.verifier ? { verifier: options.verifier } : {}) }).then(() => true, () => false)
       return end(false, held ? CHECK_NEEDS_TRUST : undefined)
     }
     if (task.check === null) return end(false)
