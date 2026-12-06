@@ -40,8 +40,9 @@ for what its folder held. 0.3.1-alpha.8 refused one, but missed these cases:
   `config.worktree` and `info/attributes` files. A file that config
   includes isn't followed.
 
-Every release up to 0.3.1-alpha.8 also missed this, for Codex run by
-`mu run` without `--bypass-permissions`, on any board:
+Every release up to 0.3.1-alpha.8 also missed this, on any board, for Codex
+run by `mu run` without `--bypass-permissions`. It holds for Claude Code run
+that way too, when your own Claude settings let it edit files:
 
 - A relative or empty `PATH` entry names a folder found from wherever a
   program runs, the agent's working folder among them. The agent may write
