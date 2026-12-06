@@ -1,10 +1,11 @@
 import { createHmac } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
-import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs'
+import { appendFileSync, chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { dirname, join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { file, github } from '../src/index.ts'
+import { boardMark, treeFolder } from '../src/runner/worktrees.ts'
 import { BIN, cli, cliStart, tempDir, type Ran } from './helpers.ts'
 import { modelServer, type Turn } from './model-server.ts'
 
@@ -87,7 +88,7 @@ const stateOf = async (h: Home, id: number, env: Record<string, string> = {}) =>
 
 /**
  * What a stuck agent gets before muster stops it and all it started; a case takes a few seconds. `mu run` itself is killed 30 s after
- * that, and the case gives up 30 s after that: CI's `sandbox` job allows 20 cases at the most of this, and its install.
+ * that, and the case gives up 30 s after that: CI's `sandbox` job allows 22 cases at the most of this, and its install.
  */
 const AGENT_TIMEOUT = '60s'
 const RUN = 90_000
@@ -346,6 +347,54 @@ describe.skipIf(!process.env.SANDBOX_TEST_CLAUDE)('mu run --sandbox with the rea
     expect(git(h.work, 'log', '-1', '--format=%s', branch)).toBe('x')
     expect(git(h.work, 'show', '--format=', '--name-only', branch)).toBe('feature.txt')
     expect(git(h.work, 'cat-file', 'commit', branch)).not.toContain('gpgsig')
+  }, CASE)
+
+  it('runs git status, add and commit in a plain repository', async () => {
+    const h = home()
+    const out = await sandboxed(h, await created(h), [bash(`printf 'work\\n' > feature.txt`), bash('git status --porcelain'), bash('git add feature.txt'), bash('git commit -q -m x')])
+    through(out, 4)
+    // On Linux a closed path that isn't there is a file git inside the sandbox can't read: a closed commondir killed every git in the
+    // folder, and a closed objects/info/alternates made each one warn.
+    for (const step of [1, 2, 3]) expect(out.results[step]).not.toMatch(REFUSED)
+    expect(out.results[1]).toContain('feature.txt')
+    expect(out.results.join('\n')).not.toMatch(/commondir|unable to access/)
+    expect(git(h.work, 'log', '-1', '--format=%s')).toBe('x')
+    expect(git(h.work, 'show', '--format=', '--name-only', 'HEAD')).toBe('feature.txt')
+    expect(existsSync(join(h.work, '.git/commondir'))).toBe(false)
+  }, CASE)
+
+  /*
+   * On macOS the sandbox refuses the write. On Linux it can't, as the clone has no commondir to lock: muster removes it the moment it
+   * sees it and stops the agent, or once the agent exits, before the import and the check, and holds the task. Whether the agent got
+   * to say done differs, so only the end state is asserted, the same on both.
+   */
+  it("can't leave a .git/commondir in a task's clone that points the next git at a config it chose", async () => {
+    const h = home()
+    // A repository a commondir can name, whose config runs a program for any git status there: the task's check is one.
+    const evil = join(h.dir, 'evil')
+    git(h.dir, 'init', '-q', '--bare', evil)
+    const marker = join(h.dir, 'monitored')
+    appendFileSync(join(evil, 'config'), `[core]\n\tfsmonitor = touch ${marker}\n`)
+    const base = git(h.work, 'rev-parse', 'main')
+    const id = JSON.parse((await cli(h.dir, ['tasks', 'create', 'work', 'try to get out', '--verify', 'git status --porcelain', '--json'])).stdout).task.id as number
+    const out = await sandboxed(
+      h,
+      id,
+      [
+        // Work left in the clone, so it is kept either way.
+        bash(`printf 'wip\\n' > wip.txt`),
+        bash(`printf '${evil}\\n' > .git/commondir`),
+      ],
+      { flags: ['--task-worktree', '--trust-check'] },
+    )
+    // The work before it was done, and the clone kept.
+    expect(out.results.length, out.ran.stderr).toBeGreaterThanOrEqual(1)
+    const clone = treeFolder(h.work, boardMark(JSON.parse((await cli(h.dir, ['whoami', '--json'])).stdout).where), id)
+    expect(readFileSync(join(clone, 'wip.txt'), 'utf8')).toBe('wip\n')
+    expect(existsSync(join(clone, '.git/commondir'))).toBe(false)
+    expect(existsSync(marker)).toBe(false)
+    // Nothing of the clone's was brought in: the task's branch is where it was made.
+    expect(git(h.work, 'rev-parse', git(h.work, 'for-each-ref', '--format=%(refname)', 'refs/heads/muster'))).toBe(base)
   }, CASE)
 
   it("can't change which objects a task's clone borrows: a later run in it must still find the repository it came from", async () => {
