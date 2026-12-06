@@ -57,11 +57,12 @@ run by `mu run` without `--bypass-permissions`.
   secrets, the board's folder holds what muster runs, or task worktrees
   would go in a folder the agent may write. Those block as
   `sandbox_unavailable`. A relative or empty `PATH` entry blocks it as
-  `path_relative`, and an untrusted check as `check_needs_trust`. It
+  `path_relative`. A working folder or task worktrees' folder that holds
+  muster's config folder, or lies inside it, blocks it as
+  `cwd_holds_config`, and an untrusted check as `check_needs_trust`. It
   applies to a `mu run` you start yourself, and not to a cloud runner's
-  own run. A
-  thread whose first message `mu board compact` removed counts as such text,
-  as muster can't tell who wrote what is gone.
+  own run. A thread whose first message `mu board compact` removed counts
+  as such text, as muster can't tell who wrote what is gone.
 
 ## 0.3.1-alpha.11
 

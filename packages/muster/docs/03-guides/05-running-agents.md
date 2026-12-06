@@ -483,19 +483,22 @@ board folder (`~/.muster`, or the folder `MUSTER_DIR` names).
     as `board_folder_unsafe` lists it;
   - task worktrees would go in a folder the agent may write, such as the
     board's;
-  - `PATH` has a relative or empty entry.
+  - `PATH` has a relative or empty entry;
+  - the working folder, or the folder task worktrees go in, is muster's
+    config folder, holds it or lies inside it.
 
   With `--task-worktree`, the folder checked for secrets is the one its
   worktree would go in, and every check comes before the worktree is made.
   `mu run` blocks the task with the kind `sandbox_unavailable` and says
   why, for example `blocked  #12  its thread has text from gh:user:nico,
   and this machine can't sandbox claude:` and the cause. A relative or
-  empty `PATH` entry blocks it as `path_relative` instead, and a check you
-  didn't trust with `--trust-check` as `check_needs_trust`. `mu run` names
-  the folder on stderr alone. A blocked task can't
-  be claimed. Unblock it with `mu tasks unblock <id>`, then run it with
-  `--bypass-permissions --trust-external`, or on a machine that can sandbox
-  it.
+  empty `PATH` entry blocks it as `path_relative` instead, and a folder
+  that holds the config folder, or lies inside it, as `cwd_holds_config`.
+  A check you didn't trust with `--trust-check` blocks it as
+  `check_needs_trust`. `mu run` names the folder on stderr alone. A
+  blocked task can't be claimed. Unblock it with `mu tasks unblock <id>`,
+  then run it with `--bypass-permissions --trust-external`, or on a machine
+  that can sandbox it.
 - **A sandbox plan that fails gives the task back.** muster makes the plan
   after the claim, once the agent's folder is there. When that fails, for
   example because git can't read an include in the folder's config, `mu run`

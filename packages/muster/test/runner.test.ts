@@ -1,5 +1,5 @@
 import { createHmac } from 'node:crypto'
-import { appendFileSync, chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { appendFileSync, chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { delimiter, dirname, join, sep } from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { createServer, request as httpRequest, type Server } from 'node:http'
@@ -2569,6 +2569,67 @@ describe.skipIf(WINDOWS)('mu run with outside text', () => {
     }
   }, 30_000)
 
+  it("a run that synced text sandboxes is held as cwd_holds_config when the folder it works in holds the config folder, as --sandbox refuses it, and its agent never starts", async () => {
+    const dir = tempDir()
+    const at = gitRepo(dir)
+    const board = await synced(dir)
+    try {
+      const { mark } = await markOf(dir)
+      const env = notesArgs(dir)
+      const config = "is muster's config folder, holds it or lies inside it: a confined agent may then write that config folder, and muster runs or trusts what it holds outside the agent's sandbox. Run it with --trust-external, or"
+      // The test's dir holds the config folder, as a home folder holds it by default.
+      const made = await board.task('fix the login redirect')
+      await board.comment(made.issue, 'nico', 'please')
+      const run = await cli(dir, ['run', String(made.id), '--agent', 'claude', '--cwd', dir, '--bypass-permissions'], { env })
+      expect(run.code, run.stderr).toBe(1)
+      const reason = `its thread has text from gh:user:nico, and its working folder ${config} from the project's own folder with --cwd <project>.`
+      expect(run.stderr).toContain(`blocked  #${made.id}  ${reason}\n         ${dir}`)
+      const after = await one(dir, made.id)
+      expect(after).toMatchObject({ state: 'blocked', hold: { kind: 'cwd_holds_config', reason } })
+      // The thread is synced elsewhere: it names no folder on this machine, which stderr does.
+      for (const path of [dir, realpathSync(dir)]) expect(after.hold!.reason).not.toContain(path)
+      expect(existsSync(join(dir, 'claude.args'))).toBe(false)
+      // --sandbox from there is refused as that, before the claim.
+      const asked = await board.task('and the logout')
+      const refused = await cli(dir, ['run', String(asked.id), '--agent', 'claude', '--cwd', dir, '--sandbox', '--json'], { env })
+      expect([refused.code, JSON.parse(refused.stderr).error.reason]).toEqual([2, 'cwd_holds_config'])
+      // With --task-worktree, the folder its clones go in is judged instead: here one in the run's own claims folder, which is in the
+      // config folder and which a confined agent may write too. --sandbox refuses that as cwd_holds_config, so it is held as that.
+      const claims = join(dir, 'config', 'claims')
+      const root = join(claims, readdirSync(claims)[0]!, 'trees')
+      const inClaims = ['--task-worktree', '--cwd', at, '--worktree-root', root]
+      const refusedTrees = await cli(dir, ['run', String(asked.id), '--agent', 'claude', ...inClaims, '--sandbox', '--json'], { env })
+      expect([refusedTrees.code, JSON.parse(refusedTrees.stderr).error.reason]).toEqual([2, 'cwd_holds_config'])
+      const cloned = await board.task('and the signup')
+      await board.comment(cloned.issue, 'nico', 'please')
+      const inside = await cli(dir, ['run', String(cloned.id), '--agent', 'claude', ...inClaims, '--bypass-permissions'], { env })
+      expect(inside.code, inside.stderr).toBe(1)
+      const trees = `its thread has text from gh:user:nico, and its task worktrees' folder ${config} put its task worktrees elsewhere with --worktree-root <dir>.`
+      expect(await one(dir, cloned.id)).toMatchObject({ state: 'blocked', hold: { kind: 'cwd_holds_config', reason: trees } })
+      expect(existsSync(treeFolder(at, mark, cloned.id, root))).toBe(false)
+      expect(existsSync(join(dir, 'claude.args'))).toBe(false)
+      // A working folder that can't be judged against the config folder is held too, saying why: a loop of links.
+      symlinkSync(`${dir}-loop-b`, `${dir}-loop-a`)
+      symlinkSync(`${dir}-loop-a`, `${dir}-loop-b`)
+      const looped = await board.task('and the profile page')
+      await board.comment(looped.issue, 'nico', 'please')
+      const loop = await cli(dir, ['run', String(looped.id), '--agent', 'claude', '--cwd', `${dir}-loop-a`, '--bypass-permissions'], { env })
+      expect(loop.code, loop.stderr).toBe(1)
+      const unjudged = "its thread has text from gh:user:nico, and its working folder can't be judged against muster's config folder: its links loop, or pass 40. Run it with --trust-external, or name that path another way."
+      expect(loop.stderr).toContain(`blocked  #${looped.id}  ${unjudged}\n         ${dir}-loop-a`)
+      expect(await one(dir, looped.id)).toMatchObject({ state: 'blocked', hold: { kind: 'cwd_holds_config', reason: unjudged } })
+      expect(existsSync(join(dir, 'claude.args'))).toBe(false)
+      // With --trust-external the run isn't sandboxed, and isn't held for it.
+      const trusted = await board.task('and the password reset')
+      await board.comment(trusted.issue, 'nico', 'please')
+      const ran = await cli(dir, ['run', String(trusted.id), '--agent', 'claude', '--cwd', dir, '--bypass-permissions', '--trust-external'], { env })
+      expect(ran.code, ran.stderr).toBe(0)
+      expect(existsSync(join(dir, 'claude.args'))).toBe(true)
+    } finally {
+      board.close()
+    }
+  }, 60_000)
+
   it("a run that synced text sandboxes is held, saying why, when a path it names can't be judged against its board's folder: never said to be in it", async () => {
     const dir = tempDir()
     const at = gitRepo(dir)
@@ -2786,13 +2847,15 @@ describe.skipIf(WINDOWS)('mu run with outside text', () => {
 
   it('a synced task whose working folder holds your secrets is blocked, naming the secret on this machine alone', async () => {
     const dir = tempDir()
-    mkdirSync(join(dir, '.ssh'))
+    // A home folder beside the config folder: the test's dir holds that, and a working folder that holds it is held first (`cwd_holds_config`).
+    const home = join(dir, 'home')
+    mkdirSync(join(home, '.ssh'), { recursive: true })
     const board = await synced(dir)
     try {
-      const env = sandboxFakes(dir, [`echo "$@" > ${dir}/claude.args`, ...done])
+      const env = { ...sandboxFakes(dir, [`echo "$@" > ${dir}/claude.args`, ...done]), HOME: home }
       const made = await board.task('fix the login redirect')
       await board.comment(made.issue, 'nico', 'please')
-      const run = await cli(dir, ['run', String(made.id), '--agent', 'claude', '--cwd', dir, '--bypass-permissions'], { env })
+      const run = await cli(dir, ['run', String(made.id), '--agent', 'claude', '--cwd', home, '--bypass-permissions'], { env })
       expect(run.code).toBe(1)
       expect(run.stderr).toContain(`blocked  #${made.id}  its thread has text from gh:user:nico`)
       const after = await one(dir, made.id)
@@ -2801,7 +2864,7 @@ describe.skipIf(WINDOWS)('mu run with outside text', () => {
       expect(after.hold?.reason).toContain('its working folder holds secrets')
       // The thread is synced elsewhere: it names no folder on this machine, which stderr does.
       for (const path of [dir, realpathSync(dir)]) expect(after.hold?.reason).not.toContain(path)
-      expect(run.stderr).toContain(join(dir, '.ssh'))
+      expect(run.stderr).toContain(join(home, '.ssh'))
       expect(existsSync(join(dir, 'claude.args'))).toBe(false)
     } finally {
       board.close()

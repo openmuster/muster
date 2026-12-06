@@ -2913,8 +2913,6 @@ async function runClaimed(run: Run, parsed: Parsed, agent: Agent, me: Holder, cw
     run.io.err(`blocked  #${task}  ${reason}${path ? `\n         ${path}` : ''}`)
     return 1
   }
-  const exposed = switched ? exposedRoot(planned, me, writable) : undefined
-  if (exposed) return hold(`the task worktrees would go ${exposed.why}. Run it with --trust-external, or put them elsewhere with --worktree-root <dir>.`, exposed.root)
   // Confined now, the agent may write the board's folder: one that holds what muster runs or trusts outside the agent is held, as --sandbox refuses it.
   // A path that can't be judged (`judge`'s loop or gap) is said to be one, as the refusal before the claim says it.
   const boardFolder = switched && run.team.backend.kind === 'file' ? writable?.[0] : undefined
@@ -2928,8 +2926,22 @@ async function runClaimed(run: Run, parsed: Parsed, agent: Agent, me: Holder, cw
   // be found: held as `path_relative`, as --sandbox refuses it. No one folder to name.
   if (switched && relativeIn(pathOf(run.io.env))) return hold("its PATH has a relative or empty entry, which names a folder found from wherever a program runs: a confined agent may write such a folder, and muster would run what it put there outside the agent's sandbox. Take relative and empty entries out of PATH, or run it with --trust-external.", undefined, 'path_relative')
   // The folder a sandboxed run's task worktree goes in is checked before it is made, as --sandbox checked only its working folder,
-  // before the claim: a clone made in a secret folder would be the one every later run of the task picks up.
+  // before the claim.
   const future = (makePlan || switched) && planned ? treeFolder(planned.repo, boardMark(me.where), task, planned.root) : undefined
+  // Confined now, the agent may write the folder it works in, or the one its task worktrees go in: one that is muster's config
+  // folder, holds it or lies inside it is held as `cwd_holds_config`, as --sandbox refuses it, and judged as `refuseConfigIn` judges.
+  // Before the task worktrees' folder is held for lying in one the agent may write (`exposedRoot`): --sandbox refuses this first.
+  const near = switched ? (future ? dirname(future) : cwd) : undefined
+  const inside = near ? judge(configDir(), near) : undefined
+  const holds = near ? judge(near, configDir()) : undefined
+  const whose = future ? "its task worktrees' folder" : 'its working folder'
+  if (inside === 'held' || holds === 'held') return hold(`${whose} is muster's config folder, holds it or lies inside it: a confined agent may then write that config folder, and muster runs or trusts what it holds outside the agent's sandbox. Run it with --trust-external, or ${future ? 'put its task worktrees elsewhere with --worktree-root <dir>' : "from the project's own folder with --cwd <project>"}.`, near, 'cwd_holds_config')
+  // One that can't be judged is held too, the folder whose walk failed named first, as refuseConfigIn names it.
+  if (inside !== undefined) return hold(`${whose} can't be judged against muster's config folder: ${unjudged(inside)}. Run it with --trust-external, or name that path another way.`, near, 'cwd_holds_config')
+  if (holds !== undefined) return hold(`muster's config folder can't be judged against ${whose}: ${unjudged(holds)}. Run it with --trust-external, or name that path another way.`, configDir(), 'cwd_holds_config')
+  const exposed = switched ? exposedRoot(planned, me, writable) : undefined
+  if (exposed) return hold(`the task worktrees would go ${exposed.why}. Run it with --trust-external, or put them elsewhere with --worktree-root <dir>.`, exposed.root)
+  // A clone made in a secret folder would be the one every later run of the task picks up.
   const secret = future ? secretIn(future, homedir(), configDir()) : undefined
   if (secret && makePlan) return giveBack(misuse('sandbox_cwd_has_secrets', `--sandbox can't open a working folder that holds your secrets (${secret}).`, 'Give the task worktrees another folder: --worktree-root <dir>.'))
   if (secret) return hold(`its working folder holds secrets, which a sandbox can't open. Run it with --trust-external, or put its task worktrees elsewhere with --worktree-root <dir>.`, secret)
