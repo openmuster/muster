@@ -330,6 +330,8 @@ Replace it anyway. Where everything muster keeps lives is on
     muster removes it the moment it sees it, stops the agent, and fails
     the run. For that instant, git you run yourself in that repository
     could follow it. To be safe, don't run git there until the run ends.
+    On Linux, run one sandboxed run at a time in a repository's own
+    checkout. Task clones (`--task-worktree`) keep runs apart.
   - The agent can move any branch or tag, `main` included. In a worktree it
     writes all of the repository's `refs/`. In a plain repository it writes
     `.git/refs`, `HEAD` and `packed-refs`, which sit in the working folder.

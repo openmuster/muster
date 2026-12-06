@@ -40,9 +40,11 @@ const run = (args: string[], cwd: string, env: Record<string, string | undefined
 /**
  * Each repository's git folder as `planTree` found it, before the run's agent started. muster's own git in that repository is
  * pinned to it: GIT_DIR and GIT_COMMON_DIR name it, and GIT_WORK_TREE the checkout when it has one. git reads GIT_COMMON_DIR before
- * a `commondir` file, so one written there later (by a sandboxed agent on Linux, see `watchAbsent`) can't send muster's refs
- * check, import or lock to a config, refs or objects someone else chose. A task's check never runs this way: it is the task's own,
- * and may make repositories of its own.
+ * a `commondir` file for config and objects, so one written there later (by a sandboxed agent on Linux, see `watchAbsent`) can't
+ * send muster's config, objects, lock or views to a folder someone else chose. GIT_COMMON_DIR doesn't pin refs: git's files ref
+ * store reads `<GIT_DIR>/commondir` itself. So what guards the refs check and the import is the look muster takes right before
+ * each step, for the run's own git folder (`heldCommondir` in main.ts, through `removeAbsent`). A task's check never runs this way:
+ * it is the task's own, and may make repositories of its own.
  */
 const pinned = new Map<string, string>()
 const pinOf = (cwd: string): Record<string, string> => {

@@ -239,7 +239,8 @@ runs there. It then holds the task with the kind `commondir_created`, and
 
 For an instant, until muster sees that file, git you run yourself in that
 repository could follow it. To be safe, don't run git there until the run
-ends.
+ends. On Linux, run one sandboxed run at a time in a repository's own
+checkout. Task clones (`--task-worktree`) keep runs apart.
 
 A hook that runs files or config from the working folder still runs what
 the agent wrote there. Hook runners such as lint-staged, lefthook and the
