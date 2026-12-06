@@ -6,7 +6,7 @@ import { claude, codex } from '../src/runner/agents.ts'
 import { runLogFolder } from '../src/runner/transcripts.ts'
 import { inspect, TRANSCRIPT_BYTES } from '../src/inspect/server.ts'
 import { board, file, http, listen, mint } from '../src/index.ts'
-import { ABSOLUTE_PATH, BIN, cli, tempDir } from './helpers.ts'
+import { ABSOLUTE_PATH, BIN, cli, tempDir, WINDOWS } from './helpers.ts'
 
 /** Commands on the agent's PATH, `mu` among them, written as shell scripts. */
 function fakes(dir: string, scripts: Record<string, string>) {
@@ -87,7 +87,8 @@ describe('the model a run reports', () => {
 })
 
 describe('mu run records the model', () => {
-  it('as the task\'s model label, in its --json document, and in mu report, from what the agent printed and not from --model', async () => {
+  // The stand-in agent CLI is a #!/bin/sh script started by name, which Windows can't do.
+  it.skipIf(WINDOWS)('as the task\'s model label, in its --json document, and in mu report, from what the agent printed and not from --model', async () => {
     const dir = tempDir()
     const env = fakes(dir, { claude: claudeAgent() })
     await cli(dir, ['tasks', 'create', 'work', 'fix it'])
@@ -105,7 +106,8 @@ describe('mu run records the model', () => {
     expect(text[2]).toMatch(/  claude-opus-4-5$/)
   }, 30_000)
 
-  it('as none for an agent that names no model, and an earlier run\'s model is removed, not kept as a guess', async () => {
+  // The stand-in agent CLI is a #!/bin/sh script started by name, which Windows can't do.
+  it.skipIf(WINDOWS)('as none for an agent that names no model, and an earlier run\'s model is removed, not kept as a guess', async () => {
     const dir = tempDir()
     const env = fakes(dir, { quiet: 'cat >/dev/null; mu tasks complete $MUSTER_TASK done >/dev/null' })
     await cli(dir, ['tasks', 'create', 'work', 'fix it', '--label', 'model=claude-opus-4-5'])
@@ -129,7 +131,8 @@ describe('mu run records the model', () => {
 })
 
 describe('mu run log', () => {
-  it("prints what the agent printed in the task's latest run, lists the runs, and picks an earlier one", async () => {
+  // The stand-in agent CLI is a #!/bin/sh script started by name, which Windows can't do.
+  it.skipIf(WINDOWS)("prints what the agent printed in the task's latest run, lists the runs, and picks an earlier one", async () => {
     const dir = tempDir()
     await cli(dir, ['tasks', 'create', 'work', 'fix it'])
     await cli(dir, ['run', '1', '--agent', 'claude', '--cwd', dir], { env: fakes(dir, { claude: claudeAgent(RESULT, 'first try') }) })
