@@ -49,7 +49,7 @@ board to another machine with everything it needs, copy these too:
 
 - `keys/`, or the tokens you gave out stop working there.
 - `proofs/`, or a runner there holds each task with a check once, until
-  a person unblocks it with `--vouch`.
+  a person vouches for it with `mu tasks vouch` and `--vouch`.
 - `board.ts`, `workflows.json` and `oidc.json`, if you use them.
 
 A restored board refuses tokens it made after the backup was taken, and a

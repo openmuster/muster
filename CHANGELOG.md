@@ -30,27 +30,28 @@ in a file.
 
 - A confined agent can write the board's file, so it could complete a task
   past its check: write the completed state, take the check away, or claim
-  with a verifier of its own and answer the check itself. Its runner said
-  so (`completed_unverified`), but the board readied what needed that task,
-  and the next runner started it. Now the people and runners on this
-  machine keep a proof record of each board in a file in `proofs/` in
-  muster's config folder. A confined agent can't write it where a sandbox
-  enforces its limits, as Codex's does; Claude's safe mode is permission
-  settings, not such a sandbox. A runner believes the record over the board.
-  It holds a task whose check isn't the recorded one with kind
-  `check_needs_trust`, and a task whose needs were completed without a
-  recorded verdict with the new kind `needs_unverified`. `--ready` takes the
-  next task; a task named by its ID exits 1. Only that runner, with its
-  verifier, may hold a task with either kind (`reserved_kind`).
-  `mu tasks unblock <id> --vouch` records the task's check and needs as
-  they are, and prints them; a plain unblock records nothing. The record is
-  sealed the first time this release opens a board, with every task not
-  completed: tasks already completed stand, and an agent's change before
-  then is a limit. A task with a check that an agent made is held once.
-  What the board shows and watchers on `task.completed` still go by the
-  board, and an agent run with `--bypass-permissions` can write the record
-  too: see "What the verifier guards against" in the verify-until-done
-  guide.
+  with a verifier of its own and answer the check itself. Its runner said so
+  (`completed_unverified`), but the board readied what needed that task, and
+  the next runner started it. Now the people and runners on this machine keep
+  a proof record of each board in a file in `proofs/` in muster's config
+  folder. A confined agent can't write it where a sandbox enforces its limits,
+  as Codex's does; Claude's safe mode is permission settings, not such a
+  sandbox. A runner believes the record over the board. It holds a task whose
+  check isn't the recorded one with kind `check_needs_trust`, and a task whose
+  needs were completed without a recorded verdict with the new kind
+  `needs_unverified`. `--ready` takes the next task; a task named by its ID
+  exits 1. Only that runner, with its verifier, may hold a task with either
+  kind (`reserved_kind`). `mu tasks vouch <id>` prints the task's check and
+  needs as they are, with a token; `mu tasks unblock <id> --vouch <token>`
+  records them only while the board still gives that token (`vouch_changed`
+  otherwise). A plain unblock records nothing. The record is sealed the first
+  time this release opens a board, with every task not completed, and each
+  completed task as it is: that task counts as done while the board still
+  shows it so, and an agent's change before then is a limit. A task with a
+  check that an agent made is held once. What the board shows and watchers on
+  `task.completed` still go by the board, and an agent run with
+  `--bypass-permissions` can write the record too: see "What the verifier
+  guards against" in the verify-until-done guide.
 
 ### Added
 

@@ -240,15 +240,18 @@ does. Claude's safe mode is the permission settings you gave it, not a
 sandbox, so a command it is allowed runs as you.
 
 The record is sealed the first time a `mu` that can write it opens the
-board: it notes the highest task ID and the check and needs of every task
-not completed. After that, the people and runners on this machine add:
+board and finds no seal in it. The seal notes the check and needs of each
+task not completed that the record has none for, never over one it has. It
+notes each completed task's round, check and result too, so that task
+counts as done only while the board still shows them. After that, the
+people and runners on this machine add:
 
 - the check and needs of each task a person makes;
 - each claim a runner makes for a check or a task workspace's import;
 - each verdict that completed a task;
 - each reopen, each dropped workspace mark, and the needs a person sets,
   never the check the board shows, which an agent may have changed;
-- what a person vouches for with `mu tasks unblock <id> --vouch`.
+- what a person vouches for with `mu tasks unblock <id> --vouch <token>`.
 
 It holds checks and results as hashes, never a task's text. When a runner
 claims a task (`mu run`, `mu tasks run`), it reads the record, not the
@@ -267,9 +270,13 @@ one into the file, so a plain `mu tasks unblock` records nothing. To go on,
 read the task, then do one of these:
 
 - Reopen the task the hold names, to have it checked.
-- Run `mu tasks unblock <id> --vouch`. It prints the exact check and the
-  tasks it takes as they are now, and records them. Read them first: you
-  vouch for what an agent may have written.
+- Run `mu tasks vouch <id>`. It prints the exact check and each task it
+  needs, with its round and its result's hash, and a token for what it
+  printed. Read them: you vouch for what an agent may have written. Then
+  run `mu tasks unblock <id> --vouch <token>`. It records them only if the
+  board still gives that token, and otherwise refuses with
+  `vouch_changed`, so an agent can't change them between your read and
+  your unblock.
 
 So an agent can forge a completion, take a check away, answer a check with
 a verifier of its own, or take a task workspace's mark away. The board
@@ -291,8 +298,8 @@ These are limits, written down:
   stays completed on the board.
 - **Watchers.** A watcher on `task.completed` wakes on a forged completion.
 - **Before the seal.** What an agent wrote into the board before the record
-  was sealed is sealed with it. A task completed before then stands as it
-  was.
+  was sealed is sealed with it. A task completed before then stands while
+  the board shows it as it was at the seal.
 - **`--bypass-permissions`.** That agent is you: it can write the record
   too. Nothing on a board in a file guards against it.
 - **A config folder the agent can write.** Keep muster's config folder out
@@ -385,13 +392,15 @@ stays `verifying` until its lease runs out.
   from inside a run, it changed after the claim, or it isn't the one this
   machine's proof record has. The hold's reason says which. Read the check
   with `mu read`, then `mu tasks unblock` it and run it with
-  `--trust-check`. When the reason names the proof record, unblock it with
-  `--vouch`: a plain unblock doesn't change the record.
-- **The task is held with `needs_unverified`.** A task it needs was
-  completed without a passing verdict this machine recorded, so its work
-  may not be done. Read the tasks the reason names. Reopen them to have
-  them checked, or `mu tasks unblock <id> --vouch` the held task to take
-  them as they are. See [What the verifier guards against](#what-the-verifier-guards-against).
+  `--trust-check`. When the reason names the proof record, read it with
+  `mu tasks vouch <id>` and unblock it with the token that prints: a plain
+  unblock doesn't change the record.
+- **The task is held with `needs_unverified`.** A task it needs was completed
+  without a passing verdict this machine recorded, so its work may not be
+  done. Read the tasks the reason names. Reopen them to have them checked, or
+  read them with `mu tasks vouch <id>` and unblock the held task with the
+  token it prints, to take them as they are. See [What the verifier guards
+  against](#what-the-verifier-guards-against).
 - **The task is held with `check_unavailable`.** Its check couldn't run, so
   nothing was judged. The thread's newest reply says why. See
   [When the check can't run](#when-the-check-cant-run).
