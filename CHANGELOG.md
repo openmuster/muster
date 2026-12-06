@@ -20,7 +20,7 @@ for what its folder held. 0.3.1-alpha.8 refused one, but missed these cases:
   own, and muster, or you, would follow it later. A path now counts as given
   and at every link on the way to where it ends. That includes a link in the
   middle of a chain, and one reached in another letter case. A loop of links
-  is refused too.
+  is refused too, and so is a `..` after a part that isn't there yet.
 - With `--task-worktree`, a `--cwd` that is a link in the board's folder
   wasn't refused, and muster ran `git rev-parse` there before it claimed. It
   is now refused before muster runs git anywhere.
@@ -31,10 +31,10 @@ for what its folder held. 0.3.1-alpha.8 refused one, but missed these cases:
   you start yourself still knows only `MUSTER_MODULE`.
 - The repository `--worktree` names wasn't checked, nor the main repository
   of a linked worktree it names. muster runs `git worktree add` there, which
-  reads its config. Nor was a folder on `PATH`, where muster finds git, the check
-  and the next run's agent. All of them now count. A relative `PATH` entry,
-  an empty one included, counts as found from `--cwd` and from the folder
-  `mu run` started in.
+  reads its config. Nor was a folder on `PATH`, where muster finds git, the
+  check and the next run's agent. All of them now count. A relative `PATH` entry, an empty one
+  included, counts as found from `--cwd` and from the folder `mu run`
+  started in.
 
 When a daemon's module is in the board's folder, each of its workers now
 refuses before it claims a task, and so does a confined `mu run` one of its

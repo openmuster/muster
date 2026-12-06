@@ -173,6 +173,13 @@ describe('mu run', () => {
     // A loop of links, which no one can say where it leads.
     symlinkSync(join(outside, 'loop-b'), join(outside, 'loop-a'))
     symlinkSync(join(outside, 'loop-a'), join(outside, 'loop-b'))
+    // A link outside to a folder in the board's folder: a `..` after it is taken from where it leads, not from its name.
+    mkdirSync(join(team, 'sub'))
+    symlinkSync(join(team, 'sub'), join(outside, 'into'))
+    // And the other way: a link outside to a folder elsewhere, beside a link to the board's folder that the tidied path names.
+    mkdirSync(join(dir, 'elsewhere', 'deep'), { recursive: true })
+    symlinkSync(join(dir, 'elsewhere', 'deep'), join(outside, 'away'))
+    symlinkSync(join(team, 'm2.ts'), join(outside, 'm2.ts'))
     // In the board's folder itself: a repository that --worktree names, a folder on PATH, and a working folder. The repository's
     // linked worktree is outside it, and runs the repository's hooks.
     const api = repoAt(join(team, 'api'))
@@ -189,6 +196,12 @@ describe('mu run', () => {
       [{}, ['--cwd', join(team, 'web'), '--task-worktree'], join(team, 'web')],
       [{}, ['--cwd', join(dir, 'wt'), '--worktree', api], api],
       [{}, ['--cwd', join(dir, 'wt'), '--worktree', linked], realpathSync(api)],
+      // A part not there yet, in the board's folder, then a `..`: the agent could make that part a link to anywhere.
+      [{ MUSTER_MODULE: `${team}/notyet/../../outside/board.ts` }, ['--cwd', dir], `${team}/notyet/../../outside/board.ts`],
+      // Out through a link, then back up into the board's folder, to a link the agent could point elsewhere.
+      [{ MUSTER_MODULE: `${outside}/into/../board.ts` }, ['--cwd', dir], `${outside}/into/../board.ts`],
+      // As the OS follows it, this one leads elsewhere. Tidied, as muster imports the module, it leads to the board's folder.
+      [{ MUSTER_MODULE: `${outside}/away/../m2.ts` }, ['--cwd', dir], `${outside}/away/../m2.ts`],
       [{ PATH: `${join(team, 'bin')}:${env.PATH}` }, ['--cwd', dir], join(team, 'bin')],
       // A relative PATH entry is found from the run's working folder; an empty one is that folder.
       [{ PATH: `.:${env.PATH}` }, ['--cwd', join(team, 'work')], join(team, 'work')],
@@ -206,10 +219,16 @@ describe('mu run', () => {
       expect(existsSync(join(extra.MUSTER_CONFIG ?? join(dir, 'config'), 'claims')), held).toBe(false)
       expect(JSON.parse((await cli(dir, ['tasks', '--state', 'all', '--json'], { env: at })).stdout).tasks[0]).toMatchObject({ state: 'ready' })
     }
+    const absolute = env.PATH.split(':').filter((entry) => entry.startsWith('/')).join(':')
+    // A module not there yet, outside the board's folder, is not held: where it would be is outside too.
+    const later = await cli(dir, ['run', '1', '--agent', 'codex', '--cwd', dir, '--json'], { env: { ...env, PATH: absolute, MUSTER_DIR: team, MUSTER_MODULE: join(outside, 'later', 'board.ts') } })
+    expect([later.code, later.stderr]).toEqual([0, ''])
+    expect(existsSync(join(dir, 'codex.ran'))).toBe(true)
+    rmSync(join(dir, 'codex.ran'))
     // An empty MUSTER_MODULE is no module, as the daemon reads it: not the folder `mu run` is started in, here the board's. Its PATH
     // has no relative entry, which would be found from that folder too.
-    const absolute = env.PATH.split(':').filter((entry) => entry.startsWith('/')).join(':')
-    const run = await cli(dir, ['run', '1', '--agent', 'codex', '--cwd', dir], { env: { ...env, PATH: absolute, MUSTER_DIR: team, MUSTER_MODULE: '' }, cwd: team })
+    const second = JSON.parse((await cli(dir, ['tasks', 'create', 'work', 'u', '--json'], { env: { ...env, MUSTER_DIR: team } })).stdout).task.id
+    const run = await cli(dir, ['run', String(second), '--agent', 'codex', '--cwd', dir], { env: { ...env, PATH: absolute, MUSTER_DIR: team, MUSTER_MODULE: '' }, cwd: team })
     expect([run.code, run.stderr]).toEqual([0, ''])
     expect(existsSync(join(dir, 'codex.ran'))).toBe(true)
   })

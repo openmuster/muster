@@ -2253,7 +2253,8 @@ const MAX_LINKS = 40
 /**
  * Where `path` leads, followed one part at a time as the OS follows it: each link met on the way, judged by where it sits (its
  * folder as it really is, in its on-disk case, plus its own name), and where the path ends, as far as it exists, with the rest as
- * given. Undefined at a loop, or past `MAX_LINKS` links.
+ * given. Undefined at a loop, past `MAX_LINKS` links, or at a `..` after a part that isn't there, which the OS takes from where
+ * that part would lead.
  */
 function walk(path: string): { links: string[]; end: string } | undefined {
   const links: string[] = []
@@ -2276,7 +2277,9 @@ function walk(path: string): { links: string[]; end: string } | undefined {
       }
       target = readlinkSync(next)
     } catch {
-      // Not there yet, or not to be looked in: the rest is as given.
+      // Not there yet, or not to be looked in: the rest is as given, so a part missing in the board's folder ends in it. A `..`
+      // later can't be followed, as no one can say where the missing part leads: it could be made a link to anywhere.
+      if (rest.includes('..')) return undefined
       return { links, end: join(next, ...rest) }
     }
     links.push(next)
@@ -2295,16 +2298,18 @@ function walk(path: string): { links: string[]; end: string } | undefined {
  *
  * A path is held when it lies in the folder as given, when any link met on the way to it lies in the folder, or when where it ends
  * does, the folder taken as given and as it really is. A link in the board's folder is the agent's to point somewhere else, and
- * muster, or you, would follow it there. A loop, or a chain past `MAX_LINKS`, is held too: it can't be judged.
+ * muster, or you, would follow it there. A loop, or a chain past `MAX_LINKS`, is held too: it can't be judged. The path is
+ * walked as given, as the OS and git follow it, and tidied, as muster names some paths to them (`--worktree`, the module's import).
  */
 function hostHeld(boardDir: string, also: readonly (string | undefined)[]): string | undefined {
   const given = resolvePath(boardDir)
   const folders = [given, realish(given)]
   const inside = (path: string) => folders.some((folder) => path === folder || path.startsWith(folder.endsWith(sep) ? folder : folder + sep))
-  return [configDir(), homedir(), ...also.filter((path): path is string => Boolean(path))].find((path) => {
+  const held = (path: string) => {
     const walked = walk(path)
-    return walked === undefined || inside(resolvePath(path)) || walked.links.some(inside) || inside(walked.end)
-  })
+    return walked === undefined || walked.links.some(inside) || inside(walked.end)
+  }
+  return [configDir(), homedir(), ...also.filter((path): path is string => Boolean(path))].find((path) => inside(resolvePath(path)) || held(path) || (resolvePath(path) !== path && held(resolvePath(path))))
 }
 
 /**
@@ -2317,20 +2322,24 @@ function gitFolders(path: string): string[] {
   for (let at = realish(resolvePath(path)); ; at = dirname(at)) {
     const dot = join(at, '.git')
     if (existsSync(dot)) {
+      // Each folder as git reads it, from the folder of the file that names it, and untidied: git follows a `..` in it as the OS
+      // does, and so does `walk`.
       let gitdir = dot
       try {
         const named = /^gitdir: (.+)$/m.exec(readFileSync(dot, 'utf8'))?.[1]?.trim()
-        if (named) gitdir = resolvePath(at, named)
+        if (named) gitdir = isAbsolute(named) ? named : `${at}${sep}${named}`
       } catch {
         // A folder: the main checkout's own git folder.
       }
       let common = gitdir
       try {
-        common = resolvePath(realish(gitdir), readFileSync(join(gitdir, 'commondir'), 'utf8').trim())
+        const named = readFileSync(`${gitdir}${sep}commondir`, 'utf8').trim()
+        common = isAbsolute(named) ? named : `${gitdir}${sep}${named}`
       } catch {
         // None: the git folder is its own common one.
       }
-      return [...new Set([...(basename(common) === '.git' ? [dirname(common)] : []), common, gitdir])]
+      const real = realish(common)
+      return [...new Set([...(basename(real) === '.git' ? [dirname(real)] : []), common, gitdir])]
     }
     if (dirname(at) === at) return []
   }
@@ -2354,7 +2363,7 @@ function hostPaths(run: Run, parsed: Parsed, planned?: TreePlan | null): (string
     run.io.env.MUSTER_MODULE,
     ...(on(parsed.flags, 'task-worktree') ? [cwd] : []),
     planned?.repo,
-    ...(worktree === undefined ? [] : [resolvePath(worktree), ...gitFolders(worktree)]),
+    ...(worktree === undefined ? [] : [worktree, ...gitFolders(worktree)]),
     ...path,
   ]
 }
