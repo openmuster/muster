@@ -71,7 +71,10 @@ Each agent `mu run` starts gets:
   new branch. muster runs no hook to add it. It adds the worktree without
   your global and system git config, as it already does for task clones.
   So a filter set only there, Git LFS for example, doesn't run: run
-  `git lfs pull` in the worktree yourself.
+  `git lfs pull` in the worktree yourself. A global `safe.directory`
+  doesn't apply either, so a repository owned by another user is refused.
+  A filter defined in your repository's own config still runs when muster
+  adds the worktree.
 
 ## How it ends
 

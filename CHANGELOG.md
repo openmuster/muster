@@ -72,11 +72,14 @@ programs you didn't put there.
 
 - `mu run --worktree` no longer runs your repository's hooks when it adds
   the worktree, as muster already doesn't for task clones. No fsmonitor
-  runs either, and no `GIT_*` variable of muster's own reaches that git.
+  runs either, and no `GIT_*` variable from your environment reaches that
+  git.
 - muster adds a `--worktree` worktree without your global and system git
   config, as it already does for task clones. So a filter set only there,
   Git LFS for example, doesn't run: run `git lfs pull` in the worktree
-  yourself.
+  yourself. A global `safe.directory` doesn't apply either, so a repository
+  owned by another user is refused. A filter set in the repository's own
+  config still runs.
 
 ### Fixed
 
