@@ -1220,7 +1220,8 @@ export function setNeeds(ctx: Context, caller: Caller, request: { id: number; ne
   })
 }
 
-export type TaskListing = Task & { text: string; labels: Record<string, string>; by: By; at: string }
+/** A task with its first message: what it says, who it mentions as muster settled it, its labels, who made it and when. */
+export type TaskListing = Task & { text: string; mentions: string[]; labels: Record<string, string>; by: By; at: string }
 
 /**
  * The tasks a caller may read, the first made first. With `latest` it is the `limit` last active instead,
@@ -1253,7 +1254,7 @@ export function list(
       more = true
       break
     }
-    tasks.push({ ...task, text: root.text, labels, by: root.by, at: root.at })
+    tasks.push({ ...task, text: root.text, mentions: root.mentions, labels, by: root.by, at: root.at })
   }
   if (!latest) return { tasks, more }
   // IDs are given in the order things were written, so a thread's newest message is its highest ID.

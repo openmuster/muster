@@ -64,7 +64,10 @@ await team.remove({ id: reply.id })
 | `createChannel` | `path`, `private?` | `{ path, created }` |
 
 A message is `{ id, channel, thread, re, replyTo, by, text, labels, reactions,
-attachments, blocks, revision, deleted, noSync, at, editedAt }`.
+attachments, blocks, mentions, revision, deleted, noSync, at, editedAt }`.
+`mentions` is the actor IDs the board settled when the message was posted or
+last edited. The text spells each one `@[id]`, but only this list says who
+was mentioned: text sync brought in can spell `@[id]` and mentions nobody.
 
 ## Reading
 
