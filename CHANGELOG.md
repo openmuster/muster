@@ -47,9 +47,11 @@ folder, such as your home folder:
   before it claims, with `cwd_holds_config`. It refuses a working folder
   that is the config folder, holds it or lies inside it, judged at every
   link on the way. A command after `--` isn't refused, as it already runs as
-  you. Run from the project's own folder instead: `--cwd <project>`. A run
-  in an E2B or Vercel sandbox without `--repo` now starts in a new folder,
-  `work`, in the sandbox's home folder.
+  you. Run from the project's own folder instead: `--cwd <project>`. With
+  `--task-worktree`, the agent works in the task's clone, so the folder the
+  clones go in is judged instead of `--cwd`. A run in an E2B or Vercel
+  sandbox without `--repo` now starts in a new folder, `work`, in the
+  sandbox's home folder.
 
 A workflow's local workers whose `workers.cwd` holds the config folder now
 refuse each task the same way. So does a confined `mu run` that a watcher's
