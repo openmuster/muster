@@ -126,7 +126,8 @@ are patch-level alphas and betas (`0.3.1-alpha.1`, then `0.3.1-alpha.2`, then
 a beta), never a jump of the minor version, and each one is "latest".
 
 `.github/workflows/check.yml` runs `pnpm check` on every pull request and on
-`main`, on the oldest Node muster supports, on the current one, and on macOS.
+`main`, on the oldest Node muster supports, on the current one, on macOS and
+on Windows.
 Its `pack` job does what a release does without publishing (`scripts/release.mjs`),
 so a broken release step fails on the pull request, not on the tag.
 

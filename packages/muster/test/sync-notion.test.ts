@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { board, file, notion } from '../src/index.ts'
 import { notionTokenFile } from '../src/sync/providers.ts'
-import { clock, tempDir } from './helpers.ts'
+import { clock, tempDir, WINDOWS } from './helpers.ts'
 
 const TOKEN = 'secret_abcdefghijklmnopqrstuvwxyz0123456789'
 const DB = '1a2b3c4d-0000-4000-8000-00000000d00b'
@@ -121,7 +121,8 @@ describe('sync: Notion', () => {
     const body = JSON.stringify({ verification_token: TOKEN })
     expect(await backend.syncReceive('nt', { headers: {}, body })).toEqual({ status: 200, body: 'ok' })
     expect(readFileSync(notionTokenFile(), 'utf8').trim()).toBe(TOKEN)
-    expect(statSync(notionTokenFile()).mode & 0o777).toBe(0o600)
+    // Windows has no Unix file modes to check.
+    if (!WINDOWS) expect(statSync(notionTokenFile()).mode & 0o777).toBe(0o600)
     expect(notionTokenFile()).toBe(join(process.env.MUSTER_CONFIG!, 'notion-verification-token'))
     // Notion signs even this request, with the token it carries: signed or not, it is taken, and only written once.
     expect(await backend.syncReceive('nt', { headers: { 'x-notion-signature': sign(body) }, body })).toEqual({ status: 200, body: 'ok' })

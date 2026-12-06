@@ -75,6 +75,19 @@ Each agent `mu run` starts gets:
   doesn't apply either, so a repository owned by another user is refused.
   A filter defined in your repository's own config still runs when muster
   adds the worktree.
+- **Its CLI from your `PATH`, never from its own folder.** `mu run` finds
+  `claude`, `codex` or the command after `--` by its absolute path on its
+  own `PATH`, passing over an entry that isn't absolute (`.`) and any folder
+  inside the one the agent works in, such as its `node_modules/.bin`. An agent
+  or a repository it cloned could leave a program of that name there, and
+  Windows looks in the working folder first. When the only match is in there,
+  the task is released and `mu run` says so with kind `program_in_tree`.
+  Without `--bypass-permissions`, `--agent claude` and `--agent codex` refuse
+  a `PATH` with a relative or empty entry before claiming anything
+  (`path_relative`).
+  `MUSTER_CLAUDE` and `MUSTER_CODEX` name the CLI by its absolute path
+  instead. A command given with a folder in it, such as `./agent.sh`, is
+  started as given.
 
 ## How it ends
 

@@ -418,7 +418,7 @@ const cursors: Check = async (context) => {
   }
   if (!existsSync(path)) return ok('cursors', 'no board yet')
   // Opening a board makes its file its owner's alone: one open to others is left as the board check found it.
-  if ([path, `${path}-wal`, `${path}-shm`].flatMap(open).length) return ok('cursors', 'not read: the board check names a file open to others')
+  if (modesChecked && [path, `${path}-wal`, `${path}-shm`].flatMap(open).length) return ok('cursors', 'not read: the board check names a file open to others')
   let listed
   try {
     listed = (await context.open().backend.cursors()).cursors
