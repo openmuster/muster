@@ -2,7 +2,7 @@ import { createHash, randomBytes } from 'node:crypto'
 import { spawn } from 'node:child_process'
 import { RELEASE_HOSTS, VERSION, releaseTarball } from '../version.ts'
 import { ask as askForUpdate, checkPath, readChecked, updateNotice } from './update.ts'
-import { readFileSync } from 'node:fs'
+import { lstatSync, readFileSync, readlinkSync } from 'node:fs'
 import type { Filter } from '../core/reads.ts'
 import type { CheckRequest, PlanTask, StagedPlan, Task, TaskState } from '../core/tasks.ts'
 import { cursorAhead, Failure, misuse } from '../failure.ts'
@@ -2247,22 +2247,63 @@ function realish(path: string): string {
   }
 }
 
+/** The most links a path is followed through, as the OS allows: past it, as at a loop, the path is held. */
+const MAX_LINKS = 40
+
+/**
+ * Where `path` leads, followed one part at a time as the OS follows it: each link met on the way, judged by where it sits (its
+ * folder as it really is, in its on-disk case, plus its own name), and where the path ends, as far as it exists, with the rest as
+ * given. Undefined at a loop, or past `MAX_LINKS` links.
+ */
+function walk(path: string): { links: string[]; end: string } | undefined {
+  const links: string[] = []
+  // Absolute, with its `..` kept: the OS takes one from where the link before it led, not from the name.
+  let rest = (isAbsolute(path) ? path : `${process.cwd()}${sep}${path}`).split(sep).filter(Boolean)
+  let at: string = sep
+  while (rest.length) {
+    const part = rest.shift()!
+    if (part === '.') continue
+    if (part === '..') {
+      at = dirname(at)
+      continue
+    }
+    const next = join(at, part)
+    let target: string
+    try {
+      if (!lstatSync(next).isSymbolicLink()) {
+        at = realpathSync.native(next)
+        continue
+      }
+      target = readlinkSync(next)
+    } catch {
+      // Not there yet, or not to be looked in: the rest is as given.
+      return { links, end: join(next, ...rest) }
+    }
+    links.push(next)
+    if (links.length > MAX_LINKS) return undefined
+    rest = [...target.split(sep).filter(Boolean), ...rest]
+    if (isAbsolute(target)) at = sep
+  }
+  return { links, end: at }
+}
+
 /**
  * What a board's folder holds that muster runs or trusts outside a confined agent's sandbox, and the agent may then write: muster's
  * config folder (`board.ts`, the module `mu serve` and `mu daemon` run, `workflows.json`, `keys/`), the home folder, and what `also`
  * names (`hostPaths`). As given, so the caller can say which. None, undefined; an empty name is no name, as `chooseModule` reads
  * an empty `MUSTER_MODULE`.
  *
- * A path is held when it lies in the folder as given or where its links end, the folder taken both ways too. A link in the
- * board's folder that points out is held: the agent could point it somewhere else, and muster, or you, would follow it there.
+ * A path is held when it lies in the folder as given, when any link met on the way to it lies in the folder, or when where it ends
+ * does, the folder taken as given and as it really is. A link in the board's folder is the agent's to point somewhere else, and
+ * muster, or you, would follow it there. A loop, or a chain past `MAX_LINKS`, is held too: it can't be judged.
  */
 function hostHeld(boardDir: string, also: readonly (string | undefined)[]): string | undefined {
   const given = resolvePath(boardDir)
   const folders = [given, realish(given)]
   const inside = (path: string) => folders.some((folder) => path === folder || path.startsWith(folder.endsWith(sep) ? folder : folder + sep))
   return [configDir(), homedir(), ...also.filter((path): path is string => Boolean(path))].find((path) => {
-    const at = resolvePath(path)
-    return inside(at) || inside(realish(at))
+    const walked = walk(path)
+    return walked === undefined || inside(resolvePath(path)) || walked.links.some(inside) || inside(walked.end)
   })
 }
 

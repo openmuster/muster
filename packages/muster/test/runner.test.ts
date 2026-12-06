@@ -147,7 +147,7 @@ describe('mu run', () => {
     expect(existsSync(join(dir, 'codex.ran'))).toBe(true)
   })
 
-  it("refuses, before it claims, a board's folder that holds a link pointing out, a --worktree repository or a PATH folder; an empty MUSTER_MODULE names nothing", async () => {
+  it("refuses, before it claims, a board's folder that holds a link on the way to what muster runs, a --worktree repository or a PATH folder; an empty MUSTER_MODULE names nothing", async () => {
     const dir = tempDir()
     const env = fakes(dir, { codex: [`cat >/dev/null; touch ${dir}/codex.ran`, 'mu tasks complete $MUSTER_TASK "done" >/dev/null', `echo '{"type":"turn.completed","usage":{}}'`].join('\n') })
     const repoAt = (path: string) => {
@@ -165,6 +165,14 @@ describe('mu run', () => {
     symlinkSync(join(outside, 'board.ts'), join(team, 'board.ts'))
     symlinkSync(join(outside, 'muster'), join(team, 'config'))
     symlinkSync(repoAt(join(outside, 'web')), join(team, 'web'))
+    // A path outside the board's folder whose way out passes a link in it: the agent could point that link elsewhere too.
+    mkdirSync(join(outside, 'real'))
+    writeFileSync(join(outside, 'real', 'board.ts'), 'export default {}\n')
+    symlinkSync(join(outside, 'real'), join(team, 'x'))
+    symlinkSync(join(team, 'x'), join(outside, 'm'))
+    // A loop of links, which no one can say where it leads.
+    symlinkSync(join(outside, 'loop-b'), join(outside, 'loop-a'))
+    symlinkSync(join(outside, 'loop-a'), join(outside, 'loop-b'))
     // In the board's folder itself: a repository that --worktree names, and a folder on PATH.
     const api = repoAt(join(team, 'api'))
     mkdirSync(join(team, 'bin'))
@@ -172,9 +180,13 @@ describe('mu run', () => {
     const cases: [Record<string, string>, string[], string][] = [
       [{ MUSTER_MODULE: join(team, 'board.ts') }, ['--cwd', dir], join(team, 'board.ts')],
       [{ MUSTER_CONFIG: join(team, 'config') }, ['--cwd', dir], join(team, 'config')],
+      [{ MUSTER_MODULE: join(outside, 'm', 'board.ts') }, ['--cwd', dir], join(outside, 'm', 'board.ts')],
+      [{ MUSTER_MODULE: join(outside, 'loop-a', 'board.ts') }, ['--cwd', dir], join(outside, 'loop-a', 'board.ts')],
       [{}, ['--cwd', join(team, 'web'), '--task-worktree'], join(team, 'web')],
       [{}, ['--cwd', join(dir, 'wt'), '--worktree', api], api],
       [{ PATH: `${join(team, 'bin')}:${env.PATH}` }, ['--cwd', dir], join(team, 'bin')],
+      // On a disk that ignores case, the module's link reached in another case is the same link.
+      ...(existsSync(join(dir, 'TEAM')) ? [[{ MUSTER_MODULE: join(dir, 'TEAM', 'board.ts') }, ['--cwd', dir], join(dir, 'TEAM', 'board.ts')] as [Record<string, string>, string[], string]] : []),
     ]
     for (const [extra, args, held] of cases) {
       const at = { ...env, MUSTER_DIR: team, ...extra }
