@@ -1009,7 +1009,7 @@ describe('mu run --task-worktree', () => {
     const ran = await cli(dir, ['run', '1', '--json', '--trust-check', '--task-worktree', '--cwd', at, '--', 'sh', '-c', agent], { env })
     expect(ran.code).toBe(1)
     const [task] = await tasks(dir)
-    expect(task).toMatchObject({ state: 'blocked', hold: { kind: 'refs_changed' } })
+    expect(task, ran.stderr).toMatchObject({ state: 'blocked', hold: { kind: 'refs_changed' } })
     expect(task!.hold!.reason).toMatch(/^its run changed refs in the repository: refs\/heads\/main, refs\/replace\/[0-9a-f]{40}, refs\/tags\/v9\. muster changed nothing back/)
     expect(JSON.stringify(await replies(dir, 1))).not.toContain(dir)
     expect(existsSync(join(dir, 'checked'))).toBe(false)
@@ -1131,7 +1131,7 @@ describe('mu run --task-worktree', () => {
     await cli(dir, ['tasks', 'create', 'work', 't', '--verify', `test "$(git -C ${at} rev-parse refs/heads/muster/${m}/1)" = "$(git rev-parse HEAD)"`])
     const agent = 'cat >/dev/null; echo on > on.txt; git add on.txt; git commit -q -m on; mu tasks complete $MUSTER_TASK done >/dev/null'
     const ran = await cli(dir, ['run', '1', '--json', '--trust-check', '--task-worktree', '--cwd', at, '--', 'sh', '-c', agent], { env })
-    expect(json(ran)).toMatchObject({ outcome: 'completed' })
+    expect(json(ran), ran.stderr).toMatchObject({ outcome: 'completed' })
     expect((await replies(dir, 1))[0]).toBe('check passed (attempt 1 of 3): exited 0')
   })
 
