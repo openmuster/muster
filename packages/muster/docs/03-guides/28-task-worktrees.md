@@ -268,6 +268,8 @@ What it doesn't protect:
 - `--worktree <repo> --branch <name>` is the older, plainer option: it makes
   `--cwd` a linked git worktree and does nothing when the run ends. It
   shares your repository's refs and objects. Use one or the other.
+- The board-folder check (`board_folder_unsafe`) doesn't follow a file
+  that git config includes (`include.path`, `includeIf`).
 - A clone borrows your repository's objects. `git gc` in your repository
   keeps every object a task branch reaches, and the branch is made at the
   base before the clone, so the clone's base is safe. `git gc --prune` can
