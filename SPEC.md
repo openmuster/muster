@@ -449,6 +449,36 @@ States: `waiting`, `ready`, `claimed`, `blocked`, `completed`, `failed`,
   (`task.workspace_dropped`). On a file board the agent can write, an agent
   that acts outside its claim still gets around both; a served board with
   claim-scoped tokens is the strong form.
+- **A proof record** (muster's addition): for a board in a file, the
+  processes on its machine that can write muster's config folder append to
+  `proofs/<key>.jsonl` there, one JSON line per fact, with checks and
+  results as hashes. A confined agent is granted the board's folder and its
+  claims, not the rest of the config folder, so where a sandbox enforces
+  that, the record is what it can't forge. The first such process to open the
+  board seals it (`sealed`, with the highest task ID, then a `spec` of each
+  task not completed). Then come: a `spec` for each task made (an idempotent
+  replay makes none); a `claim` for each claim with a verifier; a `pass` for
+  each verdict that completed a task; `reopened` and `dropped` for
+  `reopen` and `taskDropWorkspace`; for `setNeeds`, a `spec` with the given
+  needs and the record's check, only while the board's check is that one;
+  and, for `unblock` with `vouch`, a `spec` with the board's check when the
+  record has another or none and a `vouch` for each unproven completed need,
+  read from the record's own proof, never from the board's hold. A plain
+  unblock records nothing. A failed append is skipped and never fails the
+  write. A runner that claims a task with a verifier (`mu run`,
+  `mu tasks run`) reads the record, not the board: it holds the task with
+  kind `check_needs_trust` when its check isn't the recorded one, and with
+  `needs_unverified` when a task it needs, or what a need with nothing to
+  pass needs in turn, is completed without a matching `pass` or `vouch`
+  (same epoch and result). A need with no `spec` was made by something that
+  can't write the record: it needs nothing to pass only while the board and
+  every recorded claim give it no check. One completed before the seal, with
+  nothing recorded since, stands as it was. `--ready` takes the next task; a
+  task named by its ID is refused with the hold's kind. Only the runner that
+  holds a task, with its verifier, may hold it with either kind
+  (`reserved_kind`). `mu board compact` rewrites a record past 1 MB with
+  only what a proof reads. A served board keeps no record: it answers its
+  checks itself.
 - **A review that sends work back** (muster's addition): `tasks reopen` also
   accepts a `completed` task from its owner, with `--round`, which counts
   rounds in `board.rounds`.

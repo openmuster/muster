@@ -34,16 +34,23 @@ in a file.
   so (`completed_unverified`), but the board readied what needed that task,
   and the next runner started it. Now the people and runners on this
   machine keep a proof record of each board in a file in `proofs/` in
-  muster's config folder, which a confined agent can't write. A runner
-  believes it over the board. It holds a task whose check isn't the one
-  recorded with kind `check_needs_trust`, and a task whose needs were
-  completed without a recorded verdict with the new kind `needs_unverified`.
-  `--ready` takes the next task; a task named by its ID exits 1. Unblock
-  the task once you have read it. A task with a check made before this
-  release, or by an agent, is held once the same way. What the board shows
-  and watchers on `task.completed` still go by the board, and an agent run
-  with `--bypass-permissions` can write the record too: see
-  "What the verifier guards against" in the verify-until-done guide.
+  muster's config folder. A confined agent can't write it where a sandbox
+  enforces its limits, as Codex's does; Claude's safe mode is permission
+  settings, not such a sandbox. A runner believes the record over the board.
+  It holds a task whose check isn't the recorded one with kind
+  `check_needs_trust`, and a task whose needs were completed without a
+  recorded verdict with the new kind `needs_unverified`. `--ready` takes the
+  next task; a task named by its ID exits 1. Only that runner, with its
+  verifier, may hold a task with either kind (`reserved_kind`).
+  `mu tasks unblock <id> --vouch` records the task's check and needs as
+  they are, and prints them; a plain unblock records nothing. The record is
+  sealed the first time this release opens a board, with every task not
+  completed: tasks already completed stand, and an agent's change before
+  then is a limit. A task with a check that an agent made is held once.
+  What the board shows and watchers on `task.completed` still go by the
+  board, and an agent run with `--bypass-permissions` can write the record
+  too: see "What the verifier guards against" in the verify-until-done
+  guide.
 
 ### Added
 

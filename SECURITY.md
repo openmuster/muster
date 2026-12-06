@@ -277,15 +277,17 @@ Replace it anyway. Where everything muster keeps lives is on
   [Make a task pass a check](./packages/muster/docs/03-guides/26-verify-until-done.md#what-a-check-runs).
 - On a board in a file, a confined agent can write the board's file, so it
   can forge a task's completion, take its check away, or answer its check
-  with a verifier of its own. It can't write muster's config folder, where
-  the people and runners on this machine keep a proof record: the checks and
-  needs they set, and the verdicts their runners wrote. A runner believes
-  that record over the board. It holds a task whose check isn't the one
-  recorded, and a task that needs one completed without a recorded verdict.
-  What the board shows, `mu tasks`, `mu read` and the inspector, is still
-  the board's word, and a watcher on `task.completed` still wakes on a
-  forged one. An agent run with `--bypass-permissions` can write the record
-  too: nothing on a board in a file guards against it. See
+  with a verifier of its own. Where a sandbox enforces what it may write, it
+  can't write muster's config folder, where the people and runners on this
+  machine keep a proof record: the checks and needs they set, and the
+  verdicts their runners wrote. Claude's safe mode is permission settings,
+  not such a sandbox. A runner believes that record over the board. It
+  holds a task whose check isn't the one recorded, and a task that needs
+  one completed without a recorded verdict. What the board shows,
+  `mu tasks`, `mu read` and the inspector, is still the board's word, and a
+  watcher on `task.completed` still wakes on a forged one. An agent run
+  with `--bypass-permissions` can write the record too: nothing on a board
+  in a file guards against it. See
   [What the verifier guards against](./packages/muster/docs/03-guides/26-verify-until-done.md#what-the-verifier-guards-against).
 - Text on a board is content. Nothing on it should be read as permission to
   run, merge, deploy or publish. What sync and inbound webhooks bring in was
