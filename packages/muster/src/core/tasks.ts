@@ -1155,7 +1155,7 @@ export function proofVouch(ctx: Context, id: number, entries: readonly ProofEntr
     out.push(vouch)
     needs.push({ id: need.id, epoch: vouch.epoch, check: vouch.check, result: vouch.result })
   }
-  const token = createHash('sha256').update(JSON.stringify([id, out])).digest('hex').slice(0, 12)
+  const token = createHash('sha256').update(JSON.stringify([id, out])).digest('hex').slice(0, 32)
   return { task: id, ...(check ? { check } : {}), needs, token, entries: out }
 }
 

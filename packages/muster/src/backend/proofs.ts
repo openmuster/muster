@@ -1,5 +1,5 @@
 import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, rmSync, writeSync } from 'node:fs'
-import { join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import { specAt, type ProofEntry } from '../core/tasks.ts'
 import { keyName } from '../serve/token.ts'
 
@@ -19,13 +19,17 @@ const VERSION = 1
 /** Past this size, `mu board compact` rewrites the record with only what a proof still reads. */
 export const PROOFS_COMPACT_BYTES = 1 << 20
 
-/** The record's file for the board at `where`: named as its signing key is, from the board's real path. */
+/**
+ * The record's file for the board at `where`: named from the real path of the board's folder and the file's own
+ * name, never from where the file leads. The agent may write the board's folder, so it could make the file a link
+ * to another, and a name taken from that would be a new record, empty, for the board it forged to seal.
+ */
 export function proofsFile(folder: string, where: string): string {
   let real = where
   try {
-    real = realpathSync(where)
+    real = join(realpathSync(dirname(where)), basename(where))
   } catch {
-    // Not made yet: named as given, as the key is.
+    // Not made yet: named as given.
   }
   return join(folder, `${keyName(real)}.jsonl`)
 }

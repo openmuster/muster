@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto'
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { describe, expect, it } from 'vitest'
@@ -337,6 +337,8 @@ describe('what a vouch takes is what the person was shown', () => {
     expect((await m.run(b)).code).toBe(1)
     const shown = json(await cli(m.dir, ['tasks', 'vouch', String(b), '--json']))
     expect(shown).toMatchObject({ task: b, needs: [{ id: a }] })
+    // Long enough that the agent, which writes both what is shown and what it swaps in, can't make two that share it.
+    expect(shown.token).toMatch(/^[0-9a-f]{32}$/)
     // Between what the person read and their unblock, the agent writes another result for the need.
     m.sql(["update tasks set result = 'something else' where id = ?", a])
     const before = readFileSync(m.record.path(), 'utf8')
@@ -363,6 +365,17 @@ describe('what a vouch takes is what the person was shown', () => {
 })
 
 describe('the seal', () => {
+  it.skipIf(WINDOWS)("the board's file put behind a link names no new record: the runner still holds a planted check", async () => {
+    const m = machine()
+    const a = await m.make('a', '--verify', 'exit 1')
+    renameSync(join(m.dir, 'board', 'main.db'), join(m.dir, 'board', 'real.db'))
+    symlinkSync(join(m.dir, 'board', 'real.db'), join(m.dir, 'board', 'main.db'))
+    m.sql(['update tasks set check_spec = ? where id = ?', planted, a])
+    expect((await m.run(a)).code).toBe(1)
+    expect(m.worked(a)).toBe(false)
+    expect(await m.task(a)).toMatchObject({ state: 'blocked', hold: { kind: 'check_needs_trust' } })
+  })
+
   it('counts wherever it is in the record, and a spec it wrote never stands over one written before it', async () => {
     const m = machine()
     const ids = [await m.make('a', '--verify', 'exit 1'), await m.make('b', '--verify', 'exit 1')]
