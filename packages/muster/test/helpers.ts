@@ -1,5 +1,5 @@
 import { execFile, spawn } from 'node:child_process'
-import { mkdtempSync } from 'node:fs'
+import { existsSync, mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { delimiter, isAbsolute, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -22,9 +22,14 @@ export const tempDir = () => mkdtempSync(join(tmpdir(), 'muster-test-'))
 
 /**
  * This machine's PATH, its absolute entries only: a confined agent's `mu run` refuses a relative or empty one (`path_relative`), so
- * one on a developer's PATH (`./node_modules/.bin`, a stray `:`) would fail tests that are about something else.
+ * one on a developer's PATH (`./node_modules/.bin`, a stray `:`) would fail tests that are about something else. Nor one with a
+ * `..` after a part that isn't there, which `board_folder_unsafe` can't judge.
  */
-export const ABSOLUTE_PATH = (process.env.PATH ?? '').split(delimiter).filter((entry) => isAbsolute(entry)).join(delimiter)
+const judged = (entry: string) => entry.split('/').every((part, i, parts) => part !== '..' || existsSync(parts.slice(0, i).join('/') || '/'))
+export const ABSOLUTE_PATH = (process.env.PATH ?? '')
+  .split(delimiter)
+  .filter((entry) => isAbsolute(entry) && judged(entry))
+  .join(delimiter)
 
 /** Which backend the suite runs on: the file in this process, or the same board behind `mu serve`. */
 export const HTTP = process.env.MUSTER_BACKEND === 'http'

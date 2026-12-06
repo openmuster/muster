@@ -208,13 +208,16 @@ describe('mu run', () => {
     execFileSync('git', ['-C', api, 'worktree', 'add', '-q', linked], { stdio: 'pipe' })
     mkdirSync(join(team, 'bin'))
     await cli(dir, ['tasks', 'create', 'work', 't'], { env: { ...env, MUSTER_DIR: team } })
-    const cases: [Record<string, string>, string[], string][] = [
+    // A path that can't be judged is said to be so, not to be in the board's folder: it may not be.
+    const gap = "it has a `..` after a part that isn't there, which a confined agent could make a link to anywhere"
+    const loop = 'its links loop, or pass 40'
+    const cases: [Record<string, string>, string[], string, string?][] = [
       [{ MUSTER_MODULE: join(team, 'board.ts') }, ['--cwd', dir], join(team, 'board.ts')],
       // The module of the daemon or server that started this run.
       [{ MUSTER_HOST_MODULE: join(team, 'board.ts') }, ['--cwd', dir], join(team, 'board.ts')],
       [{ MUSTER_CONFIG: join(team, 'config') }, ['--cwd', dir], join(team, 'config')],
       [{ MUSTER_MODULE: join(outside, 'm', 'board.ts') }, ['--cwd', dir], join(outside, 'm', 'board.ts')],
-      [{ MUSTER_MODULE: join(outside, 'loop-a', 'board.ts') }, ['--cwd', dir], join(outside, 'loop-a', 'board.ts')],
+      [{ MUSTER_MODULE: join(outside, 'loop-a', 'board.ts') }, ['--cwd', dir], join(outside, 'loop-a', 'board.ts'), loop],
       [{}, ['--cwd', join(team, 'web'), '--task-worktree'], join(team, 'web')],
       [{}, ['--cwd', join(dir, 'wt'), '--worktree', api], api],
       [{}, ['--cwd', join(dir, 'wt'), '--worktree', linked], realpathSync(api)],
@@ -223,7 +226,9 @@ describe('mu run', () => {
       [{}, ['--cwd', join(dir, 'wt'), '--worktree', cfg], join(realpathSync(cfg), '.git', 'config')],
       [{}, ['--cwd', join(dir, 'wt'), '--worktree', bare], join(realpathSync(bare), 'config')],
       // A part not there yet, in the board's folder, then a `..`: the agent could make that part a link to anywhere.
-      [{ MUSTER_MODULE: `${team}/notyet/../../outside/board.ts` }, ['--cwd', dir], `${team}/notyet/../../outside/board.ts`],
+      [{ MUSTER_MODULE: `${team}/notyet/../../outside/board.ts` }, ['--cwd', dir], `${team}/notyet/../../outside/board.ts`, gap],
+      // Wherever it is: the board's folder may not hold it, but no one can say.
+      [{ PATH: `${dir}/no-such-folder/../elsewhere/bin:${env.PATH}` }, ['--cwd', dir], `${dir}/no-such-folder/../elsewhere/bin`, gap],
       // Out through a link, then back up into the board's folder, to a link the agent could point elsewhere.
       [{ MUSTER_MODULE: `${outside}/into/../board.ts` }, ['--cwd', dir], `${outside}/into/../board.ts`],
       // As the OS follows it, this one leads elsewhere. Tidied, as muster imports the module, it leads to the board's folder.
@@ -233,11 +238,12 @@ describe('mu run', () => {
       // On a disk that ignores case, the module's link reached in another case is the same link.
       ...(existsSync(join(dir, 'TEAM')) ? [[{ MUSTER_MODULE: join(dir, 'TEAM', 'board.ts') }, ['--cwd', dir], join(dir, 'TEAM', 'board.ts')] as [Record<string, string>, string[], string]] : []),
     ]
-    for (const [extra, args, held] of cases) {
+    for (const [extra, args, held, why] of cases) {
       const at = { ...env, MUSTER_DIR: team, ...extra }
       const run = await cli(dir, ['run', '1', '--agent', 'codex', ...args, '--json'], { env: at })
       const error = run.stderr ? JSON.parse(run.stderr).error : null
-      expect([run.code, error?.reason, error?.message], held).toEqual([2, 'board_folder_unsafe', `The board's folder ${team} holds ${held}, which a confined agent may then write, and muster runs or trusts it outside the agent's sandbox.`])
+      const message = why ? `${held} can't be judged against the board's folder ${team}: ${why}.` : `The board's folder ${team} holds ${held}, which a confined agent may then write, and muster runs or trusts it outside the agent's sandbox.`
+      expect([run.code, error?.reason, error?.message], held).toEqual([2, 'board_folder_unsafe', message])
       // Refused before anything is made: no claim, and no claims folder.
       expect(existsSync(join(dir, 'codex.ran'))).toBe(false)
       expect(existsSync(join(extra.MUSTER_CONFIG ?? join(dir, 'config'), 'claims')), held).toBe(false)

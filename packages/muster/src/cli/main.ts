@@ -2247,16 +2247,16 @@ function realish(path: string): string {
   }
 }
 
-/** The most links a path is followed through, as the OS allows: past it, as at a loop, the path is held. */
+/** The most links a path is followed through, as the OS allows: past it, as at a loop, the path can't be judged. */
 const MAX_LINKS = 40
 
 /**
  * Where `path` leads, followed one part at a time as the OS follows it: each link met on the way, judged by where it sits (its
  * folder as it really is, in its on-disk case, plus its own name), each folder stepped into that isn't a link, as it really is,
- * and where the path ends, as far as it exists, with the rest as given. Undefined at a loop, past `MAX_LINKS` links, or at a `..` after a part that isn't there, which the OS takes from where
- * that part would lead.
+ * and where the path ends, as far as it exists, with the rest as given. `loop` at a loop or past `MAX_LINKS` links, and `gap` at a
+ * `..` after a part that isn't there, which the OS takes from where that part would lead.
  */
-function walk(path: string): { links: string[]; steps: string[]; end: string } | undefined {
+function walk(path: string): { links: string[]; steps: string[]; end: string } | 'loop' | 'gap' {
   const links: string[] = []
   const steps: string[] = []
   // Absolute, with its `..` kept: the OS takes one from where the link before it led, not from the name.
@@ -2281,11 +2281,11 @@ function walk(path: string): { links: string[]; steps: string[]; end: string } |
     } catch {
       // Not there yet, or not to be looked in: the rest is as given, so a part missing in the board's folder ends in it. A `..`
       // later can't be followed, as no one can say where the missing part leads: it could be made a link to anywhere.
-      if (rest.includes('..')) return undefined
+      if (rest.includes('..')) return 'gap'
       return { links, steps, end: join(next, ...rest) }
     }
     links.push(next)
-    if (links.length > MAX_LINKS) return undefined
+    if (links.length > MAX_LINKS) return 'loop'
     rest = [...target.split(sep).filter(Boolean), ...rest]
     if (isAbsolute(target)) at = sep
   }
@@ -2301,19 +2301,22 @@ function walk(path: string): { links: string[]; steps: string[]; end: string } |
  * A path is held when it lies in the folder as given, when any link met on the way to it lies in the folder, when it steps into a
  * folder inside the folder (and leaves by a `..`), or when where it ends does, the folder taken as given and as it really is. A
  * link in the board's folder is the agent's to point somewhere else, and so is any other entry there, which it can make a link:
- * muster, or you, would follow it there. A loop, or a chain past `MAX_LINKS`, is held too: it can't be judged. The path is
- * walked as given, as the OS and git follow it, and tidied, as muster names some paths to them (`--worktree`, the module's import).
+ * muster, or you, would follow it there. A path that can't be judged (`walk`'s `loop` and `gap`) is held too. The path is walked
+ * as given, as the OS and git follow it, and tidied, as muster names some paths to them (`--worktree`, the module's import).
  */
 function hostHeld(boardDir: string, also: readonly (string | undefined)[]): string | undefined {
+  return [configDir(), homedir(), ...also.filter((path): path is string => Boolean(path))].find((path) => judge(boardDir, path) !== undefined)
+}
+
+/** Why `hostHeld` holds `path`: `held` when the board's folder holds it, or `walk`'s `loop` or `gap` when it can't be judged. */
+function judge(boardDir: string, path: string): 'held' | 'loop' | 'gap' | undefined {
   const given = resolvePath(boardDir)
   const folders = [given, realish(given)]
-  const within = (path: string) => folders.some((folder) => path.startsWith(folder.endsWith(sep) ? folder : folder + sep))
-  const inside = (path: string) => folders.includes(path) || within(path)
-  const held = (path: string) => {
-    const walked = walk(path)
-    return walked === undefined || walked.links.some(inside) || walked.steps.some(within) || inside(walked.end)
-  }
-  return [configDir(), homedir(), ...also.filter((path): path is string => Boolean(path))].find((path) => inside(resolvePath(path)) || held(path) || (resolvePath(path) !== path && held(resolvePath(path))))
+  const within = (at: string) => folders.some((folder) => at.startsWith(folder.endsWith(sep) ? folder : folder + sep))
+  const inside = (at: string) => folders.includes(at) || within(at)
+  const walks = [...new Set([path, resolvePath(path)])].map((form) => walk(form))
+  if (inside(resolvePath(path)) || walks.some((walked) => typeof walked !== 'string' && (walked.links.some(inside) || walked.steps.some(within) || inside(walked.end)))) return 'held'
+  return walks.find((walked) => typeof walked === 'string')
 }
 
 /**
@@ -2394,7 +2397,12 @@ function hostPaths(run: Run, parsed: Parsed, planned?: TreePlan | null): (string
 function refuseHostFolder(boardDir: string, also: readonly (string | undefined)[]): void {
   const held = hostHeld(boardDir, also)
   if (held === undefined) return
-  throw new Failure('board_folder_unsafe', `The board's folder ${boardDir} holds ${held}, which a confined agent may then write, and muster runs or trusts it outside the agent's sandbox.`, { hint: 'Keep the board in a folder of its own: --dir <dir> or MUSTER_DIR.', exit: 2 })
+  const why = judge(boardDir, held)
+  const message =
+    why === 'held'
+      ? `The board's folder ${boardDir} holds ${held}, which a confined agent may then write, and muster runs or trusts it outside the agent's sandbox.`
+      : `${held} can't be judged against the board's folder ${boardDir}: ${why === 'gap' ? "it has a `..` after a part that isn't there, which a confined agent could make a link to anywhere" : `its links loop, or pass ${MAX_LINKS}`}.`
+  throw new Failure('board_folder_unsafe', message, { hint: why === 'held' ? 'Keep the board in a folder of its own: --dir <dir> or MUSTER_DIR.' : 'Name that path another way, or run with --bypass-permissions.', exit: 2 })
 }
 
 /**
