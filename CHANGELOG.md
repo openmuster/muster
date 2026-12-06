@@ -42,11 +42,14 @@ Every release up to 0.3.1-alpha.8 also missed this, for Codex run by
   program runs, the agent's working folder among them. The agent may write
   that folder, and muster could find its git, the check or the next run's
   agent there. `mu run` now refuses such a `PATH` before it claims, with
-  `path_relative`. A leading or trailing `:` is an empty entry.
+  `path_relative`, for Claude or Codex without `--bypass-permissions`. A
+  leading or trailing `:` is an empty entry. A command after `--` isn't
+  refused: it already runs as you.
 
-When a daemon's module is in the board's folder, or its `PATH` has a
-relative or empty entry, each of its workers now refuses before it claims a
-task. So does a confined `mu run` one of its watchers starts. The daemon
+When a daemon's module is in the board's folder, each of its workers now
+refuses before it claims a task. So does each one that runs Claude or Codex
+confined when the daemon's `PATH` has a relative or empty entry, and so does
+a confined `mu run` one of its watchers starts. The daemon
 discards a worker's output, so nothing says why on the board. Move the
 module out of the board's folder, and take such entries out of `PATH`.
 

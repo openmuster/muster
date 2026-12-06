@@ -240,7 +240,7 @@ describe('mu run', () => {
     expect(existsSync(join(dir, 'codex.ran'))).toBe(true)
   })
 
-  it('refuses, before it claims, a confined run whose PATH has a relative or empty entry, on any board', async () => {
+  it("refuses, before it claims, a confined agent's run whose PATH has a relative or empty entry, on any board", async () => {
     const dir = tempDir()
     const env = fakes(dir, { codex: [`cat >/dev/null; touch ${dir}/codex.ran`, 'mu tasks complete $MUSTER_TASK "done" >/dev/null', `echo '{"type":"turn.completed","usage":{}}'`].join('\n') })
     const absolute = env.PATH.split(':').filter((entry) => entry.startsWith('/')).join(':')
@@ -260,6 +260,9 @@ describe('mu run', () => {
       expect(existsSync(join(dir, 'config', 'claims')), path).toBe(false)
       expect((await task(dir)).state).toBe('ready')
     }
+    // Claude too: its safe mode may write the working folder, as the person's own settings allow.
+    const claude = await cli(dir, ['run', '1', '--agent', 'claude', '--cwd', dir, '--json'], { env: { ...env, PATH: `.:${absolute}` } })
+    expect([claude.code, claude.stderr ? JSON.parse(claude.stderr).error.reason : null]).toEqual([2, 'path_relative'])
     // On a board elsewhere too, refused before it is asked anything: this address answers nothing.
     const remote = await cli(dir, ['run', '1', '--agent', 'codex', '--cwd', dir, '--json'], { env: { ...env, PATH: `.:${absolute}`, MUSTER_DIR: '', MUSTER_URL: 'http://127.0.0.1:9', MUSTER_TOKEN: 'mt_x', MUSTER_INSECURE_HTTP: '1' } })
     expect([remote.code, remote.stderr ? JSON.parse(remote.stderr).error.reason : null]).toEqual([2, 'path_relative'])
@@ -273,6 +276,10 @@ describe('mu run', () => {
     const bypass = await cli(dir, ['run', String(second), '--agent', 'codex', '--cwd', dir, '--bypass-permissions'], { env: { ...env, PATH: `.:${absolute}` } })
     expect([bypass.code, bypass.stderr]).toEqual([0, ''])
     expect(existsSync(join(dir, 'codex.ran'))).toBe(true)
+    // Nor is a command after --: it runs as you, on this machine, already.
+    const third = JSON.parse((await cli(dir, ['tasks', 'create', 'work', 'v', '--json'])).stdout).task.id
+    const command = await cli(dir, ['run', String(third), '--cwd', dir, '--', 'sh', '-c', 'cat >/dev/null; mu tasks complete $MUSTER_TASK ok >/dev/null'], { env: { ...env, PATH: `.:${absolute}` } })
+    expect([command.code, command.stderr]).toEqual([0, ''])
   })
 
   it("runs no git before it refuses a --cwd link in the board's folder, and the git it runs to find a repository runs nothing the repository's config names", async () => {

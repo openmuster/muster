@@ -2378,10 +2378,11 @@ function refuseHostFolder(boardDir: string, also: readonly (string | undefined)[
 }
 
 /**
- * Refuses, before anything is claimed, a confined run whose `PATH` has a relative entry, or an empty one (a leading, trailing or
- * doubled `:`), which is the folder a program runs in. Such an entry names a folder found from wherever a program runs, the agent's
- * working folder among them, which it may write: muster's git, the check and the next run's agent would be found there, outside
- * the sandbox. It names no one folder `hostHeld` could look at, on any board.
+ * Refuses, before anything is claimed, a confined agent's run whose `PATH` has a relative entry, or an empty one (a leading,
+ * trailing or doubled `:`), which is the folder a program runs in. Such an entry names a folder found from wherever a program runs,
+ * the agent's working folder among them, which it may write: muster's git, the check and the next run's agent would be found
+ * there, outside the sandbox. It names no one folder `hostHeld` could look at, on any board. Claude is confined too: its safe mode
+ * may still write the working folder, as the person's own settings allow. A command after `--` isn't: it runs as you already.
  */
 function refuseRelativePath(path: string | undefined): void {
   if (path === undefined || path.split(delimiter).every((entry) => isAbsolute(entry))) return
@@ -2402,7 +2403,7 @@ async function runAgent(run: Run, parsed: Parsed, onKind?: (kind: string) => voi
   // confined agent may write, through a link it could point at another repository. The repository git finds is checked below.
   const boardDir = boardDirOf(run)
   if (where === 'local' && !on(parsed.flags, 'bypass-permissions')) {
-    refuseRelativePath(run.io.env.PATH)
+    if (named !== undefined) refuseRelativePath(run.io.env.PATH)
     if (boardDir !== null) refuseHostFolder(boardDir, hostPaths(run, parsed))
   }
   const planned = planTree({ on: on(parsed.flags, 'task-worktree'), cwd: resolvePath(str(parsed.flags, 'cwd') ?? process.cwd()), where, worktree: str(parsed.flags, 'worktree'), base: str(parsed.flags, 'base'), root: str(parsed.flags, 'worktree-root') ?? run.io.env.MUSTER_WORKTREE_ROOT, boardDir: boardDirOf(run) })
