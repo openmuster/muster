@@ -85,17 +85,26 @@ export function howToDelete(file: string): { command: string } | { why: string }
  */
 export function howToLook(file: string): { command: string; give: string } | { why: string } {
   const top = gitFolderOf(file)
-  if (seen(file)?.isFile()) {
+  const dir = closedFolder(file)
+  if (dir === undefined) {
     const how = throughFolders(dirname(file), top, `chmod u+r ${quoted(file)}`)
     return 'command' in how ? { ...how, give: "give the file its owner's read bit back" } : how
   }
-  let dir = dirname(file)
-  while (!seen(dir) && dirname(dir) !== dir) dir = dirname(dir)
   // Above the git folder (a checkout muster can't look in), only the folder the command acts on is checked, never each one up to
   // `/`, where a link such as macOS's /var is no one's doing.
   const above = top.startsWith(dir.endsWith(sep) ? dir : `${dir}${sep}`)
   const how = throughFolders(dir, above ? dir : top, `chmod u+rwx ${quoted(dir)}`)
   return 'command' in how ? { ...how, give: "give the folder muster can't look in its owner's bits back" } : how
+}
+/**
+ * The folder muster couldn't look in for a `commondir` at `file`: the nearest above it that lstat sees. Undefined when lstat sees the
+ * file itself, which muster then couldn't read.
+ */
+export function closedFolder(file: string): string | undefined {
+  if (seen(file) !== undefined) return undefined
+  let dir = dirname(file)
+  while (seen(dir) === undefined && dirname(dir) !== dir) dir = dirname(dir)
+  return dir
 }
 const seen = (path: string) => {
   try {

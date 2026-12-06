@@ -50,11 +50,11 @@ import { inspect } from '../inspect/server.ts'
 import { spawn as spawnProcess } from 'node:child_process'
 import { AGENTS, generic, isSessionId, type Agent, type Unsandboxed } from '../runner/agents.ts'
 import { KEEP_LOGS_MS, agentEnv, ensureWorktree, runLocal } from '../runner/local.ts'
-import { boardHost, clonesOf, isThisMachine, liesIn, objectsOf, originsOf, removeHostile, sandboxPlan, secretIn, watchHostile, worktreesOf, type SandboxPlan } from '../runner/sandbox.ts'
+import { boardHost, clonesOf, isThisMachine, liesIn, objectsOf, originsOf, removeHostile, reopen, sandboxPlan, secretIn, watchHostile, worktreesOf, type SandboxPlan } from '../runner/sandbox.ts'
 import { outsideAuthors } from '../runner/outside.ts'
 import { CHECK_NEEDS_TRUST, CHECK_UNAVAILABLE, UNVERIFIED, UNVERIFIED_REPLY, verifyUntilDone } from '../runner/verify.ts'
 import { failIdle, idleTimeout } from '../runner/idle.ts'
-import { COMMONDIR_UNSAFE, DEFAULT_ROOT, SIBLING_ROOT, boardMark, closeTree, howToDelete, howToLook, importBranch, importReason, listTrees, movedReason, movedRefs, openTreeOr, planTree, pruneTrees, refsOf, refuseHostileCommondir, refuseWritableRoot, repoOf, treeFolder, type TreePlan, type TreeRow, workspaceRoot } from '../runner/worktrees.ts'
+import { COMMONDIR_UNSAFE, DEFAULT_ROOT, SIBLING_ROOT, boardMark, closeTree, closedFolder, commonByShape, gitFoldersByShape, howToDelete, howToLook, importBranch, importReason, listTrees, movedReason, movedRefs, openTreeOr, planTree, pruneTrees, refsOf, refuseHostileCommondir, refuseWritableRoot, repoOf, treeFolder, type TreePlan, type TreeRow, workspaceRoot } from '../runner/worktrees.ts'
 import { resolve as resolvePath } from 'node:path'
 import { http } from '../backend/http.ts'
 import { openBoard, whereOf } from './open.ts'
@@ -2230,6 +2230,32 @@ async function heldUnsafe(run: Run, me: Holder, task: number, token: string, pat
 }
 
 /**
+ * Why a task is held when its run's agent changed the modes of a git folder it could write, so muster couldn't look for a `commondir`
+ * there (see `heldUnjudged` in runClaimed): muster `opened` it and found none git wouldn't make, or still can't look. A fixed phrase
+ * that names no folder.
+ */
+const modesReason = (held: boolean, opened: boolean) => {
+  const said = `run's agent changed the modes of a git folder it could write, so muster couldn't look for a commondir file there. ${opened ? "muster gave the folder its owner's bits back and found none git wouldn't make" : 'muster still can\'t look there'}, and ran no git and no check there after the agent`
+  const check = "run no git there until you have checked that folder by hand (mu run's stderr on the runner's machine names it)"
+  const then = opened ? (held ? ': look at what the agent did, then unblock it' : '.') : held ? `: ${check}, then unblock it` : `: ${check}.`
+  return (held ? `its ${said}${then}` : `This task's ${said}${then}`).slice(0, 900)
+}
+
+/**
+ * Holds a task for `modesReason`, with kind `commondir_unsafe`, as heldCommondir does: one whose hold didn't land is failed once the
+ * run is over, as the caller counts it planted. Only this machine's stderr names `folder`, with no command: a chmod alone would
+ * re-arm a file nobody checked.
+ */
+async function heldModes(run: Run, me: Holder, task: number, token: string, folder: string, opened: boolean): Promise<true> {
+  const held = await run.team.taskBlock({ id: task, token, kind: COMMONDIR_UNSAFE, reason: modesReason(true, opened) }).then(() => true, () => false)
+  if (held) dropClaim(me, task)
+  else await run.team.reply({ to: task, text: modesReason(false, opened) }).catch(() => {})
+  const line = opened ? "muster gave it its owner's bits back, and found no commondir git wouldn't make" : "muster can't look at it: run no git there until you have checked it by hand"
+  run.io.err(`${held ? 'blocked' : 'warning'}  #${task}  ${modesReason(held, opened)}\n         ${folder}: ${line}`)
+  return true
+}
+
+/**
  * Completes a task in a task workspace that waits only on its import: once the refs check passes and the branch
  * is in (`refsMoved`, which holds the task otherwise), its runner answers with the verifier. A task with a
  * check was answered by its check, after the same import.
@@ -2627,19 +2653,48 @@ async function runClaimed(run: Run, parsed: Parsed, agent: Agent, me: Holder, cw
   const seen = new Map<string, string | undefined>()
   const spots = (): string[] => sandbox?.commondirs ?? []
   const refsOrImport = async () => (refsBefore && tree && planned ? (await heldRefs(run, me, task, token, movedRefs(planned.repo, refsBefore))) || (!(await pastUs()) && (await heldImport(run, me, task, token, () => importBranch(planned.repo, tree)))) : false)
+  // A `commondir` muster couldn't look for once the agent has run (`unjudged`, its error's code: see `unjudgedIn`). In a folder this
+  // run's agent could write (its working folder and the plan's writable folders, or any for an unsandboxed agent), the agent may have
+  // closed it over one it planted: muster opens it itself (`reopen`, never through a link) and judges it again. One judged hostile is
+  // removed (heldCommondir). Otherwise the task is held all the same, as the agent changed the folder's modes, with no command
+  // (heldModes). Another folder is as before the agent: how to let muster look (heldUnsafe). Gives whether the run counts as planted.
+  const heldUnjudged = async (path: string, unjudged: string): Promise<boolean> => {
+    const folder = unjudged === 'EACCES' ? closedFolder(path) : undefined
+    const closed = folder ?? path
+    if (sandbox && !liesIn(closed, [sandbox.cwd, ...sandbox.writable])) {
+      await heldUnsafe(run, me, task, token, path, unjudged, true)
+      return false
+    }
+    if (folder !== undefined && reopen(folder)) {
+      try {
+        commonByShape(dirname(path))
+        return await heldModes(run, me, task, token, folder, true)
+      } catch (error) {
+        const hostile = hostileIn(error)
+        if (hostile === undefined) throw error
+        if (unjudgedIn(error) === undefined) {
+          seen.set(hostile, undefined)
+          return heldCommondir(run, me, task, token, spots(), seen)
+        }
+      }
+    }
+    return heldModes(run, me, task, token, closed, false)
+  }
   const refsMoved = async (): Promise<boolean> => {
     if (moved) return true
     planted ||= await heldCommondir(run, me, task, token, spots(), seen)
     if (planted) return (moved = true)
     try {
+      // The run's own git folders, which a sandboxed agent writes, judged again before any git: one it closed is met here.
+      if (sandbox) gitFoldersByShape(at)
       return (moved = await refsOrImport())
     } catch (error) {
       const path = hostileIn(error)
       if (path === undefined) throw error
-      // One muster couldn't look for may be git's own: it is never removed, and the task is held with how to let muster look.
+      // One muster couldn't look for is never put with what it removes by itself: see heldUnjudged.
       const unjudged = unjudgedIn(error)
       if (unjudged !== undefined) {
-        await heldUnsafe(run, me, task, token, path, unjudged, true)
+        planted = (await heldUnjudged(path, unjudged)) || planted
         return (moved = true)
       }
       seen.set(path, undefined)
@@ -2804,7 +2859,7 @@ async function runClaimed(run: Run, parsed: Parsed, agent: Agent, me: Holder, cw
         if (result.notStarted) return run.team.taskRelease({ id: task, token }).then(() => 'released')
         // One whose run made a hostile `commondir`, and whose hold didn't land, is failed, never given back, however it ended: taken
         // again, it would run where muster refused to. `kind` only says how it ended.
-        if (planted) return run.team.taskFail({ id: task, token, reason: "its run made a commondir file in its git folder (mu run's stderr on the runner's machine says where), and muster couldn't hold the task for it" }).then(() => 'failed')
+        if (planted) return run.team.taskFail({ id: task, token, reason: "its run made a commondir file in its git folder, or changed that folder's modes (mu run's stderr on the runner's machine says where), and muster couldn't hold the task for it" }).then(() => 'failed')
         // A stopped one goes back.
         if (result.kind === 'stopped') return run.team.taskRelease({ id: task, token }).then(() => 'released')
         if (result.kind === 'idle_timeout') return failIdle(run.team, task, token, idleMs!).then(() => 'failed')
@@ -2825,9 +2880,9 @@ async function runClaimed(run: Run, parsed: Parsed, agent: Agent, me: Holder, cw
         // Refused by a hostile `commondir`: the clone is kept, and the task held for it.
         const path = hostileIn(error)
         if (path === undefined) throw error
-        // As in `refsMoved`: one muster couldn't look for is never removed.
+        // As in `refsMoved`: one muster couldn't look for goes to heldUnjudged.
         const unjudged = unjudgedIn(error)
-        if (unjudged !== undefined) await heldUnsafe(run, me, task, token, path, unjudged, true)
+        if (unjudged !== undefined) planted = (await heldUnjudged(path, unjudged)) || planted
         else {
           seen.set(path, undefined)
           planted = (await heldCommondir(run, me, task, token, spots(), seen)) || planted

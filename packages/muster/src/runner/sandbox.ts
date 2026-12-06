@@ -505,7 +505,7 @@ const O_PATH = 0o10000000
  * none does on macOS with no search bit, or on another system. Nothing is ever changed by the folder's path, which could be swapped
  * for a link between a look and the change.
  */
-function reopen(dir: string): boolean {
+export function reopen(dir: string): boolean {
   const seen = kind(dir)
   if (!seen?.isDirectory()) return false
   const handles: [number, (fd: number, mode: number) => void][] = [[constants.O_RDONLY, fchmodSync]]

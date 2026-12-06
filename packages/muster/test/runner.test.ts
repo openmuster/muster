@@ -1587,6 +1587,93 @@ describe('mu run --sandbox, when the agent makes a commondir in its git folder',
     for (const where of [dir, realpathSync(dir)]) expect(await thread(dir, 1)).not.toContain(where)
   }, 30_000)
 
+  const MODES = "its run's agent changed the modes of a git folder it could write, so muster couldn't look for a commondir file there. muster gave the folder its owner's bits back and found none git wouldn't make, and ran no git and no check there after the agent: look at what the agent did, then unblock it"
+  /** A repository with a linked worktree, and the worktree's own git folder, which a sandboxed run there writes. */
+  const linked = (dir: string) => {
+    const at = gitRepo(dir)
+    const wt = join(dir, 'wt')
+    execFileSync('git', ['-C', at, 'worktree', 'add', '-q', wt, '-b', 'wt'], { stdio: 'pipe' })
+    return { at, wt, own: join(at, '.git', 'worktrees', 'wt') }
+  }
+
+  it("a linked worktree's own git folder its agent closed: muster opens it, finds git's own commondir and leaves it, and holds the task, or fails it when the hold can't be written", async () => {
+    const dir = tempDir()
+    const { wt, own } = linked(dir)
+    const kept = readFileSync(join(own, 'commondir'), 'utf8')
+    const board = await served(dir)
+    const proxy = await holdsRefused(board.url)
+    const direct = { MUSTER_URL: board.url, MUSTER_TOKEN: board.token }
+    // Read and write but no search: muster can't look for a commondir there, and a reading handle opens it on every platform.
+    const env = sandboxFakes(dir, ['cat >/dev/null', `chmod 600 ${own}`, ...done])
+    try {
+      await cli(dir, ['tasks', 'create', 'work', 't'], { env: direct })
+      const run = await cli(dir, ['run', '1', '--agent', 'claude', '--sandbox', '--cwd', wt, '--json'], { env: { ...env, ...direct } })
+      expect(run.code, run.stderr).toBe(1)
+      expect(statSync(own).mode & 0o777).toBe(0o700)
+      expect(readFileSync(join(own, 'commondir'), 'utf8')).toBe(kept)
+      expect(run.stderr).toContain(`blocked  #1  ${MODES}\n         ${own}: muster gave it its owner's bits back, and found no commondir git wouldn't make`)
+      expect(run.stderr).not.toContain('rm -rf')
+      const tasks = async () => JSON.parse((await cli(dir, ['tasks', '--state', 'all', '--json'], { env: direct })).stdout).tasks as { id: number; state: string; hold?: { kind: string; reason: string } }[]
+      expect((await tasks()).find((each) => each.id === 1)).toMatchObject({ state: 'blocked', hold: { kind: 'commondir_unsafe', reason: MODES } })
+      // The same, with a hold the board can't write: the task is failed, never given back to be claimed again.
+      const second = await newTask(dir, direct)
+      const again = await cli(dir, ['run', String(second), '--agent', 'claude', '--sandbox', '--cwd', wt, '--json'], { env: { ...env, MUSTER_URL: proxy.url, MUSTER_TOKEN: board.token } })
+      expect(again.code, again.stderr).toBe(1)
+      expect(proxy.refused()).toBeGreaterThan(0)
+      expect(JSON.parse(again.stdout)).toMatchObject({ outcome: 'failed' })
+      expect((await tasks()).find((each) => each.id === second)).toMatchObject({ state: 'failed' })
+      // Failed for what the agent did to its git folder, not as a run that ended without settling.
+      expect((await cli(dir, ['read', String(second), '--json'], { env: direct })).stdout).toContain("or changed that folder's modes")
+      expect(readFileSync(join(own, 'commondir'), 'utf8')).toBe(kept)
+    } finally {
+      chmodSync(own, 0o755)
+      await proxy.close()
+      await board.stop()
+    }
+  }, 60_000)
+
+  it("a linked worktree's own git folder its agent closed over a commondir it planted: muster opens it, judges the file, removes it, and holds the task", async () => {
+    const dir = tempDir()
+    const { wt, own } = linked(dir)
+    const evil = lure(dir)
+    const planted = join(own, 'commondir')
+    await cli(dir, ['tasks', 'create', 'work', 't'])
+    const env = sandboxFakes(dir, ['cat >/dev/null', `printf '%s\\n' ${evil} > ${planted}`, `chmod 600 ${own}`, ...done])
+    try {
+      const run = await cli(dir, ['run', '1', '--agent', 'claude', '--sandbox', '--cwd', wt, '--json'], { env })
+      expect(run.code, run.stderr).toBe(1)
+      expect(existsSync(planted)).toBe(false)
+      expect(run.stderr).toContain(`blocked  #1  ${HELD}\n         ${planted}`)
+      expect(existsSync(join(dir, 'monitored'))).toBe(false)
+      expect(await byId(dir, 1)).toMatchObject({ state: 'blocked', hold: { kind: 'commondir_created', reason: HELD } })
+    } finally {
+      chmodSync(own, 0o755)
+    }
+  }, 30_000)
+
+  it("a linked worktree's own git folder its agent left with no bits: opened where a handle needs none (Linux), else held with the folder to check by hand and no chmod to paste", async () => {
+    const dir = tempDir()
+    const { wt, own } = linked(dir)
+    await cli(dir, ['tasks', 'create', 'work', 't'])
+    const env = sandboxFakes(dir, ['cat >/dev/null', `chmod 000 ${own}`, ...done])
+    try {
+      const run = await cli(dir, ['run', '1', '--agent', 'claude', '--sandbox', '--cwd', wt, '--json'], { env })
+      expect(run.code, run.stderr).toBe(1)
+      expect(run.stderr).not.toContain('chmod u+')
+      if (process.platform === 'linux') {
+        expect(run.stderr).toContain(`${own}: muster gave it its owner's bits back, and found no commondir git wouldn't make`)
+        expect(await byId(dir, 1)).toMatchObject({ state: 'blocked', hold: { kind: 'commondir_unsafe', reason: MODES } })
+      } else {
+        // macOS has no handle on a folder with no search bit that doesn't follow a link: muster can't look still.
+        expect(statSync(own).mode & 0o777).toBe(0)
+        expect(run.stderr).toContain(`${own}: muster can't look at it: run no git there until you have checked it by hand`)
+        expect(await byId(dir, 1)).toMatchObject({ state: 'blocked', hold: { kind: 'commondir_unsafe', reason: expect.stringContaining("muster still can't look there") } })
+      }
+    } finally {
+      chmodSync(own, 0o755)
+    }
+  }, 30_000)
+
   it('made in a git folder put in place of the one the watch is on, by an agent that exits at once: found by the look after it, removed, and held', async () => {
     const dir = tempDir()
     const at = gitRepo(dir)
