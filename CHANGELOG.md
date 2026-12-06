@@ -3,6 +3,50 @@
 What changed for people who use muster, newest first. Security fixes say which
 versions are affected.
 
+## Unreleased
+
+### Security
+
+Affects every release up to 0.3.1-alpha.9 that has `mu run`, on Windows, or
+where `PATH` holds `.` or a folder inside the one the agent works in.
+
+- `mu run` started the agent's CLI (`claude`, `codex`, or the command after
+  `--`) by its bare name, in the folder the agent works in. Windows looks for
+  a bare name in that folder before `PATH`, and a relative `PATH` entry, or
+  one such as the project's `node_modules/.bin`, points into it everywhere, so
+  an agent, or a repository it cloned, could leave a `claude.exe` there for
+  the next run to start. `mu run` now starts the CLI by its absolute path,
+  found on its own `PATH` with those folders passed over, and on Windows by
+  the `.exe` and `.com` that `PATHEXT` lists. When the only match is inside
+  the agent's folder it starts nothing, releases the task and says so with
+  kind `program_in_tree`. `MUSTER_CLAUDE` and `MUSTER_CODEX` name the CLI by
+  its absolute path instead. The `git` that `--worktree` calls, and every
+  git muster runs on a task worktree, in the repository or in the task's
+  clone, are found the same way, never inside either; a git found only
+  there is refused with `program_in_tree`.
+
+### Added
+
+- muster is tested on Windows: CI runs the test suite there on every
+  change, all but the tests of what Windows doesn't have. A board on a file, the CLI, `mu serve`, the inspector, MCP, sync,
+  webhooks, schedules and `mu daemon run` work as on macOS and Linux. What
+  differs is listed under "On Windows" in the CLI reference: a stop sent from
+  another process ends `mu` at once, `mu daemon install` writes for launchd
+  and systemd only, files aren't made owner-only, a process is known by its
+  pid alone, and commands start without a shell, so they need an `.exe`.
+
+### Fixed
+
+- On Windows: `mu serve` and `mu daemon run` on a project with its own
+  muster no longer crash, as Node's `process.execve` throws there, and a
+  child stands in. A watcher's command and a local agent get `SystemRoot`,
+  `TEMP`, `PATHEXT` and the user's folders, without which programs there
+  don't start, and a command past its timeout is killed. `mu doctor` no
+  longer skips the cursors check by reading every board file as open to
+  others. A claim's or a worker lock's process is found by its pid, where
+  before none was ever found. A module that imports its own file without
+  `.ts` gets the hint that says so. The docs site builds there too.
+
 ## 0.3.1-alpha.9
 
 ### Security

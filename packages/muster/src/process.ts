@@ -7,16 +7,30 @@ import { join } from 'node:path'
  * its start time names one process. The value is only ever compared with another read on the same machine,
  * so its form is this module's own, but it must read the same from every process that asks: a claim is
  * recorded from a person's shell and checked from a daemon that has another time zone and language.
- * Where there is a /proc (Linux, and any container), it is read from there; elsewhere from `ps`.
+ * Where there is a /proc (Linux, and any container), it is read from there; elsewhere from `ps`. Windows
+ * has neither: there a pid alone names a process while it runs, so a pid the system has given to another
+ * process since is taken for the one that had it.
  */
-export function processStart(pid: number): string | null {
+export function processStart(pid: number, platform: string = process.platform): string | null {
   if (!Number.isInteger(pid) || pid <= 0) return null
+  if (platform === 'win32') return running(pid) ? 'running' : null
   hasProc ??= existsSync('/proc/self/stat')
   // One source per machine, never one per pid: a value read one way is never compared with one read the other.
   return hasProc ? startFromProc(pid) : startFromPs(pid)
 }
 
 let hasProc: boolean | undefined
+
+/** Whether a process with this pid is running: asking it for signal 0 sends nothing, and fails when there is none. */
+function running(pid: number): boolean {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (error) {
+    // Running, as someone this process may not signal.
+    return (error as NodeJS.ErrnoException).code === 'EPERM'
+  }
+}
 
 /**
  * The start from `<root>/<pid>/stat`: its clock ticks since boot (field 22), with the boot's ID, so a pid and a
@@ -56,6 +70,13 @@ export function startFromPs(pid: number): string | null {
     return null
   }
 }
+
+/**
+ * What a program on Windows needs from its environment to start at all: its system folder, its temporary and
+ * home folders, how a name finds an .exe or .cmd, and where programs install, with `MUSTER_SH`, so a `mu` started
+ * there still finds the shell a task's check runs in. An environment built from nothing passes these on there.
+ */
+export const WINDOWS_ENV = ['SystemRoot', 'SystemDrive', 'windir', 'ComSpec', 'PATHEXT', 'TEMP', 'TMP', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'ProgramFiles', 'ProgramW6432', 'MUSTER_SH']
 
 /** Whether the process that recorded `start` is still the one running under `pid`. */
 export const sameProcess = (pid: number, start: string) => processStart(pid) === start
