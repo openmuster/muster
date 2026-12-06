@@ -594,11 +594,11 @@ describe('tasks', () => {
 
     const report = await team.taskReport({ channel: 'work', since })
     expect(report.agents).toEqual([
-      { key: 'claude', tasks: 3, firstRound: 2, rounds: 1.33, failed: 0, failing: 0, needsInput: 1, cost: 1, costed: 3, perTask: 0.3333 },
-      { key: 'codex', tasks: 1, firstRound: 0, rounds: 1, failed: 1, failing: 0, needsInput: 0, cost: 0, costed: 0, perTask: null },
-      { key: null, tasks: 1, firstRound: 0, rounds: 1, failed: 0, failing: 1, needsInput: 0, cost: 0, costed: 0, perTask: null },
+      { key: 'claude', tasks: 3, firstRound: 2, rounds: 1.33, failed: 0, failing: 0, needsInput: 1, cost: 1, costed: 3, perTask: 0.3333, models: [] },
+      { key: 'codex', tasks: 1, firstRound: 0, rounds: 1, failed: 1, failing: 0, needsInput: 0, cost: 0, costed: 0, perTask: null, models: [] },
+      { key: null, tasks: 1, firstRound: 0, rounds: 1, failed: 0, failing: 1, needsInput: 0, cost: 0, costed: 0, perTask: null, models: [] },
     ])
-    expect(report.workflows).toEqual([{ key: 'implement', tasks: 1, firstRound: 1, rounds: 1, failed: 0, failing: 0, needsInput: 0, cost: 0.2, costed: 1, perTask: 0.2 }])
+    expect(report.workflows).toEqual([{ key: 'implement', tasks: 1, firstRound: 1, rounds: 1, failed: 0, failing: 0, needsInput: 0, cost: 0.2, costed: 1, perTask: 0.2, models: [] }])
     expect((await team.taskReport({ channel: 'work/api', since })).agents.map((row) => [row.key, row.tasks])).toEqual([['claude', 2]])
     expect((await team.taskReport({ since })).agents.reduce((sum, row) => sum + row.tasks, 0)).toBe(6)
     // A run's cost label is its latest run's: a task sent back counts what its last round cost.

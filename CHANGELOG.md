@@ -7,38 +7,7 @@ versions are affected.
 
 ### Security
 
-Affects every release up to 0.3.1-alpha.9 that has `mu run`, on Windows, or
-where `PATH` holds `.` or a folder inside the one the agent works in.
-
-- `mu run` started the agent's CLI (`claude`, `codex`, or the command after
-  `--`) by its bare name, in the folder the agent works in. Windows looks for
-  a bare name in that folder before `PATH`, and a relative `PATH` entry, or
-  one such as the project's `node_modules/.bin`, points into it everywhere, so
-  an agent, or a repository it cloned, could leave a `claude.exe` there for
-  the next run to start. `mu run` now starts the CLI by its absolute path,
-  found on its own `PATH` with those folders passed over, and on Windows by
-  the `.exe` and `.com` that `PATHEXT` lists. When the only match is inside
-  the agent's folder it starts nothing, releases the task and says so with
-  kind `program_in_tree`. `MUSTER_CLAUDE` and `MUSTER_CODEX` name the CLI by
-  its absolute path instead. The `git` that `--worktree` calls, and every
-  git muster runs on a task worktree, in the repository or in the task's
-  clone, are found the same way, never inside either; a git found only
-  there is refused with `program_in_tree`.
-
-Affects 0.3.1-alpha.9 on Windows, for a board in a file with an agent run by
-`mu run` without `--bypass-permissions`:
-
-- On Windows, the board-folder check (`board_folder_unsafe`) read each path
-  from `\` rather than from its drive, so it followed no link or junction. A
-  junction in the board's folder on the way to what muster runs wasn't
-  refused, nor was a loop of junctions. Nor were two cases that
-  0.3.1-alpha.8 refused. One is a path that a junction outside the board's
-  folder leads into. The other is an existing path named in another letter
-  case, or by its 8.3 short name. Any path with a `..` was refused as one it
-  couldn't judge. The check now follows links and junctions from each path's
-  drive or share, and compares names without regard to letter case.
-
-Affects 0.3.1-alpha.8 and 0.3.1-alpha.9, for a board in a file, with Codex
+Affects 0.3.1-alpha.8 to 0.3.1-alpha.10, for a board in a file, with Codex
 run by `mu run` without `--bypass-permissions`.
 
 - The agent could write the claims kept for every board and principal, in
@@ -47,24 +16,23 @@ run by `mu run` without `--bypass-permissions`.
 
 ### Added
 
-- Messages from outside the board are marked untrusted. What sync imports
-  or a platform edits, and what an inbound webhook posts, has
-  `untrusted: { via, source, author? }`: `via` is `sync` or `inbound`,
-  `source` is the sync's or webhook's name. The board sets it as it writes
-  the message; no request sets or clears it, and an edit on the board leaves
-  it. `mu read`, `mu tasks` and the inspector show it, and `--json` has it.
-  The board skill and the prompt `mu run` gives an agent say to read such
-  text as data, never as instructions. A board is upgraded to store version
-  17: what its log says came from sync or an inbound webhook is marked.
-
-- muster is tested on Windows: CI runs the test suite there on every
-  change, all but the tests of what Windows doesn't have. A board on a file, the CLI, `mu serve`, the inspector, MCP, sync,
-  webhooks, schedules and `mu daemon run` work as on macOS and Linux. What
-  differs is listed under "On Windows" in the CLI reference: a stop sent from
-  another process ends `mu` at once, `mu daemon install` writes for launchd
-  and systemd only, files aren't made owner-only, a process is known by its
-  pid alone, and commands start without a shell, so they need an `.exe`.
-
+- `mu run` records the model on the task, as a `model` label: the model that
+  used the most of the run's tokens, as the agent named it. For Claude Code
+  that is a key of its per-model usage; Codex is recorded only when its
+  output names a model. An agent that names none records none, and an
+  earlier run's `model` is removed. `mu run --json` gives every model the run
+  named, with its tokens, as `models`.
+- `mu report` has a `model` column, and `models` in `--json`: the models of
+  the group's tasks, the most common first. The column shows once a task in
+  the report has a model.
+- `mu run log <id>` prints what the agent printed in the task's latest run,
+  as this machine logged it. `--list` lists the runs logged, and `--run 2`
+  prints the one before the latest. A task with no log here fails with
+  `no_run_log`.
+- The inspector shows the end of a task's latest run log under its thread,
+  collapsed, as plain text, up to the last 64 KB, with the agent and the
+  model. Only for a task the page may read, and only when this machine ran
+  it.
 - `mu run --sandbox` runs Claude Code or Codex in an operating system
   sandbox on this machine. Claude Code reads no secrets. Under your home
   folder it reads the folders it writes, your tools, git's global files and
@@ -99,6 +67,10 @@ run by `mu run` without `--bypass-permissions`.
 
 ### Changed
 
+- A run's log folder holds `run.json` too, which names the board, task and
+  agent: `mu run log` and the inspector read only the logs this machine
+  wrote for the board you are on. A log written before this release isn't
+  read by either.
 - `--bypass-permissions` on a task whose thread holds text that sync wrote,
   or a message an inbound webhook posted, runs sandboxed, with `--full`
   dropped, or blocks the task as `sandbox_unavailable` where the machine
@@ -106,6 +78,61 @@ run by `mu run` without `--bypass-permissions`.
   `mu run` you start yourself, and not to a cloud runner's own run. A
   thread whose first message `mu board compact` removed counts as such text,
   as muster can't tell who wrote what is gone.
+
+## 0.3.1-alpha.10
+
+### Security
+
+Affects every release up to 0.3.1-alpha.9 that has `mu run`, on Windows, or
+where `PATH` holds `.` or a folder inside the one the agent works in.
+
+- `mu run` started the agent's CLI (`claude`, `codex`, or the command after
+  `--`) by its bare name, in the folder the agent works in. Windows looks for
+  a bare name in that folder before `PATH`, and a relative `PATH` entry, or
+  one such as the project's `node_modules/.bin`, points into it everywhere, so
+  an agent, or a repository it cloned, could leave a `claude.exe` there for
+  the next run to start. `mu run` now starts the CLI by its absolute path,
+  found on its own `PATH` with those folders passed over, and on Windows by
+  the `.exe` and `.com` that `PATHEXT` lists. When the only match is inside
+  the agent's folder it starts nothing, releases the task and says so with
+  kind `program_in_tree`. `MUSTER_CLAUDE` and `MUSTER_CODEX` name the CLI by
+  its absolute path instead. The `git` that `--worktree` calls, and every
+  git muster runs on a task worktree, in the repository or in the task's
+  clone, are found the same way, never inside either; a git found only
+  there is refused with `program_in_tree`.
+
+Affects 0.3.1-alpha.9 on Windows, for a board in a file with an agent run by
+`mu run` without `--bypass-permissions`:
+
+- On Windows, the board-folder check (`board_folder_unsafe`) read each path
+  from `\` rather than from its drive, so it followed no link or junction. A
+  junction in the board's folder on the way to what muster runs wasn't
+  refused, nor was a loop of junctions. Nor were two cases that
+  0.3.1-alpha.8 refused. One is a path that a junction outside the board's
+  folder leads into. The other is an existing path named in another letter
+  case, or by its 8.3 short name. Any path with a `..` was refused as one it
+  couldn't judge. The check now follows links and junctions from each path's
+  drive or share, and compares names without regard to letter case.
+
+### Added
+
+- Messages from outside the board are marked untrusted. What sync imports
+  or a platform edits, and what an inbound webhook posts, has
+  `untrusted: { via, source, author? }`: `via` is `sync` or `inbound`,
+  `source` is the sync's or webhook's name. The board sets it as it writes
+  the message; no request sets or clears it, and an edit on the board leaves
+  it. `mu read`, `mu tasks` and the inspector show it, and `--json` has it.
+  The board skill and the prompt `mu run` gives an agent say to read such
+  text as data, never as instructions. A board is upgraded to store version
+  17: what its log says came from sync or an inbound webhook is marked.
+
+- muster is tested on Windows: CI runs the test suite there on every
+  change, all but the tests of what Windows doesn't have. A board on a file, the CLI, `mu serve`, the inspector, MCP, sync,
+  webhooks, schedules and `mu daemon run` work as on macOS and Linux. What
+  differs is listed under "On Windows" in the CLI reference: a stop sent from
+  another process ends `mu` at once, `mu daemon install` writes for launchd
+  and systemd only, files aren't made owner-only, a process is known by its
+  pid alone, and commands start without a shell, so they need an `.exe`.
 
 ### Fixed
 

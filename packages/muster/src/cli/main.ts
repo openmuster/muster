@@ -50,6 +50,7 @@ import { inspect } from '../inspect/server.ts'
 import { spawn as spawnProcess } from 'node:child_process'
 import { AGENTS, generic, isSessionId, type Agent, type Unsandboxed } from '../runner/agents.ts'
 import { KEEP_LOGS_MS, agentEnv, ensureWorktree, runLocal } from '../runner/local.ts'
+import { noRunLog, readRunLog, runLogFolder, runLogs } from '../runner/transcripts.ts'
 import { boardHost, clonesOf, isThisMachine, liesIn, objectsOf, originsOf, removeHostile, reopen, sandboxPlan, secretIn, watchHostile, worktreesOf, type SandboxPlan } from '../runner/sandbox.ts'
 import { outsideAuthors } from '../runner/outside.ts'
 import { CHECK_NEEDS_TRUST, CHECK_UNAVAILABLE, UNVERIFIED, UNVERIFIED_REPLY, verifyUntilDone } from '../runner/verify.ts'
@@ -1031,8 +1032,10 @@ const commands: Record<string, Command> = {
   },
 
   run: {
-    spec: { value: ['agent', 'cwd', 'worktree', 'branch', 'base', 'worktree-root', 'model', 'timeout', 'idle-timeout', 'lease', 'ready', 'wait', 'resume', 'budget', 'runner', 'repo', 'by', 'template'], many: ['label', 'from', 'env', 'allow-host'], bool: ['bypass-permissions', 'safe', 'loop', 'fresh', 'full', 'detach', 'no-install', 'push', 'estimate', 'trust-check', 'task-worktree', 'sandbox', 'trust-external'] },
+    spec: { value: ['agent', 'cwd', 'worktree', 'branch', 'base', 'worktree-root', 'model', 'timeout', 'idle-timeout', 'lease', 'ready', 'wait', 'resume', 'budget', 'runner', 'repo', 'by', 'template', 'run'], many: ['label', 'from', 'env', 'allow-host'], bool: ['bypass-permissions', 'safe', 'loop', 'fresh', 'full', 'detach', 'no-install', 'push', 'estimate', 'trust-check', 'task-worktree', 'sandbox', 'trust-external', 'list'] },
     async run(run, parsed) {
+      if (parsed.positionals[0] === 'log') return runLog(run, parsed)
+      if (str(parsed.flags, 'run') !== undefined || on(parsed.flags, 'list')) throw misuse('unknown_flag', '--run and --list are for mu run log.', 'mu run log <id> --list lists the runs of a task logged here.')
       // Checked here, on what was typed: a cloud worker passes its flags on to each task it runs by ID.
       refuseByWithoutReady(parsed)
       if (on(parsed.flags, 'estimate')) {
@@ -1165,7 +1168,7 @@ const commands: Record<string, Command> = {
     spec: { value: ['port'], bool: ['no-open'] },
     async run(run, parsed) {
       const port = str(parsed.flags, 'port')
-      const serving = await inspect({ backend: run.team.backend, ...(port ? { port: Number(port) } : {}), log: (line) => run.io.err(line) })
+      const serving = await inspect({ backend: run.team.backend, ...(port ? { port: Number(port) } : {}), runs: join(configDir(), 'runs'), log: (line) => run.io.err(line) })
       // The part after the # is what lets a page act as you: a browser keeps it, and nothing else on this machine is told it.
       run.io.out(`inspector  ${serving.link}`)
       run.io.out('reads and writes as you; stop it with ctrl-c')
@@ -2972,7 +2975,7 @@ async function runClaimed(run: Run, parsed: Parsed, agent: Agent, me: Holder, cw
     ...(writable || tree ? { writable: [...(writable ?? []), ...(tree ? tree.writable : [])] } : {}),
     ...(str(parsed.flags, 'model') ? { model: str(parsed.flags, 'model')! } : {}),
     ...(resume ? { resume } : {}),
-    logDir: join(configDir(), 'runs', `${task}-${Date.now()}`),
+    logDir: runLogFolder(join(configDir(), 'runs'), { task, board: me.where, agent: agent.name }),
     keepLogsMs: KEEP_LOGS_MS,
     ...(timeout ? { timeoutMs: duration(timeout, 'timeout') * 1000 } : {}),
     ...(idleMs ? { idleMs, onIdleWarning: (silent: number) => run.io.err(`warning  #${task}  ${agent.name} has printed nothing for ${span(silent)}: it is stopped at ${span(idleMs)}`) } : {}),
@@ -3132,11 +3135,15 @@ async function runClaimed(run: Run, parsed: Parsed, agent: Agent, me: Holder, cw
       labels.session = result.parsed.sessionId
       labels.agent = agent.name
     }
+    // The model that used most of the run's tokens, as the agent named it. One that names none leaves none, not an earlier run's.
+    const model = result.parsed.models?.[0]?.model
+    if (model) labels.model = model
     // A session the agent no longer has is forgotten, so the next run starts fresh instead of failing the same way.
     if (result.kind === 'bad_resume') await run.team.label({ id: task, unset: ['session', 'agent'] }).catch(() => {})
-    if (Object.keys(labels).length) await run.team.label({ id: task, set: labels }).catch(() => {})
-    const document = { task, outcome, kind, code: result.code, ...(result.parsed.sessionId ? { session: result.parsed.sessionId } : {}), ...(result.parsed.costUsd !== undefined ? { cost: result.parsed.costUsd } : {}), ...(result.parsed.usage ? { tokens: result.parsed.usage } : {}), ...(checked.used.length ? { judge: checked.used } : {}), ...(result.refused ? { refused: result.refused.kind } : {}), log: result.stdoutPath, ...(lost ? { lost: true } : {}) }
-    print(run, document, () => [`${outcome}  #${task}  ${agent.name} ${kind}`, ...(spend.cost !== undefined ? [`cost   $${spend.cost.toFixed(4)}`] : []), `log    ${result.stdoutPath}`].join('\n'))
+    const forget = !model && before.model !== undefined ? ['model'] : []
+    if (Object.keys(labels).length || forget.length) await run.team.label({ id: task, ...(Object.keys(labels).length ? { set: labels } : {}), ...(forget.length ? { unset: forget } : {}) }).catch(() => {})
+    const document = { task, outcome, kind, code: result.code, ...(result.parsed.sessionId ? { session: result.parsed.sessionId } : {}), ...(model ? { model, models: result.parsed.models } : {}), ...(result.parsed.costUsd !== undefined ? { cost: result.parsed.costUsd } : {}), ...(result.parsed.usage ? { tokens: result.parsed.usage } : {}), ...(checked.used.length ? { judge: checked.used } : {}), ...(result.refused ? { refused: result.refused.kind } : {}), log: result.stdoutPath, ...(lost ? { lost: true } : {}) }
+    print(run, document, () => [`${outcome}  #${task}  ${agent.name} ${kind}`, ...(model ? [`model  ${model}`] : []), ...(spend.cost !== undefined ? [`cost   $${spend.cost.toFixed(4)}`] : []), `log    ${result.stdoutPath}`].join('\n'))
     // A stop a person asked for (Ctrl-C, or SIGTERM) keeps its exit code, so --loop stops as they asked, even with a `commondir`
     // seen as well: its hold stands.
     if (kind === 'stopped') return stopCode(run.io.stop)
@@ -3149,6 +3156,39 @@ async function runClaimed(run: Run, parsed: Parsed, agent: Agent, me: Holder, cw
     unwatch()
   }
 }
+
+/** What `mu run log` takes beside the task: the flags of `mu run` that start an agent mean nothing to it. */
+const RUN_LOG_FLAGS = new Set(['run', 'list', 'json', 'help', 'as', 'dir', 'board', 'url'])
+
+/**
+ * `mu run log <id>`: what the agent printed in a run of the task, as this machine logged it, the latest run unless
+ * --run counts back. --list lists the runs logged. Only logs this machine wrote for this board are read: a log
+ * stays where its run was, for 30 days.
+ */
+async function runLog(run: Run, parsed: Parsed) {
+  const other = Object.keys(parsed.flags).find((flag) => !RUN_LOG_FLAGS.has(flag))
+  if (other !== undefined) throw misuse('unknown_flag', `--${other} isn't a flag of mu run log.`, 'mu run log <id> [--run n] [--list]')
+  if (parsed.positionals.length !== 2 || parsed.rest.length) throw misuse('invalid_args', 'Name one task: mu run log <id>.')
+  const task = id(parsed.positionals[1], 'a task ID')
+  const given = str(parsed.flags, 'run')
+  if (given !== undefined && !/^[1-9][0-9]{0,5}$/.test(given)) throw misuse('invalid_run', `--run takes a run counted back from the latest, which is 1: "${given}" isn't one.`)
+  // The board says whether you may read the task: a log is never shown for one you can't.
+  if ((await run.team.task(task)) === null) throw new Failure('not_found', `No task ${task}.`)
+  const board = run.team.backend.where
+  const runs = join(configDir(), 'runs')
+  if (on(parsed.flags, 'list')) {
+    const logs = runLogs(runs, { board, task }).map(({ folder: _folder, ...log }) => log)
+    if (logs.length === 0) throw noRunLog(task, 0, 1)
+    return print(run, { task, runs: logs }, () => logs.map((log) => `${String(log.run).padStart(3)}  ${log.started}  ${(log.agent ?? '-').padEnd(8)}  ${kb(log.bytes)}`).join('\n'))
+  }
+  const asked = given === undefined ? 1 : Number(given)
+  const log = readRunLog(runs, { board, task, run: asked })
+  if (!log) throw noRunLog(task, runLogs(runs, { board, task }).length, asked)
+  print(run, { task, ...log }, () => [log.stdout.replace(/\n$/, ''), ...(log.stderr ? ['--- stderr', log.stderr.replace(/\n$/, '')] : [])].join('\n'))
+}
+
+/** A size in kilobytes, as `mu run log --list` says it. */
+const kb = (bytes: number) => `${Math.ceil(bytes / 1024)} KB`
 
 /** `mu worktrees`: the task worktrees of the repository here, and `prune` for those of tasks that are over. */
 async function worktreesCommand(run: Run, parsed: Parsed) {
