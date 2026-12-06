@@ -73,9 +73,14 @@ run by `mu run` without `--bypass-permissions`.
   read by either.
 - `--bypass-permissions` on a task whose thread holds text that sync wrote,
   or a message an inbound webhook posted, runs sandboxed, with `--full`
-  dropped, or blocks the task as `sandbox_unavailable` where the machine
-  can't sandbox it or the working folder holds secrets. It applies to a
-  `mu run` you start yourself, and not to a cloud runner's own run. A
+  dropped. Where `--sandbox` would be refused, it blocks the task instead.
+  That is when the machine can't sandbox it, the working folder holds
+  secrets, the board's folder holds what muster runs, or task worktrees
+  would go in a folder the agent may write. Those block as
+  `sandbox_unavailable`. A relative or empty `PATH` entry blocks it as
+  `path_relative`, and an untrusted check as `check_needs_trust`. It
+  applies to a `mu run` you start yourself, and not to a cloud runner's
+  own run. A
   thread whose first message `mu board compact` removed counts as such text,
   as muster can't tell who wrote what is gone.
 
