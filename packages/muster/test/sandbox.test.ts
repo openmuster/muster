@@ -1,11 +1,11 @@
 import { execFileSync, spawnSync } from 'node:child_process'
-import { appendFileSync, existsSync, linkSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { appendFileSync, chmodSync, existsSync, linkSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { userInfo } from 'node:os'
 import { dirname, join, relative } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { boardHost, claude, claudeSettings, codex, generic, runLocal, sandboxPlan, sandboxSupport, secretIn, type Agent, type SandboxPlan } from '../src/index.ts'
 import { reason, tempDir } from './helpers.ts'
-import { originsOf, watchAbsent, type Removed } from '../src/runner/sandbox.ts'
+import { clonesOf, objectsOf, originsOf, removeHostile, watchHostile, worktreesOf } from '../src/runner/sandbox.ts'
 import { openTree } from '../src/runner/worktrees.ts'
 
 const base = { cwd: '/home/ada/dev/app', home: '/home/ada', path: '/usr/bin', config: '/home/ada/.config/muster', writable: ['/home/ada/board'], cache: '/tmp/c' }
@@ -140,7 +140,7 @@ describe('sandboxPlan', () => {
     expect(inside.locked).toContain(inBoard)
   })
 
-  it("a commondir that isn't there is locked on macOS and left open on Linux, and noted on both for muster to look for after the run; a linked worktree's is locked on both", () => {
+  it("a commondir that isn't there is locked on macOS and left open on Linux, and noted on both for muster to look for while the run lasts; a linked worktree's is locked on both", () => {
     const dir = realpathSync(tempDir())
     const home = join(dir, 'home')
     const repo = join(dir, 'repo')
@@ -149,19 +149,51 @@ describe('sandboxPlan', () => {
     git(repo, 'commit', '-q', '--allow-empty', '-m', 'x')
     const plain = join(repo, '.git', 'commondir')
     // On Linux a closed path that isn't there becomes a file git inside the sandbox can't read, and every git there dies on it.
-    expect(sandboxPlan({ ...base, home, cwd: repo, platform: 'linux' })).toMatchObject({ absent: [plain], locked: expect.not.arrayContaining([plain]) })
-    expect(sandboxPlan({ ...base, home, cwd: repo, platform: 'darwin' })).toMatchObject({ absent: [plain], locked: expect.arrayContaining([plain]) })
+    expect(sandboxPlan({ ...base, home, cwd: repo, platform: 'linux' })).toMatchObject({ commondirs: [plain], locked: expect.not.arrayContaining([plain]) })
+    expect(sandboxPlan({ ...base, home, cwd: repo, platform: 'darwin' })).toMatchObject({ commondirs: [plain], locked: expect.arrayContaining([plain]) })
     expect(existsSync(plain)).toBe(false)
     // A task's clone is a plain repository of its own.
     const tree = openTree({ repo, board: 'cd'.repeat(8), task: 1 })
     const clone = join(tree.path, '.git', 'commondir')
-    expect(sandboxPlan({ ...base, home, cwd: tree.path, platform: 'linux' })).toMatchObject({ absent: [clone], locked: expect.not.arrayContaining([clone]) })
-    expect(sandboxPlan({ ...base, home, cwd: tree.path, platform: 'darwin' })).toMatchObject({ absent: [clone], locked: expect.arrayContaining([clone]) })
-    // A linked worktree's git folder has one, which names the common folder: locked wherever it runs, and nothing to look for.
+    expect(sandboxPlan({ ...base, home, cwd: tree.path, platform: 'linux' })).toMatchObject({ commondirs: [clone], locked: expect.not.arrayContaining([clone]) })
+    expect(sandboxPlan({ ...base, home, cwd: tree.path, platform: 'darwin' })).toMatchObject({ commondirs: [clone], locked: expect.arrayContaining([clone]) })
+    // A linked worktree's git folder has one, which names the common folder: locked wherever it runs. Only the common folder's is
+    // looked for.
     const wt = join(dir, 'wt')
     git(repo, 'worktree', 'add', '-q', '-b', 'b', wt)
     const linked = join(realpathSync(join(repo, '.git', 'worktrees', 'wt')), 'commondir')
-    for (const platform of ['darwin', 'linux'] as const) expect(sandboxPlan({ ...base, home, cwd: wt, platform }), platform).toMatchObject({ absent: [], locked: expect.arrayContaining([linked]) })
+    for (const platform of ['darwin', 'linux'] as const) expect(sandboxPlan({ ...base, home, cwd: wt, platform }), platform).toMatchObject({ commondirs: [plain], locked: expect.arrayContaining([linked]) })
+  })
+
+  it('refuses, before any git runs, a working folder whose git folder has a commondir git never makes, and so do the lookups a run makes before its claim', () => {
+    const dir = realpathSync(tempDir())
+    const home = join(dir, 'home')
+    const repo = join(dir, 'repo')
+    mkdirSync(repo)
+    git(repo, 'init', '-q', '-b', 'main')
+    git(repo, 'commit', '-q', '--allow-empty', '-m', 'x')
+    const evil = join(dir, 'evil')
+    git(dir, 'init', '-q', '--bare', evil)
+    const unsafeAt = (file: string) => expect.objectContaining({ reason: 'commondir_unsafe', exit: 2, data: { path: file } })
+    const wt = join(dir, 'wt')
+    git(repo, 'worktree', 'add', '-q', '-b', 'b', wt)
+    const planted = join(repo, '.git', 'commondir')
+    writeFileSync(planted, `${evil}\n`)
+    try {
+      for (const platform of ['darwin', 'linux'] as const) {
+        expect(() => sandboxPlan({ ...base, home, cwd: repo, platform })).toThrow(unsafeAt(planted))
+        // From a linked worktree too: its common folder never has one.
+        expect(() => sandboxPlan({ ...base, home, cwd: wt, platform })).toThrow(unsafeAt(planted))
+      }
+      // Each lookup throws, never reads as nothing found: that would leave folders out of the locks.
+      for (const lookup of [() => worktreesOf(repo), () => clonesOf(repo), () => objectsOf(repo), () => originsOf(join(repo, 'sub'), repo, [])]) expect(lookup).toThrow(unsafeAt(planted))
+    } finally {
+      rmSync(planted)
+    }
+    // A linked worktree's own, naming another folder.
+    const own = join(repo, '.git', 'worktrees', 'wt', 'commondir')
+    writeFileSync(own, `${evil}\n`)
+    expect(() => sandboxPlan({ ...base, home, cwd: wt })).toThrow(unsafeAt(own))
   })
 
   it("muster's own folder in the repository's git folder is locked, before muster makes it: its lock, and the view it brings a task's branch in through", () => {
@@ -728,73 +760,124 @@ describe('sandboxPlan', () => {
   })
 })
 
-describe('watchAbsent', () => {
+describe('watchHostile', () => {
   /** Waits for `ok` to hold, for at most `ms`. */
   const until = async (ok: () => boolean, ms = 5000) => {
     for (const started = Date.now(); !ok() && Date.now() - started < ms; ) await new Promise((resolve) => setTimeout(resolve, 10))
   }
 
-  it('removes a file it watches for the moment one is made, says so each time, and nothing once stopped', async () => {
+  it('says the moment one is made, each time it looks and finds it, and removes nothing: that waits for the agent to exit', async () => {
     const git = join(tempDir(), '.git')
     mkdirSync(git)
     const path = join(git, 'commondir')
-    const seen: Removed[][] = []
+    const seen: string[][] = []
     // Looked at once a minute, so only the folder's watch can see it in time.
-    const stop = watchAbsent({ absent: [path] }, (made) => seen.push(made), 60_000)
+    const stop = watchHostile([path], (found) => seen.push(found), 60_000)
     try {
       expect(seen).toEqual([])
       writeFileSync(path, '/elsewhere\n')
-      await until(() => seen.length === 1)
-      expect(seen).toEqual([[{ path }]])
-      expect(existsSync(path)).toBe(false)
-      writeFileSync(path, '/elsewhere\n')
-      await until(() => seen.length === 2)
-      expect(seen).toEqual([[{ path }], [{ path }]])
-      expect(existsSync(path)).toBe(false)
+      await until(() => seen.length >= 1)
+      expect(seen[0]).toEqual([path])
+      expect(existsSync(path)).toBe(true)
     } finally {
       stop()
     }
-    // Stopped, it leaves what comes later to the look after the run.
+    // Stopped, it says nothing more.
+    const said = seen.length
+    rmSync(path)
     writeFileSync(path, '/elsewhere\n')
     await new Promise((resolve) => setTimeout(resolve, 300))
-    expect(existsSync(path)).toBe(true)
-    expect(seen).toHaveLength(2)
+    expect(seen).toHaveLength(said)
   })
 
-  it('removes one already there when it starts, a link as a link, never what it points to', () => {
+  it('says one already there when it starts, a link included', () => {
     const dir = tempDir()
     mkdirSync(join(dir, '.git'))
     const path = join(dir, '.git', 'commondir')
-    writeFileSync(join(dir, 'kept'), 'mine\n')
-    symlinkSync(join(dir, 'kept'), path)
-    const seen: Removed[][] = []
-    watchAbsent({ absent: [path] }, (made) => seen.push(made), 60_000)()
-    expect(seen).toEqual([[{ path }]])
-    expect(existsSync(path)).toBe(false)
-    expect(readFileSync(join(dir, 'kept'), 'utf8')).toBe('mine\n')
+    symlinkSync(join(dir, 'gone'), path)
+    const seen: string[][] = []
+    watchHostile([path], (found) => seen.push(found), 60_000)()
+    expect(seen).toEqual([[path]])
   })
 
-  it('looks every so often besides, for a folder it could not watch', async () => {
-    const later = join(tempDir(), 'later')
+  it('looks every so often besides, for a folder it could not watch, or one put in its place', async () => {
+    const dir = tempDir()
+    const later = join(dir, 'later')
     const path = join(later, 'commondir')
-    const seen: Removed[][] = []
+    const seen: string[][] = []
     // The folder isn't there to watch when it starts: only the look every 20ms can see the file.
-    const stop = watchAbsent({ absent: [path] }, (made) => seen.push(made), 20)
+    const stop = watchHostile([path], (found) => seen.push(found), 20)
     try {
       mkdirSync(later)
       writeFileSync(path, '/elsewhere\n')
-      await until(() => seen.length === 1)
-      expect(seen).toEqual([[{ path }]])
-      expect(existsSync(path)).toBe(false)
+      await until(() => seen.length >= 1)
+      expect(seen[0]).toEqual([path])
     } finally {
       stop()
     }
   })
 
-  it('watches nothing when its plan saw nothing absent', () => {
-    const seen: Removed[][] = []
-    watchAbsent({ absent: [] }, (made) => seen.push(made))()
+  it('watches nothing when there is nothing to watch', () => {
+    const seen: string[][] = []
+    watchHostile([], (found) => seen.push(found))()
     expect(seen).toEqual([])
+  })
+})
+
+describe('removeHostile', () => {
+  it('removes each as it is, a link as a link and a folder whole, and says what it removed', () => {
+    const dir = tempDir()
+    const git = join(dir, '.git')
+    mkdirSync(git)
+    writeFileSync(join(dir, 'kept'), 'mine\n')
+    const path = join(git, 'commondir')
+    symlinkSync(join(dir, 'kept'), path)
+    expect(removeHostile([path, join(dir, 'none')])).toEqual([{ path }])
+    expect(existsSync(path)).toBe(false)
+    expect(readFileSync(join(dir, 'kept'), 'utf8')).toBe('mine\n')
+    // A folder, with a folder in it the agent closed.
+    mkdirSync(join(path, 'deep'), { recursive: true })
+    writeFileSync(join(path, 'deep', 'f'), 'x')
+    chmodSync(join(path, 'deep'), 0o500)
+    chmodSync(path, 0o500)
+    expect(removeHostile([path])).toEqual([{ path }])
+    expect(existsSync(path)).toBe(false)
+  })
+
+  it("gives the git folder its owner's write bit back first, when the agent took it away, and keeps the rest of its mode", () => {
+    const git = join(tempDir(), '.git')
+    mkdirSync(git)
+    const path = join(git, 'commondir')
+    writeFileSync(path, '/elsewhere\n')
+    chmodSync(git, 0o555)
+    expect(removeHostile([path])).toEqual([{ path }])
+    expect(existsSync(path)).toBe(false)
+    expect(statSync(git).mode & 0o777).toBe(0o755)
+    // Not even searchable: still found, and removed.
+    writeFileSync(path, '/elsewhere\n')
+    chmodSync(git, 0o000)
+    expect(removeHostile([path])).toEqual([{ path }])
+    chmodSync(git, 0o755)
+    expect(existsSync(path)).toBe(false)
+  })
+
+  it("says why one is still there when its folder is reached through a link, which muster won't change the mode of", () => {
+    const dir = tempDir()
+    const real = join(dir, 'real')
+    mkdirSync(real)
+    const path = join(real, 'commondir')
+    writeFileSync(path, '/elsewhere\n')
+    chmodSync(real, 0o555)
+    symlinkSync(real, join(dir, '.git'))
+    const via = join(dir, '.git', 'commondir')
+    try {
+      const [left] = removeHostile([via])
+      expect(left).toMatchObject({ path: via, left: expect.stringMatching(/EACCES|permission/i) })
+      expect(lstatSync(path).isFile()).toBe(true)
+      expect(statSync(real).mode & 0o777).toBe(0o555)
+    } finally {
+      chmodSync(real, 0o755)
+    }
   })
 })
 

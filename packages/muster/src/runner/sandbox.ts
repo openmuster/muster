@@ -1,8 +1,9 @@
 import { execFileSync, spawnSync } from 'node:child_process'
-import { accessSync, closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, watch, type FSWatcher } from 'node:fs'
+import { accessSync, chmodSync, closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, watch, type FSWatcher } from 'node:fs'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { Failure } from '../failure.ts'
 import { PACKAGE_ROOT } from '../version.ts'
+import { gitFolders } from './worktrees.ts'
 
 export type SandboxSupport = { ok: true; detail: string } | { ok: false; detail: string; fix: string }
 
@@ -58,11 +59,12 @@ export type SandboxPlan = {
   /** Paths inside a writable folder that stay read-only: what would run outside the sandbox later. */
   locked: string[]
   /**
-   * Files that weren't there when the plan was made, and that muster watches for from the agent's start until its own steps for the
-   * run are over, and looks for again before each git or check it runs there: a `commondir` in the run's git folder, which the
-   * Linux sandbox can't keep the agent from making. See `watchAbsent` and `removeAbsent`.
+   * Where a `commondir` in the run's git folders would be hostile (see `commonByShape` in worktrees.ts): the common folder's, which
+   * is the run's git folder unless that is a linked worktree's. The Linux sandbox can't keep the agent from making one there. muster
+   * watches them from the agent's start until its own steps for the run are over, and looks again before each git or check it runs
+   * there. See `watchHostile` and `removeHostile`.
    */
-  absent: string[]
+  commondirs: string[]
   /** Never read, never written. */
   secrets: string[]
   /** The hosts the agent may reach. */
@@ -120,6 +122,8 @@ const cleanEnv = (extra: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv => ({ ...Obj
  * which git lists first. None when git can't say. `-z` needs git 2.36; an older one is asked for lines.
  */
 export function worktreesOf(cwd: string): string[] {
+  // Judged on the filesystem first, outside the `try`: a hostile `commondir` throws, never reads as no worktrees.
+  gitFolders(cwd)
   for (const [z, end] of [[['-z'], '\0'], [[], '\n']] as const) {
     try {
       const listed = execFileSync('git', ['-C', cwd, 'worktree', 'list', '--porcelain', ...z], { stdio: ['ignore', 'pipe', 'ignore'], env: cleanEnv() }).toString()
@@ -160,6 +164,7 @@ const valuesOf = (out: Buffer): string[] =>
  * in the repository's own config, which a confined agent can't write. A clone is no worktree git lists. None when git can't say.
  */
 export function clonesOf(repo: string): string[] {
+  gitFolders(repo)
   const listed = spawnSync('git', ['-C', repo, 'config', '--local', '-z', '--get-regexp', '^branch\\..*\\.musterclone$'], { env: cleanEnv(), stdio: ['ignore', 'pipe', 'ignore'], timeout: 10_000 })
   return listed.status === 0 ? valuesOf(listed.stdout).filter(isAbsolute) : []
 }
@@ -179,6 +184,9 @@ const gitLines = (dir: string, args: string[]): string[] => {
  */
 export function originsOf(top: string, cwd: string, writable: string[]): string[] {
   const own = forms(resolve(top))
+  // Both folders git runs in are judged on the filesystem first: a hostile `commondir` throws.
+  gitFolders(dirname(resolve(top)))
+  gitFolders(top)
   const parent = gitLines(dirname(resolve(top)), ['rev-parse', '--path-format=absolute', '--git-common-dir'])
   const borrowed = gitLines(top, ['count-objects', '-v']).flatMap((line) => (line.startsWith('alternate: ') ? [line.slice('alternate: '.length)] : [])).filter(isAbsolute).map(dirname)
   const hints = [...new Set([...parent, ...borrowed].filter(isAbsolute).map((git) => resolve(git)))]
@@ -186,13 +194,13 @@ export function originsOf(top: string, cwd: string, writable: string[]): string[
 }
 
 /**
- * The objects folder of the repository `repo`, which its task clones borrow, and a sandboxed git in one must read. Asked of the
- * repository, never read from a clone's `objects/info/alternates`: an agent that isn't locked out of it can rewrite that, and a
- * later run reuses the clone.
+ * The objects folder of the repository `repo`, which its task clones borrow, and a sandboxed git in one must read. Read from the
+ * repository's git folder, judged by its shape (a hostile `commondir` throws), never from a clone's `objects/info/alternates`: an
+ * agent that isn't locked out of it can rewrite that, and a later run reuses the clone.
  */
 export function objectsOf(repo: string): string[] {
-  const common = gitOut(['-C', repo, 'rev-parse', '--path-format=absolute', '--git-common-dir'], cleanEnv())?.[0]
-  return common ? [join(common, 'objects')] : []
+  const common = gitFolders(repo)?.common
+  return common ? [join(forms(resolve(common)).at(-1)!, 'objects')] : []
 }
 
 /**
@@ -335,28 +343,29 @@ export function sandboxPlan(options: { cwd: string; home: string; path: string; 
   const cache = resolve(options.cache)
   const secrets = [...new Set([...SECRET_PATHS.map((path) => join(home, path)), join(resolve(options.config), 'keys')].flatMap(forms))]
 
+  // Judged on the filesystem before any git runs here (this plan's own, and git's in the folder below): a hostile `commondir` throws
+  // `commondir_unsafe`, and no sandbox is made.
+  gitFolders(cwd)
   const found = gitOut(['-C', cwd, 'rev-parse', '--absolute-git-dir', '--git-common-dir', '--show-toplevel'], cleanEnv())
   const [gitDir, commonDir] = (found ?? []).slice(0, 2).map((dir) => resolve(cwd, dir))
   const top = found?.[2]
   const pointer = join(cwd, '.git')
   const locked: string[] = []
-  const absent: string[] = []
   // `muster` holds muster's own lock and the view it brings a task's branch in through: written by muster alone.
   if (commonDir) for (const name of ['hooks', 'config', 'config.worktree', 'info', 'modules', 'muster']) locked.push(join(commonDir, name))
   // A git folder with a `commondir` takes its config, hooks, objects and refs from the folder that file names: one the agent made
-  // names a config an unsandboxed git runs. A linked worktree's git folder has one, and it is locked. One that isn't there is locked
-  // too, except on Linux (see `linux`), and noted in `absent` on every platform (Codex gets no locks anywhere): muster removes one
-  // the moment it sees it and stops the agent, looks again before it runs git or a check there, and holds the task.
+  // names a config an unsandboxed git runs. A linked worktree's git folder has one, and it is locked; any other was refused above.
+  // One that isn't there is locked too, except on Linux (see `linux`). Where one would be hostile is in `commondirs` on every
+  // platform (Codex gets no locks anywhere): muster stops the agent the moment it sees one, removes it once the agent has exited,
+  // looks again before it runs git or a check there, and holds the task.
   if (gitDir) {
     for (const name of ['hooks', 'config', 'config.worktree', 'commondir', 'gitdir']) {
       const path = join(gitDir, name)
-      if (name === 'commondir' && kind(path) === undefined) {
-        absent.push(path)
-        if (linux) continue
-      }
+      if (name === 'commondir' && linux && kind(path) === undefined) continue
       locked.push(path)
     }
   }
+  const commondirs = [...new Set([...(gitDir && kind(join(gitDir, 'commondir')) === undefined ? [gitDir] : []), ...(commonDir ? [commonDir] : [])].map((git) => join(git, 'commondir')))]
   // Which objects a repository borrows: changed, a later git reads objects from a folder the agent chose, and a later run in a task's
   // clone can't tell which repository the clone came from. A commit, gc, repack or fetch never writes it. A task's clone always has
   // one. One that isn't there is locked too, except on Linux, where git inside the sandbox warns on every command that it can't read
@@ -458,7 +467,7 @@ export function sandboxPlan(options: { cwd: string; home: string; path: string; 
     // mu's own package too, so the agent runs the same `mu`: a global install under home sits in a folder nothing else here opens.
     readable: clear([cwd, ...writable, ...(commonDir ? [commonDir] : []), ...(gitDir ? [gitDir] : []), ...(options.readable ?? []).map((path) => resolve(path)), ...git, ...tools, ...(PACKAGE_ROOT ? [PACKAGE_ROOT] : [])], secrets),
     locked: [...new Set(locked.flatMap(forms))],
-    absent,
+    commondirs,
     // After `clear`: the install folder that holds one stays readable.
     secrets: [...new Set([...secrets, ...npmrcs])],
     hosts: options.hosts ?? [],
@@ -469,43 +478,71 @@ export function sandboxPlan(options: { cwd: string; home: string; path: string; 
   }
 }
 
-/** A file of a plan's `absent` that the agent made, and why it is still there, when it is. */
+/** Whether something is at `path`, or may be: one muster can't look at (an agent took its folder's search bit away) counts. */
+const present = (path: string) => {
+  try {
+    lstatSync(path)
+    return true
+  } catch (error) {
+    return !['ENOENT', 'ENOTDIR'].includes((error as { code?: string }).code ?? '')
+  }
+}
+
+/** A folder's owner bits back (`bits`), when it is a real folder of this user's that lacks them: never through a link. */
+const reopen = (dir: string, bits: number) => {
+  const found = kind(dir)
+  if (!found?.isDirectory() || (process.getuid !== undefined && found.uid !== process.getuid())) return
+  if ((found.mode & bits) !== bits) chmodSync(dir, (found.mode & 0o7777) | bits)
+}
+
+/** Each folder of this user's in `dir`, `dir` too, opened to its owner, so all of it can be removed: no link is followed. */
+const reopenAll = (dir: string) => {
+  if (!kind(dir)?.isDirectory()) return
+  reopen(dir, 0o700)
+  for (const name of readdirSync(dir)) reopenAll(join(dir, name))
+}
+
+/** A hostile `commondir` muster found, and why it is still there, when it is. */
 export type Removed = { path: string; left?: string }
 
 /**
- * What the agent made of what its plan saw absent (`absent`), each removed as it is: a link as a link and a folder whole, never
- * resolved first. Each comes with why it is still there, when it is. The paths are this machine's, never a thread's.
+ * Removes what is at each of `paths` (a plan's `commondirs`, or one muster's git refused), as it is: a link as a link and a folder
+ * whole, never resolved first. Asked only once the agent has exited. The folder each is in gets its owner's write and search bits back
+ * first, when an agent took them away (`chmod 555 .git`) and it is a real folder of this user's, and so does each folder of this
+ * user's in one that is a folder. Each comes with why it is still there, when it is: then `commonByShape` in worktrees.ts refuses
+ * every later run there. The paths are this machine's, never a thread's.
  */
-export function removeAbsent(plan: Pick<SandboxPlan, 'absent'>): Removed[] {
-  return plan.absent
-    .filter((path) => kind(path) !== undefined)
-    .map((path) => {
-      try {
-        rmSync(path, { recursive: true, force: true })
-      } catch (error) {
-        return { path, left: error instanceof Error ? error.message : String(error) }
-      }
-      return kind(path) === undefined ? { path } : { path, left: 'it is still there' }
-    })
+export function removeHostile(paths: readonly string[]): Removed[] {
+  return [...new Set(paths)].filter(present).map((path) => {
+    try {
+      reopen(dirname(path), 0o300)
+      reopenAll(path)
+      rmSync(path, { recursive: true, force: true })
+    } catch (error) {
+      return { path, left: error instanceof Error ? error.message : String(error) }
+    }
+    return present(path) ? { path, left: 'it is still there' } : { path }
+  })
 }
 
 /**
- * Watches for the files of a plan's `absent` while the run lasts, and removes each the moment it is there (see `removeAbsent`),
- * then says what it removed to `seen`, every time it does. On Linux a `commondir` the agent makes is live on the host until then:
- * git a person runs in that repository, such as the one a shell prompt runs, would follow it. The folders that hold them are
- * watched, which Linux reports for writes made inside the sandbox too, and they are looked at every `everyMs` besides, for a
- * filesystem whose watching reports nothing. Gives back what stops it all, for when muster's own steps for the run are over.
+ * Watches `paths` (a plan's `commondirs`) while the run lasts, and says which are there to `seen`, every time it looks and finds one:
+ * the caller stops the agent, and removes them once it has exited (see `removeHostile`). On Linux a `commondir` the agent makes is
+ * live on the host until then: git a person runs in that repository, such as the one a shell prompt runs, would follow it. The
+ * folders that hold them are watched, which Linux reports for writes made inside the sandbox too, and they are looked at every
+ * `everyMs` besides, for a filesystem whose watching reports nothing, or a folder replaced since. Gives back what stops it all, for
+ * when muster's own steps for the run are over.
  */
-export function watchAbsent(plan: Pick<SandboxPlan, 'absent'>, seen: (made: Removed[]) => void, everyMs = 1000): () => void {
-  if (!plan.absent.length) return () => {}
+export function watchHostile(paths: readonly string[], seen: (found: string[]) => void, everyMs = 1000): () => void {
+  if (!paths.length) return () => {}
   let over = false
   const look = () => {
     if (over) return
-    const made = removeAbsent(plan)
-    if (made.length) seen(made)
+    const found = paths.filter(present)
+    if (found.length) seen(found)
   }
   const watchers: FSWatcher[] = []
-  for (const folder of new Set(plan.absent.map((path) => dirname(path)))) {
+  for (const folder of new Set(paths.map((path) => dirname(path)))) {
     try {
       // A folder that can't be watched (gone, or past the system's limit on watches) is left to the look every `everyMs`.
       watchers.push(watch(folder, { persistent: false }, look).on('error', () => {}))

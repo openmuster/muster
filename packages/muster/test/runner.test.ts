@@ -1,5 +1,5 @@
 import { createHmac } from 'node:crypto'
-import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { appendFileSync, chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { createServer, request as httpRequest, type Server } from 'node:http'
@@ -1135,10 +1135,11 @@ describe('mu run --sandbox --task-worktree', () => {
 })
 
 /*
- * The Linux sandbox can't keep its agent from making `.git/commondir` where there is none: muster removes it the moment it sees it
- * and stops the agent, looks again once the agent exits, before it runs any git or check there, and holds the task. The fake agents
- * here aren't sandboxed, so this holds on any system. Most may exit before the watch sees the file, so they say only how the run
- * ends, which is the same either way.
+ * The Linux sandbox can't keep its agent from making `.git/commondir` where there is none: muster stops the agent the moment it sees
+ * one, removes it once the agent has exited, looks again before it runs any git or check there, and holds the task. A commondir git
+ * wouldn't make is refused wherever muster meets it, before the claim when it is there already. The fake agents here aren't
+ * sandboxed, so this holds on any system. Most may exit before the watch sees the file, so they say only how the run ends, which is
+ * the same either way.
  */
 describe('mu run --sandbox, when the agent makes a commondir in its git folder', () => {
   /** A repository a `commondir` can name: git there would run the program its config names on any `git status`. */
@@ -1150,7 +1151,16 @@ describe('mu run --sandbox, when the agent makes a commondir in its git folder',
   }
   /** A fake Claude Code that commits a file in its folder, makes `.git/commondir` naming `evil`, then says done. */
   const plants = (dir: string, evil: string, after = [complete]) => sandboxFakes(dir, ['cat >/dev/null', 'echo "$MUSTER_TASK" > on.txt', 'git add on.txt', 'git commit -q -m on', `printf '%s\\n' ${evil} > .git/commondir`, ...after, ...done])
-  const HELD = "its run made a commondir file in its git folder, which points git at the config and hooks of a folder the run chose. muster removed it, and ran no git and no check there after it: look at what the run left, then unblock it"
+  const HELD = "its run made a commondir file in its git folder, which points git at the config and hooks of a folder the run chose. muster removed it, and ran no git and no check there after it: unblock it to run it again"
+  const LEFT = "its run made a commondir file in its git folder, which points git at the config and hooks of a folder the run chose. muster couldn't remove it, and ran no git and no check there after it: delete that file before you run git there (mu run's stderr names it), then unblock it"
+  /** A `git` first on PATH for what runs with `env`, that notes each call in `ran` and then runs the real git: what muster runs. */
+  const noted = (dir: string, env: Record<string, string>) => {
+    const real = execFileSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim()
+    const ran = join(dir, 'ran')
+    writeFileSync(join(dir, 'bin', 'git'), `#!/bin/sh\necho "$PWD $*" >> ${ran}\nexec ${real} "$@"\n`)
+    chmodSync(join(dir, 'bin', 'git'), 0o755)
+    return { env, ran }
+  }
   const byId = async (dir: string, id: number) => (JSON.parse((await cli(dir, ['tasks', '--state', 'all', '--json'])).stdout).tasks as { id: number; state: string; hold?: { kind: string; reason: string } }[]).find((each) => each.id === id)
   /** The task's thread as the board gives it, which names no folder on this machine. */
   const thread = async (dir: string, id: number) => (await cli(dir, ['read', String(id), '--json'])).stdout
@@ -1205,7 +1215,7 @@ describe('mu run --sandbox, when the agent makes a commondir in its git folder',
     for (const where of [dir, realpathSync(dir)]) expect(told).not.toContain(where)
   }, 30_000)
 
-  it('while the agent still runs: removed the moment muster sees it, the agent stopped long before it would end, held, and exit 1', async () => {
+  it('while the agent still runs: the agent stopped the moment muster sees it, long before it would end, the file removed, held, and exit 1', async () => {
     const dir = tempDir()
     const at = gitRepo(dir)
     const { mark, m } = await markOf(dir)
@@ -1258,6 +1268,140 @@ describe('mu run --sandbox, when the agent makes a commondir in its git folder',
     expect(run.stderr).toContain(`blocked  #1  ${HELD}\n         ${planted}`)
     expect(await byId(dir, 1)).toMatchObject({ state: 'blocked', hold: { kind: 'commondir_created', reason: HELD } })
   }, 30_000)
+  it("made, then its git folder made read-only: muster gives the folder its write bit back, removes the file, holds the task, and exits 1", async () => {
+    const dir = tempDir()
+    const at = gitRepo(dir)
+    const evil = lure(dir)
+    const planted = join(at, '.git', 'commondir')
+    await cli(dir, ['tasks', 'create', 'work', 't'])
+    // The agent ends without settling, so the task is muster's to hold.
+    const run = await cli(dir, ['run', '1', '--agent', 'claude', '--sandbox', '--cwd', at, '--json'], { env: plants(dir, evil, ['chmod 555 .git']) })
+    expect(run.code, run.stderr).toBe(1)
+    expect(existsSync(planted)).toBe(false)
+    expect(statSync(join(at, '.git')).mode & 0o777).toBe(0o755)
+    expect(run.stderr).toContain(`blocked  #1  ${HELD}\n         ${planted}`)
+    expect(existsSync(join(dir, 'monitored'))).toBe(false)
+    expect(await byId(dir, 1)).toMatchObject({ state: 'blocked', hold: { kind: 'commondir_created', reason: HELD } })
+  }, 30_000)
+
+  it.runIf(process.platform === 'darwin')("one muster can't remove (here flagged immutable): held with how to delete it, and every later run there refused before its claim, with no git run", async () => {
+    const dir = tempDir()
+    const at = gitRepo(dir)
+    const evil = lure(dir)
+    const planted = join(at, '.git', 'commondir')
+    await cli(dir, ['tasks', 'create', 'work', 't'])
+    try {
+      const run = await cli(dir, ['run', '1', '--agent', 'claude', '--sandbox', '--cwd', at, '--json'], { env: plants(dir, evil, ['chflags uchg .git/commondir']) })
+      expect(run.code, run.stderr).toBe(1)
+      expect(lstatSync(planted).isFile()).toBe(true)
+      expect(run.stderr).toContain(`blocked  #1  ${LEFT}\n         ${planted}: not removed, `)
+      expect(run.stderr).toContain(`delete it before you run git there: chmod u+w '${join(at, '.git')}' && rm -rf '${planted}'`)
+      expect(await byId(dir, 1)).toMatchObject({ state: 'blocked', hold: { kind: 'commondir_created', reason: LEFT } })
+      for (const where of [dir, realpathSync(dir)]) expect(await thread(dir, 1)).not.toContain(where)
+      const second = await newTask(dir)
+      const { env, ran } = noted(dir, sandboxFakes(dir, ['cat >/dev/null', 'git status --porcelain', complete, ...done]))
+      const again = await cli(dir, ['run', String(second), '--agent', 'claude', '--sandbox', '--cwd', at, '--json'], { env })
+      expect(again.code, again.stderr).toBe(2)
+      expect(JSON.parse(again.stderr).error).toMatchObject({ reason: 'commondir_unsafe', data: { path: planted }, hint: expect.stringContaining(`rm -rf '${planted}'`) })
+      expect(existsSync(ran)).toBe(false)
+      expect(await byId(dir, second)).toMatchObject({ state: 'ready' })
+    } finally {
+      execFileSync('chflags', ['nouchg', planted])
+    }
+  }, 30_000)
+
+  it('there before the run: refused before the claim with exit 2 and how to delete it, and no git, agent or check run there', async () => {
+    const dir = tempDir()
+    const at = gitRepo(dir)
+    const evil = lure(dir)
+    const planted = join(at, '.git', 'commondir')
+    writeFileSync(planted, `${evil}\n`)
+    // Run, the agent and the check would each run git status there, which runs the program evil's config names.
+    await cli(dir, ['tasks', 'create', 'work', 't', '--verify', 'git status --porcelain'])
+    const { env, ran } = noted(dir, sandboxFakes(dir, ['cat >/dev/null', 'git status --porcelain', complete, ...done]))
+    for (const how of [[], ['--task-worktree']]) {
+      const run = await cli(dir, ['run', '1', '--agent', 'claude', '--sandbox', '--trust-check', ...how, '--cwd', at, '--json'], { env })
+      expect(run.code, run.stderr).toBe(2)
+      expect(JSON.parse(run.stderr).error).toMatchObject({ reason: 'commondir_unsafe', data: { path: planted }, hint: expect.stringContaining(`chmod u+w '${join(at, '.git')}' && rm -rf '${planted}'`) })
+    }
+    expect(existsSync(ran)).toBe(false)
+    expect(existsSync(join(dir, 'monitored'))).toBe(false)
+    expect(await byId(dir, 1)).toMatchObject({ state: 'ready' })
+  }, 30_000)
+
+  it("in the --task-worktree repository's own .git, made while the run lasts: nothing is brought in or written where it points, the file is removed, and the task held", async () => {
+    const dir = tempDir()
+    const at = gitRepo(dir)
+    const { m } = await markOf(dir)
+    const evil = lure(dir)
+    const planted = join(at, '.git', 'commondir')
+    await cli(dir, ['tasks', 'create', 'work', 't', '--verify', 'git status --porcelain'])
+    // As another run's agent in the same checkout could: this one isn't sandboxed, so it reaches the repository from its clone.
+    const env = sandboxFakes(dir, ['cat >/dev/null', 'echo 1 > on.txt', 'git add on.txt', 'git commit -q -m on', `printf '%s\\n' ${evil} > ${planted}`, complete, ...done])
+    const run = await cli(dir, ['run', '1', '--agent', 'claude', '--sandbox', '--trust-check', '--task-worktree', '--cwd', at, '--json'], { env })
+    expect(run.code, run.stderr).toBe(1)
+    expect(existsSync(planted)).toBe(false)
+    expect(run.stderr).toContain(`blocked  #1  ${HELD}\n         ${planted}`)
+    expect(await byId(dir, 1)).toMatchObject({ state: 'blocked', hold: { kind: 'commondir_created', reason: HELD } })
+    // muster's git never went there: no lock, view, ref or object of its own in evil, and the branch wasn't brought in anywhere.
+    expect(existsSync(join(evil, 'muster'))).toBe(false)
+    expect(execFileSync('git', ['-C', evil, 'for-each-ref'], { encoding: 'utf8' })).toBe('')
+    expect(rev(at, `muster/${m}/1`)).toBe(rev(at, 'main'))
+    expect(existsSync(join(dir, 'monitored'))).toBe(false)
+  }, 30_000)
+
+  it("left in a task's clone by an earlier run: the task held before its agent starts, with how to delete it, and nothing removed", async () => {
+    const dir = tempDir()
+    const at = gitRepo(dir)
+    const { mark } = await markOf(dir)
+    const evil = lure(dir)
+    await cli(dir, ['tasks', 'create', 'work', 't'])
+    // The first run leaves work, so the clone is kept; then the file is there, and the task is run again.
+    expect((await cli(dir, ['run', '1', '--agent', 'claude', '--sandbox', '--task-worktree', '--cwd', at], { env: leavesWork(dir) })).code).toBe(0)
+    const planted = join(treeFolder(at, mark, 1), '.git', 'commondir')
+    writeFileSync(planted, `${evil}\n`)
+    expect((await cli(dir, ['tasks', 'reopen', '1', '--round'])).code).toBe(0)
+    const run = await cli(dir, ['run', '1', '--agent', 'claude', '--sandbox', '--task-worktree', '--cwd', at, '--json'], { env: sandboxFakes(dir, [`touch ${join(dir, 'started')}`, 'cat >/dev/null', complete, ...done]) })
+    expect(run.code, run.stderr).toBe(1)
+    expect(existsSync(join(dir, 'started'))).toBe(false)
+    expect(readFileSync(planted, 'utf8')).toBe(`${evil}\n`)
+    expect(run.stderr).toContain(`\n         ${planted}\n         delete it: chmod u+w '${dirname(planted)}' && rm -rf '${planted}'`)
+    expect(await byId(dir, 1)).toMatchObject({ state: 'blocked', hold: { kind: 'commondir_unsafe' } })
+    for (const where of [dir, realpathSync(dir)]) expect(await thread(dir, 1)).not.toContain(where)
+  }, 30_000)
+
+  it('made in a git folder put in place of the one the watch is on, by an agent that exits at once: found by the look after it, removed, and held', async () => {
+    const dir = tempDir()
+    const at = gitRepo(dir)
+    const evil = lure(dir)
+    const planted = join(at, '.git', 'commondir')
+    await cli(dir, ['tasks', 'create', 'work', 't'])
+    // The watch is on the folder that is now .git-old, and the next look every second comes after the agent has gone.
+    const env = sandboxFakes(dir, ['cat >/dev/null', 'mv .git .git-old && cp -R .git-old .git', `printf '%s\\n' ${evil} > .git/commondir`, ...done])
+    const run = await cli(dir, ['run', '1', '--agent', 'claude', '--sandbox', '--cwd', at, '--json'], { env })
+    expect(run.code, run.stderr).toBe(1)
+    expect(existsSync(planted)).toBe(false)
+    expect(run.stderr).toContain(`blocked  #1  ${HELD}\n         ${planted}`)
+    expect(await byId(dir, 1)).toMatchObject({ state: 'blocked', hold: { kind: 'commondir_created', reason: HELD } })
+  }, 30_000)
+
+  it("stops watching once a task's run is over: in a --loop, one task's watch does nothing in the next task's run", async () => {
+    const dir = tempDir()
+    const at = gitRepo(dir)
+    const { mark } = await markOf(dir)
+    const evil = lure(dir)
+    await cli(dir, ['tasks', 'create', 'work', 'one'])
+    await cli(dir, ['tasks', 'create', 'work', 'two'])
+    // Task 1's agent leaves work, so its clone is kept. Task 2's makes a commondir in task 1's clone, which only task 1's watch would
+    // see (and, with no agent of its own running, remove at once), and looks 3 seconds later.
+    const first = join(treeFolder(at, mark, 1), '.git', 'commondir')
+    const step = `if [ "$MUSTER_TASK" = 1 ]; then echo wip > wip.txt; else printf '%s\\n' ${evil} > ${first}; sleep 3; if [ -e ${first} ]; then touch ${join(dir, 'survived')}; fi; fi`
+    const run = await cli(dir, ['run', '--ready', 'work', '--loop', '--agent', 'claude', '--sandbox', '--task-worktree', '--cwd', at], { env: sandboxFakes(dir, ['cat >/dev/null', step, complete, ...done]) })
+    expect(run.code, run.stderr).toBe(0)
+    expect(await states(dir)).toEqual(['completed', 'completed'])
+    expect(existsSync(join(dir, 'survived'))).toBe(true)
+    rmSync(first)
+  }, 40_000)
 })
 
 describe('mu run with outside text', () => {

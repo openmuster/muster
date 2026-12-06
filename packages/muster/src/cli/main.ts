@@ -50,11 +50,11 @@ import { inspect } from '../inspect/server.ts'
 import { spawn as spawnProcess } from 'node:child_process'
 import { AGENTS, generic, isSessionId, type Agent, type Unsandboxed } from '../runner/agents.ts'
 import { KEEP_LOGS_MS, agentEnv, ensureWorktree, runLocal } from '../runner/local.ts'
-import { boardHost, clonesOf, isThisMachine, liesIn, objectsOf, originsOf, removeAbsent, sandboxPlan, secretIn, watchAbsent, worktreesOf, type Removed, type SandboxPlan } from '../runner/sandbox.ts'
+import { boardHost, clonesOf, isThisMachine, liesIn, objectsOf, originsOf, removeHostile, sandboxPlan, secretIn, watchHostile, worktreesOf, type SandboxPlan } from '../runner/sandbox.ts'
 import { outsideAuthors } from '../runner/outside.ts'
 import { CHECK_NEEDS_TRUST, CHECK_UNAVAILABLE, UNVERIFIED, UNVERIFIED_REPLY, verifyUntilDone } from '../runner/verify.ts'
 import { failIdle, idleTimeout } from '../runner/idle.ts'
-import { DEFAULT_ROOT, SIBLING_ROOT, boardMark, closeTree, importBranch, importReason, listTrees, movedReason, movedRefs, openTreeOr, planTree, pruneTrees, refsOf, refuseWritableRoot, repoOf, treeFolder, type TreePlan, type TreeRow, workspaceRoot } from '../runner/worktrees.ts'
+import { COMMONDIR_UNSAFE, DEFAULT_ROOT, SIBLING_ROOT, boardMark, closeTree, deleteCommand, gitFolders, importBranch, importReason, listTrees, movedReason, movedRefs, openTreeOr, planTree, pruneTrees, refsOf, refuseWritableRoot, repoOf, treeFolder, type TreePlan, type TreeRow, workspaceRoot } from '../runner/worktrees.ts'
 import { resolve as resolvePath } from 'node:path'
 import { http } from '../backend/http.ts'
 import { openBoard, whereOf } from './open.ts'
@@ -2127,6 +2127,8 @@ async function heldImport(run: Run, me: Holder, task: number, token: string, bro
     try {
       return brought()
     } catch (error) {
+      // A hostile `commondir` holds the task as that: see `refsMoved`.
+      if (hostileIn(error) !== undefined) throw error
       return { imported: false, why: "muster couldn't run git on it", detail: String((error as { stderr?: unknown }).stderr ?? error) }
     }
   })()
@@ -2139,33 +2141,61 @@ async function heldImport(run: Run, me: Holder, task: number, token: string, bro
   return true
 }
 
-/** The hold a task gets when its sandboxed run made a `commondir` in its git folder: see `heldCommondir`. */
+/** The hold a task gets when its sandboxed run made a hostile `commondir`: see `heldCommondir`. */
 const COMMONDIR_CREATED = 'commondir_created'
 
-/** Why a task is held as `commondir_created`, for its hold or its thread: a fixed phrase that names no folder. */
+/** The path of the hostile `commondir` muster's git refused (`commondir_unsafe`, see `commonByShape`), when that is what `error` is. */
+const hostileIn = (error: unknown): string | undefined => (error instanceof Failure && error.reason === COMMONDIR_UNSAFE && typeof error.data?.path === 'string' ? error.data.path : undefined)
+
+/** What this machine's stderr says of each hostile `commondir`: its path, and how to delete it when muster couldn't. */
+const commondirLines = (made: ReadonlyMap<string, string | undefined>) =>
+  [...made].map(([path, left]) => (left === undefined ? path : `${path}: not removed, ${redact(left)}\n         delete it before you run git there: ${deleteCommand(path)}`)).join('\n         ')
+
+/**
+ * Why a task is held as `commondir_created`, for its hold or its thread: a fixed phrase that names no folder. One muster couldn't
+ * remove is still there, so the text says to delete it first: git run there, a person's `git status` too, would follow it.
+ */
 const commondirReason = (held: boolean, removed: boolean) => {
   const said = `run made a commondir file in its git folder, which points git at the config and hooks of a folder the run chose. muster ${removed ? 'removed it' : "couldn't remove it"}, and ran no git and no check there after it`
-  return (held ? `its ${said}: look at what the run left, then unblock it` : `This task's ${said}: look at what the run left.`).slice(0, 900)
+  const then = removed ? (held ? ': unblock it to run it again' : '.') : held ? ": delete that file before you run git there (mu run's stderr names it), then unblock it" : ": delete that file before you run git there (mu run's stderr on the runner's machine names it)."
+  return (held ? `its ${said}${then}` : `This task's ${said}${then}`).slice(0, 900)
 }
 
 /**
- * Holds a task whose sandboxed run made what its plan saw absent (`absent`: a `commondir` in its git folder, which the Linux sandbox
- * can't stop), with kind `commondir_created`, as heldRefs does. Asked once the agent exits, before muster runs any git or check for
- * the run, with what the watcher removed since the agent started (`seen`, see watchAbsent): what is there now is removed without
- * following a link, nothing is brought in, and the task's worktree is kept. The thread gets a fixed reason, and only this machine's
- * stderr gets the path, with why it couldn't be removed, when it couldn't.
+ * Holds a task whose run made a hostile `commondir` (see `commonByShape`: the Linux sandbox can't keep the agent from making one in
+ * its git folder), with kind `commondir_created`, as heldRefs does. Asked only once the agent has exited, before muster runs any git
+ * or check for the run, with what was met since the agent started (`seen`: what the watcher saw, see watchHostile, and what
+ * muster's git refused) and where one would be (`spots`, the plan's `commondirs`). Each there now is removed (removeHostile, which
+ * gives the folder it is in its write bit back first), nothing is brought in, and the task's worktree is kept. One that can't be
+ * removed stays, and every later run there is refused. The thread gets a fixed reason, and only this machine's stderr gets the
+ * paths, with how to delete one muster couldn't.
  */
-async function heldCommondir(run: Run, me: Holder, task: number, token: string, plan: SandboxPlan | undefined, seen: Removed[]): Promise<boolean> {
-  // Each path once, as it was last found: one the watcher couldn't remove may be gone now.
-  const made = [...new Map([...seen, ...(plan ? removeAbsent(plan) : [])].map((each) => [each.path, each])).values()]
-  if (!made.length) return false
-  const removed = made.every((each) => each.left === undefined)
+async function heldCommondir(run: Run, me: Holder, task: number, token: string, spots: readonly string[], seen: Map<string, string | undefined>): Promise<boolean> {
+  for (const each of removeHostile([...spots, ...seen.keys()])) seen.set(each.path, each.left)
+  if (!seen.size) return false
+  const removed = [...seen.values()].every((left) => left === undefined)
   const held = await run.team.taskBlock({ id: task, token, kind: COMMONDIR_CREATED, reason: commondirReason(true, removed) }).then(() => true, () => false)
   if (held) dropClaim(me, task)
   else await run.team.reply({ to: task, text: commondirReason(false, removed) }).catch(() => {})
-  const paths = made.map((each) => (each.left ? `${each.path}: not removed, ${redact(each.left)}` : each.path))
-  run.io.err(`${held ? 'blocked' : 'warning'}  #${task}  ${commondirReason(held, removed)}\n         ${paths.join('\n         ')}`)
+  run.io.err(`${held ? 'blocked' : 'warning'}  #${task}  ${commondirReason(held, removed)}\n         ${commondirLines(seen)}`)
   return true
+}
+
+/** Why a task is held as `commondir_unsafe`: one was in its folders before its agent started. A fixed phrase that names no folder. */
+const UNSAFE_REASON =
+  "its worktree or repository on the runner's machine has a commondir file in a git folder, where git never makes one: it would point git at the config and hooks of a folder someone chose. muster ran no agent, no git and no check there: delete that file (mu run's stderr on that machine names it), then unblock it"
+
+/**
+ * Holds a task, with kind `commondir_unsafe`, when muster's git refused a hostile `commondir` (`path`) in its folders after the claim
+ * and before its agent started: in its task worktree, which an earlier run left so, or in the repository, which another run's agent
+ * may be writing. Nothing is removed, as no agent of this run made it, and no agent starts. Only this machine's stderr gets the path,
+ * with how to delete it.
+ */
+async function heldUnsafe(run: Run, me: Holder, task: number, token: string, path: string): Promise<number> {
+  await run.team.taskBlock({ id: task, token, kind: COMMONDIR_UNSAFE, reason: UNSAFE_REASON }).catch(() => {})
+  dropClaim(me, task)
+  run.io.err(`blocked  #${task}  ${UNSAFE_REASON}\n         ${path}\n         delete it: ${deleteCommand(path)}`)
+  return 1
 }
 
 /**
@@ -2335,6 +2365,9 @@ async function runAgent(run: Run, parsed: Parsed, onKind?: (kind: string) => voi
   }
   // Before the claim: a confined agent may write the folders above, and task worktrees in one would be every task's agent's to change. Bypassed, it may write anything.
   if (planned && !on(parsed.flags, 'bypass-permissions')) refuseWritableRoot(planned, writable)
+  // Before the claim, and before muster runs any git there: a hostile `commondir` in the working folder's git folders refuses a sandboxed
+  // run (`commondir_unsafe`, exit 2), as planTree refused one in --task-worktree's repository above. See `commonByShape`.
+  if (sandboxed) gitFolders(cwd)
   // Where task worktrees go in this repository, which a sandbox locks where its agent may write: the default folders, this run's,
   // and every task clone made from it. Only a sandbox needs them: --sandbox, or a bypassed run outside text sandboxes.
   const roots = sandboxed || on(parsed.flags, 'bypass-permissions') ? treeRoots(cwd, treeRootFlag, writable, str(parsed.flags, 'worktree')) : []
@@ -2378,7 +2411,9 @@ function treeRoots(cwd: string, root: string | undefined, writable: string[], wo
   const here = [...new Set([cwd, ...(worktree !== undefined ? [resolvePath(worktree)] : [])].flatMap((from) => {
     try {
       return [repoOf(from)]
-    } catch {
+    } catch (error) {
+      // A hostile `commondir` refuses the run, before the claim: never a folder left out of the locks.
+      if (hostileIn(error) !== undefined) throw error
       return []
     }
   }))]
@@ -2386,21 +2421,24 @@ function treeRoots(cwd: string, root: string | undefined, writable: string[], wo
   const of = (repo: string): string[] => {
     try {
       return [...[DEFAULT_ROOT, SIBLING_ROOT, ...(root ? [root] : [])].map((one) => workspaceRoot({ repo, boardDir: null, root: one })), ...clonesOf(repo), ...worktreesOf(repo)]
-    } catch {
+    } catch (error) {
+      if (hostileIn(error) !== undefined) throw error
       return []
     }
   }
   const origin = (git: string): string[] => {
     try {
       return of(repoOf(git))
-    } catch {
+    } catch (error) {
+      if (hostileIn(error) !== undefined) throw error
       return []
     }
   }
   const found = here.flatMap((repo) => {
     try {
       return originsOf(repo, cwd, writable)
-    } catch {
+    } catch (error) {
+      if (hostileIn(error) !== undefined) throw error
       // A hint that can't be read is no origin: the repository here keeps its own folders.
       return []
     }
@@ -2520,26 +2558,56 @@ async function runClaimed(run: Run, parsed: Parsed, agent: Agent, me: Holder, cw
     plan = ready.plan
   }
   // A task worktree of its own, made or picked up after the claim, so two runs never make one for one task.
-  const tree = planned ? await openTreeOr(planned, task, me.where, { hold: (reason, detail) => heldTree(run, me, task, token, reason, detail), release: () => run.team.taskRelease({ id: task, token }).then(() => dropClaim(me, task)) }) : null
+  // From the claim until the agent starts, a hostile `commondir` muster's git refuses holds the task, and no agent starts (heldUnsafe).
+  let tree: Awaited<ReturnType<typeof openTreeOr>> | null
+  try {
+    tree = planned ? await openTreeOr(planned, task, me.where, { hold: (reason, detail) => heldTree(run, me, task, token, reason, detail), release: () => run.team.taskRelease({ id: task, token }).then(() => dropClaim(me, task)) }) : null
+  } catch (error) {
+    const path = hostileIn(error)
+    if (path === undefined) throw error
+    return heldUnsafe(run, me, task, token, path)
+  }
   if (tree === false) return 1
   const at = tree?.path ?? cwd
   if (authors.length && !agent.sandboxes) run.io.err(`warning  #${task}  its thread has text from ${authors[0]}, and ${agent.name} runs unsandboxed`)
   // What the run must leave as it was, compared after each run of the agent and before each check and verdict,
   // whatever the agent's own sandbox allowed; then the branch is brought in from the clone, its objects checked.
   // Once either fails, the task is held, and nothing more is answered.
-  const refsBefore = tree && planned ? refsOf(planned.repo) : null
+  let refsBefore: Map<string, string> | null
+  try {
+    refsBefore = tree && planned ? refsOf(planned.repo) : null
+  } catch (error) {
+    const path = hostileIn(error)
+    if (path === undefined) throw error
+    return heldUnsafe(run, me, task, token, path)
+  }
   let moved = false
   // Whether this runner gave the task the passing verdict it owes it, its check's or its import's. A task with
   // either that is completed otherwise was completed past them, and one whose claim was lost may be anyone's:
   // its branch is not brought in.
   let passed = false
   const pastUs = async () => !passed && (lost || (await run.team.task(task).then((now) => now?.state === 'completed', () => false)))
-  // First of all, in any sandboxed run: a `commondir` the agent made in its git folder where the plan saw none (the Linux sandbox
-  // can't stop that) would point the git muster runs there, and the check, at a config the agent chose. One the watcher removed
-  // since the agent started is in `seen`. Such a run exits non-zero.
+  // First of all: a hostile `commondir` (see `commonByShape`), such as one a sandboxed agent made in its git folder (the Linux sandbox
+  // can't stop that), would point the git muster runs there, and the check, at a config someone chose. What the watcher saw since the
+  // agent started, and what muster's own git refused, is in `seen`, by path, with why it is still there when it couldn't be removed.
+  // Such a run exits non-zero.
   let planted = false
-  const seen: Removed[] = []
-  const refsMoved = async () => (moved ||= (planted ||= await heldCommondir(run, me, task, token, sandbox, seen)) || (refsBefore && tree && planned ? (await heldRefs(run, me, task, token, movedRefs(planned.repo, refsBefore))) || (!(await pastUs()) && (await heldImport(run, me, task, token, () => importBranch(planned.repo, tree)))) : false))
+  const seen = new Map<string, string | undefined>()
+  const spots = (): string[] => sandbox?.commondirs ?? []
+  const refsOrImport = async () => (refsBefore && tree && planned ? (await heldRefs(run, me, task, token, movedRefs(planned.repo, refsBefore))) || (!(await pastUs()) && (await heldImport(run, me, task, token, () => importBranch(planned.repo, tree)))) : false)
+  const refsMoved = async (): Promise<boolean> => {
+    if (moved) return true
+    planted ||= await heldCommondir(run, me, task, token, spots(), seen)
+    if (planted) return (moved = true)
+    try {
+      return (moved = await refsOrImport())
+    } catch (error) {
+      const path = hostileIn(error)
+      if (path === undefined) throw error
+      seen.set(path, undefined)
+      return (moved = planted = await heldCommondir(run, me, task, token, spots(), seen))
+    }
+  }
   const leaseS = (Date.parse(claimed.task.claim!.until) - Date.now()) / 1000
   const env: Record<string, string> = { MUSTER_TASK: String(task), ...(me.profile ? { MUSTER_PROFILE: me.profile } : {}), ...pairs(list(parsed.flags, 'env'), 'env') }
   // With the board's address goes what its owner said of the network it is on, or the agent's own mu would refuse it,
@@ -2555,11 +2623,14 @@ async function runClaimed(run: Run, parsed: Parsed, agent: Agent, me: Holder, cw
   const requested = worktree ? { repo: resolvePath(worktree), branch: str(parsed.flags, 'branch') ?? `task-${task}` } : undefined
   // A plan asks git about the folder, so a first round's worktree is made before it.
   if (requested && plan) ensureWorktree(at, requested)
-  // A plan that can't be made (git can't expand an include in the folder's config) stops the run before the agent starts.
+  // A plan that can't be made (git can't expand an include in the folder's config) stops the run before the agent starts. One that
+  // meets a hostile `commondir` holds the task: the next run would meet it too.
   let sandbox: SandboxPlan | undefined
   try {
     sandbox = plan?.(authors.length > 0, at, tree ? tree.writable : [], tree && planned ? objectsOf(planned.repo) : [])
   } catch (error) {
+    const path = hostileIn(error)
+    if (path !== undefined) return heldUnsafe(run, me, task, token, path)
     return giveBack(error)
   }
   const launch = (resume: string | undefined, again?: string) => runLocal({
@@ -2586,10 +2657,15 @@ async function runClaimed(run: Run, parsed: Parsed, agent: Agent, me: Holder, cw
     signal: run.io.stop,
   })
   // From the agent's first start until muster's own steps for the run are over (the refs check, the import, the check, the clone
-  // closed), a `commondir` the agent made is removed the moment it is seen, and an agent still running is stopped: on Linux, git a
-  // person runs in that repository meanwhile, such as a shell prompt's, would follow it.
+  // closed), a hostile `commondir` is looked for: an agent still running is stopped the moment one is seen, and it is removed once
+  // the agent has exited (heldCommondir, right after). With no agent running, it is removed at once. On Linux, git a person runs in
+  // that repository meanwhile, such as a shell prompt's, would follow it.
   let current: ReturnType<typeof launch> | undefined
-  const unwatch = sandbox ? watchAbsent(sandbox, (made) => (seen.push(...made), current?.stop())) : () => {}
+  const unwatch = watchHostile(spots(), (found) => {
+    for (const path of found) if (!seen.has(path)) seen.set(path, undefined)
+    if (current) current.stop()
+    else for (const each of removeHostile(found)) seen.set(each.path, each.left)
+  })
   const start = (resume: string | undefined, again?: string) => {
     const running = launch(resume, again)
     current = running
@@ -2679,8 +2755,11 @@ async function runClaimed(run: Run, parsed: Parsed, agent: Agent, me: Holder, cw
       const settle = async () => {
         // An agent that never started did no work: the task goes back, and nothing counts against it.
         if (result.notStarted) return run.team.taskRelease({ id: task, token }).then(() => 'released')
-        // A stopped one goes back. One muster stopped for a `commondir` it made, whose hold didn't land, is failed below: its kind says so.
-        if (kind === 'stopped') return run.team.taskRelease({ id: task, token }).then(() => 'released')
+        // One whose run made a hostile `commondir`, and whose hold didn't land, is failed, never given back, however it ended: taken
+        // again, it would run where muster refused to. `kind` only says how it ended.
+        if (planted) return run.team.taskFail({ id: task, token, reason: "its run made a commondir file in its git folder (mu run's stderr on the runner's machine says where), and muster couldn't hold the task for it" }).then(() => 'failed')
+        // A stopped one goes back.
+        if (result.kind === 'stopped') return run.team.taskRelease({ id: task, token }).then(() => 'released')
         if (result.kind === 'idle_timeout') return failIdle(run.team, task, token, idleMs!).then(() => 'failed')
         if (result.kind === 'quota' || result.kind === 'auth') {
           return run.team.taskFail({ id: task, token, reason: `the agent stopped on ${result.kind === 'quota' ? 'a usage limit' : 'a sign-in error'}: ${result.parsed.error ?? 'see its log'}`.slice(0, 900), counts: false }).then(() => 'failed')
@@ -2691,9 +2770,17 @@ async function runClaimed(run: Run, parsed: Parsed, agent: Agent, me: Holder, cw
       outcome = await settle().catch(() => 'unsettled')
     }
     if (tree && planned && !lost) {
-      const closed = closeTree(planned.repo, tree, outcome === 'completed' && !moved)
-      if (closed.detail) run.io.err(`warning  #${task}  ${redact(closed.detail)}`)
-      await run.team.reply({ to: task, text: closed.text }).catch(() => {})
+      try {
+        const closed = closeTree(planned.repo, tree, outcome === 'completed' && !moved)
+        if (closed.detail) run.io.err(`warning  #${task}  ${redact(closed.detail)}`)
+        await run.team.reply({ to: task, text: closed.text }).catch(() => {})
+      } catch (error) {
+        // Refused by a hostile `commondir`: the clone is kept, and the task held for it.
+        const path = hostileIn(error)
+        if (path === undefined) throw error
+        seen.set(path, undefined)
+        planted = (await heldCommondir(run, me, task, token, spots(), seen)) || planted
+      }
     }
     dropClaim(me, task)
     const labels: Record<string, string> = {}
