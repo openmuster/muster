@@ -1401,7 +1401,7 @@ const commands: Record<string, Command> = {
       }
       try {
         // The same lease the daemon takes: whichever started first ticks, and the other only serves.
-        const ended = await runDaemon({ team: run.team, ...(workflows ? { workflows } : {}), stop: run.io.stop, log })
+        const ended = await runDaemon({ team: run.team, ...(workflows ? { workflows } : {}), ...(run.module ? { module: run.module.path } : {}), stop: run.io.stop, log })
         if (ended === 'held') await new Promise<void>((resolve) => (run.io.stop.aborted ? resolve() : run.io.stop.addEventListener('abort', () => resolve())))
       } finally {
         // Each run in flight is recorded before the board is closed.
@@ -1468,7 +1468,7 @@ const commands: Record<string, Command> = {
         try {
           // A run that stays up, and ticks, clears the restart guard's count: the starts before it were not a storm.
           const steady = { after: guard.STEADY_AFTER, then: () => guard.steady(guardAt) }
-          const tick = () => runDaemon({ team: run.team, workflows, stop: run.io.stop, log: run.io.out, steady })
+          const tick = () => runDaemon({ team: run.team, workflows, ...(run.module ? { module: run.module.path } : {}), stop: run.io.stop, log: run.io.out, steady })
           let ended = await tick()
           if (ended === 'held') {
             run.io.out('another process already ticks for this board')
