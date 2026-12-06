@@ -1,5 +1,5 @@
 import { createHmac } from 'node:crypto'
-import { appendFileSync, chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { appendFileSync, chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { createServer, request as httpRequest, type Server } from 'node:http'
@@ -1333,7 +1333,7 @@ describe('mu run --sandbox, when the agent makes a commondir in its git folder',
       expect(run.code, run.stderr).toBe(1)
       expect(lstatSync(planted).isFile()).toBe(true)
       expect(run.stderr).toContain(`blocked  #1  ${LEFT}\n         ${planted}: not removed, `)
-      expect(run.stderr).toContain(`delete it before you run git there: chmod u+w '${join(at, '.git')}' && rm -rf '${planted}'`)
+      expect(run.stderr).toContain(`delete it before you run git there: chmod u+rwx '${join(at, '.git')}' && rm -rf '${planted}'`)
       expect(await byId(dir, 1)).toMatchObject({ state: 'blocked', hold: { kind: 'commondir_created', reason: LEFT } })
       for (const where of [dir, realpathSync(dir)]) expect(await thread(dir, 1)).not.toContain(where)
       const second = await newTask(dir)
@@ -1360,11 +1360,28 @@ describe('mu run --sandbox, when the agent makes a commondir in its git folder',
     for (const how of [[], ['--task-worktree']]) {
       const run = await cli(dir, ['run', '1', '--agent', 'claude', '--sandbox', '--trust-check', ...how, '--cwd', at, '--json'], { env })
       expect(run.code, run.stderr).toBe(2)
-      expect(JSON.parse(run.stderr).error).toMatchObject({ reason: 'commondir_unsafe', data: { path: planted }, hint: expect.stringContaining(`chmod u+w '${join(at, '.git')}' && rm -rf '${planted}'`) })
+      expect(JSON.parse(run.stderr).error).toMatchObject({ reason: 'commondir_unsafe', data: { path: planted }, hint: expect.stringContaining(`chmod u+rwx '${join(at, '.git')}' && rm -rf '${planted}'`) })
     }
     expect(existsSync(ran)).toBe(false)
     expect(existsSync(join(dir, 'monitored'))).toBe(false)
     expect(await byId(dir, 1)).toMatchObject({ state: 'ready' })
+  }, 30_000)
+
+  it('there before the run, in a .git that is a link: refused, and how to delete it names the link, with no command that would act through it', async () => {
+    const dir = tempDir()
+    const at = gitRepo(dir)
+    const evil = lure(dir)
+    const real = join(dir, 'real-git')
+    renameSync(join(at, '.git'), real)
+    symlinkSync(real, join(at, '.git'))
+    writeFileSync(join(real, 'commondir'), `${evil}\n`)
+    await cli(dir, ['tasks', 'create', 'work', 't'])
+    const run = await cli(dir, ['run', '1', '--cwd', at, '--json', '--', 'git', 'status'])
+    expect(run.code, run.stderr).toBe(2)
+    const { error } = JSON.parse(run.stderr)
+    expect(error).toMatchObject({ reason: 'commondir_unsafe', data: { path: join(at, '.git', 'commondir') }, hint: `${join(at, '.git')} is a link: check where it leads before you remove the link or the file. Then run again.` })
+    expect(error.hint).not.toContain('rm -rf')
+    expect(existsSync(join(dir, 'monitored'))).toBe(false)
   }, 30_000)
 
   it('there before the run, for a run of any kind: a bypassed one and a command after -- are refused before the claim, with no git run there', async () => {
@@ -1428,7 +1445,7 @@ describe('mu run --sandbox, when the agent makes a commondir in its git folder',
     expect(run.code, run.stderr).toBe(1)
     expect(existsSync(join(dir, 'started'))).toBe(false)
     expect(readFileSync(planted, 'utf8')).toBe(`${evil}\n`)
-    expect(run.stderr).toContain(`\n         ${planted}\n         delete it: chmod u+w '${dirname(planted)}' && rm -rf '${planted}'`)
+    expect(run.stderr).toContain(`\n         ${planted}\n         delete it: chmod u+rwx '${dirname(planted)}' && rm -rf '${planted}'`)
     expect(await byId(dir, 1)).toMatchObject({ state: 'blocked', hold: { kind: 'commondir_unsafe' } })
     for (const where of [dir, realpathSync(dir)]) expect(await thread(dir, 1)).not.toContain(where)
   }, 30_000)

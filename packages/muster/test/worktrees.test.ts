@@ -3,7 +3,7 @@ import { randomBytes } from 'node:crypto'
 import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { boardMark, closeTree, commonByShape, defaultRoot, gitFoldersByShape, importBranch, listTrees, movedRefs, openTree, planTree, pruneTrees, refsOf, refuseWritableRoot, removeTree, repoOf, treeFolder, unpushed, workspaceRoot } from '../src/runner/worktrees.ts'
+import { boardMark, closeTree, commonByShape, defaultRoot, gitFoldersByShape, howToDelete, importBranch, listTrees, movedRefs, openTree, planTree, pruneTrees, refsOf, refuseWritableRoot, removeTree, repoOf, treeFolder, unpushed, workspaceRoot } from '../src/runner/worktrees.ts'
 import { board, file } from '../src/index.ts'
 import { fold, tables } from '../src/store/fold.ts'
 import { openDb } from '../src/store/sqlite.ts'
@@ -694,6 +694,44 @@ describe("a git folder's commondir, judged by its shape", () => {
     const tree = openTree({ repo: at, board: B, task: 1, base: 'main' })
     writeFileSync(join(tree.path, '.git', 'commondir'), '../..\n')
     expect(() => gitFoldersByShape(tree.path)).toThrow(unsafeAt(join(tree.path, '.git', 'commondir')))
+  })
+})
+
+describe("how a person deletes a commondir muster couldn't", () => {
+  it('gives a command to paste when each folder up to the git folder is a real one, and it works on a folder left with no bits', () => {
+    for (const top of [join(tempDir(), 'repo'), join(tempDir(), "it's")]) {
+      const main = join(top, '.git')
+      mkdirSync(main, { recursive: true })
+      const file = join(main, 'commondir')
+      writeFileSync(file, '/elsewhere\n')
+      const how = howToDelete(file)
+      expect(how).toEqual({ command: `chmod u+rwx '${main.replaceAll("'", `'\\''`)}' && rm -rf '${file.replaceAll("'", `'\\''`)}'` })
+      chmodSync(main, 0o000)
+      try {
+        execFileSync('sh', ['-c', (how as { command: string }).command])
+      } finally {
+        chmodSync(main, 0o755)
+      }
+      expect(existsSync(file)).toBe(false)
+    }
+  })
+
+  it('gives no command through a link, and names the link as found: a .git, or a folder in it, that is one', () => {
+    const dir = tempDir()
+    const elsewhere = join(dir, 'elsewhere')
+    mkdirSync(join(elsewhere, 'worktrees', 'x'), { recursive: true })
+    const top = join(dir, 'top')
+    mkdirSync(top)
+    symlinkSync(elsewhere, join(top, '.git'))
+    const linked = join(top, '.git')
+    for (const file of [join(linked, 'commondir'), join(linked, 'worktrees', 'x', 'commondir')]) {
+      expect(howToDelete(file)).toEqual({ why: `${linked} is a link: check where it leads before you remove the link or the file` })
+    }
+    // A worktrees folder that is a link, inside a real .git.
+    const other = join(dir, 'other')
+    mkdirSync(join(other, '.git'), { recursive: true })
+    symlinkSync(join(elsewhere, 'worktrees'), join(other, '.git', 'worktrees'))
+    expect(howToDelete(join(other, '.git', 'worktrees', 'x', 'commondir'))).toEqual({ why: `${join(other, '.git', 'worktrees')} is a link: check where it leads before you remove the link or the file` })
   })
 })
 

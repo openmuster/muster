@@ -54,7 +54,7 @@ import { boardHost, clonesOf, isThisMachine, liesIn, objectsOf, originsOf, remov
 import { outsideAuthors } from '../runner/outside.ts'
 import { CHECK_NEEDS_TRUST, CHECK_UNAVAILABLE, UNVERIFIED, UNVERIFIED_REPLY, verifyUntilDone } from '../runner/verify.ts'
 import { failIdle, idleTimeout } from '../runner/idle.ts'
-import { COMMONDIR_UNSAFE, DEFAULT_ROOT, SIBLING_ROOT, boardMark, closeTree, deleteCommand, importBranch, importReason, listTrees, movedReason, movedRefs, openTreeOr, planTree, pruneTrees, refsOf, refuseHostileCommondir, refuseWritableRoot, repoOf, treeFolder, type TreePlan, type TreeRow, workspaceRoot } from '../runner/worktrees.ts'
+import { COMMONDIR_UNSAFE, DEFAULT_ROOT, SIBLING_ROOT, boardMark, closeTree, howToDelete, importBranch, importReason, listTrees, movedReason, movedRefs, openTreeOr, planTree, pruneTrees, refsOf, refuseHostileCommondir, refuseWritableRoot, repoOf, treeFolder, type TreePlan, type TreeRow, workspaceRoot } from '../runner/worktrees.ts'
 import { resolve as resolvePath } from 'node:path'
 import { http } from '../backend/http.ts'
 import { openBoard, whereOf } from './open.ts'
@@ -2147,9 +2147,18 @@ const COMMONDIR_CREATED = 'commondir_created'
 /** The path of the hostile `commondir` muster's git refused (`commondir_unsafe`, see `commonByShape`), when that is what `error` is. */
 const hostileIn = (error: unknown): string | undefined => (error instanceof Failure && error.reason === COMMONDIR_UNSAFE && typeof error.data?.path === 'string' ? error.data.path : undefined)
 
+/**
+ * How this machine's stderr says to delete a hostile `commondir` at `path`: `lead` and a command to paste, or, when a folder it is in
+ * is a link (see `howToDelete`), no command, and which folder to look at first.
+ */
+const deleteLine = (path: string, lead: string) => {
+  const how = howToDelete(path)
+  return 'command' in how ? `${lead}: ${how.command}` : `${how.why}. Run no git there until it is gone.`
+}
+
 /** What this machine's stderr says of each hostile `commondir`: its path, and how to delete it when muster couldn't. */
 const commondirLines = (made: ReadonlyMap<string, string | undefined>) =>
-  [...made].map(([path, left]) => (left === undefined ? path : `${path}: not removed, ${redact(left)}\n         delete it before you run git there: ${deleteCommand(path)}`)).join('\n         ')
+  [...made].map(([path, left]) => (left === undefined ? path : `${path}: not removed, ${redact(left)}\n         ${deleteLine(path, 'delete it before you run git there')}`)).join('\n         ')
 
 /**
  * Why a task is held as `commondir_created`, for its hold or its thread: a fixed phrase that names no folder. One muster couldn't
@@ -2194,7 +2203,7 @@ const UNSAFE_REASON =
 async function heldUnsafe(run: Run, me: Holder, task: number, token: string, path: string): Promise<number> {
   await run.team.taskBlock({ id: task, token, kind: COMMONDIR_UNSAFE, reason: UNSAFE_REASON }).catch(() => {})
   dropClaim(me, task)
-  run.io.err(`blocked  #${task}  ${UNSAFE_REASON}\n         ${path}\n         delete it: ${deleteCommand(path)}`)
+  run.io.err(`blocked  #${task}  ${UNSAFE_REASON}\n         ${path}\n         ${deleteLine(path, 'delete it')}`)
   return 1
 }
 

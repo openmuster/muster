@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
-import { accessSync, appendFileSync, closeSync, constants, existsSync, fstatSync, linkSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { accessSync, appendFileSync, closeSync, constants, existsSync, fstatSync, linkSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync, writeFileSync, type Stats } from 'node:fs'
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import { Failure, misuse } from '../failure.ts'
 
@@ -68,15 +68,41 @@ const SMALL = 4096
 /** Why muster runs no git where a `commondir` would point it elsewhere: see `commonByShape`. */
 export const COMMONDIR_UNSAFE = 'commondir_unsafe'
 
-/** What deletes a hostile `commondir` (a file, a folder or a link), its folder's write bit given back first: for this machine alone. */
-export const deleteCommand = (file: string) => `chmod u+w ${quoted(dirname(file))} && rm -rf ${quoted(file)}`
+/**
+ * How a person deletes a hostile `commondir` (a file, a folder or a link), for this machine's stderr alone, never a hold's reason or
+ * a thread. A command to paste, its folder's owner bits given back first, only when that folder and each folder above it up to the
+ * git folder are real folders as lstat sees them: through a link, `chmod` and `rm` would act where it leads. Otherwise no command,
+ * and the folder muster couldn't vouch for, named as found.
+ */
+export function howToDelete(file: string): { command: string } | { why: string } {
+  const top = gitFolderOf(file)
+  for (let dir = dirname(file); ; dir = dirname(dir)) {
+    let found: Stats
+    try {
+      found = lstatSync(dir)
+    } catch {
+      return { why: `muster can't look at ${dir}: check whether it is a link, and where it leads, before you remove the link or the file` }
+    }
+    if (found.isSymbolicLink()) return { why: `${dir} is a link: check where it leads before you remove the link or the file` }
+    if (!found.isDirectory()) return { why: `${dir} isn't a folder: check what it is before you remove anything there` }
+    if (dir === top || dirname(dir) === dir) return { command: `chmod u+rwx ${quoted(dirname(file))} && rm -rf ${quoted(file)}` }
+  }
+}
+/** The git folder a `commondir` is in: the `.git` above it, else a linked worktree's common folder, else its own folder. */
+const gitFolderOf = (file: string) => {
+  for (let dir = dirname(file); dirname(dir) !== dir; dir = dirname(dir)) if (basename(dir) === '.git') return dir
+  const own = dirname(file)
+  return basename(dirname(own)) === 'worktrees' ? dirname(dirname(own)) : own
+}
 const quoted = (path: string) => `'${path.replaceAll("'", `'\\''`)}'`
-const unsafe = (file: string) =>
-  new Failure(COMMONDIR_UNSAFE, `${file} is a commondir file where git never makes one, or one muster can't read: it would point git at the config and hooks of a folder someone chose, so muster runs no git there.`, {
-    hint: `Delete it, then run again: ${deleteCommand(file)}`,
+const unsafe = (file: string) => {
+  const how = howToDelete(file)
+  return new Failure(COMMONDIR_UNSAFE, `${file} is a commondir file where git never makes one, or one muster can't read: it would point git at the config and hooks of a folder someone chose, so muster runs no git there.`, {
+    hint: 'command' in how ? `Delete it, then run again: ${how.command}` : `${how.why}. Then run again.`,
     exit: 2,
     data: { path: file },
   })
+}
 
 /** A path's lstat, null when nothing is there; anything else that stops muster looking fails closed. */
 const lstatOr = (file: string) => {
