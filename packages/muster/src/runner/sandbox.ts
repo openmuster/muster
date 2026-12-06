@@ -586,10 +586,12 @@ export function removeHostile(paths: readonly string[]): Removed[] {
       remove()
     }
     if (!present(path)) return { path }
-    // Still there: say whether git can reach it, which takes the folder's search bit.
+    // Still there: say whether git can reach it, which takes the folder's search bit. muster couldn't give the bits back when no
+    // handle on the folder opened (macOS with no search bit, Linux without /proc), or it isn't this user's.
     const now = kind(dir)
-    if (now !== undefined && (now.mode & 0o100) === 0) return { path, left: `${dir} has no search bit, which muster couldn't give back without following a link: no git can reach the file until it has one` }
-    return { path, left: why ?? 'it is still there' }
+    if (now === undefined) return { path, left: `muster can't look at ${dir} now: no git can reach the file until it can` }
+    if ((now.mode & 0o100) === 0) return { path, left: `${dir} has no search bit, and muster couldn't give its owner's bits back: no git can reach the file until it has one` }
+    return { path, left: `${why ?? "muster couldn't remove it"}: git can still reach it` }
   })
 }
 

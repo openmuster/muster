@@ -872,13 +872,28 @@ describe('removeHostile', () => {
         expect(removeHostile([path])).toEqual([{ path }])
         expect(statSync(git).mode & 0o7777).toBe(0o700)
       } else {
-        expect(removeHostile([path])).toEqual([{ path, left: expect.stringContaining('has no search bit') }])
+        expect(removeHostile([path])).toEqual([{ path, left: `${git} has no search bit, and muster couldn't give its owner's bits back: no git can reach the file until it has one` }])
         expect(statSync(git).mode & 0o100).toBe(0)
       }
     } finally {
       chmodSync(git, 0o755)
     }
     expect(existsSync(path)).toBe(process.platform !== 'linux')
+  })
+
+  it.runIf(process.platform === 'darwin')('says git can still reach one it couldn\'t remove from a folder that keeps its search bit (here the file is flagged immutable)', () => {
+    const git = join(tempDir(), '.git')
+    mkdirSync(git)
+    const path = join(git, 'commondir')
+    writeFileSync(path, '/elsewhere\n')
+    execFileSync('chflags', ['uchg', path])
+    try {
+      const [removed] = removeHostile([path])
+      expect(removed).toEqual({ path, left: expect.stringMatching(/: git can still reach it$/) })
+      expect(removed!.left).not.toContain('link')
+    } finally {
+      execFileSync('chflags', ['nouchg', path])
+    }
   })
 
   it('never follows a link where a folder was expected, and gives folders back no deeper than 16, leaving what is deeper and saying so', () => {
