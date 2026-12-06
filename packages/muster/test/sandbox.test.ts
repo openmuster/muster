@@ -915,6 +915,22 @@ describe('removeHostile', () => {
     }
   })
 
+  it("never removes one in a linked worktree's own folder, where git makes its own, nor changes that folder's mode: it is left, and why is said", () => {
+    const own = join(tempDir(), '.git', 'worktrees', 'wt')
+    mkdirSync(own, { recursive: true })
+    const path = join(own, 'commondir')
+    writeFileSync(path, '../..\n')
+    // Closed as an agent could leave it: removing it would take the folder's bits back first.
+    chmodSync(own, 0o500)
+    try {
+      expect(removeHostile([path])).toEqual([{ path, left: `${own} is a linked worktree's own folder, where git makes its own commondir: muster changes nothing there` }])
+      expect(statSync(own).mode & 0o7777).toBe(0o500)
+    } finally {
+      chmodSync(own, 0o755)
+    }
+    expect(readFileSync(path, 'utf8')).toBe('../..\n')
+  })
+
   it('never removes one through a link put in place of its folder: the folder the link names keeps the file and its mode, and why is said', () => {
     const dir = tempDir()
     for (const mode of [0o755, 0o555, 0o000]) {

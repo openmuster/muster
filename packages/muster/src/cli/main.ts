@@ -2195,9 +2195,12 @@ async function heldCommondir(run: Run, me: Holder, task: number, token: string, 
 /** Why a task is held as `commondir_unsafe`: one was in its folders before its agent started. A fixed phrase that names no folder. */
 const UNSAFE_REASON =
   "its worktree or repository on the runner's machine has a commondir file in a git folder, where git never makes one: it would point git at the config and hooks of a folder someone chose. muster ran no agent, no git and no check there: delete that file (mu run's stderr on that machine names it), then unblock it"
-/** Why, when it was a git folder muster couldn't look in, or a `commondir` it couldn't read: nothing to delete, as it may be git's own. */
-const UNSEEN_REASON =
-  "its worktree or repository on the runner's machine has a git folder muster can't look in, or a commondir file there it can't read, so it can't tell whether that file is git's own or one that would point git at the config and hooks of a folder someone chose. muster ran no agent, no git and no check there: give it its owner's bits back (mu run's stderr on that machine says how), then unblock it"
+/**
+ * Why, when it was a git folder muster couldn't look in, or a `commondir` it couldn't read, before its agent started or `after` it:
+ * nothing to delete, as it may be git's own. A fixed phrase that names no folder.
+ */
+const unseenReason = (after: boolean) =>
+  `its worktree or repository on the runner's machine has a git folder muster can't look in, or a commondir file there it can't read, so it can't tell whether that file is git's own or one that would point git at the config and hooks of a folder someone chose. muster ran ${after ? 'no git and no check there after its agent' : 'no agent, no git and no check there'}: give it its owner's bits back (mu run's stderr on that machine says how), then unblock it`
 
 /** How this machine's stderr says to let muster look where it couldn't (see `howToLook`): no command that deletes. */
 const lookLine = (path: string) => {
@@ -2210,10 +2213,11 @@ const lookLine = (path: string) => {
  * Holds a task, with kind `commondir_unsafe`, when muster's git refused a hostile `commondir` (`path`) in its folders after the claim
  * and before its agent started: in its task worktree, which an earlier run left so, or in the repository, which another run's agent
  * may be writing. Nothing is removed, as no agent of this run made it, and no agent starts. Only this machine's stderr gets the path,
- * with how to delete it, or, `unseen` (a git folder muster couldn't look in), only how to let it look.
+ * with how to delete it, or, `unseen` (a git folder muster couldn't look in, or a `commondir` it couldn't read), only how to let it
+ * look. An unseen one met `after` the agent is held so too, never removed: it may be git's own.
  */
-async function heldUnsafe(run: Run, me: Holder, task: number, token: string, path: string, unseen: boolean): Promise<number> {
-  const reason = unseen ? UNSEEN_REASON : UNSAFE_REASON
+async function heldUnsafe(run: Run, me: Holder, task: number, token: string, path: string, unseen: boolean, after = false): Promise<number> {
+  const reason = unseen ? unseenReason(after) : UNSAFE_REASON
   await run.team.taskBlock({ id: task, token, kind: COMMONDIR_UNSAFE, reason }).catch(() => {})
   dropClaim(me, task)
   run.io.err(`blocked  #${task}  ${reason}\n         ${path}\n         ${unseen ? lookLine(path) : deleteLine(path, 'delete it')}`)
@@ -2627,6 +2631,11 @@ async function runClaimed(run: Run, parsed: Parsed, agent: Agent, me: Holder, cw
     } catch (error) {
       const path = hostileIn(error)
       if (path === undefined) throw error
+      // One muster couldn't look for may be git's own: it is never removed, and the task is held with how to let muster look.
+      if (unseenIn(error)) {
+        await heldUnsafe(run, me, task, token, path, true, true)
+        return (moved = true)
+      }
       seen.set(path, undefined)
       return (moved = planted = await heldCommondir(run, me, task, token, spots(), seen))
     }
@@ -2810,8 +2819,12 @@ async function runClaimed(run: Run, parsed: Parsed, agent: Agent, me: Holder, cw
         // Refused by a hostile `commondir`: the clone is kept, and the task held for it.
         const path = hostileIn(error)
         if (path === undefined) throw error
-        seen.set(path, undefined)
-        planted = (await heldCommondir(run, me, task, token, spots(), seen)) || planted
+        // As in `refsMoved`: one muster couldn't look for is never removed.
+        if (unseenIn(error)) await heldUnsafe(run, me, task, token, path, true, true)
+        else {
+          seen.set(path, undefined)
+          planted = (await heldCommondir(run, me, task, token, spots(), seen)) || planted
+        }
       }
     }
     dropClaim(me, task)

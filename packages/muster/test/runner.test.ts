@@ -1565,6 +1565,28 @@ describe('mu run --sandbox, when the agent makes a commondir in its git folder',
     }
   }, 30_000)
 
+  it("the repository's git folder muster can't look in once its agent is done: held with how to let muster look, and nothing removed", async () => {
+    const dir = tempDir()
+    const at = gitRepo(dir)
+    const git = join(at, '.git')
+    await cli(dir, ['tasks', 'create', 'work', 't'])
+    // As another run's agent in the same checkout could: this one isn't sandboxed, so it reaches the repository from its clone. The
+    // repository's git folder is no place the watch is on, so muster first meets it at its next look, before it brings the branch in.
+    const env = sandboxFakes(dir, ['cat >/dev/null', `chmod 000 ${git}`, complete, ...done])
+    try {
+      const run = await cli(dir, ['run', '1', '--agent', 'claude', '--sandbox', '--task-worktree', '--cwd', at, '--json'], { env })
+      expect(run.code, run.stderr).toBe(1)
+      // It may be git's own, so nothing there is opened, changed or removed.
+      expect(statSync(git).mode & 0o777).toBe(0)
+      expect(run.stderr).toContain(`\n         ${join(git, 'commondir')}\n         give the folder muster can't look in its owner's bits back, then unblock the task and run mu run again, so muster can judge the file: chmod u+rwx '${git}'`)
+      expect(run.stderr).not.toContain('rm -rf')
+    } finally {
+      chmodSync(git, 0o755)
+    }
+    expect(await byId(dir, 1)).toMatchObject({ state: 'blocked', hold: { kind: 'commondir_unsafe', reason: expect.stringContaining('muster ran no git and no check there after its agent') } })
+    for (const where of [dir, realpathSync(dir)]) expect(await thread(dir, 1)).not.toContain(where)
+  }, 30_000)
+
   it('made in a git folder put in place of the one the watch is on, by an agent that exits at once: found by the look after it, removed, and held', async () => {
     const dir = tempDir()
     const at = gitRepo(dir)
