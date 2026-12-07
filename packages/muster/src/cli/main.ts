@@ -3735,8 +3735,11 @@ const tokenNeeded = (why: string, because: string, exit: 1 | 2 = 1) =>
 /** What a run whose agent got your token says of it, once, on stderr and in its --json. */
 const unmarkedLine = (why: string) => `this run's writes aren't marked as the run's, so sync won't hold them: ${why}. For that, run with a token that can make tokens and --as <name>`
 
-/** The board's refusals that say your token may not make a run's token: the run then passes yours on, as before. */
-const MINT_NOT_ALLOWED = new Set(['forbidden', 'invalid_token', 'invalid_profile'])
+/**
+ * The board's refusals that say your token may not make a run's token: the run then passes yours on, as before. Not
+ * `invalid_token`, which says this request was wrong: a bug in it refuses the run rather than hand the agent your token.
+ */
+const MINT_NOT_ALLOWED = new Set(['forbidden', 'invalid_profile'])
 
 /**
  * Refuses, before the claim, a local run on a served board that makes its agent a token of its own, when `--env`,
