@@ -336,9 +336,9 @@ Replace it anyway. Where everything muster keeps lives is on
   - A program the agent writes in a `PATH` folder inside the working folder,
     such as `node_modules/.bin`, runs when you run that name there yourself.
     For a sandboxed run, muster finds the git, Claude Code and bwrap it runs
-    outside the folders it lets the agent write. The one exception is the
-    git that finds the task worktrees' folder, which may come from that
-    folder.
+    outside the folders muster gives the agent. The one exception is the git
+    that finds the task worktrees' folder, which may come from that folder.
+    Codex may also write the temporary folder, which the next point covers.
   - A `PATH` entry in the temporary folder stays on the agent's `PATH`, and
     Codex may write there. A program it leaves there can run outside the
     sandbox when muster, a later run or you look for that name. Keep the

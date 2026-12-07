@@ -551,8 +551,10 @@ Expect these:
   out. So is an entry that reaches one through a link on the way, and one
   that isn't absolute. The rest is the `PATH` that `--env PATH=<path>`
   gives, or your shell's. With nothing left, it is `/usr/bin` and `/bin`.
-  muster names the entries it left out on stderr. The agent runs their
-  tools by path, or through `npx`.
+  When the agent may write those too, muster won't start it with an empty
+  `PATH`: it refuses `--sandbox`, and holds a run that outside text
+  sandboxes. muster names the entries it left out on stderr. The agent
+  runs their tools by path, or through `npx`.
 - **An entry in the temporary folder stays on the agent's `PATH`.** Codex
   may write there. Keep the temporary folder off `PATH` when you run
   Codex.
@@ -564,10 +566,11 @@ Expect these:
 - **A program the agent writes on your `PATH` runs in your shell.** Claude
   Code finds the programs it starts outside its sandbox on the agent's
   `PATH`. For a sandboxed run, muster finds the git, Claude Code and bwrap
-  it runs outside the folders it lets the agent write. The one exception
+  it runs outside the folders muster gives the agent. The one exception
   is the git that finds the task worktrees' folder, which may come from
-  that folder. A program the agent writes in a `PATH` folder inside the
-  working folder still runs when you run that name there yourself.
+  that folder. Codex may also write the temporary folder, as above. A
+  program the agent writes in a `PATH` folder inside the working folder
+  still runs when you run that name there yourself.
 - **Each run gets a fresh npm cache.** It is removed when the run ends, so
   a repeated `npm install` downloads again. Only npm's cache is moved into
   it: see [What goes wrong](#what-goes-wrong) for the others.
