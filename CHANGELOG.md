@@ -3,6 +3,18 @@
 What changed for people who use muster, newest first. Security fixes say which
 versions are affected.
 
+## Unreleased
+
+### Fixed
+
+For `mu run --push` on a cloud runner:
+
+- 0.3.1-alpha.12 refuses to push with a `git` found only in the folder you
+  run `mu` in (`program_in_tree`). It found that out after the sandbox ran,
+  so the agent's work was lost. `mu run --push` now finds git before it
+  claims a task or starts a sandbox, and refuses then, with the same kind.
+  A worker with `--ready --loop` refuses before it claims its first task.
+
 ## 0.3.1-alpha.12
 
 ### Security

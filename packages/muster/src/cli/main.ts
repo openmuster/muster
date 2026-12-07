@@ -54,7 +54,7 @@ import { noRunLog, readRunLog, runLogFolder, runLogs } from '../runner/transcrip
 import { CHECK_NEEDS_TRUST, CHECK_UNAVAILABLE, NEEDS_UNVERIFIED, UNVERIFIED, UNVERIFIED_REPLY, verifyUntilDone } from '../runner/verify.ts'
 import { folded, judge, MAX_LINKS, pathFolders, pathOf, realish } from '../runner/program.ts'
 import { failIdle, idleTimeout } from '../runner/idle.ts'
-import { boardMark, closeTree, importBranch, importReason, listTrees, movedReason, movedRefs, openTreeOr, planTree, pruneTrees, refsOf, refuseWritableRoot, repoOf, treeFolder, type TreePlan, type TreeRow, workspaceRoot } from '../runner/worktrees.ts'
+import { boardMark, closeTree, gitIn, importBranch, importReason, listTrees, movedReason, movedRefs, openTreeOr, planTree, pruneTrees, refsOf, refuseWritableRoot, repoOf, treeFolder, type TreePlan, type TreeRow, workspaceRoot } from '../runner/worktrees.ts'
 import { resolve as resolvePath } from 'node:path'
 import { http } from '../backend/http.ts'
 import { openBoard, whereOf } from './open.ts'
@@ -2945,6 +2945,9 @@ function repoAndPush(parsed: Parsed, env: Run['io']['env']) {
   // The GitHub App mints each token here, for this repository alone, and none of it enters the sandbox.
   const app = gh ? githubApp(env) : undefined
   if (push && !app) throw new Failure('runner_not_configured', '--push needs a GitHub App installed on the repository: set GITHUB_APP_ID and GITHUB_APP_KEY_FILE.', { hint: 'The App needs Contents and Pull requests, read and write. Its tokens last an hour and reach one repository.' })
+  // The git that pushes, found now as `pushBundle` finds it: when the only one is where an agent could have put it,
+  // the run is refused before a sandbox starts, not once the agent's work is done and can't be pushed.
+  if (push) gitIn([])
   return { repo, gh, push, app }
 }
 
