@@ -4,6 +4,7 @@ import { CAUSE_HANDLE, HOP_LIMIT, parseCause, type Caller } from './model.ts'
 import { mount, type MountOptions } from './serve/fetch.ts'
 import { deliver, start, type Delivered, type Host, type StartOptions, type WatchState } from './watch/host.ts'
 import { checkWatchers, type Watch } from './watch/watch.ts'
+import { commandWords } from './watch/command.ts'
 import { checkSync, envNames, resolveSync } from './sync/declare.ts'
 import { checkHooks, IN_CODE, type Hook, type HookOptions } from './daemon/hooks.ts'
 import { checkInbound, type InboundOptions, type InboundWebhook } from './serve/inbound.ts'
@@ -22,7 +23,13 @@ export const ROOT = Symbol.for('muster.root')
 export const COPY: { readonly version: string; readonly url: string } = Object.freeze({ version: VERSION, url: import.meta.url })
 
 /** A watcher a handle declares, as anyone may read it: its name, what it listens for, and the profile it writes as. */
-export type DeclaredWatcher = { readonly name: string; readonly tail: Filter; readonly as: string | null }
+export type DeclaredWatcher = {
+  readonly name: string
+  readonly tail: Filter
+  readonly as: string | null
+  /** The words its `run` starts, when it is `command([...])` with a list; null for a function, or words made from each event. */
+  readonly runs: readonly string[] | null
+}
 
 /** A platform a handle syncs with, as anyone may read it: its name, its type, and the variables it reads when it starts. */
 export type DeclaredSync = { readonly key: string; readonly type: string; readonly env: readonly string[] }
@@ -165,7 +172,7 @@ export function board(options: BoardOptions = {}): Board {
   )
   // Where each watcher's reading has got to, shared by start() and deliver() on this handle.
   const states = new Map<string, WatchState>()
-  const declared: readonly DeclaredWatcher[] = Object.freeze(watchers.map((watcher) => Object.freeze({ name: watcher.name, tail: structuredClone(watcher.tail), as: watcher.as ?? null })))
+  const declared: readonly DeclaredWatcher[] = Object.freeze(watchers.map((watcher) => Object.freeze({ name: watcher.name, tail: structuredClone(watcher.tail), as: watcher.as ?? null, runs: commandWords(watcher.run) })))
   const backend = given ?? file(fileOptions)
   // Opens nothing until its first request.
   const served = mount(backend, { ...serve, inbound, outgoing: hooks.map((hook) => hook.secret), ...(fileOptions.now ? { now: fileOptions.now } : {}) })

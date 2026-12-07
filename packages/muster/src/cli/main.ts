@@ -37,6 +37,7 @@ import { SHELLS, completion, type Shell } from './completion.ts'
 import { PLAIN, painter, type Paint } from './colour.ts'
 import { DOCTOR_SPEC, doctor, doctorText } from './doctor.ts'
 import { JUDGE_SPEC, judgeCommand } from './judge.ts'
+import { traceRefusal } from './refusals.ts'
 import { addSpend, type Spend } from './spend.ts'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -807,7 +808,7 @@ const commands: Record<string, Command> = {
         team = error
       }
       try {
-        const report = await doctor({ team, flags: parsed.flags, env: run.io.env, service: (module) => (module ? serviceOf(module) : guardOf(parsed.flags, run.io.env)) })
+        const report = await doctor({ team, flags: parsed.flags, env: run.io.env, service: (module) => (module ? serviceOf(module) : guardOf(parsed.flags, run.io.env)), refuses: refusesIn, judgeWatcher })
         print(run, report, () => doctorText(report))
         return report.checks.every((check) => check.ok) ? 0 : 1
       } finally {
@@ -2612,17 +2613,17 @@ const UNJUDGED_HINT = 'Name that path another way, or run with --bypass-permissi
  * which folder `folder` is, and `fix` how to move it. The hint says what put the config folder there: `MUSTER_CONFIG` or
  * `XDG_CONFIG_HOME` when either does, or else, for the home folder, that it holds the config folder by default.
  */
-function refuseConfigIn(folder: string, how: { name: string; fix: string }): void {
-  const config = configDir()
+function refuseConfigIn(folder: string, how: { name: string; fix: string }, env: NodeJS.ProcessEnv = process.env): void {
+  const config = configDir(env)
   const holds = judge(folder, config)
   const inside = judge(config, folder)
   if (holds === 'held' || inside === 'held') {
     const relation = holds === 'held' ? (inside === 'held' ? 'is' : 'holds') : 'lies inside'
     const home = holds === 'held' && folded(realish(resolvePath(folder))) === folded(realish(homedir()))
     const why =
-      process.env.MUSTER_CONFIG !== undefined
+      env.MUSTER_CONFIG !== undefined
         ? 'MUSTER_CONFIG names that config folder.'
-        : process.env.XDG_CONFIG_HOME !== undefined
+        : env.XDG_CONFIG_HOME !== undefined
           ? 'XDG_CONFIG_HOME names the folder that holds that config folder.'
           : home
             ? "A working folder of your home folder holds muster's config folder by default."
@@ -2635,6 +2636,49 @@ function refuseConfigIn(folder: string, how: { name: string; fix: string }): voi
   // Can't be judged: the folder whose walk failed is named first.
   if (inside !== undefined) throw new Failure('cwd_holds_config', `${how.name} ${folder} can't be judged against muster's config folder ${config}: ${unjudged(inside)}.`, { hint: UNJUDGED_HINT, exit: 2 })
   if (holds !== undefined) throw new Failure('cwd_holds_config', `The config folder ${config} can't be judged against ${how.name.toLowerCase()} ${folder}: ${unjudged(holds)}.`, { hint: UNJUDGED_HINT, exit: 2 })
+}
+
+/** What `refuseConfigIn` calls the working folder, and how to move it. */
+const WORKING_FOLDER = { name: 'The working folder', fix: "Run from the project's own folder, --cwd <project>" }
+
+/**
+ * The working folder `refuseConfigIn` judges for a run, started in `from`: a confined agent's on this machine, unless it works in
+ * a task's clone (`--task-worktree`). Undefined for any other run: a cloud runner's, a bypassed one, or a command after `--`.
+ */
+function confinedCwd(parsed: Parsed, from: string): string | undefined {
+  if ((str(parsed.flags, 'runner') ?? 'local') !== 'local' || on(parsed.flags, 'bypass-permissions')) return undefined
+  if (str(parsed.flags, 'agent') === undefined || on(parsed.flags, 'task-worktree')) return undefined
+  return resolvePath(from, str(parsed.flags, 'cwd') ?? '.')
+}
+
+/** Why `refuseConfigIn` refuses a confined agent's run that works in `folder`, judged with `env`'s config folder. */
+function refusesIn(folder: string, env: NodeJS.ProcessEnv = process.env): Failure | undefined {
+  try {
+    refuseConfigIn(folder, WORKING_FOLDER, env)
+  } catch (error) {
+    if (error instanceof Failure) return error
+    throw error
+  }
+  return undefined
+}
+
+/**
+ * What `mu doctor` reads of a watcher's command started in `folder`: whether it is a `mu run` whose working folder the run refuses,
+ * as `startAgent` judges it. A `mu` that isn't `mu run`, or a run not confined there, is judged fine; anything else, such as a
+ * function, a shell or words that don't parse, can't be judged.
+ */
+function judgeWatcher(words: readonly string[] | null, folder: string, env: NodeJS.ProcessEnv): { judged: false } | { judged: true; refused?: Failure } {
+  if (words === null || !['mu', 'muster'].includes(basename(words[0] ?? ''))) return { judged: false }
+  if (words[1] !== 'run') return { judged: true }
+  let parsed: Parsed
+  try {
+    parsed = parse(words.slice(2), commands.run!.spec)
+  } catch {
+    return { judged: false }
+  }
+  const cwd = confinedCwd(parsed, folder)
+  const refused = cwd === undefined ? undefined : refusesIn(cwd, env)
+  return refused ? { judged: true, refused } : { judged: true }
 }
 
 /** Whether `path`, a run's `PATH`, has a relative or empty entry: what `refuseRelativePath` refuses, and a switched run is held for. */
@@ -2655,8 +2699,22 @@ function refuseRelativePath(path: string | undefined): void {
   })
 }
 
-/** Starts an agent on a task and stays with it: renews the claim while it works, and settles what it left unsettled. */
+/**
+ * Starts an agent on a task and stays with it. A refusal before the claim, which a watcher's run would leave in the daemon's log
+ * alone, is noted on the task it names or the --ready channel (traceRefusal), and thrown as it was.
+ */
 async function runAgent(run: Run, parsed: Parsed, onKind?: (kind: string) => void, onCost?: (cost: number) => void): Promise<number> {
+  const at = { claiming: false }
+  try {
+    return await startAgent(run, parsed, at, onKind, onCost)
+  } catch (error) {
+    if (!at.claiming) await traceRefusal(run.team, run.now(), { task: parsed.positionals[0], ready: str(parsed.flags, 'ready') }, error, run.io.stop)
+    throw error
+  }
+}
+
+/** Starts an agent on a task and stays with it: renews the claim while it works, and settles what it left unsettled. `at.claiming` is set once it goes to claim. */
+async function startAgent(run: Run, parsed: Parsed, at: { claiming: boolean }, onKind?: (kind: string) => void, onCost?: (cost: number) => void): Promise<number> {
   const named = str(parsed.flags, 'agent')
   const agent = named !== undefined ? AGENTS[named] : parsed.rest.length ? generic(parsed.rest[0]!, parsed.rest.slice(1)) : undefined
   if (!agent) throw misuse('unknown_agent', named ? `No agent "${named}".` : 'Name an agent: --agent claude, --agent codex, or a command after "--".', `Known agents: ${Object.keys(AGENTS).join(', ')}.`)
@@ -2676,14 +2734,18 @@ async function runAgent(run: Run, parsed: Parsed, onKind?: (kind: string) => voi
     if (boardDir !== null) refuseHostFolder(boardDir, hostPaths(run, parsed), pathEntries(run))
     // The agent may write the folder it works in: it must not hold the config folder, as a home folder does by default. With
     // --task-worktree it works in its clone instead, checked below, and not in --cwd, the repository the clone comes from.
-    if (named !== undefined && !on(parsed.flags, 'task-worktree')) refuseConfigIn(resolvePath(str(parsed.flags, 'cwd') ?? process.cwd()), { name: 'The working folder', fix: "Run from the project's own folder, --cwd <project>" })
+    const judged = confinedCwd(parsed, process.cwd())
+    if (judged !== undefined) refuseConfigIn(judged, WORKING_FOLDER)
   }
   // Its gits skip each folder the agent may write that is known now: the working folder, the board's folder and the claims folders
   // (by the folder that holds them all, as whose they are is known only once the board answers). The folder the task's clones go in
   // is what it finds; every git after it skips that one too (`agentFolders`).
   const planned = planTree({ on: on(parsed.flags, 'task-worktree'), cwd: resolvePath(str(parsed.flags, 'cwd') ?? process.cwd()), where, worktree: str(parsed.flags, 'worktree'), base: str(parsed.flags, 'base'), root: treeRootFlag, boardDir, also: [...(boardDir !== null ? [boardDir] : []), join(configDir(), 'claims')] })
   // Checked before the board is asked anything: starting a sandbox needs only where the board is.
-  if (where !== 'local') return runInCloud(run, parsed, where, agent)
+  if (where !== 'local') {
+    at.claiming = true
+    return runInCloud(run, parsed, where, agent)
+  }
   // Before the claim, and before muster runs any git there, in any local run whatever its flags: a hostile `commondir` in the git
   // folders of the working folder or the --worktree repository refuses it (`commondir_unsafe`, exit 2), as planTree refused one in
   // --task-worktree's repository above. One is never legitimate there (see `commonByShape`), and muster runs git there in every mode.
@@ -2761,6 +2823,7 @@ async function runAgent(run: Run, parsed: Parsed, onKind?: (kind: string) => voi
     const ready = sandboxed ? sandboxFor(run, agent, cwd, writable, roots, [...boardHost(run.io.env.MUSTER_URL), ...allowHost], caches, { git: 'git' in planGit ? planGit.git : null, within: [clones ?? cwd, ...writable], path: sandboxPath }) : undefined
     if (ready && 'secret' in ready) throw misuse('sandbox_cwd_has_secrets', `--sandbox can't open a working folder that holds your secrets (${ready.secret}).`, "Run it in the repository's folder: --cwd <repo>.")
     if (ready && 'detail' in ready) throw new Failure('sandbox_unavailable', ready.message, { hint: ready.hint, next: ready.next })
+    at.claiming = true
     return await runClaimed(run, parsed, agent, me, cwd, writable, ready?.plan, caches, { planned, idleMs, roots, unrooted, git: planGit, path: sandboxPath, folders: agentFolders }, onKind, onCost)
   } finally {
     for (const cache of caches) rmSync(cache, { recursive: true, force: true })

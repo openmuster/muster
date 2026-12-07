@@ -432,7 +432,8 @@ describe('mu run', () => {
     const home = join(dir, '.config', 'muster')
     const byDefault = await cli(dir, ['run', '1', '--agent', 'codex', '--cwd', dir, '--json'], { env: { ...env, MUSTER_CONFIG: undefined } })
     await refused(byDefault, [message(dir, 'holds', home), `A working folder of your home folder holds muster's config folder by default. Run from the project's own folder, --cwd <project>, ${unconfined}`], home)
-    mkdirSync(join(dir, '.config'))
+    // The note the refused run above left on the board wrote the board's proof record, under the default config folder.
+    mkdirSync(join(dir, '.config'), { recursive: true })
     const below = await cli(dir, ['run', '1', '--agent', 'codex', '--cwd', join(dir, '.config'), '--json'], { env: { ...env, MUSTER_CONFIG: undefined } })
     await refused(below, [message(join(dir, '.config'), 'holds', home), `Run from the project's own folder, --cwd <project>, ${unconfined}`], home)
     // XDG_CONFIG_HOME, when it puts the config folder there, is named instead.

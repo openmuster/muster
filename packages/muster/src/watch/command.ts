@@ -146,7 +146,7 @@ const wordsOf = (argv: Argv, context: WatchContext): string[] => {
  */
 export function command(argv: Argv, options: CommandOptions = {}): (context: WatchContext) => Promise<void> {
   const grace = options.grace ?? 5000
-  return async (context) => {
+  const wake = async (context: WatchContext) => {
     const env = watcherEnv(pointer(context), options.env ?? [])
     // The board is the one the pointer names: nothing from this process's environment may point elsewhere.
     const named = new Set(options.env ?? [])
@@ -162,4 +162,15 @@ export function command(argv: Argv, options: CommandOptions = {}): (context: Wat
     const why = ended.code === null ? `killed by ${ended.signal ?? 'a signal'}` : `exit ${ended.code}`
     throw Object.assign(new Error(`${words[0]} ended with ${why}`), { why })
   }
+  // The words it runs, when they are a list and not made from each event: what `mu doctor` can read of a watcher.
+  return Array.isArray(argv) ? Object.assign(wake, { [WORDS]: Object.freeze([...argv]) }) : wake
+}
+
+/** Where `command` keeps its words on what it returns. A registered symbol, so another copy of muster reads it too. */
+const WORDS = Symbol.for('muster.command.words')
+
+/** The words a watcher's `run` starts, when it is a `command` given a list of them; null for anything else. */
+export function commandWords(run: unknown): readonly string[] | null {
+  const words = typeof run === 'function' ? (run as unknown as Record<symbol, unknown>)[WORDS] : undefined
+  return Array.isArray(words) && words.every((word) => typeof word === 'string') ? (words as readonly string[]) : null
 }

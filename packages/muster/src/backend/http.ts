@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { Failure } from '../failure.ts'
 import { keepSecret } from '../config/redact.ts'
 import type { Caller } from '../model.ts'
@@ -35,6 +36,15 @@ export function secureUrl(url: string, what: string, insecure?: boolean): void {
   throw new Failure('insecure_url', `${what} goes over https: ${url} isn't.`, { exit: 2, hint: insecure === false ? 'Plain http is only for this machine.' : 'Plain http is only for this machine. On a network that is private some other way, such as a tailnet, set MUSTER_INSECURE_HTTP=1.' })
 }
 
+/** The signal that ends the requests made inside `bounded`, whichever board they go to. */
+const requestSignal = new AsyncLocalStorage<AbortSignal>()
+
+/**
+ * Runs `work` with every request it makes to a board at a URL ended when `signal` aborts: the request itself, not only the wait
+ * for it, so nothing is left open to keep the process alive. A board in a file answers in this process and takes no signal.
+ */
+export const bounded = <T>(signal: AbortSignal, work: () => Promise<T>): Promise<T> => requestSignal.run(signal, work)
+
 /** A board at a URL, answered by a `mu serve`. The token says who you are and what you may do. */
 export function http(options: HttpOptions): Backend {
   // The token is a secret this process holds: an agent it starts may print it, and its log must not keep it.
@@ -52,6 +62,7 @@ export function http(options: HttpOptions): Backend {
       response = await doFetch(`${to}/${route}`, {
         method: init.method,
         redirect: options.redirect ?? 'error',
+        ...(requestSignal.getStore() ? { signal: requestSignal.getStore()! } : {}),
         headers: {
           // Asking to join is the one thing done with no token yet.
           ...(options.token ? { authorization: `Bearer ${options.token}` } : {}),
