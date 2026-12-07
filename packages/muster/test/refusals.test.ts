@@ -152,11 +152,14 @@ describe('traceRefusal', () => {
   })
 
   it('keeps a window per task: a note on one task stands for no other', async () => {
-    const { team } = memoryBoard()
+    const { team, time } = memoryBoard()
     const first = await team.taskCreate({ channel: 'work', text: 'a' })
     const second = await team.taskCreate({ channel: 'work', text: 'b' })
-    await traceRefusal(team, Date.now(), { task: String(first.task.id) }, refusal)
-    await traceRefusal(team, Date.now(), { task: String(second.task.id) }, refusal)
+    await traceRefusal(team, time.now().getTime(), { task: String(first.task.id) }, refusal)
+    await traceRefusal(team, time.now().getTime(), { task: String(second.task.id) }, refusal)
+    // And the channel's top level is a place of its own: a note on a task's thread stands for no --ready.
+    await traceRefusal(team, time.now().getTime(), { ready: 'work' }, refusal)
+    expect(traces((await team.readChannel({ channel: 'work' })).threads.map((thread) => thread.message))).toHaveLength(1)
     for (const id of [first.task.id, second.task.id]) expect(traces((await team.readThread({ id })).replies)).toHaveLength(1)
   })
 
