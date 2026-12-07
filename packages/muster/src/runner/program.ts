@@ -1,4 +1,5 @@
 import { accessSync, constants, lstatSync, readlinkSync, realpathSync, statSync } from 'node:fs'
+import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, parse as parsePath, posix, resolve as resolvePath, sep, win32 } from 'node:path'
 
 /** `path` as it really is, for one that may not exist yet: its nearest folder that does, resolved, with the rest after it. */
@@ -216,3 +217,11 @@ export function programFor(bin: string, within: string[], options: { setting?: s
   if ('inside' in found) return { refused: { kind: 'program_in_tree', message: `the only ${bin} on PATH is ${found.inside}, inside the folder the agent works in, where the agent could have put it. Install it elsewhere${options.setting ? `, or set ${options.setting} to it by its absolute path` : ''}.` } }
   return { path: found.found }
 }
+
+/**
+ * The folder this process runs in, as one to pass over when muster looks a program up: a confined agent may have worked
+ * there, and tools such as npx, direnv and mise put its `node_modules/.bin` first on PATH. None when it is your home folder,
+ * or one that holds it, such as `/`: it may hold the programs you installed. Only when it is seen to hold it: a home folder
+ * that can't be judged lets nothing go.
+ */
+export const runFolder = (): string[] => [process.cwd()].filter((folder) => judge(folder, homedir()) !== 'held')

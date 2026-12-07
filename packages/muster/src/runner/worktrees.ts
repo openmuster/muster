@@ -1,10 +1,9 @@
 import { execFileSync } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
 import { appendFileSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
-import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { Failure, misuse } from '../failure.ts'
-import { judge, programFor } from './program.ts'
+import { programFor, runFolder } from './program.ts'
 
 /**
  * The branch a task works on: `muster/<board>/<task>`, the board by the first 8 characters of its mark.
@@ -52,8 +51,7 @@ const gitEnv = (extra: Record<string, string> = {}) => ({
  * See program.ts.
  */
 export const gitIn = (within: string[]) => {
-  const worked = [process.cwd()].filter((folder) => judge(folder, homedir()) !== 'held')
-  const found = programFor('git', [...within, ...worked])
+  const found = programFor('git', [...within, ...runFolder()])
   if ('refused' in found) throw new Failure(found.refused.kind, `muster won't run git from where an agent can write: ${found.refused.message}`)
   return found.path
 }
