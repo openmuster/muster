@@ -58,7 +58,7 @@ describe('ntfy()', () => {
     const call = (event: unknown) => run({ event, signal: new AbortController().signal } as never)
     await call(held('untrusted_run'))
     await call(held('something_else'))
-    expect(there.got.map((got) => [got.body.title, got.body.message])).toEqual([['A message is held from slack', 'Reason: untrusted_run. Channel: general. Read it: mu read 7. Release it: mu sync release 9']])
+    expect(there.got.map((got) => [got.body.title, got.body.message])).toEqual([['A message is held from slack', 'Reason: untrusted_run. Channel: general. Message: 9. Read it in mu sync held, then release it there.']])
   })
 
   it('task.blocked with needs_input sends once, in fixed wording; other kinds and other events send nothing', async () => {

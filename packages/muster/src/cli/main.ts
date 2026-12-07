@@ -1033,7 +1033,7 @@ const commands: Record<string, Command> = {
   },
 
   sync: {
-    spec: { value: [], bool: [] },
+    spec: { value: ['revision'], bool: [] },
     async run(run, parsed) {
       const verb = parsed.positionals[0]
       if (verb === 'held' || verb === undefined) {
@@ -1041,12 +1041,16 @@ const commands: Record<string, Command> = {
         return print(run, found, () =>
           found.held.length === 0
             ? 'nothing held'
-            : found.held.map((each) => `#${String(each.id).padEnd(6)} ${each.key.padEnd(10)} ${each.kind.padEnd(8)} ${each.reason}  #${each.channel}${each.released ? '  released, sending' : ''}`).join('\n'),
+            : found.held
+                .map((each) => `#${String(each.id).padEnd(6)} ${each.key.padEnd(10)} ${each.kind.padEnd(8)} ${each.reason}  #${each.channel}  revision ${each.revision}${each.released ? '  released, sending' : ''}\n    ${each.deleted ? '(deleted)' : JSON.stringify(each.text)}`)
+                .join('\n'),
         )
       }
       if (verb === 'release') {
         const message = id(parsed.positionals[1], 'a message')
-        const done = await run.team.syncRelease({ id: message })
+        const revision = str(parsed.flags, 'revision')
+        if (revision === undefined || !/^[0-9]+$/.test(revision)) throw misuse('invalid_revision', 'Name the revision you read: mu sync held shows it.', `mu sync release ${message} --revision <n>`)
+        const done = await run.team.syncRelease({ id: message, revision: Number(revision) })
         return print(run, done, () => done.released.map((each) => `released  #${message}  ${each.key}  ${each.kind}`).join('\n'))
       }
       throw misuse('unknown_command', `Unknown sync command "${verb}".`, 'One of: held, release.')

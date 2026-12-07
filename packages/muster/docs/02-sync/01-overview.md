@@ -131,6 +131,68 @@ export default board({
 
 A sync makes threads, not tasks. `mu tasks create <id>` makes one a task.
 
+## Writes a run makes after reading outside text
+
+Text that came from a platform or an inbound webhook is marked untrusted (see
+[Threads](../01-concepts/04-threads.md)). An agent that read it may be
+steered by it. So sync holds what a run's agent writes once its task's
+thread held such text, and a person lets each message go:
+
+- **What is held:** a message, a reply, an edit or a delete of a copy, a
+  message a schedule the run set sends later, and a progress reply. Each
+  comes from a token made for the run. The board stamps the run on what the
+  token writes (`run: { task, epoch }`), from its own record of the token,
+  so the agent can't drop it. Releasing or completing the claim changes
+  nothing: the token stays the run's.
+- **When it is held:** the run's task thread held an untrusted message
+  before the write. This is the least the board can tell: reads aren't
+  logged, so outside text the agent read anywhere else doesn't count.
+- **A workflow run's summary**, which quotes what the run's agents said, is
+  held when the thread it answers, or any of the run's task threads, held
+  untrusted text. An edit of a summary is held the same way.
+- **What goes at once:** a person's own reply in the same thread, and
+  anything a run wrote before its thread held untrusted text.
+
+Each held message is a `sync.held` event, with reason `untrusted_run`, and a
+row in `mu sync held`, with its words and their revision. Read it, then
+release the revision you read:
+
+```bash
+mu sync held
+mu sync release 14 --revision 1
+```
+
+A release that names a revision the message is no longer at is refused
+(`release_stale`). Sync sends it once, to every platform that held it, at the
+revision you released. If it changed before it went, sync holds it again
+for you to read.
+A run can't release its own words: `mu sync release` refuses a token held to
+channels, a profile, and any caller whose principal holds a live claim
+(`release_refused`). A [notification](../03-guides/25-notifications.md)
+can tell you when something is held.
+
+The hold is on unless the module turns it off with
+`file({ sync, holdUntrustedSync: false })`, or
+`board({ sync, holdUntrustedSync: false })`. The trade-off: with it on,
+an agent's replies to synced threads wait for a person.
+
+**Limits:**
+
+- **Which runs are marked.** A run's token is marked when the runner holds
+  the task's claim as it makes the token: a cloud worker started with
+  `mu run --ready <channel> --loop --runner <name>` does. A cloud run of one
+  task by ID, and a local `mu run`, give the agent a token that isn't marked
+  yet, so what it writes isn't held. A cloud agent's token keeps what it
+  writes on the board in any case (`noSync`).
+- **A board in a file.** An agent that isn't confined shares your principal
+  and can write the board's file. No rule on the board binds it. A served
+  board is the strong form.
+- **Outside sync.** A runner that opens a pull request sends text outside
+  sync. That isn't held.
+- **Replies to a held thread.** A thread a run started on the board has no
+  copy on the platform while it is held. Replies posted to it before it is
+  released stay on the board.
+
 ## Files
 
 Files on a message follow it where the platform allows. Experimental: file

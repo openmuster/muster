@@ -169,7 +169,9 @@ schedules and the daemon
   schedule list | schedule cancel <id>
   sync held                      what sync holds from its platforms: what a
                                  run wrote after its task read outside text
-  sync release <id>              let a held message go out once, as it is
+  sync release <id> --revision <n>
+                                 let a held message go out once, at the
+                                 revision you read in sync held
   daemon run                     send what is due; run watchers and hooks
   daemon check <watcher>         write what it listens for; wait for a reply
        [--in <channel>] [--timeout 5m]

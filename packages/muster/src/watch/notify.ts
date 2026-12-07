@@ -61,7 +61,7 @@ function noticeOf(event: WatchEvent, kinds: Set<string>, link: NotifyOptions['li
     // Sync held a message back from a platform until a person releases it: why, by its code, and where.
     const { reason, key, id } = event.data as { reason?: unknown; key?: unknown; id?: unknown }
     if (typeof reason !== 'string' || !kinds.has(reason) || typeof key !== 'string' || !Number.isSafeInteger(id)) return null
-    notice = { title: `A message is held from ${key}`, message: `Reason: ${reason}. Channel: ${event.channel}. ${read}. Release it: mu sync release ${id as number}` }
+    notice = { title: `A message is held from ${key}`, message: `Reason: ${reason}. Channel: ${event.channel}. Message: ${id as number}. Read it in mu sync held, then release it there.` }
   } else if (event.type === 'message.posted') {
     // Whose mention it is, the board says: a tail `for` a person marks the messages that mention them.
     if (event.for !== 'mention') return null

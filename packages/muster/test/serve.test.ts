@@ -125,7 +125,7 @@ describe('serve', () => {
       budgetSet: [{ channel: 'security', usd: 1 }],
       budgets: [],
       syncHeld: [],
-      syncRelease: [{ id: secret.id }],
+      syncRelease: [{ id: secret.id, revision: 0 }],
     }
     expect(Object.keys(cases).sort()).toEqual([...ROUTES].sort())
     const leaked: string[] = []
