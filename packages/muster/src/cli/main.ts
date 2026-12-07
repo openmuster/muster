@@ -1554,10 +1554,11 @@ const commands: Record<string, Command> = {
         return print(run, removed, () => (removed.wasLoaded ? `removed  ${removed.path}` : 'not installed'))
       }
       if (verb === 'reset') {
+        // Asked first: a launchctl or systemctl muster refuses stops the reset before it clears anything.
+        const installed = service?.loaded(name) ?? false
         // The starts counted before the module loaded, too: a module whose install was broken.
         const launched = run.module ? guard.reset(launchGuard(run.module.path)) : null
         const parked = guard.reset(guardAt) ?? launched
-        const installed = service?.loaded(name) ?? false
         if (installed) service!.start(name)
         return print(run, { reset: parked !== null, started: installed }, () =>
           [

@@ -43,7 +43,7 @@ Affects every release up to 0.3.1-alpha.13, for `mu run --worktree` without
 
 - The git that makes the worktree didn't pass over the board's folder or the
   claim folder, which `mu run` gives the agent to write. Up to
-  0.3.1-alpha.8 it was started by its bare name. From 0.3.1-alpha.9 it
+  0.3.1-alpha.9 it was started by its bare name. From 0.3.1-alpha.10 it
   passed over only the repository and the folder you run `mu` in. A `git`
   in one of those folders, on your `PATH`, ran as you. muster now passes
   over every folder the agent works in or may write, as `--sandbox` already
