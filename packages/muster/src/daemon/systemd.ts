@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { chmodSync, existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { Failure } from '../failure.ts'
@@ -107,6 +107,21 @@ export function uninstall(options: { board: string; home?: string; xdg?: string 
     // No manager to tell: nothing runs the unit.
   }
   return { path: at, wasLoaded: true }
+}
+
+/**
+ * The folder the installed unit starts the daemon in, and so its watchers' commands: its `WorkingDirectory=`, or the home folder,
+ * where a user's systemd starts a unit that names none. Undefined when none is installed.
+ */
+export function startsIn(board: string, home = homedir(), xdg?: string): string | undefined {
+  let text: string
+  try {
+    text = readFileSync(unitPath(board, home, xdg), 'utf8')
+  } catch {
+    return undefined
+  }
+  const named = /^WorkingDirectory=(.*)$/m.exec(text)?.[1]
+  return named === undefined ? home : named.replaceAll('%%', '%')
 }
 
 /** Starts the unit now: a clean exit leaves it stopped, so this is how it is tried again. */

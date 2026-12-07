@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { chmodSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 
@@ -48,6 +48,21 @@ ${options.cwd ? `  <key>WorkingDirectory</key>\n  <string>${xml(options.cwd)}</s
 </dict>
 </plist>
 `
+}
+
+/**
+ * The folder the installed LaunchAgent starts the daemon in, and so its watchers' commands: its `WorkingDirectory`, or `/`, where
+ * launchd starts a job that names none. Undefined when none is installed.
+ */
+export function startsIn(board: string, home = homedir()): string | undefined {
+  let text: string
+  try {
+    text = readFileSync(plistPath(board, home), 'utf8')
+  } catch {
+    return undefined
+  }
+  const named = /<key>WorkingDirectory<\/key>\s*<string>([^<]*)<\/string>/.exec(text)?.[1]
+  return named === undefined ? '/' : named.replaceAll('&lt;', '<').replaceAll('&gt;', '>').replaceAll('&amp;', '&')
 }
 
 const launchctl = (args: string[]) => execFileSync(process.env.MUSTER_LAUNCHCTL ?? 'launchctl', args, { stdio: ['ignore', 'pipe', 'pipe'], encoding: 'utf8' })

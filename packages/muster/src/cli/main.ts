@@ -791,7 +791,7 @@ const commands: Record<string, Command> = {
         team = error
       }
       try {
-        const report = await doctor({ team, flags: parsed.flags, env: run.io.env, service: (module) => (module ? serviceOf(module) : guardOf(parsed.flags, run.io.env)) })
+        const report = await doctor({ team, flags: parsed.flags, env: run.io.env, service: (module) => (module ? serviceOf(module) : guardOf(parsed.flags, run.io.env)), refuses: refusesIn })
         print(run, report, () => doctorText(report))
         return report.checks.every((check) => check.ok) ? 0 : 1
       } finally {
@@ -2585,6 +2585,17 @@ function refuseConfigIn(folder: string, how: { name: string; fix: string }): voi
   // Can't be judged: the folder whose walk failed is named first.
   if (inside !== undefined) throw new Failure('cwd_holds_config', `${how.name} ${folder} can't be judged against muster's config folder ${config}: ${unjudged(inside)}.`, { hint: UNJUDGED_HINT, exit: 2 })
   if (holds !== undefined) throw new Failure('cwd_holds_config', `The config folder ${config} can't be judged against ${how.name.toLowerCase()} ${folder}: ${unjudged(holds)}.`, { hint: UNJUDGED_HINT, exit: 2 })
+}
+
+/** Why `refuseConfigIn` refuses a confined agent's run that works in `folder`, as `mu doctor` asks of where the daemon starts watchers. */
+function refusesIn(folder: string): Failure | undefined {
+  try {
+    refuseConfigIn(folder, { name: 'The working folder', fix: "Run from the project's own folder, --cwd <project>" })
+  } catch (error) {
+    if (error instanceof Failure) return error
+    throw error
+  }
+  return undefined
 }
 
 /** Whether `path`, a run's `PATH`, has a relative or empty entry: what `refuseRelativePath` refuses, and a switched run is held for. */
