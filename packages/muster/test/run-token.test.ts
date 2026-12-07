@@ -64,10 +64,11 @@ async function served() {
 const agent = (dir: string) => ['--', 'sh', '-c', `cat >/dev/null; env > '${dir}/agent.env'; mu reply $MUSTER_TASK "on it" >/dev/null && mu tasks complete $MUSTER_TASK done >/dev/null`]
 
 /**
- * The network between `mu run` and the board. `refuse` answers every request to make a token with an error; `unmark` passes it on
+ * The network between `mu run` and the board. `refuse` answers every request to make a token with a server error; `forbid` with the
+ * board's refusal of a token that may not make one; `unmark` passes it on
  * without the run it asks for, as a board older than the run's mark would read it.
  */
-async function between(target: string, mode: 'refuse' | 'unmark') {
+async function between(target: string, mode: 'refuse' | 'forbid' | 'unmark') {
   let refused = 0
   const server = createServer(async (req, res) => {
     const chunks: Buffer[] = []
@@ -76,6 +77,11 @@ async function between(target: string, mode: 'refuse' | 'unmark') {
     if (req.url?.endsWith('/tokenCreate') && mode === 'refuse') {
       refused += 1
       res.writeHead(503, { 'content-type': 'application/json' }).end(JSON.stringify({ error: { reason: 'unavailable', message: "The board couldn't make the token." } }))
+      return
+    }
+    if (req.url?.endsWith('/tokenCreate') && mode === 'forbid') {
+      refused += 1
+      res.writeHead(403, { 'content-type': 'application/json' }).end(JSON.stringify({ error: { reason: 'forbidden', message: "A token that is held to channels, or was made from another, can't make tokens." } }))
       return
     }
     if (req.url?.endsWith('/tokenCreate') && mode === 'unmark') {
@@ -182,6 +188,7 @@ describe.skipIf(WINDOWS)('a local mu run on a served board gives its agent a tok
     const inside = await cli(s.dir, ['run', String(root), '--as', 'claude', '--cwd', s.dir, '--json', ...agent(s.dir)], { env: { ...s.env, MUSTER_TOKEN: runners, MUSTER_RUNNER: 'vercel' } })
     expect([inside.code, JSON.parse(inside.stdout).outcome]).toEqual([0, 'completed'])
     expect(/^MUSTER_TOKEN=(.+)$/m.exec(readFileSync(join(s.dir, 'agent.env'), 'utf8'))?.[1]).toBe(runners)
+    expect(inside.stderr).not.toContain("aren't marked")
     // Saying it is a sandbox with your own token, which reaches everything, still gets the agent a token of its own.
     const second = (await s.team.post({ channel: 'work', text: 'and the header' })).id
     await s.team.taskCreate({ thread: second })
@@ -190,16 +197,38 @@ describe.skipIf(WINDOWS)('a local mu run on a served board gives its agent a tok
     expect(readFileSync(join(s.dir, 'agent.env'), 'utf8')).not.toContain(s.owner)
   }, 30_000)
 
-  it('refuses a run with no profile before it claims: the token is made for one', async () => {
+  it("passes your token on as before, and says its writes aren't marked, when it can't make a run's token", async () => {
     const s = await served()
-    const root = (await s.team.post({ channel: 'work', text: 'fix the footer' })).id
-    await s.team.taskCreate({ thread: root })
-    const run = await cli(s.dir, ['run', String(root), '--cwd', s.dir, '--json', ...agent(s.dir)], { env: s.env })
-    expect([run.code, reasonOf(run.stderr)]).toEqual([2, 'agent_token_missing'])
-    expect(existsSync(join(s.dir, 'agent.env'))).toBe(false)
-    const task = await s.team.task(root)
-    expect([task?.state, task?.claim]).toEqual(['ready', null])
-  }, 30_000)
+    const lines = (stderr: string) => stderr.split('\n').filter((line) => line.includes("aren't marked"))
+    const task = async (text: string) => {
+      const id = (await s.team.post({ channel: 'work', text })).id
+      await s.team.taskCreate({ thread: id })
+      return id
+    }
+    const forbid = await between(s.serving.url, 'forbid')
+    const joined = (await s.team.backend.tokens.create({ profile: 'claude', can: { work: ['read', 'post', 'react', 'label'] }, ttl: 3600 })).token
+    const cases = [
+      { why: 'it runs with no profile', as: [], token: s.owner, url: s.serving.url },
+      { why: 'your token is held to channels, so it makes no tokens', as: [], token: joined, url: s.serving.url },
+      { why: 'your token is held to channels, so it makes no tokens', as: ['--as', 'claude'], token: joined, url: s.serving.url },
+      { why: "the board won't let your token make one", as: ['--as', 'claude'], token: s.owner, url: forbid.url },
+    ]
+    for (const each of cases) {
+      const id = await task(each.why)
+      const run = await cli(s.dir, ['run', String(id), ...each.as, '--cwd', s.dir, '--json', ...agent(s.dir)], { env: { ...s.env, MUSTER_TOKEN: each.token, MUSTER_URL: each.url } })
+      const document = JSON.parse(run.stdout) as { outcome: string; unmarked?: string }
+      expect([run.code, document.outcome], each.why).toEqual([0, 'completed'])
+      expect(lines(run.stderr), each.why).toEqual([`warning  #${id}  ${document.unmarked}`])
+      expect(document.unmarked, each.why).toContain(`so sync won't hold them: ${each.why}`)
+      expect(document.unmarked, each.why).toContain('run with a token that can make tokens and --as <name>')
+      // The agent has your token, as before this change.
+      expect(/^MUSTER_TOKEN=(.+)$/m.exec(readFileSync(join(s.dir, 'agent.env'), 'utf8'))?.[1], each.why).toBe(each.token)
+    }
+    expect(forbid.refused()).toBe(1)
+    // Nothing it wrote carries a run's mark.
+    const { events } = await s.team.events({ after: 0, filter: { types: ['message.posted'] } })
+    expect(events.filter((event) => event.data.text === 'on it').map((event) => event.data.run)).toEqual([undefined, undefined, undefined, undefined])
+  }, 60_000)
 })
 
 describe.skipIf(WINDOWS)('a local mu run on a board in a file', () => {

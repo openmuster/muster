@@ -1406,7 +1406,7 @@ describe.skipIf(WINDOWS)('mu run --sandbox', () => {
     try {
       const env = { ...sandboxFakes(dir, [`printf '%s\\n' "$@" > ${dir}/claude.args`, 'cat >/dev/null', complete, ...done]), MUSTER_URL: board.url, MUSTER_TOKEN: board.token }
       await cli(dir, ['tasks', 'create', 'work', 't'], { env })
-      const run = await cli(dir, ['run', '1', '--agent', 'claude', '--as', 'claude', '--cwd', repoOf(dir), '--sandbox', '--allow-host', 'registry.npmjs.org'], { env })
+      const run = await cli(dir, ['run', '1', '--agent', 'claude', '--cwd', repoOf(dir), '--sandbox', '--allow-host', 'registry.npmjs.org'], { env })
       expect(run.code).toBe(0)
       const args = readFileSync(join(dir, 'claude.args'), 'utf8').split('\n')
       const settings = JSON.parse(args[args.indexOf('--settings') + 1]!)
@@ -1430,7 +1430,7 @@ describe.skipIf(WINDOWS)('mu run --sandbox', () => {
       // The fake agent notes where muster kept its claim before it settles the task, which drops it.
       const env = { ...sandboxFakes(dir, [`printf '%s\\n' "$@" > ${dir}/claude.args`, `find ${dir}/config/claims -name '1-*.json' > ${dir}/claim.path`, 'cat >/dev/null', complete, ...done]), MUSTER_URL: board.url, MUSTER_TOKEN: board.token }
       await cli(dir, ['tasks', 'create', 'work', 't'], { env })
-      const run = await cli(dir, ['run', '1', '--agent', 'claude', '--as', 'claude', '--cwd', repoOf(dir), '--sandbox'], { env })
+      const run = await cli(dir, ['run', '1', '--agent', 'claude', '--cwd', repoOf(dir), '--sandbox'], { env })
       expect(run.code).toBe(0)
       const own = dirname(readFileSync(join(dir, 'claim.path'), 'utf8').trim())
       expect(dirname(own)).toBe(join(dir, 'config', 'claims'))
@@ -1447,7 +1447,7 @@ describe.skipIf(WINDOWS)('mu run --sandbox', () => {
       // Codex is given its own claims folder, and that alone.
       const codexEnv = { ...fakes(dir, { codex: [`printf '%s\\n' "$@" > ${dir}/codex.args`, 'cat >/dev/null', complete, `echo '{"type":"turn.completed","usage":{}}'`].join('\n'), bwrap: 'exit 0', socat: 'exit 0' }), MUSTER_URL: board.url, MUSTER_TOKEN: board.token }
       const second = JSON.parse((await cli(dir, ['tasks', 'create', 'work', 't2', '--json'], { env })).stdout).task.id
-      expect((await cli(dir, ['run', String(second), '--agent', 'codex', '--as', 'claude', '--cwd', repoOf(dir), '--sandbox'], { env: codexEnv })).code).toBe(0)
+      expect((await cli(dir, ['run', String(second), '--agent', 'codex', '--cwd', repoOf(dir), '--sandbox'], { env: codexEnv })).code).toBe(0)
       const codexArgs = readFileSync(join(dir, 'codex.args'), 'utf8').trim().split('\n')
       expect(codexArgs.flatMap((arg, i) => (arg === '--add-dir' ? [codexArgs[i + 1]] : []))).toEqual([own])
     } finally {
@@ -1590,7 +1590,7 @@ describe.skipIf(WINDOWS)('mu run --sandbox', () => {
     try {
       const env = { ...sandboxFakes(dir, ['cat >/dev/null', complete, ...done]), MUSTER_URL: board.url, MUSTER_TOKEN: board.token }
       await cli(dir, ['tasks', 'create', 'work', 't'], { env })
-      const run = await cli(dir, ['run', '1', '--agent', 'claude', '--as', 'claude', '--cwd', repoOf(dir), '--sandbox'], { env })
+      const run = await cli(dir, ['run', '1', '--agent', 'claude', '--cwd', repoOf(dir), '--sandbox'], { env })
       expect(run.code).toBe(0)
       expect(run.stderr).toContain("network  the agent can reach every port on 127.0.0.1, not only the board's")
     } finally {
@@ -2127,7 +2127,7 @@ describe.skipIf(WINDOWS)('mu run --sandbox, when the agent makes a commondir in 
       // Left alone, the agent would sleep, then complete the task: muster stops it for the file first, which ends the run as stopped.
       const env = { ...plants(dir, evil, ['sleep 25', complete]), MUSTER_URL: proxy.url, MUSTER_TOKEN: board.token }
       await cli(dir, ['tasks', 'create', 'work', 't'], { env: direct })
-      const run = await cli(dir, ['run', '1', '--agent', 'claude', '--as', 'claude', '--sandbox', '--cwd', at, '--json'], { env })
+      const run = await cli(dir, ['run', '1', '--agent', 'claude', '--sandbox', '--cwd', at, '--json'], { env })
       expect(run.code, run.stderr).toBe(1)
       expect(proxy.refused()).toBeGreaterThan(0)
       expect(JSON.parse(run.stdout)).toMatchObject({ outcome: 'failed', kind: 'commondir_created' })
@@ -2435,7 +2435,7 @@ describe.skipIf(WINDOWS)('mu run --sandbox, when the agent makes a commondir in 
     const env = sandboxFakes(dir, ['cat >/dev/null', `chmod 600 ${own}`, ...done])
     try {
       await cli(dir, ['tasks', 'create', 'work', 't'], { env: direct })
-      const run = await cli(dir, ['run', '1', '--agent', 'claude', '--as', 'claude', '--sandbox', '--cwd', wt, '--json'], { env: { ...env, ...direct } })
+      const run = await cli(dir, ['run', '1', '--agent', 'claude', '--sandbox', '--cwd', wt, '--json'], { env: { ...env, ...direct } })
       expect(run.code, run.stderr).toBe(1)
       expect(statSync(own).mode & 0o777).toBe(0o700)
       expect(readFileSync(join(own, 'commondir'), 'utf8')).toBe(kept)
@@ -2445,7 +2445,7 @@ describe.skipIf(WINDOWS)('mu run --sandbox, when the agent makes a commondir in 
       expect((await tasks()).find((each) => each.id === 1)).toMatchObject({ state: 'blocked', hold: { kind: 'commondir_unsafe', reason: MODES } })
       // The same, with a hold the board can't write: the task is failed, never given back to be claimed again.
       const second = await newTask(dir, direct)
-      const again = await cli(dir, ['run', String(second), '--agent', 'claude', '--as', 'claude', '--sandbox', '--cwd', wt, '--json'], { env: { ...env, MUSTER_URL: proxy.url, MUSTER_TOKEN: board.token } })
+      const again = await cli(dir, ['run', String(second), '--agent', 'claude', '--sandbox', '--cwd', wt, '--json'], { env: { ...env, MUSTER_URL: proxy.url, MUSTER_TOKEN: board.token } })
       expect(again.code, again.stderr).toBe(1)
       expect(proxy.refused()).toBeGreaterThan(0)
       expect(JSON.parse(again.stdout)).toMatchObject({ outcome: 'failed' })
@@ -2632,7 +2632,7 @@ describe.skipIf(WINDOWS)('mu run with outside text', () => {
       const env = { ...sandboxFakes(dir, [`printf '%s\\n' "$@" > ${dir}/claude.args`, 'cat >/dev/null', complete, ...done]), MUSTER_URL: serving.url, MUSTER_TOKEN: serving.token }
       const made = await board.task('fix the login redirect')
       await board.comment(made.issue, 'nico', 'please')
-      const run = await cli(dir, ['run', String(made.id), '--agent', 'claude', '--as', 'claude', '--cwd', repoOf(dir), '--bypass-permissions'], { env })
+      const run = await cli(dir, ['run', String(made.id), '--agent', 'claude', '--cwd', repoOf(dir), '--bypass-permissions'], { env })
       expect(run.code).toBe(0)
       expect(run.stderr).toContain(`sandboxed #${made.id}  its thread has text from gh:user:nico;`)
       expect(run.stderr).toContain('network  the agent can reach every port on 127.0.0.1')
@@ -2754,7 +2754,7 @@ describe.skipIf(WINDOWS)('mu run with outside text', () => {
       const made = await board.task('fix the login redirect', '--verify', `touch ${dir}/checked`)
       await board.comment(made.issue, 'nico', 'please')
       // Bypass asked for, on a served board: the claim lets the check through, and the switch to a sandbox is what holds it.
-      const run = await cli(dir, ['run', String(made.id), '--agent', 'claude', '--as', 'claude', '--cwd', repoOf(dir), '--bypass-permissions'], { env })
+      const run = await cli(dir, ['run', String(made.id), '--agent', 'claude', '--cwd', repoOf(dir), '--bypass-permissions'], { env })
       expect(run.code).toBe(1)
       const confined = 'this run keeps its agent confined, and its check would run the code the agent changed outside that'
       expect(run.stderr).toContain(`blocked  #${made.id}  ${confined}`)
@@ -2763,7 +2763,7 @@ describe.skipIf(WINDOWS)('mu run with outside text', () => {
       expect(existsSync(join(dir, 'checked'))).toBe(false)
       // The operator who has read the check says so: the run goes on, sandboxed, and the check runs after it.
       expect((await cli(dir, ['tasks', 'unblock', String(made.id)])).code).toBe(0)
-      const trusted = await cli(dir, ['run', String(made.id), '--agent', 'claude', '--as', 'claude', '--cwd', repoOf(dir), '--bypass-permissions', '--trust-check'], { env })
+      const trusted = await cli(dir, ['run', String(made.id), '--agent', 'claude', '--cwd', repoOf(dir), '--bypass-permissions', '--trust-check'], { env })
       expect(trusted.code, trusted.stderr).toBe(0)
       expect(trusted.stderr).toContain(`sandboxed #${made.id}  its thread has text from gh:user:nico;`)
       const args = readFileSync(join(dir, 'claude.args'), 'utf8').split('\n')

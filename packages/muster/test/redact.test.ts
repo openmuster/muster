@@ -80,7 +80,7 @@ describe('secrets muster knows are written as [REDACTED]', () => {
     const token = mint(key, { sub: 'local:user:ada', profile: null, exp: Math.floor(Date.now() / 1000) + 3600 })
     const board = { MUSTER_URL: server.url, MUSTER_TOKEN: token }
     expect((await cli(dir, ['tasks', 'create', 'work', 'a'], { env: board })).code).toBe(0)
-    const ran = await cli(dir, ['run', '1', '--as', 'claude', '--cwd', dir, '--json', '--', 'sh', '-c', 'cat >/dev/null; echo "token is $MUSTER_TOKEN"; echo "on stderr $MUSTER_TOKEN" >&2'], { env: board })
+    const ran = await cli(dir, ['run', '1', '--cwd', dir, '--json', '--', 'sh', '-c', 'cat >/dev/null; echo "token is $MUSTER_TOKEN"; echo "on stderr $MUSTER_TOKEN" >&2'], { env: board })
     const { log } = JSON.parse(ran.stdout) as { log: string }
     const out = readFileSync(log, 'utf8')
     const err = readFileSync(join(log, '..', 'stderr.log'), 'utf8')
