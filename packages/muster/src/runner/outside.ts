@@ -1,6 +1,6 @@
 import { Failure } from '../failure.ts'
 import type { Board } from '../handle.ts'
-import type { BoardEvent } from '../model.ts'
+import { untrustedOf, type BoardEvent } from '../model.ts'
 
 /** The events that put text in a thread: a message posted, and a message changed. */
 const WRITES = ['message.posted', 'message.edited']
@@ -9,27 +9,16 @@ const WRITES = ['message.posted', 'message.edited']
 const PAGE = 500
 
 /**
- * Who wrote an event's text, when sync brought it in from another platform: the author's principal. Only a
- * message posted or edited counts, and only when the event says which sync it came through (`data.origin.key`)
- * and its author is that sync's own principal, `<key>` or `<key>:user:<author>`, with no profile. A message
- * posted on the board can't carry where it came from, and a principal alone could be anyone's.
+ * Who wrote an event's text, when it came from outside the board: the author's principal, as `untrustedOf` reads
+ * the event's mark. A synced platform's is `<key>:user:<author>`, or `<key>` when the platform names no author,
+ * and an inbound webhook's is `inbound:<name>`. Undefined for words written on the board, and for an event that
+ * puts no text in a thread.
  */
-export function fromSync(event: BoardEvent): string | undefined {
-  if (!WRITES.includes(event.type)) return undefined
-  const key = (event.data as { origin?: { key?: unknown } }).origin?.key
-  if (typeof key !== 'string' || event.by.profile !== null) return undefined
-  const principal = event.by.principal
-  return principal === key || principal.startsWith(`${key}:user:`) ? principal : undefined
-}
-
-/**
- * Who wrote an event's text, when an inbound webhook posted it: the webhook's principal, `inbound:<name>`. Only a
- * message posted or edited counts, and only when its author has no profile, as the server writes a delivery. Its
- * words are a stranger's, like what sync brings in.
- */
-export function fromInbound(event: BoardEvent): string | undefined {
-  if (!WRITES.includes(event.type) || event.by.profile !== null) return undefined
-  return event.by.principal.startsWith('inbound:') ? event.by.principal : undefined
+export function outsideAuthor(event: BoardEvent): string | undefined {
+  const mark = untrustedOf(event)
+  if (mark === null) return undefined
+  if (mark.via === 'inbound') return `inbound:${mark.source}`
+  return mark.author === undefined ? mark.source : `${mark.source}:user:${mark.author}`
 }
 
 /**
@@ -64,7 +53,7 @@ export async function outsideAuthors(team: Board, thread: number): Promise<strin
     // A read from 0 is never refused, and gets what is left: a thread that doesn't start with its own first message lost it.
     if (first && page.events[0]?.seq !== thread) compacted = true
     for (const event of page.events) {
-      const author = fromSync(event) ?? fromInbound(event)
+      const author = outsideAuthor(event)
       if (author !== undefined) authors.add(author)
     }
     if (page.events.length < PAGE) return compacted ? [COMPACTED, ...authors] : [...authors]
