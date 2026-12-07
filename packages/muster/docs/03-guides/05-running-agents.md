@@ -486,7 +486,12 @@ board folder (`~/.muster`, or the folder `MUSTER_DIR` names).
   - `PATH` has a relative or empty entry;
   - the working folder, or the folder task worktrees go in, is muster's
     config folder, holds it or lies inside it;
-  - the only git on `PATH` is in a folder the agent may write.
+  - the only git on `PATH` is in a folder the agent may write;
+  - a `.git` in the working folder, or above it, is one git doesn't read
+    as a repository, as when its `HEAD` was renamed;
+  - every folder on the agent's `PATH`, `/usr/bin` and `/bin` included, is
+    one it may write, which would leave it an empty `PATH`;
+  - muster couldn't find where its task worktrees go, to lock them.
 
   With `--task-worktree`, the folder checked for secrets is the one its
   worktree would go in, and every check comes before the worktree is made.
@@ -552,7 +557,7 @@ Expect these:
   that isn't absolute. The rest is the `PATH` that `--env PATH=<path>`
   gives, or your shell's. With nothing left, it is `/usr/bin` and `/bin`.
   When the agent may write those too, muster won't start it with an empty
-  `PATH`: it refuses `--sandbox`, and holds a run that outside text
+  `PATH`. It refuses `--sandbox`, and holds a run that outside text
   sandboxes. muster names the entries it left out on stderr. The agent
   runs their tools by path, or through `npx`.
 - **An entry in the temporary folder stays on the agent's `PATH`.** Codex
@@ -619,7 +624,7 @@ Use something else when:
 | What you see | Why, and what to do |
 | --- | --- |
 | `sandbox_unavailable` from `mu run --sandbox` | This machine can't sandbox Claude Code: bwrap or socat is missing, or Ubuntu's AppArmor stops bwrap. Follow the hint, and install the profile above |
-| A task blocked with the kind `sandbox_unavailable` | A `--bypass-permissions` run found outside text where `--sandbox` would be refused. The machine couldn't sandbox it, or the working folder holds secrets. Or the board's folder holds what muster runs or trusts, or task worktrees would go in a folder the agent may write. Unblock it with `mu tasks unblock <id>`. Then run it with `--bypass-permissions --trust-external`, fix the cause, or use `--cwd <repo>`, `--worktree-root <dir>` or a board folder of its own (`--dir <dir>`) |
+| A task blocked with the kind `sandbox_unavailable` | A `--bypass-permissions` run found outside text where `--sandbox` would be refused. The machine couldn't sandbox it, or the working folder holds secrets. Or the board's folder holds what muster runs or trusts, or task worktrees would go in a folder the agent may write. When stderr names a `.git` git doesn't read, put its `HEAD` back, or move that `.git`. Unblock it with `mu tasks unblock <id>`. Then run it with `--bypass-permissions --trust-external`, fix the cause, or use `--cwd <repo>`, `--worktree-root <dir>` or a board folder of its own (`--dir <dir>`) |
 | `sandbox_unavailable` naming a Claude Code version | Claude Code is older than 2.1.336. Run `claude update` |
 | `sandbox_unavailable` naming git's config or an include | git can't list the folder's config, or can't expand the name in one of its includes, read now or not. The cause can be a line it can't parse, includes nested more than 10 deep, or a name such as `~ada/` for a user this machine doesn't have. muster can't tell which file git would read, so it gives the task back. Fix the config or the include |
 | `sandbox_cwd_has_secrets` | The working folder is your home folder, when muster's config folder isn't in it (otherwise `cwd_holds_config`), or holds or sits inside a folder of your secrets. Pass the repository's folder with `--cwd <repo>` |
