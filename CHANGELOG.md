@@ -10,13 +10,17 @@ versions are affected.
 - A `mu run` refused before its claim leaves a note on the board, as a
   watcher or workflow under `mu daemon` sends its error only to the daemon's
   log. That is `path_relative`, `board_folder_unsafe`, `program_in_tree`,
-  `cwd_holds_config` or `sandbox_unavailable`. The note replies on the task
-  the run names, or posts in the `--ready` channel. It gives the reason and
-  a fixed hint, never a path, and is posted once in 24 hours per reason and
-  task or channel. When it can't be posted, the error is the same.
-- `mu doctor` has a `watchers` check. It reports when the installed daemon
-  starts its watchers in a folder where a confined `mu run` is refused, as
-  your home folder is by default.
+  `cwd_holds_config`, `sandbox_unavailable`, `worktree_root_writable`,
+  `commondir_unsafe`, `program_not_found` or `sandbox_cwd_has_secrets`. The
+  note replies on the open task the run names, or posts in the `--ready`
+  channel when the board has it. It gives the reason and a fixed hint,
+  never a path, and is posted once in 24 hours per reason and task or
+  channel. On a board in a file, a refused run now writes the board, and
+  its proof record, to post it. A note that can't be posted within 5
+  seconds is given up: the error and exit code are the same.
+- `mu doctor` has a `watchers` check. It reports a watcher whose
+  `command([...])` is a confined `mu run` that the installed daemon starts
+  in a folder the run refuses, as your home folder is by default.
 
 ## 0.3.1-alpha.13
 
