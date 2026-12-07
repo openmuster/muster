@@ -7,6 +7,8 @@ import { describe, expect, it } from 'vitest'
 // one that calls a model for the features an operator turns on (`mu judge`).
 const SRC = join(import.meta.dirname, '..', 'src')
 const ADAPTERS = new Set(['runner/agents.ts', 'llm/anthropic.ts'])
+// A constant that merely starts like a variable's name: the Claude Code version the sandbox settings need, never read from the environment.
+const NOT_VARIABLES = new Set(['CLAUDE_FLOOR'])
 const AGENT_VARIABLE = /\b(?:(?:CLAUDE|ANTHROPIC|CODEX|OPENAI|GEMINI|CURSOR|AIDER|COPILOT)_[A-Z0-9_]+|CLAUDECODE)\b/g
 
 const sources = (dir: string): string[] =>
@@ -25,7 +27,7 @@ describe('no favourite agent', () => {
       readFileSync(path, 'utf8')
         .split('\n')
         .forEach((line, index) => {
-          for (const match of line.matchAll(AGENT_VARIABLE)) found.push(`src/${name}:${index + 1}: ${match[0]}`)
+          for (const match of line.matchAll(AGENT_VARIABLE)) if (!NOT_VARIABLES.has(match[0])) found.push(`src/${name}:${index + 1}: ${match[0]}`)
         })
     }
     expect(found).toEqual([])

@@ -1,7 +1,7 @@
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { NODE_RANGE } from '../src/cli/doctor.ts'
+import { NODE_RANGE, sandboxResult } from '../src/cli/doctor.ts'
 import { refusal } from '../src/cli/mcp.ts'
 import { board, type Watch } from '../src/index.ts'
 import { cli, tempDir, WINDOWS } from './helpers.ts'
@@ -17,6 +17,18 @@ const checksOf = async (dir: string, env: Record<string, string> = {}) => {
 }
 const named = (checks: Check[], name: string) => checks.find((check) => check.name === name)!
 const mode = (path: string) => (statSync(path).mode & 0o777).toString(8)
+/** A folder of stand-in tools that exit 0, put first on PATH, with Node after it and nothing else. */
+const tools = (dir: string, names: string[]) => {
+  const bin = join(dir, 'tools')
+  mkdirSync(bin, { recursive: true })
+  for (const name of names) {
+    writeFileSync(join(bin, name), '#!/bin/sh\nexit 0\n')
+    chmodSync(join(bin, name), 0o755)
+  }
+  return { PATH: `${bin}:${dirname(process.execPath)}` }
+}
+/** What `mu doctor` says on Linux without bwrap, as on a CI runner: what is missing, and what to install. */
+const NO_BWRAP = "missing bwrap, so mu run --sandbox can't run here. Install them: sudo apt install bubblewrap socat"
 
 describe('mu doctor', () => {
   it('on a new board says every check is ok, a line each, and exits 0', async () => {
@@ -27,7 +39,7 @@ describe('mu doctor', () => {
     expect(ran.stderr).toBe('')
     expect(ran.code).toBe(0)
     const lines = ran.stdout.trimEnd().split('\n')
-    const names = ['node', 'board', 'keys', 'claims', 'profile', 'serve', 'agents', 'daemon', 'hops', 'sync', 'inbound', 'cloud', 'cursors']
+    const names = ['node', 'board', 'keys', 'claims', 'profile', 'serve', 'agents', 'sandbox', 'daemon', 'hops', 'sync', 'inbound', 'cloud', 'cursors']
     expect(lines.slice(0, names.length).map((line) => line.split(/\s+/).slice(0, 2))).toEqual(names.map((name) => ['ok', name]))
     expect(lines.at(-1)).toBe('every check is ok')
     expect(ran.stdout).toContain(join(dir, 'board', 'main.db'))
@@ -36,6 +48,19 @@ describe('mu doctor', () => {
     expect(json.code).toBe(0)
     expect(json.checks.map((check) => check.name)).toEqual(names)
     expect(json.checks.every((check) => check.ok && typeof check.detail === 'string' && check.fix === undefined)).toBe(true)
+  })
+
+  it('on a new board with no bwrap on PATH, as on a Linux machine without it, still says every check is ok and exits 0', async () => {
+    const dir = tempDir()
+    await cli(dir, ['post', 'dev', 'hello'])
+    await cli(dir, ['token', 'create', '--all'])
+    const env = tools(dir, ['socat'])
+    const ran = await doctor(dir, [], env)
+    expect([ran.code, ran.stderr, ran.stdout.trimEnd().split('\n').at(-1)]).toEqual([0, '', 'every check is ok'])
+    const json = await checksOf(dir, env)
+    expect(json.code).toBe(0)
+    expect(json.checks.filter((check) => !check.ok || check.fix !== undefined)).toEqual([])
+    if (process.platform === 'linux') expect(named(json.checks, 'sandbox').detail).toBe(NO_BWRAP)
   })
 
   it('reads a machine with no board yet and makes nothing', async () => {
@@ -232,6 +257,53 @@ export default board({
     const pkg = JSON.parse(readFileSync(join(import.meta.dirname, '..', 'package.json'), 'utf8')) as { engines: { node: string } }
     expect(NODE_RANGE).toBe(pkg.engines.node)
   })
+
+  describe('the sandbox check', () => {
+    it.runIf(process.platform === 'darwin' || process.platform === 'linux')('says this machine can sandbox an agent, after agents', async () => {
+      const dir = tempDir()
+      const env = process.platform === 'linux' ? tools(dir, ['bwrap', 'socat']) : {}
+      const ran = await doctor(dir, [], env)
+      expect(ran.stdout).toMatch(/^ok {7}sandbox {2}\S/m)
+      const { checks } = await checksOf(dir, env)
+      expect(checks.map((check) => check.name).slice(6, 8)).toEqual(['agents', 'sandbox'])
+      expect(named(checks, 'sandbox')).toEqual({ name: 'sandbox', ok: true, detail: expect.any(String) })
+    })
+
+    it.runIf(process.platform === 'linux')("says what to install when it can't, and stays ok: exits 0", async () => {
+      const dir = tempDir()
+      const env = tools(dir, ['socat'])
+      const ran = await doctor(dir, [], env)
+      expect(ran.code).toBe(0)
+      expect(ran.stdout).toContain(`ok       sandbox  ${NO_BWRAP}\n`)
+      expect(ran.stdout).not.toMatch(/^problem/m)
+      const { code, checks } = await checksOf(dir, env)
+      expect(code).toBe(0)
+      expect(named(checks, 'sandbox')).toEqual({ name: 'sandbox', ok: true, detail: NO_BWRAP })
+    })
+
+    // The probe runs the bwrap found: never one an agent could have left on PATH in the folder doctor runs in.
+    it.runIf(process.platform === 'linux')('never runs a bwrap from a PATH folder inside the folder it runs in', async () => {
+      const dir = tempDir()
+      const env = tools(dir, ['bwrap', 'socat'])
+      const work = join(dir, 'work')
+      const planted = join(work, 'node_modules', '.bin')
+      mkdirSync(planted, { recursive: true })
+      writeFileSync(join(planted, 'bwrap'), `#!/bin/sh\ntouch ${join(dir, 'planted.ran')}\nexit 0\n`, { mode: 0o755 })
+      const ran = await cli(dir, ['doctor', '--json'], { env: { ...QUIET, PATH: `${planted}:${env.PATH}` }, cwd: work })
+      expect(named((JSON.parse(ran.stdout) as { checks: Check[] }).checks, 'sandbox')).toEqual({ name: 'sandbox', ok: true, detail: 'bwrap and socat' })
+      expect(existsSync(join(dir, 'planted.ran'))).toBe(false)
+    })
+
+    it('is ok where there is no sandbox at all, since nothing there can fix it', () => {
+      expect(sandboxResult('win32', () => undefined)).toEqual({ name: 'sandbox', ok: true, detail: 'no sandbox for win32: mu run --sandbox runs on macOS, Linux or WSL' })
+    })
+
+    it('is ok on Linux without bwrap or socat, and says what is missing and what to install, on one line', () => {
+      expect(sandboxResult('linux', (bin) => (bin === 'socat' ? '/usr/bin/socat' : undefined))).toEqual({ name: 'sandbox', ok: true, detail: NO_BWRAP })
+      expect(sandboxResult('linux', () => undefined)).toEqual({ name: 'sandbox', ok: true, detail: "missing bwrap and socat, so mu run --sandbox can't run here. Install them: sudo apt install bubblewrap socat" })
+    })
+  })
+
   // The stand-in systemctl is a #!/bin/sh script, which Windows can't run by its path; nor is there systemd.
   it.skipIf(WINDOWS)('the daemon check reads the systemd user unit where mu daemon install writes one', async () => {
     const dir = tempDir()

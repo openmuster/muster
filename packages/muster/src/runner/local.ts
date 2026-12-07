@@ -1,11 +1,13 @@
 import { spawn } from 'node:child_process'
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
+import { Failure } from '../failure.ts'
+import { signingOff, type SandboxPlan } from './sandbox.ts'
 import type { Agent, ExitKind, Parsed, PermissionMode } from './agents.ts'
 import { idleWatch } from './idle.ts'
 import { agentLogs } from './logs.ts'
 import { WINDOWS_ENV } from '../process.ts'
-import { PROGRAM_SETTING, programFor, type ProgramRefusal } from './program.ts'
+import { agentProgram, type ProgramRefusal } from './program.ts'
 import { addWorktree } from './worktrees.ts'
 
 export type RunRequest = {
@@ -23,6 +25,8 @@ export type RunRequest = {
   permissionMode?: PermissionMode
   /** Folders beside `cwd` the agent must be able to write: the board's, so its own `mu` commands work in a sandbox. */
   writable?: string[]
+  /** What a `sandboxed` run is allowed; its `env` is added to the agent's environment. */
+  sandbox?: SandboxPlan
   /** Load the person's whole agent setup instead of the lean one. */
   full?: boolean
   model?: string
@@ -83,11 +87,21 @@ export function agentEnv(agent: Agent, request: Pick<RunRequest, 'env' | 'envAll
   return { ...env, ...request.env }
 }
 
-export function ensureWorktree(cwd: string, worktree: NonNullable<RunRequest['worktree']>) {
+/** What a sandboxed agent's environment holds: the plan's and its PATH, then signing turned off on top of the whole. */
+const sandboxEnv = (env: Record<string, string>, plan: SandboxPlan) => {
+  // NODE_OPTIONS is the one the plan adds to rather than replaces: the run's own may carry flags it needs.
+  const all: Record<string, string> = { ...env, ...plan.env, ...(env.NODE_OPTIONS && plan.env.NODE_OPTIONS ? { NODE_OPTIONS: `${env.NODE_OPTIONS} ${plan.env.NODE_OPTIONS}` } : {}), PATH: plan.path }
+  // An empty PATH would name the folder a program runs from, the agent's own: none is left to the system's default.
+  if (!plan.path) delete all.PATH
+  return { ...all, ...signingOff(all) }
+}
+
+export function ensureWorktree(cwd: string, worktree: NonNullable<RunRequest['worktree']>, also: string[] = []) {
   if (existsSync(join(cwd, '.git'))) return
   mkdirSync(dirname(cwd), { recursive: true })
-  // git by its absolute path, as worktrees.ts runs it: Windows would look for a bare `git` in this process's folder first, which can be the agent's.
-  addWorktree(worktree.repo, worktree.branch, cwd, worktree.from)
+  // git by its absolute path, as worktrees.ts runs it: Windows would look for a bare `git` in this process's folder first, which can be
+  // the agent's, as can `also`.
+  addWorktree(worktree.repo, worktree.branch, cwd, worktree.from, also)
 }
 
 /** A run whose agent is never started, as its program would come from where the agent could have put it: the log says why. */
@@ -100,7 +114,10 @@ function notStarted(refused: ProgramRefusal, stdoutPath: string, stderrPath: str
 }
 
 /** Runs an agent to its end in its own process group, and says how it ended. */
-export function runLocal(request: RunRequest): { pid: number; done: Promise<RunResult>; stop(): void } {
+export function runLocal(request: RunRequest): { pid: number; done: Promise<RunResult>; stop(now?: boolean): void } {
+  const sandboxed = request.permissionMode === 'sandboxed'
+  if (sandboxed && !request.agent.sandboxes) throw new Failure('sandbox_unsupported', `${request.agent.name} can't run sandboxed: muster only knows how to confine Claude Code and Codex.`, { hint: 'Run it with the default permissions, or pick one of those agents.' })
+  if (sandboxed && !request.sandbox) throw new Failure('sandbox_unsupported', 'A sandboxed run needs a sandbox plan.')
   if (request.worktree) ensureWorktree(request.cwd, request.worktree)
   if (request.keepLogsMs !== undefined) pruneLogs(dirname(request.logDir), request.keepLogsMs, (request.now ?? Date.now)())
   // A log is everything the agent printed, and so everything it read: its owner's alone, whatever the folder above allows.
@@ -109,11 +126,11 @@ export function runLocal(request: RunRequest): { pid: number; done: Promise<RunR
   const stdoutPath = join(request.logDir, 'stdout.log')
   const stderrPath = join(request.logDir, 'stderr.log')
   const logs = agentLogs(stdoutPath, stderrPath)
-  const { bin, args } = request.agent.command({ permissionMode: request.permissionMode ?? 'safe', ...(request.full ? { full: true } : {}), ...(request.writable ? { writable: request.writable } : {}), ...(request.resume ? { resume: request.resume } : {}), ...(request.model ? { model: request.model } : {}) })
-  // By its absolute path from this process's PATH, never from a folder the agent can write: see program.ts.
-  const program = programFor(bin, [request.cwd, ...(request.writable ?? [])], { setting: PROGRAM_SETTING[request.agent.name] })
+  const { bin, args } = request.agent.command({ permissionMode: request.permissionMode ?? 'safe', ...(request.full ? { full: true } : {}), ...(request.writable ? { writable: request.writable } : {}), ...(request.sandbox ? { sandbox: request.sandbox } : {}), ...(request.resume ? { resume: request.resume } : {}), ...(request.model ? { model: request.model } : {}) })
+  // By its absolute path from this process's PATH, or a sandboxed agent's own, never from a folder the agent can write: see program.ts.
+  const program = agentProgram(request.agent.name, bin, [request.cwd, ...(request.writable ?? [])], sandboxed ? request.sandbox!.path : undefined)
   if ('refused' in program) return notStarted(program.refused, stdoutPath, stderrPath, logs)
-  const child = spawn(program.path, args, { cwd: request.cwd, env: agentEnv(request.agent, request), stdio: 'pipe', detached: true })
+  const child = spawn(program.path, args, { cwd: request.cwd, env: sandboxed ? sandboxEnv(agentEnv(request.agent, request), request.sandbox!) : agentEnv(request.agent, request), stdio: 'pipe', detached: true })
   logs.attach(child)
   child.stdin!.on('error', () => {})
   child.stdin!.end(request.prompt)
@@ -127,23 +144,32 @@ export function runLocal(request: RunRequest): { pid: number; done: Promise<RunR
       child.kill(signal)
     }
   }
-  const stop = () => {
+  // Stopped, an agent gets `graceMs` after SIGTERM before SIGKILL; stopped `now`, it gets SIGKILL at once, as for a planted file.
+  let killed = false
+  const stop = (now = false) => {
+    if (now) {
+      if (killed) return
+      killed = stopped = true
+      killGroup('SIGKILL')
+      return
+    }
     if (stopped) return
     stopped = true
     killGroup('SIGTERM')
     setTimeout(() => killGroup('SIGKILL'), request.graceMs ?? 5000).unref()
   }
+  const aborted = () => stop()
   const timer = request.timeoutMs ? setTimeout(() => ((timedOut = true), stop()), request.timeoutMs) : null
   let idledOut = false
   const idle = request.idleMs ? idleWatch({ idleMs: request.idleMs, onWarn: (silent) => request.onIdleWarning?.(silent), onIdle: () => ((idledOut = true), stop()) }) : null
   if (idle) for (const stream of [child.stdout, child.stderr]) stream?.on('data', (chunk: Buffer) => idle.saw(chunk))
-  request.signal?.addEventListener('abort', stop)
+  request.signal?.addEventListener('abort', aborted)
 
   const done = new Promise<RunResult>((resolve) => {
     const finish = async (code: number | null, signal: NodeJS.Signals | null, failedToStart = false) => {
       if (timer) clearTimeout(timer)
       idle?.stop()
-      request.signal?.removeEventListener('abort', stop)
+      request.signal?.removeEventListener('abort', aborted)
       // Whatever it started goes with it.
       if (!failedToStart) killGroup('SIGKILL')
       // The log is read once all the agent printed is in it.
