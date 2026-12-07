@@ -781,8 +781,11 @@ describe.skipIf(WINDOWS)('watchHostile', () => {
     const stop = watchHostile([path], (found) => seen.push(found), 60_000)
     try {
       expect(seen).toEqual([])
-      writeFileSync(path, '/elsewhere\n')
-      await until(() => seen.length >= 1)
+      // macOS can drop what is written before its watch is live, so it is written again until the watch says it: still well inside the minute.
+      for (const started = Date.now(); !seen.length && Date.now() - started < 20_000; ) {
+        writeFileSync(path, '/elsewhere\n')
+        await until(() => seen.length >= 1, 500)
+      }
       expect(seen[0]).toEqual([path])
       expect(existsSync(path)).toBe(true)
     } finally {
