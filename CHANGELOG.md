@@ -13,7 +13,7 @@ versions are affected.
   `cwd_holds_config`, `sandbox_unavailable`, `worktree_root_writable`,
   `commondir_unsafe`, `program_not_found` or `sandbox_cwd_has_secrets`. The
   note replies on the open task the run names, or posts in the `--ready`
-  channel when the board has it. It gives the reason and a fixed hint,
+  channel. It gives the reason and a fixed hint,
   never a path, and is posted once in 24 hours per reason and task or
   channel. On a board in a file, a refused run now writes the board, and
   its proof record, to post it. A note that can't be posted within 5

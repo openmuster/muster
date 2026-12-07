@@ -275,7 +275,7 @@ is for `path_relative`, `board_folder_unsafe`, `program_in_tree`,
 `cwd_holds_config`, `sandbox_unavailable`, `worktree_root_writable`,
 `commondir_unsafe`, `program_not_found` and `sandbox_cwd_has_secrets`. It
 replies on the open task the run names, or posts in the channel `--ready`
-names when the board has it. The note gives the reason and a fixed hint,
+names, which a mistyped name makes. The note gives the reason and a fixed hint,
 never a path, and has the label `refused=<reason>`. It is posted once in
 24 hours per reason and task or channel. When it can't be posted within 5
 seconds, the error and exit code are the same. See

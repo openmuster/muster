@@ -126,7 +126,8 @@ only. So `mu run` also leaves a note on the board:
 
 - With a task's ID, it replies on that task's thread, while the task is
   waiting, ready, claimed or blocked.
-- With `--ready <channel>`, it posts in that channel, when the board has it.
+- With `--ready <channel>`, it posts in that channel. A mistyped channel
+  is made by the note, as any post makes one.
 
 It does this for the confinement's refusals, `path_relative`,
 `board_folder_unsafe`, `program_in_tree`, `cwd_holds_config` and
