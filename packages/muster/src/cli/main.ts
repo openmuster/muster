@@ -1032,6 +1032,27 @@ const commands: Record<string, Command> = {
     },
   },
 
+  sync: {
+    spec: { value: [], bool: [] },
+    async run(run, parsed) {
+      const verb = parsed.positionals[0]
+      if (verb === 'held' || verb === undefined) {
+        const found = await run.team.syncHeld()
+        return print(run, found, () =>
+          found.held.length === 0
+            ? 'nothing held'
+            : found.held.map((each) => `#${String(each.id).padEnd(6)} ${each.key.padEnd(10)} ${each.kind.padEnd(8)} ${each.reason}  #${each.channel}${each.released ? '  released, sending' : ''}`).join('\n'),
+        )
+      }
+      if (verb === 'release') {
+        const message = id(parsed.positionals[1], 'a message')
+        const done = await run.team.syncRelease({ id: message })
+        return print(run, done, () => done.released.map((each) => `released  #${message}  ${each.key}  ${each.kind}`).join('\n'))
+      }
+      throw misuse('unknown_command', `Unknown sync command "${verb}".`, 'One of: held, release.')
+    },
+  },
+
   run: {
     spec: { value: ['agent', 'cwd', 'worktree', 'branch', 'base', 'worktree-root', 'model', 'timeout', 'idle-timeout', 'lease', 'ready', 'wait', 'resume', 'budget', 'runner', 'repo', 'by', 'template', 'run'], many: ['label', 'from', 'env', 'allow-host'], bool: ['bypass-permissions', 'safe', 'loop', 'fresh', 'full', 'detach', 'no-install', 'push', 'estimate', 'trust-check', 'task-worktree', 'sandbox', 'trust-external', 'list'] },
     async run(run, parsed) {

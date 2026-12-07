@@ -127,6 +127,9 @@ schedules and the daemon
        | --cron '0 9 * * MON-FRI' [--tz <zone>]
        [--times n] [--until <time>] [--no-sync]
   schedule list | schedule cancel <id>
+  sync held                      what sync holds from its platforms: what a
+                                 run wrote after its task read outside text
+  sync release <id>              let a held message go out once, as it is
   daemon run                     send what is due; run watchers and hooks
   daemon check <watcher>         write what it listens for; wait for a reply
        [--in <channel>] [--timeout 5m]

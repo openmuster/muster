@@ -14,7 +14,7 @@ export type NoticeAt = { thread: number; channel: string }
 
 /** What both notifiers take. */
 export type NotifyOptions = {
-  /** The hold kinds a block is sent for. Default `needs_input` and `awaiting_approval`. */
+  /** The hold kinds a block is sent for, and the reasons a message sync held is: default `needs_input`, `awaiting_approval` and `untrusted_run`. */
   kinds?: string[]
   /** A URL to open the thread at, such as your inspector or app: `({ thread, channel }) => ...`. */
   link?: (at: NoticeAt) => string
@@ -23,7 +23,7 @@ export type NotifyOptions = {
 /** A notice in muster's wording: a title, a line or two, and the link of yours if there is one. */
 type Notice = { title: string; message: string; click?: string }
 
-const DEFAULT_KINDS = ['needs_input', 'awaiting_approval']
+const DEFAULT_KINDS = ['needs_input', 'awaiting_approval', 'untrusted_run']
 const SEND_TIMEOUT = 10_000
 const LOOPBACK = new Set(['localhost', '127.0.0.1', '[::1]'])
 const TOPIC = /^[A-Za-z0-9_-]{1,64}$/
@@ -57,6 +57,11 @@ function noticeOf(event: WatchEvent, kinds: Set<string>, link: NotifyOptions['li
     const kind = (event.data as { kind?: unknown }).kind
     if (typeof kind !== 'string' || !kinds.has(kind)) return null
     notice = { title: `Task ${thread} is blocked on you`, message: `Kind: ${kind}. Channel: ${event.channel}. ${read}` }
+  } else if (event.type === 'sync.held') {
+    // Sync held a message back from a platform until a person releases it: why, by its code, and where.
+    const { reason, key, id } = event.data as { reason?: unknown; key?: unknown; id?: unknown }
+    if (typeof reason !== 'string' || !kinds.has(reason) || typeof key !== 'string' || !Number.isSafeInteger(id)) return null
+    notice = { title: `A message is held from ${key}`, message: `Reason: ${reason}. Channel: ${event.channel}. ${read}. Release it: mu sync release ${id as number}` }
   } else if (event.type === 'message.posted') {
     // Whose mention it is, the board says: a tail `for` a person marks the messages that mention them.
     if (event.for !== 'mention') return null

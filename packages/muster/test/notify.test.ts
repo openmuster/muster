@@ -51,6 +51,16 @@ const whole = (got: Got) => `${got.url}\n${JSON.stringify(got.headers)}\n${got.r
 const WORDS = ['Initech', 'open http://evil.example', 'rm -rf', 'mallory', 'SECRET-REASON']
 
 describe('ntfy()', () => {
+  it('a message sync held from a run is sent in fixed wording, with how to release it; another reason is not', async () => {
+    const there = await receiver()
+    const run = ntfy({ topic: 'ada-muster', server: there.url })
+    const held = (reason: string) => ({ seq: 40, at: '2026-01-01T00:00:00.000Z', type: 'sync.held', by: { principal: 'board', profile: null }, channel: 'general', thread: 7, data: { id: 9, seq: 9, key: 'slack', kind: 'posted', reason, at: '2026-01-01T00:00:00.000Z' } })
+    const call = (event: unknown) => run({ event, signal: new AbortController().signal } as never)
+    await call(held('untrusted_run'))
+    await call(held('something_else'))
+    expect(there.got.map((got) => [got.body.title, got.body.message])).toEqual([['A message is held from slack', 'Reason: untrusted_run. Channel: general. Read it: mu read 7. Release it: mu sync release 9']])
+  })
+
   it('task.blocked with needs_input sends once, in fixed wording; other kinds and other events send nothing', async () => {
     const there = await receiver()
     // A tail that lets everything in work/ through: what is sent is the notifier's to decide.

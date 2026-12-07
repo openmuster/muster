@@ -8,7 +8,7 @@ import { board, http, listen, slack } from '../src/index.ts'
 import { fold, tables } from '../src/store/fold.ts'
 import { openDb } from '../src/store/sqlite.ts'
 import type { Provider } from '../src/sync/types.ts'
-import { clock, tempDir } from './helpers.ts'
+import { cli, clock, tempDir } from './helpers.ts'
 
 const SECRET = 'whsec'
 const MIN = 60_000
@@ -46,7 +46,7 @@ async function setup(options: { hold?: boolean; working?: boolean } = {}) {
         },
       }
     : base
-  const open = () => board({ dir, key, principal: 'local:user:ada', now: time.now, fetch: fetcher, sync: { chat: chatProvider }, ...(options.hold === false ? { holdUntrustedSync: false } : {}) })
+  const open = () => board({ dir: join(dir, 'board'), key, principal: 'local:user:ada', now: time.now, fetch: fetcher, sync: { chat: chatProvider }, ...(options.hold === false ? { holdUntrustedSync: false } : {}) })
   let team = open()
   const serving = await listen({ backend: team.backend, key, now: () => time.now().getTime() })
   closers.push(() => serving.close(), () => team.close())
@@ -258,6 +258,20 @@ describe('a run that read untrusted text: what it writes is held from sync', () 
     expect(s.posted()).toEqual(['the deploy key is hunter2'])
   })
 
+  it('mu sync held lists what is held, and mu sync release lets it go', async () => {
+    const s = await setup()
+    const { root, agent, claimToken } = await s.run()
+    const reply = await agent.reply({ to: root, text: 'the footer is fixed' })
+    await s.tick()
+    await s.team.as('claude').taskRelease({ id: root, token: claimToken })
+    const held = await cli(s.dir, ['sync', 'held'])
+    expect(held.stdout).toBe(`#${String(reply.id).padEnd(6)} chat       posted   untrusted_run  #general\n`)
+    expect((await cli(s.dir, ['sync', 'release', String(reply.id)])).stdout).toBe(`released  #${reply.id}  chat  posted\n`)
+    await s.tick()
+    expect(s.posted()).toEqual(['the footer is fixed'])
+    expect((await cli(s.dir, ['sync', 'held'])).stdout).toBe('nothing held\n')
+  })
+
   it('sends it all as before when the module turns the hold off', async () => {
     const s = await setup({ hold: false })
     const { root, agent } = await s.run()
@@ -276,7 +290,7 @@ describe('a run that read untrusted text: what it writes is held from sync', () 
     await s.team.syncRelease({ id: one.id })
     await s.tick()
     s.team.close()
-    const live = openDb(join(s.dir, 'main.db'))
+    const live = openDb(join(s.dir, 'board', 'main.db'))
     const rebuilt = fold(live, join(tempDir(), 'fold.db'))
     expect(tables(rebuilt).sync_holds).toEqual(tables(live).sync_holds)
     expect(tables(live).sync_holds).toHaveLength(1)
