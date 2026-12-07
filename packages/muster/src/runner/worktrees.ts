@@ -66,9 +66,9 @@ function run(args: string[], cwd: string, env: Record<string, string | undefined
 }
 const git = (cwd: string, args: string[], also: string[] = []) => run(['-C', cwd, ...args], cwd, gitEnv(), also)
 /** `git`, or null when git fails. A hostile `commondir` is never a null: it throws, so the caller holds or refuses. */
-const tryGit = (cwd: string, args: string[]): string | null => {
+const tryGit = (cwd: string, args: string[], also: string[] = []): string | null => {
   try {
-    return git(cwd, args)
+    return git(cwd, args, also)
   } catch (error) {
     // git that wasn't run says nothing about the repository: that is said, never read as a no.
     if (error instanceof Failure) throw error
@@ -941,7 +941,7 @@ export type TreePlan = { repo: string; base: string; explicit: boolean; root: st
  * repository that has `base`. Null when it wasn't asked for. With no `base`, it is the commit checked out
  * in that folder (which may be a worktree of its own), by its short hash, so the thread can say which.
  */
-export function planTree(options: { on: boolean; cwd: string; where: string; worktree?: string | undefined; base?: string | undefined; root?: string | undefined; boardDir?: string | null }): TreePlan | null {
+export function planTree(options: { on: boolean; cwd: string; where: string; worktree?: string | undefined; base?: string | undefined; root?: string | undefined; boardDir?: string | null; also?: string[] }): TreePlan | null {
   if (!options.on) {
     if (options.base !== undefined) throw misuse('invalid_args', '--base is where a task worktree starts: give --task-worktree with it.')
     return null
@@ -949,11 +949,13 @@ export function planTree(options: { on: boolean; cwd: string; where: string; wor
   if (options.where !== 'local') throw misuse('unknown_flag', `--task-worktree is for a run on this machine, and this run is on ${options.where}.`, 'A cloud run clones the repository in its sandbox: leave --task-worktree out.')
   if (options.worktree !== undefined) throw misuse('invalid_args', '--task-worktree makes the worktree itself: leave out --worktree and --branch.')
   // Read from the filesystem, before muster runs any git there: a hostile `commondir` refuses the run before the claim.
-  const { repo } = found(options.cwd)
-  const base = options.base ?? tryGit(options.cwd, ['rev-parse', '--short', 'HEAD']) ?? 'HEAD'
-  // Never a git in the folder the run names, which a linked worktree's lies outside the repository's: its agent may write it.
-  if (tryRepoGit(repo, ['rev-parse', '--verify', '--quiet', `${base}^{commit}`], [options.cwd]) === null) throw new Failure('unknown_base', `There is no "${base}" in ${repo} to start a task's branch from.`, { hint: 'Name a branch, tag or commit: --base main.', exit: 2 })
-  return { repo, base, explicit: options.base !== undefined, root: options.root ?? defaultRoot(repo, options.boardDir ?? null, [options.cwd]) }
+  // Never a git in the folder the run names, which a linked worktree's lies outside the repository's, nor in `also`: an agent may
+  // write them.
+  const also = [options.cwd, ...(options.also ?? [])]
+  const { repo } = found(options.cwd, also)
+  const base = options.base ?? tryGit(options.cwd, ['rev-parse', '--short', 'HEAD'], also) ?? 'HEAD'
+  if (tryRepoGit(repo, ['rev-parse', '--verify', '--quiet', `${base}^{commit}`], also) === null) throw new Failure('unknown_base', `There is no "${base}" in ${repo} to start a task's branch from.`, { hint: 'Name a branch, tag or commit: --base main.', exit: 2 })
+  return { repo, base, explicit: options.base !== undefined, root: options.root ?? defaultRoot(repo, options.boardDir ?? null, also) }
 }
 
 /**

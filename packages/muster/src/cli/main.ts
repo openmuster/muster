@@ -2729,7 +2729,10 @@ async function runAgent(run: Run, parsed: Parsed, onKind?: (kind: string) => voi
     // --task-worktree it works in its clone instead, checked below, and not in --cwd, the repository the clone comes from.
     if (named !== undefined && !on(parsed.flags, 'task-worktree')) refuseConfigIn(resolvePath(str(parsed.flags, 'cwd') ?? process.cwd()), { name: 'The working folder', fix: "Run from the project's own folder, --cwd <project>" })
   }
-  const planned = planTree({ on: on(parsed.flags, 'task-worktree'), cwd: resolvePath(str(parsed.flags, 'cwd') ?? process.cwd()), where, worktree: str(parsed.flags, 'worktree'), base: str(parsed.flags, 'base'), root: treeRootFlag, boardDir })
+  // Its gits skip each folder the agent may write that is known now: the working folder, the board's folder and the claims folders
+  // (by the folder that holds them all, as whose they are is known only once the board answers). The folder the task's clones go in
+  // is what it finds; every git after it skips that one too (`agentFolders`).
+  const planned = planTree({ on: on(parsed.flags, 'task-worktree'), cwd: resolvePath(str(parsed.flags, 'cwd') ?? process.cwd()), where, worktree: str(parsed.flags, 'worktree'), base: str(parsed.flags, 'base'), root: treeRootFlag, boardDir, also: [...(boardDir !== null ? [boardDir] : []), join(configDir(), 'claims')] })
   // Checked before the board is asked anything: starting a sandbox needs only where the board is.
   if (where !== 'local') return runInCloud(run, parsed, where, agent)
   // Before the claim, and before muster runs any git there, in any local run whatever its flags: a hostile `commondir` in the git

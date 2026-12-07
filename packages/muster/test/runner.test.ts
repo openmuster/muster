@@ -3326,6 +3326,20 @@ describe.skipIf(WINDOWS)('mu run with outside text', () => {
       expect(held.code, held.stderr).toBe(1)
       expect(held.stderr).toContain(`blocked  #${cloned.id}  its thread has text from gh:user:nico, and the task worktrees would go inside the board's folder`)
       expect(plantedRan(dir)).toEqual([])
+      // And in the board's folder and this board's claims folder, which a confined agent may write, first on PATH. --sandbox refuses
+      // a PATH entry in the board's folder before any git runs (`board_folder_unsafe`); a bypassed run is held for it only after the
+      // claim, once outside text sandboxes it, and finds where its clone goes before that.
+      const inBoard = join(dir, 'board', 'bin')
+      const claims = join(dir, 'config', 'claims')
+      const inClaims = join(claims, readdirSync(claims)[0]!, 'bin')
+      plant(dir, inBoard)
+      plant(dir, inClaims)
+      const granted = await board.task('and the signup')
+      await board.comment(granted.issue, 'nico', 'please')
+      const inGranted = await cli(dir, ['run', String(granted.id), '--agent', 'claude', '--cwd', tree, '--bypass-permissions', '--task-worktree'], { env: { ...env, PATH: [inBoard, inClaims, path].join(delimiter) } })
+      expect(inGranted.code, inGranted.stderr).toBe(1)
+      expect(inGranted.stderr).toContain(`blocked  #${granted.id}  its thread has text from gh:user:nico, and its board's folder holds what muster runs or trusts outside the agent's sandbox.`)
+      expect(plantedRan(dir)).toEqual([])
     } finally {
       board.close()
     }
