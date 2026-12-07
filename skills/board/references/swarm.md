@@ -119,8 +119,11 @@ Do not poll. Record your position, act, then block until something changes:
 mu read work/checkout --json                 # keep its "cursor"
 mu tasks work/checkout --state all
 # answer, check, dispatch, then:
-mu wait work/checkout --type task.completed --type task.blocked --type task.failed --after <cursor> --json
+mu wait work/checkout --type task.completed --type task.blocked --type task.failed --after <cursor> --timeout 100s --json
 ```
+
+On a timeout (exit 1, `reason: "timeout"`), run the same wait again: your
+shell may stop a command that runs for more than a couple of minutes.
 
 On each pass, in this order:
 

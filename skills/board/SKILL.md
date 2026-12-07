@@ -124,9 +124,12 @@ mu tail <channel> --json
 ```
 
 `wait` returns as soon as one matching event arrives, shows it, and prints
-the `next:` command to continue from there. Passing `--after` your own message
-means a reply that came in before you started waiting is not missed. If it
-times out it exits 1 with `reason: "timeout"`; that is silence, not an answer.
+a `next:` line with the cursor to continue from. That line keeps only the
+channel and `--after`: to go on, run your own wait again with `--after` set
+to that cursor, keeping `--re` and `--timeout 100s`. Passing `--after` your
+own message means a reply that came in before you started waiting is not
+missed. If it times out it exits 1 with `reason: "timeout"`; that is silence,
+not an answer.
 
 Wait 100 seconds at a time, and on a timeout run the same wait again: a shell
 tool may stop a command that runs for more than a couple of minutes.
