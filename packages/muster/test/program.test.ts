@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process'
-import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
-import { delimiter, join } from 'node:path'
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
+import { delimiter, dirname, join, sep } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { generic, runLocal } from '../src/index.ts'
 import { findProgram, programFor } from '../src/runner/program.ts'
@@ -96,6 +96,76 @@ describe('a program muster starts by name, with its cwd in the agent\'s tree', (
     expect(findProgram(NAME, [tree], { PATH: tree })).toEqual({ inside: planted })
     // A name with a folder in it is the caller's own path, answered as given.
     expect(findProgram(`./${NAME}`, [tree], { PATH: '' })).toEqual({ found: `./${NAME}` })
+  })
+
+  // Links, which Windows makes only with a privilege.
+  it.skipIf(WINDOWS)('is never found through a folder the tree holds, though its link leads out of the tree, nor named through one', () => {
+    const tree = tempDir()
+    const real = program(join(tempDir(), 'bin'))
+    const via = join(tree, 'bin')
+    symlinkSync(join(real, '..'), via)
+    expect(findProgram(NAME, [tree], { PATH: via })).toEqual({ inside: join(via, NAME) })
+    // Named outright through it, as MUSTER_CLAUDE could be.
+    expect(findProgram(join(via, NAME), [tree], { PATH: '' })).toEqual({ inside: join(via, NAME) })
+    // The folder it leads to, on PATH as itself, is outside the tree.
+    expect(findProgram(NAME, [tree], { PATH: [via, join(real, '..')].join(delimiter) })).toEqual({ found: real })
+  })
+
+  it.skipIf(WINDOWS)('is never found through a chain of links that passes through the tree, nor after a `..` that follows a folder in it', () => {
+    const tree = tempDir()
+    // The agent's own program, in a folder of its own outside the tree, as one in $TMPDIR.
+    const theirs = program(join(tempDir(), 'x'))
+    // Your own PATH entry, outside the tree, links to the project's scripts, which the agent made a link to its folder. Neither
+    // the entry as given nor where it ends is in the tree: the link on the way is.
+    const scripts = join(tree, 'scripts')
+    symlinkSync(dirname(theirs), scripts)
+    const yours = join(tempDir(), 'person-bin')
+    symlinkSync(scripts, yours)
+    expect(findProgram(NAME, [tree], { PATH: yours })).toEqual({ inside: join(yours, NAME) })
+    expect(findProgram(join(yours, NAME), [tree], { PATH: '' })).toEqual({ inside: join(yours, NAME) })
+    // Named outright with a `..` after a folder in the tree, as MUSTER_CLAUDE could be: the OS follows node_modules, which the agent
+    // made a link, then each `..` from where it led. Tidied, the path lies beside the tree, outside it.
+    const project = join(tempDir(), 'project')
+    const away = tempDir()
+    mkdirSync(project)
+    mkdirSync(join(away, 'a', 'b'), { recursive: true })
+    program(join(away, 'tools'))
+    symlinkSync(join(away, 'a', 'b'), join(project, 'node_modules'))
+    const named = [project, 'node_modules', '..', '..', 'tools', NAME].join(sep)
+    expect(findProgram(named, [project], { PATH: '' })).toEqual({ inside: named })
+    expect(programFor('claude', [project], { setting: 'MUSTER_CLAUDE', from: { MUSTER_CLAUDE: named } })).toMatchObject({ refused: { kind: 'program_in_tree' } })
+    // A folder there that isn't a link yet counts too: the agent could make it one before the program starts.
+    mkdirSync(join(project, 'src'))
+    program(join(project, '..', 'tools'))
+    const through = [project, 'src', '..', '..', 'tools', NAME].join(sep)
+    expect(findProgram(through, [project], { PATH: '' })).toEqual({ inside: through })
+  })
+
+  it("judges a PATH folder's program as it is started, tidied: a `..` after a part that isn't there is no reason to pass it over", () => {
+    const tree = tempDir()
+    const outside = tempDir()
+    const real = program(join(outside, 'bin'))
+    // The entry steps into a folder that isn't there and back out. The program starts as `<outside>/bin/<name>`, as it did before.
+    expect(findProgram(NAME, [tree], { PATH: [outside, 'missing', '..', 'bin'].join(sep) })).toEqual({ found: real })
+    // Spelled the same way inside the tree, it is still passed over.
+    program(join(tree, 'bin'))
+    expect(findProgram(NAME, [tree], { PATH: [tree, 'missing', '..', 'bin'].join(sep) })).toEqual({ inside: join(tree, 'bin', FILE) })
+  })
+
+  // Windows only: a junction needs no privilege, so the links above are checked there as junctions, as the board-folder check is.
+  it.runIf(WINDOWS)('on Windows, is never found through a junction the tree holds, though it leads out of the tree, nor through a chain of them', () => {
+    const tree = tempDir()
+    const real = program(join(tempDir(), 'bin'))
+    const via = join(tree, 'bin')
+    symlinkSync(dirname(real), via, 'junction')
+    expect(findProgram(NAME, [tree], { PATH: via })).toEqual({ inside: join(via, FILE) })
+    expect(findProgram(join(via, FILE), [tree], { PATH: '' })).toEqual({ inside: join(via, FILE) })
+    // The folder it leads to, on PATH as itself, is outside the tree.
+    expect(findProgram(NAME, [tree], { PATH: [via, dirname(real)].join(delimiter) })).toEqual({ found: real })
+    // Your own entry outside the tree, a junction to the one in the tree: the junction on the way is in the tree.
+    const yours = join(tempDir(), 'person-bin')
+    symlinkSync(via, yours, 'junction')
+    expect(findProgram(NAME, [tree], { PATH: yours })).toEqual({ inside: join(yours, FILE) })
   })
 
   it.runIf(WINDOWS)('on Windows, takes PATHEXT\'s .exe and .com in its order, never a .cmd, and reads Path in any case', () => {

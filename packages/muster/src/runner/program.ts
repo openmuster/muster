@@ -1,27 +1,123 @@
-import { accessSync, constants, realpathSync, statSync } from 'node:fs'
-import { posix, win32 } from 'node:path'
+import { accessSync, constants, lstatSync, readlinkSync, realpathSync, statSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { basename, dirname, isAbsolute, join, parse as parsePath, posix, resolve as resolvePath, sep, win32 } from 'node:path'
 
-/**
- * A path as the system resolves it, links followed, and spelled as the disk spells it: the system's own
- * realpath gives a folder that ignores case its stored case, and a Windows short (8.3) name its long one, so
- * the same folder spelled another way is still the same folder. Itself when it can't be read.
- */
-const real = (path: string) => {
+/** `path` as it really is, for one that may not exist yet: its nearest folder that does, resolved, with the rest after it. */
+export function realish(path: string): string {
   try {
     return realpathSync.native(path)
   } catch {
-    return path
+    const parent = dirname(path)
+    return parent === path ? path : join(realish(parent), basename(path))
   }
 }
 
-/** Whether `path` is one of `trees`, or inside one, after links are followed on both. */
-export function insideAny(path: string, trees: string[], platform: string = process.platform): boolean {
-  const paths = platform === 'win32' ? win32 : posix
-  const at = real(path)
-  return trees.some((tree) => {
-    const inside = paths.relative(real(tree), at)
-    return inside === '' || (inside !== '..' && !inside.startsWith(`..${paths.sep}`) && !paths.isAbsolute(inside))
-  })
+/** The most links a path is followed through, as the OS allows: past it, as at a loop, the path can't be judged. */
+export const MAX_LINKS = 40
+
+const WINDOWS = process.platform === 'win32'
+
+/** The names in `path`, in order: on Windows, `\` and `/` alike part them. */
+const partsOf = (path: string) => path.split(WINDOWS ? /[\\/]/ : sep).filter(Boolean)
+
+/**
+ * A Windows path without the `\\?\`, `\\.\` or `\??\` before it, down to the root it names: `C:\` for `\\?\C:\` or `\??\C:`, and
+ * `\\server\share\` for `\\?\UNC\server\share\`. Any other such path (a volume's GUID) is put as `\\?\`, which Node can open. A bare
+ * `C:` is that drive's root: what Node reads from a link to `\??\C:`. Elsewhere, as given.
+ */
+function plain(path: string): string {
+  if (!WINDOWS) return path
+  const named = /^(?:\\\\[?.]\\|\\\?\?\\)(.*)$/.exec(path)
+  const rest = named ? named[1]! : path
+  if (/^[a-z]:$/i.test(rest)) return `${rest}\\`
+  if (!named || /^[a-z]:\\/i.test(rest)) return rest
+  if (/^unc\\/i.test(rest)) return `\\\\${rest.slice(4)}`
+  return `\\\\?\\${rest}`
+}
+
+/** Where an absolute path starts: its root, as `C:\`, `\\server\share\` or `/`. On Windows, a root with no drive (`\x`) is `from`'s drive. */
+function rootOf(path: string, from: string): string {
+  const root = parsePath(path).root
+  return WINDOWS && /^[\\/]$/.test(root) ? parsePath(from).root : root
+}
+
+/**
+ * Where `path` leads, followed one part at a time as the OS follows it: each link met on the way, judged by where it sits (its
+ * folder as it really is, in its on-disk case, plus its own name), each folder stepped into that isn't a link, where it sits and as
+ * it really is (a Windows mount point, which isn't a link, leads elsewhere), and where the path ends, as far as it exists, with the
+ * rest as given. `loop` at a loop or past `MAX_LINKS` links, and `gap` at a `..` after a part that isn't there, which the OS takes
+ * from where that part would lead. From the path's own root (`C:\` on Windows), as a link that names a root starts again from it.
+ */
+function walk(path: string): { links: string[]; steps: string[]; end: string } | 'loop' | 'gap' {
+  const links: string[] = []
+  const steps: string[] = []
+  // Absolute, with its `..` kept: the OS takes one from where the link before it led, not from the name.
+  const absolute = plain(isAbsolute(path) ? path : `${process.cwd()}${sep}${path}`)
+  let at = rootOf(absolute, process.cwd())
+  let rest = partsOf(absolute.slice(parsePath(absolute).root.length))
+  while (rest.length) {
+    const part = rest.shift()!
+    if (part === '.') continue
+    if (part === '..') {
+      at = dirname(at)
+      continue
+    }
+    const next = join(at, part)
+    let target: string
+    try {
+      if (!lstatSync(next).isSymbolicLink()) {
+        at = realpathSync.native(next)
+        steps.push(next, at)
+        continue
+      }
+      target = readlinkSync(next)
+    } catch {
+      // Not there yet, or not to be looked in: the rest is as given, so a part missing in the board's folder ends in it. A `..`
+      // later can't be followed, as no one can say where the missing part leads: it could be made a link to anywhere.
+      if (rest.includes('..')) return 'gap'
+      return { links, steps, end: join(next, ...rest) }
+    }
+    links.push(next)
+    if (links.length > MAX_LINKS) return 'loop'
+    // A target that names a root starts there, a relative one from the link's folder. What Node reads from a Windows link may
+    // start `\\?\` or `\??\`.
+    const aimed = plain(target)
+    if (isAbsolute(aimed)) {
+      at = rootOf(aimed, at)
+      rest = [...partsOf(aimed.slice(parsePath(aimed).root.length)), ...rest]
+    } else rest = [...partsOf(aimed), ...rest]
+  }
+  return { links, steps, end: at }
+}
+
+/** A path as Windows compares it, without regard to case. Elsewhere, as given. */
+export const folded = (path: string) => (WINDOWS ? path.toLowerCase() : path)
+
+/**
+ * Whether the folder `dir` holds `path`, as an agent that may write `dir` could make it lead. `held` when the path lies in the
+ * folder as given, when any link met on the way to it lies in the folder, when it steps into a folder inside the folder (and
+ * leaves by a `..`), or when where it ends does, the folder taken as given and as it really is (on Windows, in any case). A link
+ * in the folder is the agent's to point somewhere else, and so is any other entry there, which it can make a link: muster, or
+ * you, would follow it there. `walk`'s `loop` or `gap` when the path can't be judged. The path is walked as given, as the OS and
+ * git follow it, and tidied, as muster names some paths to them. Undefined when the folder doesn't hold it.
+ */
+export function judge(dir: string, path: string): 'held' | 'loop' | 'gap' | undefined {
+  const given = plain(resolvePath(dir))
+  const folders = [given, realish(given)].map(folded)
+  const within = (at: string) => folders.some((folder) => folded(at).startsWith(folder.endsWith(sep) ? folder : folder + sep))
+  const inside = (at: string) => folders.includes(folded(at)) || within(at)
+  const walks = [...new Set([path, resolvePath(path)])].map((form) => walk(form))
+  if (inside(plain(resolvePath(path))) || walks.some((walked) => typeof walked !== 'string' && (walked.links.some(inside) || walked.steps.some(within) || inside(walked.end)))) return 'held'
+  return walks.find((walked) => typeof walked === 'string')
+}
+
+/**
+ * Whether `path` is one of `trees`, or inside one, as `judge` holds it: as given, at every link on the way to where it ends,
+ * through a folder in a tree that it leaves by `..`, or where it ends. Whoever writes a tree chooses where a link there points,
+ * and can make any folder there a link, before the program is started. A path that can't be judged counts as inside.
+ */
+export function insideAny(path: string, trees: string[]): boolean {
+  return trees.some((tree) => judge(tree, path) !== undefined)
 }
 
 /** A variable of `from` by name, as the system reads it: Windows reads `Path` for `PATH`. */
@@ -59,6 +155,8 @@ function runnable(path: string, platform: string): boolean {
  * folder before PATH, and a PATH entry that isn't absolute (`.`, or empty) names that folder everywhere: an
  * agent, or a repository it cloned, could leave a program there for the next process muster starts by that
  * name. So entries that aren't absolute are skipped, and so is anything inside `within`, the agent's tree.
+ * A PATH folder's program is judged as it is started, `join(dir, name)`, tidied: a `..` in the entry is gone
+ * from what runs. An absolute `name` is started as given, so it is judged as given (see `judge`).
  *
  * On Windows the extensions are PATHEXT's, in its order, of those a program starts with no shell between it
  * and muster (`.exe`, `.com`): a `.cmd` or `.bat` needs one. `found` is the program; `inside` is the first
@@ -70,7 +168,7 @@ export function findProgram(name: string, within: string[], from: NodeJS.Process
   const paths = windows ? win32 : posix
   if (paths.isAbsolute(name)) {
     if (!runnable(name, platform)) return null
-    return insideAny(name, within, platform) ? { inside: name } : { found: name }
+    return insideAny(name, within) ? { inside: name } : { found: name }
   }
   if (name.includes('/') || (windows && name.includes('\\'))) return { found: name }
   const extensions = windows
@@ -86,7 +184,7 @@ export function findProgram(name: string, within: string[], from: NodeJS.Process
     for (const each of names) {
       const path = paths.join(dir, each)
       if (!runnable(path, platform)) continue
-      if (insideAny(dir, within, platform) || insideAny(path, within, platform)) inside ??= path
+      if (insideAny(path, within)) inside ??= path
       else return { found: path }
     }
   }
@@ -118,4 +216,15 @@ export function programFor(bin: string, within: string[], options: { setting?: s
   if (found === null) return { refused: { kind: 'program_not_found', message: `${bin} isn't on PATH${platform === 'win32' ? ' as an .exe' : ''}, outside the folder the agent works in.` } }
   if ('inside' in found) return { refused: { kind: 'program_in_tree', message: `the only ${bin} on PATH is ${found.inside}, inside the folder the agent works in, where the agent could have put it. Install it elsewhere${options.setting ? `, or set ${options.setting} to it by its absolute path` : ''}.` } }
   return { path: found.found }
+}
+
+/**
+ * The folder this process runs in, as one to pass over when muster looks a program up: a confined agent may have worked
+ * there, and tools such as npx, direnv and mise put its `node_modules/.bin` first on PATH. None when it is your home folder,
+ * or one that holds it, such as `/`: it may hold the programs you installed. Only when it is seen to hold it: a home folder
+ * that can't be judged lets nothing go, nor does a `HOME` that is empty or relative, which would be read against this folder.
+ */
+export const runFolder = (): string[] => {
+  const home = homedir()
+  return [process.cwd()].filter((folder) => !(isAbsolute(home) && judge(folder, home) === 'held'))
 }

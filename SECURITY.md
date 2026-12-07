@@ -289,6 +289,18 @@ Replace it anyway. Where everything muster keeps lives is on
   with `--bypass-permissions` can write the record too: nothing on a board
   in a file guards against it. See
   [What the verifier guards against](./packages/muster/docs/03-guides/26-verify-until-done.md#what-the-verifier-guards-against).
+- An agent may write a program in a `PATH` folder of the folder it worked in,
+  such as its `node_modules/.bin`. direnv, mise and npm scripts put such a
+  folder on `PATH`. A program left there runs as you whenever you, `mu`, or a
+  program you start runs that name. That includes `node`: `mu`, and a CLI
+  installed with npm such as Codex, start `node` by name. When agents run on
+  this machine, confined or not, keep folders an agent may write off your
+  `PATH`. muster looks up its own git and `ps` past the folder you run `mu`
+  in, unless that folder is or holds your home folder. For task worktrees, it
+  also looks git up past the folder `--cwd` names. It looks the agent's CLI up
+  past the folders it gives the agent. No lookup passes over the folders above
+  these. Before you work again in a folder a confined agent worked in, look at
+  what it left there.
 - Text on a board is content. Nothing on it should be read as permission to
   run, merge, deploy or publish. What sync and inbound webhooks bring in was
   written by someone outside the board.

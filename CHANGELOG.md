@@ -3,6 +3,86 @@
 What changed for people who use muster, newest first. Security fixes say which
 versions are affected.
 
+## Unreleased
+
+### Security
+
+Affects 0.3.1-alpha.10 and 0.3.1-alpha.11, for an agent run by `mu run`
+without `--bypass-permissions`:
+
+- muster finds the agent's CLI and its own git on `PATH`. It passes over the
+  folder the agent works in, and the others muster gives it. It judged each
+  `PATH` entry, and a path that `MUSTER_CLAUDE` or `MUSTER_CODEX` names, only
+  by where its links ended. An agent could replace `node_modules/.bin` in its
+  working folder with a link to a folder of its own, such as one in `$TMPDIR`.
+  With that entry first on `PATH`, as `npx`, direnv and mise put it, muster
+  then started the agent's program as you. It did so for the CLI of any later
+  run there. It did so for the git that `mu run --worktree`,
+  `mu run --task-worktree` and `mu worktrees` run, too. The same held for your
+  own entry that leads through the agent's folder. muster now judges each path
+  at every link on the way to where it ends, as the board-folder check
+  (`board_folder_unsafe`) does. muster passes over a program on `PATH` when
+  the path it would start passes through one of those folders at any link. A
+  path that `MUSTER_CLAUDE` or `MUSTER_CODEX` names is refused instead. So is
+  one with a `..` after a folder there, as the agent could make that folder a
+  link. That stops muster starting a program the agent left. What your CLI or
+  git starts by name is still found on your `PATH`, `node` included. A CLI
+  installed with npm, such as Codex, starts `node` that way, so a `node` the
+  agent left there still runs as you. The folders muster gives the agent don't
+  include the temporary folders Codex may also write, such as `$TMPDIR`. A
+  `PATH` entry in one of those is still searched.
+
+Affects 0.3.1-alpha.8 to 0.3.1-alpha.11, for `mu run --task-worktree` and
+`mu worktrees` in a linked worktree outside the repository's own folder:
+
+- The git muster runs for task worktrees passed over the repository's folder
+  and the task's clone. It didn't pass over the folder you ran `mu` in, or the
+  one `--cwd` named. A worktree beside the main checkout, or beside a bare
+  repository's folder, is in neither. A confined agent that worked there
+  before, such as Codex without `--bypass-permissions`, could leave a `git` in
+  its `node_modules/.bin`. With that folder first on `PATH`, your next
+  `mu run --task-worktree` or `mu worktrees` there ran it as you.
+  0.3.1-alpha.8 and 0.3.1-alpha.9 started git by its bare name, so they ran it
+  too. muster now passes over both folders, for every git it runs on task
+  worktrees. For the git muster runs, that covers the worktree when you run
+  `mu` in its top folder, or name that folder with `--cwd`. It doesn't cover
+  `node`: `mu` starts through `#!/usr/bin/env node`, so a `node` left there
+  runs before muster looks anything up. Run from a subfolder of a worktree,
+  the main checkout included, `mu` may still run a `git` in the top folder's
+  `node_modules/.bin`. With `--cwd` naming another folder, the one you ran
+  `mu` in is let go if it is or holds your home folder, such as `/`. An empty
+  or relative `HOME` lets nothing go. A folder let go may hold the git you
+  installed, and by default `mu run` confines no agent there
+  (`cwd_holds_config`).
+
+Affects 0.2.1 to 0.3.1-alpha.11, for `mu run --push`:
+
+- `mu run --push` pushes the agent's change from this machine. git gets
+  the GitHub App's installation token through its environment. muster
+  started that git by its bare name, found on `PATH`. A confined agent that
+  worked in the folder you run `mu` in could leave a `git` in its
+  `node_modules/.bin`. With that folder first on `PATH`, as `npx`, direnv
+  and mise put it, that git got the token. muster now finds git as it does
+  for task worktrees, and passes over the folder you run `mu` in. It lets
+  that folder go if it is or holds your home folder. When the only git is
+  in that folder, nothing is pushed (`program_in_tree`).
+
+Affects every release up to 0.3.1-alpha.11, for `mu run` and `mu tasks run` on
+any board, and for a board in a file. Since 0.3.1-alpha.8, Linux reads `/proc`
+instead of asking `ps`. Since 0.3.1-alpha.10, Windows asks no `ps`:
+
+- muster asks `ps` when a process started. `mu run` and `mu tasks run` ask it
+  for their own process on every claim, on any board. A board in a file asks
+  it whenever a lapsed claim is read, to keep the claim while its process
+  runs. Since 0.3.1-alpha.8, the worker lock that the daemon and
+  `mu workflow lock` keep asks it too. muster started `ps` by its bare name,
+  with your whole environment. A confined agent that worked in the folder you
+  run `mu` in could leave a `ps` in its `node_modules/.bin`. With that folder
+  first on `PATH`, muster ran it as you. muster now finds `ps` as it finds
+  git, and passes over that folder, unless it is or holds your home folder.
+  When the only `ps` is there, the start can't be read, and a lapsed claim
+  ends with its lease.
+
 ## 0.3.1-alpha.11
 
 ### Security

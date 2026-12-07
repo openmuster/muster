@@ -1,9 +1,10 @@
 import { spawn, execFileSync } from 'node:child_process'
-import { chmodSync, mkdirSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { delimiter, join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { board, file } from '../src/index.ts'
 import { processStart, startFromProc, startFromPs } from '../src/process.ts'
+import { programFor } from '../src/runner/program.ts'
 import { cliStart, reason, systemEnv, tempDir, WINDOWS } from './helpers.ts'
 
 /** A process of the test's own that runs until it is told to end. */
@@ -133,6 +134,73 @@ else echo 'Sa.  5 Dez. 13:11:20 2026   '; fi
     expect(startFromPs(4242)).toBe(recorded)
     expect(recorded).toBe('Sat Dec  5 04:11:20 2026')
     expect(startFromPs(4243)).toBeNull()
+  })
+
+  /** A `ps` in `bin` that notes each run in `log`, then does what `then` says. */
+  function logging(bin: string, log: string, then: string) {
+    mkdirSync(bin, { recursive: true })
+    writeFileSync(join(bin, 'ps'), `#!/bin/sh\necho "$*" >> '${log}'\n${then}\n`)
+    chmodSync(join(bin, 'ps'), 0o755)
+  }
+  const ran = (log: string) => (existsSync(log) ? readFileSync(log, 'utf8').split('\n').filter(Boolean) : [])
+
+  // An agent's `node_modules/.bin`, first on PATH in the folder mu runs in, as direnv, mise and npx put it.
+  it.skipIf(WINDOWS)('never asks a ps in the folder mu runs in: it would run as you, with your environment', () => {
+    const worked = tempDir()
+    const planted = join(worked, 'node_modules', '.bin')
+    const log = join(tempDir(), 'planted')
+    logging(planted, log, `echo 'Thu Jan  1 00:00:00 1970'`)
+    const before = process.cwd()
+    let found: string | null = null
+    let alone: string | null = 'unread'
+    try {
+      process.chdir(worked)
+      process.env.PATH = [planted, standInPs(), saved.PATH].join(delimiter)
+      found = startFromPs(4242)
+      // When the agent's is the only ps, the start can't be read.
+      process.env.PATH = planted
+      alone = startFromPs(4242)
+    } finally {
+      process.chdir(before)
+    }
+    expect(ran(log)).toEqual([])
+    expect(found).toBe('Sat Dec  5 04:11:20 2026')
+    expect(alone).toBeNull()
+  })
+
+  // Where there is a /proc, a board reads a start from there and never asks ps.
+  it.runIf(!WINDOWS && !existsSync('/proc/self/stat'))('a board in a file keeps a lapsed claim by asking your ps, never one in the folder mu runs in', async () => {
+    const real = programFor('ps', [])
+    if (!('path' in real)) throw new Error('this test needs ps on PATH')
+    const worked = tempDir()
+    const planted = join(worked, 'node_modules', '.bin')
+    const plantedLog = join(tempDir(), 'planted')
+    logging(planted, plantedLog, `exec '${real.path}' "$@"`)
+    const yours = join(tempDir(), 'bin')
+    const yoursLog = join(tempDir(), 'yours')
+    logging(yours, yoursLog, `exec '${real.path}' "$@"`)
+    const live = holder()
+    await live.started
+    const before = process.cwd()
+    try {
+      let now = Date.parse('2026-01-01T00:00:00.000Z')
+      const team = board({ backend: file({ memory: true, principal: 'local:user:ada', now: () => new Date(now) }) })
+      const { task } = await team.taskCreate({ channel: 'work', text: 't' })
+      await team.taskClaim({ id: task.id, lease: 60, pid: live.pid(), pidStart: processStart(live.pid())! })
+      now += 2 * 60_000
+      process.chdir(worked)
+      process.env.PATH = [planted, yours, saved.PATH].join(delimiter)
+      // The lease lapsed: the board asks whether the claim's process still runs, and your ps says it does.
+      expect((await team.task(task.id))?.state).toBe('claimed')
+      // When the agent's is the only ps, the start can't be read, and the claim ends with its lease.
+      process.env.PATH = planted
+      expect((await team.task(task.id))?.state).toBe('ready')
+      expect(ran(plantedLog)).toEqual([])
+      expect(ran(yoursLog)).toContain(`-o lstart= -p ${live.pid()}`)
+    } finally {
+      process.chdir(before)
+      await live.end()
+    }
   })
 })
 
