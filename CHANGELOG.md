@@ -66,11 +66,13 @@ board:
   agent set stops then. Your own token is never passed on.
 - A run with no profile is now refused before it claims
   (`agent_token_missing`): pass `--as <name>`. A token held to channels, or
-  made from another, such as one a request to join gave you, can't make the
-  agent's token. That run is refused with `agent_token_missing` too, the
-  claim given back. An `--env` or `MUSTER_AGENT_ENV` value that is your
-  token is refused before the claim (`agent_token_yours`). A board in a
-  file is unchanged.
+  made from another, such as one a request to join or `mu token exchange`
+  gave you, can't make the agent's token. That run is refused with
+  `agent_token_missing` too, the claim given back. So is a token the board
+  made without the run's mark, as a board older than this `mu` would: it
+  is revoked first. Your token in an `--env` or `MUSTER_AGENT_ENV` value,
+  or in the command after `--`, is refused before the claim
+  (`agent_token_yours`). A board in a file is unchanged.
 
 ### Added
 

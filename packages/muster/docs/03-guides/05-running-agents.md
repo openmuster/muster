@@ -69,7 +69,8 @@ Each agent `mu run` starts gets:
   Name the profile with `--as <name>`: without one the run is refused
   before it claims (`agent_token_missing`). It is refused the same way,
   after the claim is given back, when the board won't make the token, as
-  for a token held to channels or made from another. On a board in a file
+  for a token held to channels or made from another, or makes it without
+  the run's mark. On a board in a file
   there is no token, and nothing changes.
 - **Permissions on:** `--bypass-permissions` turns on the agent's own
   skip-permissions flag, and only when you pass it by name. `--sandbox`
