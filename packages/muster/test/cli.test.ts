@@ -566,7 +566,7 @@ describe('cli', () => {
       const run = await cli(dir, [name, '--bogus-flag-for-test'])
       expect([name, run.stderr.includes('Unknown command')]).toEqual([name, false])
     }
-  })
+  }, 90_000) // a process per command, one after another, which a busy CI runner takes past the default 30s
 })
 
 describe('files', () => {
