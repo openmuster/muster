@@ -54,7 +54,7 @@ import { noRunLog, readRunLog, runLogFolder, runLogs } from '../runner/transcrip
 import { agentPath, boardHost, clonesOf, hostGit, isThisMachine, liesIn, objectsOf, onlyLeftOut, originsOf, refuseEmptyPath, removeHostile, reopen, sandboxPlan, secretIn, watchHostile, worktreesOf, type AgentPath, type SandboxPlan } from '../runner/sandbox.ts'
 import { outsideAuthors } from '../runner/outside.ts'
 import { CHECK_NEEDS_TRUST, CHECK_UNAVAILABLE, NEEDS_UNVERIFIED, UNVERIFIED, UNVERIFIED_REPLY, verifyUntilDone } from '../runner/verify.ts'
-import { PROGRAM_SETTING, folded, judge, MAX_LINKS, pathFolders, pathOf, realish, runFolder } from '../runner/program.ts'
+import { PROGRAM_SETTING, folded, judge, MAX_LINKS, pathFolders, pathOf, realish, runFolder, systemProgram } from '../runner/program.ts'
 import { failIdle, idleTimeout } from '../runner/idle.ts'
 import { COMMONDIR_UNSAFE, DEFAULT_ROOT, SIBLING_ROOT, boardMark, closeTree, closedFolder, commonByShape, gitFoldersByShape, gitIn, howToDelete, howToLook, importBranch, importReason, listTrees, movedReason, movedRefs, openTreeOr, planTree, pruneTrees, refsOf, refuseHostileCommondir, refuseWritableRoot, repoOf, rootsWithoutGit, strayGit, treeFolder, type TreePlan, type TreeRow, workspaceRoot } from '../runner/worktrees.ts'
 import { resolve as resolvePath } from 'node:path'
@@ -91,6 +91,22 @@ export type Io = {
 type Module = ModulePath & { error?: Failure }
 
 type Run = { team: Board; json: boolean; io: Io; now: () => number; paint: Paint; module?: Module }
+
+/**
+ * Opens the inspector's link in your browser, with `open` found as `launchctl` is (`systemProgram`): one an agent left in the
+ * folder `mu` runs in would be handed the link, and what after its `#` lets a page act as you. When there is no other, it is said,
+ * and the link is printed already.
+ */
+function openLink(run: Run, link: string) {
+  let open: string
+  try {
+    open = systemProgram('open')
+  } catch (error) {
+    run.io.err(`warning  not opened: ${error instanceof Error ? error.message : String(error)}`)
+    return
+  }
+  spawnProcess(open, [link], { stdio: 'ignore', detached: true }).unref()
+}
 
 /** A module that didn't load, said so nobody misses it: in a log, it is the line that explains the rest. */
 function sayModuleFailed(io: Io, module: Module) {
@@ -1109,7 +1125,7 @@ const commands: Record<string, Command> = {
       const serving = await inspect({ backend: demo.backend, ...(port ? { port: Number(port) } : {}), title: 'muster demo', log: (line) => run.io.err(line) })
       run.io.out(`inspector  ${serving.link}`)
       run.io.out(`board      ${join(dir, 'main.db')}`)
-      if (!on(parsed.flags, 'no-open') && process.platform === 'darwin') spawnProcess('open', [serving.link], { stdio: 'ignore', detached: true }).unref()
+      if (!on(parsed.flags, 'no-open') && process.platform === 'darwin') openLink(run, serving.link)
       const lead = demo.as('lead')
       const step = async (name: string, what: string, play: () => Promise<unknown>) => {
         if (run.io.stop.aborted) return
@@ -1172,7 +1188,7 @@ const commands: Record<string, Command> = {
       // The part after the # is what lets a page act as you: a browser keeps it, and nothing else on this machine is told it.
       run.io.out(`inspector  ${serving.link}`)
       run.io.out('reads and writes as you; stop it with ctrl-c')
-      if (!on(parsed.flags, 'no-open') && process.platform === 'darwin') spawnProcess('open', [serving.link], { stdio: 'ignore', detached: true }).unref()
+      if (!on(parsed.flags, 'no-open') && process.platform === 'darwin') openLink(run, serving.link)
       await new Promise<void>((resolve) => (run.io.stop.aborted ? resolve() : run.io.stop.addEventListener('abort', () => resolve())))
       await serving.close()
       return 0

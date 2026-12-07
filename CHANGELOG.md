@@ -26,6 +26,17 @@ the daemon:
   outside that folder. A path that isn't absolute is now refused
   (`program_setting_invalid`).
 
+Affects every release up to 0.3.1-alpha.13 on macOS, for `mu inspect` and
+`mu demo` without `--no-open`:
+
+- Both open the inspector's link in your browser. muster started `open` by
+  its bare name, found on `PATH`, and handed it the link. The part after
+  `#` lets a page act as you. A confined agent that worked in the folder you
+  run `mu` in could leave an `open` in its `node_modules/.bin`. With that
+  folder first on `PATH`, muster ran it as you, with the link. muster now
+  finds `open` as it finds `launchctl`. When the only one is in that folder,
+  nothing is opened, and a warning says why. The link is printed as before.
+
 ### Fixed
 
 For `mu run --push` on a cloud runner:

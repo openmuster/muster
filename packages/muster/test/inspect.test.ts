@@ -12,7 +12,9 @@ import { randomBytes } from 'node:crypto'
 import { GLOBAL } from '../src/cli/args.ts'
 import { profileName } from '../src/model.ts'
 import { SPECS } from '../src/cli/main.ts'
-import { cli, tempDir } from './helpers.ts'
+import { cli, cliStart, printed, tempDir } from './helpers.ts'
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { paletteItems, searchItems } from '../src/inspect/app/palette.ts'
 import { TASK_STATES, type TaskListing } from '../src/core/tasks.ts'
 import type { Caller, Message, Permission } from '../src/model.ts'
@@ -607,4 +609,29 @@ describe('the "as" box', () => {
     }
     for (const name of ['reviewer', 'j', 'jk', 'jk?', 'Ada', 'worker-2', 'a.b_c', '-lead', '.x', '', 'a b', 'x'.repeat(64), 'x'.repeat(65), 'café', 'ada+1', 'local:user:ada']) expect(isProfile(name), name).toBe(board(name))
   })
+})
+
+describe('mu inspect on macOS', () => {
+  // `open` is macOS's; the planted one is a #!/bin/sh script.
+  it.runIf(process.platform === 'darwin')("hands the link to no open in the folder mu runs in, where an agent may have left one", async () => {
+    const dir = tempDir()
+    await cli(dir, ['post', 'dev', 'hello'])
+    // A confined agent worked in the folder mu runs in, and left an open in its node_modules/.bin, all there is on PATH.
+    const worked = tempDir()
+    const bin = join(worked, 'node_modules', '.bin')
+    mkdirSync(bin, { recursive: true })
+    const handed = join(worked, 'handed')
+    writeFileSync(join(bin, 'open'), `#!/bin/sh\necho "$@" > '${handed}'\n`, { mode: 0o755 })
+    const started = cliStart(dir, ['inspect'], { PATH: bin }, { cwd: worked })
+    try {
+      await printed(started, 'stdout', /reads and writes as you.*\n/)
+      // The planted open would have run by the time the refusal is said, or within a few seconds of it.
+      for (let tries = 0; tries < 30 && !existsSync(handed) && !started.errors().includes('not opened'); tries++) await new Promise((resolve) => setTimeout(resolve, 100))
+      expect(existsSync(handed)).toBe(false)
+      expect(started.errors()).toMatch(/warning {2}not opened: The only open on PATH is .*, in the folder mu runs in/)
+    } finally {
+      started.child.kill()
+      await started.done
+    }
+  }, 30_000)
 })
