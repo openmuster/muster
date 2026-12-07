@@ -1,9 +1,9 @@
 import { spawn, execFileSync } from 'node:child_process'
-import { chmodSync, existsSync, readdirSync, statSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, readdirSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import { spawnWorker } from '../src/daemon/runs.ts'
-import { workersDir } from '../src/daemon/worker-lock.ts'
+import { workersDir, workersOf } from '../src/daemon/worker-lock.ts'
 import { cli, tempDir, WINDOWS } from './helpers.ts'
 
 /** A process of the test's own that runs until it is told to end: what holds a lock while it runs. */
@@ -166,6 +166,31 @@ describe("a run's worker lock", () => {
       // Whatever failed, no worker of this test is left waiting.
       for (const pipe of pipes) writeFileSync(pipe, 'done\n')
       await a.end()
+    }
+  })
+
+  // Linux and containers read the start from /proc, which no PATH change takes away; Windows has no ps at all.
+  it.skipIf(WINDOWS || existsSync('/proc/self/stat'))('keeps the record of a running worker whose start it cannot read, and clears a dead one', async () => {
+    const [live, gone] = [holder(), holder()]
+    await Promise.all([live.started, gone.started])
+    const where = join(tempDir(), 'board', 'main.db')
+    const dir = workersDir(where, 'cards/card-7')
+    mkdirSync(dir, { recursive: true })
+    const record = (pid: number) => writeFileSync(join(dir, `worker-${pid}`), `${JSON.stringify({ pid, start: 'Thu Jan  1 00:00:00 1970' })}\n`)
+    const path = process.env.PATH
+    try {
+      const gonePid = gone.pid()
+      await gone.end()
+      record(live.pid())
+      record(gonePid)
+      // No ps on PATH: no start can be read from any process.
+      process.env.PATH = tempDir()
+      const found = workersOf(where, 'cards/card-7')
+      expect(found.map((each) => each.pid)).toEqual([live.pid()])
+      expect(readdirSync(dir)).toEqual([`worker-${live.pid()}`])
+    } finally {
+      process.env.PATH = path
+      await live.end()
     }
   })
 })

@@ -3,6 +3,17 @@
 What changed for people who use muster, newest first. Security fixes say which
 versions are affected.
 
+## Unreleased
+
+### Fixed
+
+- The daemon's worker lock no longer clears the record of a worker that is
+  still running when it can't read that worker's start time. That happens
+  when `ps` is missing, or when the only `ps` is one muster passes over.
+  The lock cleared such a record, and a second worker could start beside
+  the first. It now keeps the record as held, and clears it only when the
+  process has ended or its start time is read and differs.
+
 ## 0.3.1-alpha.13
 
 ### Security
