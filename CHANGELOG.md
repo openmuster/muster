@@ -70,7 +70,8 @@ For `mu run --worktree`:
 - A worktree that can't be made, such as one whose branch is there
   already, left the task claimed until its lease ran out. The task is now
   given back at once, ready for the next run.
-### Fixed
+
+For `mu daemon`:
 
 - The daemon's worker lock no longer clears the record of a worker that is
   still running when it can't read that worker's start time. That happens
