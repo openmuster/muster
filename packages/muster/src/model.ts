@@ -29,6 +29,22 @@ export type Caller = {
    * from a person. Anything else, or none, and what it writes is a person's: 0 hops.
    */
   cause?: string
+  /**
+   * The run its token was made for: the task, and the claim's epoch when the token was made. Read from the
+   * board's record of the token, never from a request, so the agent can't drop it. The policy stamps it on
+   * what the caller writes, as `data.run`, and sync holds such writes once the task's thread held untrusted text.
+   */
+  run?: RunMark
+}
+
+/** The run a token was made for, as the board stamps it on what that token writes (`data.run`). */
+export type RunMark = { task: number; epoch: number }
+
+/** A run mark as an event or a record holds it, or null for anything else. */
+export function runMarkOf(value: unknown): RunMark | null {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return null
+  const { task, epoch } = value as Record<string, unknown>
+  return Number.isSafeInteger(task) && (task as number) > 0 && Number.isSafeInteger(epoch) && (epoch as number) >= 0 ? { task: task as number, epoch: epoch as number } : null
 }
 
 /**
@@ -96,6 +112,15 @@ export const parseCause = (text: string | undefined | null): string | null => (t
  * to channels can't, whether its token or its request names it, so nobody can forge a run's marks.
  */
 export const WORKFLOWS_PROFILE = 'workflows'
+
+/**
+ * A label on a workflow run's summary, its value the request's seq. The summary quotes what the run's agents
+ * said, so sync holds it like what they wrote when the thread it answers held untrusted text.
+ */
+export const SUMMARY_LABEL = 'workflow.summary'
+
+/** Why sync held a message: a run wrote it after its task's thread held untrusted text, or it quotes such a run. */
+export const UNTRUSTED_RUN = 'untrusted_run'
 
 export type Permission = 'read' | 'post' | 'react' | 'label' | 'manage'
 

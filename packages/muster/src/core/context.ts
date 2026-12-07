@@ -30,6 +30,12 @@ export type Context = {
 
 export const byOf = (caller: Caller): By => ({ principal: caller.principal, profile: caller.profile })
 
+/**
+ * The run mark the policy stamps on what a caller writes (`data.run`): the run its token was made for, from the
+ * board's record of the token. Nothing in a request sets it or clears it. Empty for any other caller.
+ */
+export const runStamp = (caller: Caller): { run?: { task: number; epoch: number } } => (caller.run ? { run: { task: caller.run.task, epoch: caller.run.epoch } } : {})
+
 /** Whether `caller` may do `permission` in `channel`. A caller with no `can` may do everything. */
 export function allowed(caller: Caller, channel: string, permission: Permission): boolean {
   if (!caller.can) return true

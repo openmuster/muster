@@ -185,6 +185,16 @@ claimed answers `task_ready`, with the claim to run first.
 | `watch_remote` | Watchers were started on a board reached over HTTP. They run where the board's file is |
 | `unhealthy` | `GET /health` on a board whose sync can't run, such as a secret named with `env()` that isn't set. Its owner's log says what |
 | `sync_not_started` | A provider whose secrets are named with `env()` was used on its own. Give it to `board({ sync })`, which reads them when it starts |
+| `release_stale` | `mu sync release` named a revision the message is no longer at: it changed after you read it. `data.revision` is where it is now. Read it again with `mu sync held` |
+| `invalid_revision` | `mu sync release` needs `--revision <n>`, the revision `mu sync held` showed you |
+| `release_refused` | `mu sync release` came from a token held to channels, from a profile, or while your principal holds a live claim, as a run's agent does. A person releases a held message outside any run |
+
+A message sync held carries the reason it was held, in its `sync.held` event
+and in `mu sync held`. These are reasons a message waits, not refusals:
+
+| Reason | Means |
+| --- | --- |
+| `untrusted_run` | A run's agent wrote it after its task's thread held untrusted text, or it is a workflow run's summary and the thread it answers, or one of the run's task threads, held untrusted text. A person reads it and releases it with `mu sync release <id>` |
 
 ## Serving and running
 
@@ -194,6 +204,8 @@ claimed answers `task_ready`, with the claim to run first.
 | `bad_answer` | It answered with something that isn't a board's answer |
 | `port_in_use` | The port is taken |
 | `invalid_permission` | Not a permission |
+| `invalid_run` | A token's `run` isn't `{ "task": <id>, "epoch": <n> }` |
+| `run_not_held` | A run's token is made only by whoever holds the task's live claim, as the profile the token is for, at the epoch it names |
 | `body_too_large` | A request body over 36 MB, a webhook body over 1 MB, or a delivery to an inbound webhook over 256 KB |
 | `invalid_json` | A request body that isn't JSON |
 | `method_not_allowed` | Board routes take POST |
