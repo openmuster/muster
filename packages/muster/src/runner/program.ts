@@ -1,6 +1,7 @@
 import { accessSync, constants, lstatSync, readlinkSync, realpathSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, parse as parsePath, posix, resolve as resolvePath, sep, win32 } from 'node:path'
+import { Failure } from '../failure.ts'
 
 /** `path` as it really is, for one that may not exist yet: its nearest folder that does, resolved, with the rest after it. */
 export function realish(path: string): string {
@@ -227,4 +228,15 @@ export function programFor(bin: string, within: string[], options: { setting?: s
 export const runFolder = (): string[] => {
   const home = homedir()
   return [process.cwd()].filter((folder) => !(isAbsolute(home) && judge(folder, home) === 'held'))
+}
+
+/**
+ * A system program muster starts for you, such as `launchctl` or `systemctl`, by its absolute path: found on PATH as `ps` is
+ * (`startFromPs`), never in the folder this process runs in (`runFolder`), where an agent may have left one. `setting` names a
+ * variable that names it outright, by an absolute path outside that folder. A `Failure` with the refusal's kind otherwise.
+ */
+export function systemProgram(bin: string, setting: string): string {
+  const found = programFor(bin, runFolder(), { setting })
+  if ('refused' in found) throw new Failure(found.refused.kind, found.refused.kind === 'program_not_found' ? found.refused.message : `muster won't run ${bin} from where an agent can write: ${found.refused.message}`)
+  return found.path
 }

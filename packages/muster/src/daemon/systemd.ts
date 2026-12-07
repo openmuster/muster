@@ -3,6 +3,7 @@ import { chmodSync, existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { Failure } from '../failure.ts'
+import { systemProgram } from '../runner/program.ts'
 
 /** The systemd user unit that runs a board's daemon. */
 export const unitName = (board: string) => `muster-daemon-${board}.service`
@@ -50,14 +51,17 @@ WantedBy=default.target
 /** The secrets passed with --env, as systemd reads an environment file. */
 export const envFile = (secrets: Record<string, string>) => Object.entries(secrets).map(([key, text]) => `${key}=${value(text)}\n`).join('')
 
-const systemctl = (args: string[]) => execFileSync(process.env.MUSTER_SYSTEMCTL ?? 'systemctl', ['--user', ...args], { stdio: ['ignore', 'pipe', 'pipe'], encoding: 'utf8' })
+/** systemctl by its absolute path, or the one `MUSTER_SYSTEMCTL` names: never one in the folder `mu` runs in (see `systemProgram`). */
+const systemctl = (args: string[]) => execFileSync(systemProgram('systemctl', 'MUSTER_SYSTEMCTL'), ['--user', ...args], { stdio: ['ignore', 'pipe', 'pipe'], encoding: 'utf8' })
 
 /** Whether this machine has a systemd user manager to ask, and what it said when it hasn't. */
 function reachable(): void {
   try {
     systemctl(['show-environment'])
   } catch (error) {
-    const said = (error as { code?: string }).code === 'ENOENT' ? "systemctl isn't installed" : ((error as { stderr?: string }).stderr ?? '').trim() || (error as Error).message
+    // One that is only where an agent could have put it, or a MUSTER_SYSTEMCTL that isn't an absolute path, is said as itself.
+    if (error instanceof Failure && error.reason !== 'program_not_found') throw error
+    const said = (error as { code?: string }).code === 'ENOENT' || error instanceof Failure ? "systemctl isn't installed" : ((error as { stderr?: string }).stderr ?? '').trim() || (error as Error).message
     throw new Failure('no_service_manager', `This machine has no systemd user manager to install the daemon with: ${said.split('\n')[0]}`, {
       hint: 'Run mu daemon run under the supervisor you have, and treat exit 0 as "don\'t restart".',
     })

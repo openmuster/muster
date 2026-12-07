@@ -5,6 +5,25 @@ versions are affected.
 
 ## Unreleased
 
+### Security
+
+Affects every release up to 0.3.1-alpha.12 on macOS, and 0.3.1-alpha.8 to
+0.3.1-alpha.12 on Linux, for the commands that ask launchd or systemd about
+the daemon:
+
+- `mu daemon install`, `uninstall`, `status` and `reset`, and `mu doctor`,
+  start `launchctl` or `systemctl`. muster started them by their bare names,
+  found on `PATH`, with your whole environment. A confined agent that worked
+  in the folder you run `mu` in could leave one in its `node_modules/.bin`.
+  With that folder first on `PATH`, as `npx`, direnv and mise put it, muster
+  ran it as you. muster now finds both as it finds `ps`, and passes over
+  that folder, unless it is or holds your home folder. When the only one is
+  there, `mu daemon install` refuses before it writes anything
+  (`program_in_tree`). The commands that only ask say the daemon isn't
+  installed. `MUSTER_LAUNCHCTL` and `MUSTER_SYSTEMCTL` still name the
+  program outright, by an absolute path outside that folder. A path that
+  isn't absolute is now refused (`program_setting_invalid`).
+
 ### Fixed
 
 For `mu run --push` on a cloud runner:
