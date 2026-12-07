@@ -9,7 +9,7 @@ import { JUDGE_MAX_INPUT_TOKENS, JUDGE_MAX_TOKENS, JUDGE_MODEL, judgeWithModel }
 import type { Message } from '../model.ts'
 import type { JudgeInput, JudgeVerdict } from '../runner/verify.ts'
 import { duration, str, type Parsed, type Spec } from './args.ts'
-import type { Io } from './main.ts'
+import type { Io } from './context.ts'
 import { openBoard, whereOf } from './open.ts'
 
 export const JUDGE_SPEC: Spec = { value: ['model', 'max-tokens', 'max-input-tokens', 'criteria', 'key-env', 'timeout'] }

@@ -34,7 +34,7 @@ import * as systemd from '../daemon/systemd.ts'
 import { configDir } from './claims.ts'
 import { HELP, helpFor, startHelp } from './help.ts'
 import { SHELLS, completion, type Shell } from './completion.ts'
-import { PLAIN, painter, type Paint } from './colour.ts'
+import { PLAIN, painter } from './colour.ts'
 import { DOCTOR_SPEC, doctor, doctorText } from './doctor.ts'
 import { JUDGE_SPEC, judgeCommand } from './judge.ts'
 import { traceRefusal } from './refusals.ts'
@@ -71,29 +71,7 @@ import { actorId, fileName, INVISIBLE, parseCause, profileName, untrustedOf, WAK
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { homedir } from 'node:os'
 import { delimiter, dirname, isAbsolute, join, sep } from 'node:path'
-
-export type Io = {
-  out: (text: string) => void
-  err: (text: string) => void
-  stdin: () => string
-  env: NodeJS.ProcessEnv
-  /** Whether what is printed goes to a terminal, and so to a person and not a file. */
-  tty?: boolean
-  /** Whether stdout is coloured (`colourWanted`): bin.ts decides it, and nothing else sets it, so MCP output is plain. */
-  colour?: boolean
-  /** How `main` colours this command's lines; plain unless `colour` is set and the output isn't `--json`. */
-  paint?: Paint
-  /** Aborts when the process is told to stop, with the signal that said so. */
-  stop: AbortSignal
-}
-
-/**
- * The board module a command runs with. `error` is set when it didn't load, and the command went on
- * without it (`mu serve` serves the board, `mu daemon status` says so): `team` is then not its board.
- */
-type Module = ModulePath & { error?: Failure }
-
-type Run = { team: Board; json: boolean; io: Io; now: () => number; paint: Paint; module?: Module }
+import { FEED, NO_BOARD, WRITE, attach, filterOf, key, print, shell, textOf, type Command, type Io, type Module, type Run } from './context.ts'
 
 /**
  * Opens the inspector's link in your browser, with `open` found as `launchctl` is (`systemProgram`): one an agent left in the
@@ -342,38 +320,7 @@ function outages(run: Run, deadline?: number) {
   }
 }
 
-/** An argument as a shell takes it, quoted only when it has to be. */
-const shell = (arg: string) => (/^[\w@%+=:,./-]+$/.test(arg) ? arg : `'${arg.replaceAll("'", `'\\''`)}'`)
 
-function textOf(parsed: Parsed, at: number, io: Io): string {
-  const file = str(parsed.flags, 'file')
-  if (file !== undefined) return file === '-' ? io.stdin() : readFileSync(file, 'utf8')
-  const text = parsed.positionals[at]
-  if (text === undefined) throw misuse('empty_text', 'Give the text, or --file <path>.')
-  return text === '-' ? io.stdin() : text
-}
-
-const TYPES: Record<string, string> = { txt: 'text/plain', md: 'text/markdown', json: 'application/json', log: 'text/plain', png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', pdf: 'application/pdf', html: 'text/html', csv: 'text/csv', zip: 'application/zip', gz: 'application/gzip' }
-const FILE_MAX = 25 * 1024 * 1024
-
-/** Stores the files a message carries, through the board, and returns their records. */
-async function attach(run: Run, paths: string[]) {
-  if (paths.length === 0) return {}
-  if (paths.length > 10) throw new Failure('too_many_attachments', 'A message carries at most 10 files.', { hint: 'Attach the rest in another reply.' })
-  const attachments = []
-  for (const path of paths) {
-    let size: number
-    try {
-      size = statSync(path).size
-    } catch {
-      throw misuse('no_such_file', `No file at ${path}.`)
-    }
-    const name = basename(path)
-    if (size > FILE_MAX) throw new Failure('file_too_large', `${name} is over 25 MB.`, { hint: 'Compress it, or link to it.' })
-    attachments.push(await run.team.filePut({ name, type: TYPES[name.split('.').pop()!.toLowerCase()] ?? 'application/octet-stream', data: readFileSync(path).toString('base64') }))
-  }
-  return { attachments }
-}
 
 /** Where the skills that ship with muster are: beside the package once built, or at the repo's root from source. */
 function skillsDir(): string {
@@ -383,48 +330,12 @@ function skillsDir(): string {
   return found
 }
 
-const print = (run: Run, value: unknown, text: () => string): void => {
-  run.io.out(run.json ? JSON.stringify(value, null, 2) : text())
-}
 
-const filterOf = (parsed: Parsed, channelAt: number): Filter => {
-  const filter: Filter = {}
-  const channel = parsed.positionals[channelAt]
-  if (channel !== undefined) filter.channel = channel
-  const re = str(parsed.flags, 're')
-  if (re !== undefined) filter.re = id(re)
-  const labels = list(parsed.flags, 'label')
-  if (labels.length) filter.labels = labels
-  for (const key of ['by', 'mentions', 'text', 'for'] as const) {
-    const value = str(parsed.flags, key)
-    if (value !== undefined) filter[key] = value
-  }
-  const types = list(parsed.flags, 'type')
-  if (types.length) filter.types = types
-  if (on(parsed.flags, 'root')) filter.root = true
-  const kinds = list(parsed.flags, 'kind')
-  if (kinds.length) filter.kinds = kinds
-  return filter
-}
 
-const FEED: Spec = { value: ['re', 'by', 'mentions', 'text', 'for', 'after', 'timeout', 'last'], many: ['label', 'type', 'kind'], bool: ['root'] }
 
-/** A command, and how it is run. One with `board: false` reads nothing of a board's, and runs with none opened. */
-type Command = { spec: Spec; board?: false; run: (run: Run, parsed: Parsed) => Promise<number | void> }
 
-/** The board a command that opens none is given: it has no reason to touch it. */
-const NO_BOARD = new Proxy({} as Board, {
-  get(_, key) {
-    throw new Error(`This command opens no board, and read its ${String(key)}.`)
-  },
-})
 
-const WRITE: Spec = { value: ['file', 'idempotency-key', 'after', 'if-revision'], many: ['label', 'attach'], bool: ['no-sync'] }
 
-const key = (flags: Flags) => {
-  const value = str(flags, 'idempotency-key')
-  return value === undefined ? {} : { idempotencyKey: value }
-}
 
 const commands: Record<string, Command> = {
   whoami: {
