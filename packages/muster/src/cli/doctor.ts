@@ -298,10 +298,12 @@ const watchers: Check = async (context) => {
   // As the daemon check says: a service file that isn't loaded starts nothing.
   const starts = loaded ? services[manager!].startsIn(name, context.env.HOME ?? homedir(), context.env.XDG_CONFIG_HOME) : undefined
   if (starts === undefined) return ok('watchers', 'the daemon is not installed: mu daemon run starts them in the folder it runs in')
-  // Judged with the daemon's config folder: the one its service names, or else the default, whatever this shell's says.
+  // Judged with the daemon's config folder: where its service's MUSTER_CONFIG or XDG_CONFIG_HOME put it, or else the default,
+  // whatever this shell's say.
   const env = { ...context.env }
   delete env.MUSTER_CONFIG
-  if (starts.config !== undefined) env.MUSTER_CONFIG = starts.config
+  delete env.XDG_CONFIG_HOME
+  Object.assign(env, starts.env)
   const judged = found.team.watchers.map((watcher) => ({ name: watcher.name, ...context.judgeWatcher(watcher.runs, starts.folder, env) }))
   const refused = judged.filter((each) => each.judged && each.refused)
   const first = refused[0] && 'refused' in refused[0] ? refused[0].refused : undefined

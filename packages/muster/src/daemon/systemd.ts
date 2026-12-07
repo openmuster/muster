@@ -111,10 +111,10 @@ export function uninstall(options: { board: string; home?: string; xdg?: string 
 
 /**
  * Where the installed unit starts the daemon, and so its watchers' commands: its `WorkingDirectory=`, or the home folder, where a
- * user's systemd starts a unit that names none. With the `MUSTER_CONFIG` it gives the daemon, when it gives one. Undefined when
- * none is installed.
+ * user's systemd starts a unit that names none. With the `MUSTER_CONFIG` and `XDG_CONFIG_HOME` it gives the daemon, when it gives
+ * them. Undefined when none is installed.
  */
-export function startsIn(board: string, home = homedir(), xdg?: string): { folder: string; config?: string } | undefined {
+export function startsIn(board: string, home = homedir(), xdg?: string): { folder: string; env: Record<string, string> } | undefined {
   let text: string
   try {
     text = readFileSync(unitPath(board, home, xdg), 'utf8')
@@ -122,10 +122,13 @@ export function startsIn(board: string, home = homedir(), xdg?: string): { folde
     return undefined
   }
   const named = /^WorkingDirectory=(.*)$/m.exec(text)?.[1]
-  // As `quoted` wrote it: C-style escapes inside the quotes, and `%` doubled.
-  const config = /^Environment="MUSTER_CONFIG=((?:[^"\\]|\\.)*)"$/m.exec(text)?.[1]
-  const unquoted = config?.replace(/\\(.)/g, (_, char: string) => (char === 'n' ? '\n' : char)).replaceAll('%%', '%')
-  return { folder: named === undefined ? home : named.replaceAll('%%', '%'), ...(unquoted === undefined ? {} : { config: unquoted }) }
+  const env: Record<string, string> = {}
+  for (const name of ['MUSTER_CONFIG', 'XDG_CONFIG_HOME']) {
+    // As `quoted` wrote it: C-style escapes inside the quotes, and `%` doubled.
+    const value = new RegExp(`^Environment="${name}=((?:[^"\\\\]|\\\\.)*)"$`, 'm').exec(text)?.[1]
+    if (value !== undefined) env[name] = value.replace(/\\(.)/g, (_, char: string) => (char === 'n' ? '\n' : char)).replaceAll('%%', '%')
+  }
+  return { folder: named === undefined ? home : named.replaceAll('%%', '%'), env }
 }
 
 /** Starts the unit now: a clean exit leaves it stopped, so this is how it is tried again. */

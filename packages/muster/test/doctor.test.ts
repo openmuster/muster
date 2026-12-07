@@ -346,6 +346,9 @@ export default board({
         detail: `the daemon starts them in ${home}, and runner starts a confined mu run there, which is refused (cwd_holds_config): ${refusal}`,
         fix: "give that mu run --cwd <project>, or run mu daemon install again from the project's own folder, which the daemon then starts its watchers in",
       })
+      // This shell's XDG_CONFIG_HOME isn't the daemon's: judged with the service's, which names none, it is still refused. Under
+      // systemd it also says where the unit is, so only the LaunchAgent is asked with it.
+      if ('MUSTER_LAUNCHCTL' in manager) expect(await watchers({ XDG_CONFIG_HOME: join(tempDir(), 'xdg') })).toMatchObject({ ok: false })
       // The fix it gives: --cwd <project> clears it, from the same folder.
       watching(`command(['mu', 'run', '--ready', 'work', '--agent', 'codex', '--cwd', ${JSON.stringify(project)}])`)
       expect(await watchers()).toEqual({ name: 'watchers', ok: true, detail: `the daemon starts them in ${home}, and no mu run they start is refused there` })
