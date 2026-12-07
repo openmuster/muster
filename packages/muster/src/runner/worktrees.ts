@@ -4,7 +4,7 @@ import { appendFileSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { Failure, misuse } from '../failure.ts'
-import { insideAny, programFor } from './program.ts'
+import { judge, programFor } from './program.ts'
 
 /**
  * The branch a task works on: `muster/<board>/<task>`, the board by the first 8 characters of its mark.
@@ -44,12 +44,14 @@ const gitEnv = (extra: Record<string, string> = {}) => ({
  * `--cwd`, for every git they run on task worktrees (`repoOf`, `planTree`, `openTree`, `listTrees` and the rest). Nor in the
  * folder `mu` runs in. In either, a confined agent may have worked: a linked worktree outside the repository's top folder, or one
  * of a bare repository, isn't the repository's own folder, and tools such as npx, direnv and mise put its `node_modules/.bin`
- * first on PATH. The folder `mu` runs in is let go when it is your home folder, or one that holds it, such as `/`: it holds the
- * git you installed, or every git, and `mu run` confines no agent there while it holds muster's config folder
- * (`cwd_holds_config`). See program.ts.
+ * first on PATH. The folder `mu` runs in is let go when it is your home folder, or one that holds it, such as `/`: it may hold
+ * the git you installed, or every git, and `mu run` confines no agent there while it holds muster's config folder
+ * (`cwd_holds_config`). Only when it is seen to hold it: a home folder that can't be judged lets nothing go. A `HOME` inside a
+ * folder a confined agent may write, such as `/tmp` in a container, lets that folder go too: the agent could write your
+ * shell's startup files there already. See program.ts.
  */
 const gitIn = (within: string[]) => {
-  const worked = [process.cwd()].filter((folder) => !insideAny(homedir(), [folder]))
+  const worked = [process.cwd()].filter((folder) => judge(folder, homedir()) !== 'held')
   const found = programFor('git', [...within, ...worked])
   if ('refused' in found) throw new Failure(found.refused.kind, `muster won't run git from where an agent can write: ${found.refused.message}`)
   return found.path
@@ -72,10 +74,11 @@ const tryGit = (cwd: string, args: string[], also: string[] = []): string | null
  * process's own reaches git. Nor is your global or system config read, as for task clones: `SAFE` doesn't turn off a filter it
  * names, which runs here, and it may include a file in the board's folder. A filter such as Git LFS's could also take where to
  * fetch from the branch checked out (`.lfsconfig`), which an agent may have written. So a filter set only there doesn't run.
- * git is found as `gitIn` finds it, never in the repository or this process's own folder, either of which can be an agent's.
+ * git is found as `gitIn` finds it, never in the repository or this process's own folder, either of which can be an agent's:
+ * `gitIn` adds that one, and lets it go as it does for every git, when it is your home folder or holds it.
  */
 export function addWorktree(repo: string, branch: string, path: string, from?: string) {
-  run(['-C', repo, 'worktree', 'add', '-b', branch, path, ...(from ? [from] : [])], dirname(path), gitEnv(), [repo, process.cwd()])
+  run(['-C', repo, 'worktree', 'add', '-b', branch, path, ...(from ? [from] : [])], dirname(path), gitEnv(), [repo])
 }
 
 /** The repository's git folder: `.git`, or a bare repository's own folder. */

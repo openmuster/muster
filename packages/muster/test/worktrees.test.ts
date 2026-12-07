@@ -1237,4 +1237,37 @@ describe.skipIf(WINDOWS)("the git muster runs from a worktree outside the reposi
       expect(ran(installed).length, cwd).toBeGreaterThan(before)
     }
   })
+
+  it('from / or your home folder, mu run --worktree still makes the worktree with your git', async () => {
+    for (const where of ['/', 'home']) {
+      const dir = tempDir()
+      const at = repo(dir)
+      const installed = join(dir, 'installed.log')
+      logging(join(dir, 'git-bin'), installed)
+      const env = { PATH: [join(dir, 'git-bin'), fakes(dir).PATH].join(delimiter) }
+      await cli(dir, ['tasks', 'create', 'work', 't'])
+      // Made in a folder of its own: git runs in the folder the worktree goes in, which is passed over, and the test's holds git-bin.
+      const run = await cli(dir, ['run', '1', '--json', '--cwd', join(dir, 'trees', 'wt'), '--worktree', at, '--branch', 'task-1', '--', 'sh', '-c', 'cat >/dev/null; mu tasks complete $MUSTER_TASK done >/dev/null'], { env, cwd: where === '/' ? '/' : dir })
+      expect(run.code, `${where}: ${run.stderr}`).toBe(0)
+      expect(ran(installed).filter((line) => line.includes('worktree add')).length, where).toBe(1)
+    }
+  })
+
+  it("lets no folder go when your home folder can't be judged: mu worktrees --cwd <repo> started in the worktree passes over its git", async () => {
+    const dir = tempDir()
+    const own = repo(dir)
+    const worktree = join(dir, 'web-feature')
+    git(own, 'worktree', 'add', '-q', '-b', 'feature', worktree)
+    const planted = join(dir, 'planted.log')
+    const installed = join(dir, 'installed.log')
+    logging(join(worktree, 'node_modules', '.bin'), planted)
+    logging(join(dir, 'git-bin'), installed)
+    // A `..` after a part that isn't there: no one can say where it leads, so it isn't taken to hold the worktree.
+    const env = { HOME: [dir, 'gone', '..'].join(sep), PATH: [join(worktree, 'node_modules', '.bin'), join(dir, 'git-bin'), fakes(dir).PATH].join(delimiter) }
+    // --cwd names the repository, so only the home rule decides whether the folder mu runs in, the worktree, is passed over.
+    const listed = await cli(dir, ['worktrees', '--json', '--cwd', own], { env, cwd: worktree })
+    expect(listed.code, listed.stderr).toBe(0)
+    expect(ran(planted)).toEqual([])
+    expect(ran(installed).length).toBeGreaterThan(0)
+  })
 })
