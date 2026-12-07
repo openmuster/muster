@@ -108,7 +108,7 @@ export type LiveClaim = { principal: string; profile: string | null; epoch: numb
  * signed in with its platform's token: what it gets is the owner's own configuration, checked when it was
  * loaded, and is marked as made from another, so it makes no tokens and answers no requests to join.
  */
-export function mintToken(key: Buffer, registry: Registry, maker: { principal: string; claims: Claims | null; workload?: true; claimOf?: (task: number) => LiveClaim | null }, request: MintRequest, now: number): { token: string; record: TokenRecord } {
+export function mintToken(key: Buffer, registry: Registry, maker: { principal: string; claims: Claims | null; workload?: true; run?: RunMark | null; claimOf?: (task: number) => LiveClaim | null }, request: MintRequest, now: number): { token: string; record: TokenRecord } {
   const remote = maker.claims !== null
   const can: Record<string, Permission[]> = {}
   for (const [pattern, permissions] of Object.entries(request.can ?? {})) {
@@ -126,6 +126,8 @@ export function mintToken(key: Buffer, registry: Registry, maker: { principal: s
       throw new Failure('forbidden', "A workload's token is held to a profile and to named channels, can't manage one, and lives an hour at most.")
     }
   }
+  // A token a run's token made wouldn't carry the run's mark, so what the run wrote through it would go out unheld.
+  if (maker.run) throw new Failure('forbidden', "A run's token can't make tokens.", { hint: 'Ask whoever runs the board.' })
   if (remote) {
     const held = maker.claims!
     if (held.can || held.minted) throw new Failure('forbidden', "A token that is held to channels, or was made from another, can't make tokens.", { hint: 'Ask whoever runs the board.' })

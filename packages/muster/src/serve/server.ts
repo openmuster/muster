@@ -484,6 +484,8 @@ export function createHandler(options: ServeOptions) {
         if (req.method !== 'POST') throw misuse('method_not_allowed', 'Board routes take POST.')
         const held = claimsOf(req)
         if (held.can || held.minted) throw new Failure('forbidden', "A token that is held to channels, or was made from another, can't manage tokens.", { hint: 'Ask whoever runs the board.' })
+        // A run's token can't make one without its mark, through which what the run writes would go out unheld.
+        if (held.jti && tokens.run!(held.jti)) throw new Failure('forbidden', "A run's token can't manage tokens.", { hint: 'Ask whoever runs the board.' })
         const [request] = ((await bodyOf(req)) as { args?: unknown[] }).args ?? []
         const visible = () => tokens.list(now()).filter((token) => held.profile === null || token.profile === held.profile)
         if (route === 'tokenList') return send(res, 200, { ok: { tokens: visible() } })
@@ -498,7 +500,7 @@ export function createHandler(options: ServeOptions) {
         // Who holds the run's claim, read before the token is made: a run's token is made only by its holder.
         const run = runMarkOf(asked.run)
         const live = run && options.backend.liveClaim ? await options.backend.liveClaim(run.task) : null
-        return send(res, 200, { ok: mintToken(options.key, tokens, { principal: held.sub, claims: held, claimOf: () => live }, asked, now()) })
+        return send(res, 200, { ok: mintToken(options.key, tokens, { principal: held.sub, claims: held, run: held.jti ? tokens.run!(held.jti) : null, claimOf: () => live }, asked, now()) })
       }
       if (route === 'mcp' && options.mcp) {
         // A page in a browser can't hold a token, but refuse one that came from another site all the same.
@@ -559,6 +561,7 @@ export function createHandler(options: ServeOptions) {
         if (req.method !== 'POST') throw misuse('method_not_allowed', 'Board routes take POST.')
         const held = claimsOf(req)
         if (held.can || held.minted) throw new Failure('forbidden', "A token that is held to channels, or was made from another, can't answer requests to join.", { hint: 'Ask whoever runs the board.' })
+        if (held.jti && tokens.run!(held.jti)) throw new Failure('forbidden', "A run's token can't answer requests to join: the token it makes wouldn't carry the run's mark.", { hint: 'Ask whoever runs the board.' })
         const store = options.backend.joinStore?.()
         if (!store) throw new Failure('joins_closed', "This board doesn't keep requests to join.")
         const [request] = ((await bodyOf(req)) as { args?: unknown[] }).args ?? []
@@ -572,7 +575,7 @@ export function createHandler(options: ServeOptions) {
         }
         if (route === 'joinDeny') return send(res, 200, { ok: { join: store.answer(given.code, null) } })
         const join = store.pending(given.code)
-        const made = mintToken(options.key, tokens, { principal: held.sub, claims: held }, { profile: join.profile, can: given.can ?? {}, ttl: Number(given.ttl), ...(given.noSync === true ? { noSync: true } : {}) }, now())
+        const made = mintToken(options.key, tokens, { principal: held.sub, claims: held, run: held.jti ? tokens.run!(held.jti) : null }, { profile: join.profile, can: given.can ?? {}, ttl: Number(given.ttl), ...(given.noSync === true ? { noSync: true } : {}) }, now())
         return send(res, 200, { ok: { join: store.answer(join.code, made.token), record: made.record } })
       }
       if (route === 'feed' && req.method === 'GET') {

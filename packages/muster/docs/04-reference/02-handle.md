@@ -492,7 +492,9 @@ untrusted text. It is `true` unless you say `false`: see
 [Writes a run makes after reading outside text](../02-sync/01-overview.md#writes-a-run-makes-after-reading-outside-text).
 `team.backend.tokens.create({ ..., run: { task, epoch } })` makes a run's
 token: only the holder of that task's live claim makes one, as the profile
-that claimed it, at the claim's epoch (`run_not_held` otherwise).
+that claimed it, at the claim's epoch (`run_not_held` otherwise). A run's
+token can't make, list or revoke tokens, or answer a request to join
+(`forbidden`): a token it made wouldn't carry the run's mark.
 
 ### Running a module with mu
 

@@ -66,7 +66,8 @@ run by `mu run` without `--bypass-permissions`.
   with the token and stamps it on what the token writes (`data.run`). A
   cloud worker (`mu run --ready <channel> --loop --runner <name>`) makes
   each task's token this way. A cloud run of one task by ID, and a local
-  `mu run`, don't yet, so what their agents write isn't held.
+  `mu run`, don't yet, so what their agents write isn't held. A run's
+  token can't make, list or revoke tokens, or answer a request to join.
 
 ### Changed
 

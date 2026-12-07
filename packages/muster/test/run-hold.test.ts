@@ -344,4 +344,21 @@ describe('a run token', () => {
     expect(events.find((event) => event.seq === a.id)!.data.run).toEqual({ task: root, epoch: 1 })
     expect('run' in events.find((event) => event.seq === b.id)!.data).toBe(false)
   })
+
+  it("can't make another token, list or revoke tokens, or answer a request to join, so nothing it writes goes unmarked", async () => {
+    const s = await setup()
+    const { root } = await s.run()
+    // Held to a profile only, not to channels: a token like this one could make tokens before.
+    const epoch = (await s.team.task(root))!.claim!.epoch
+    const minted = await s.team.backend.tokens.create({ profile: 'claude', ttl: 3600, run: { task: root, epoch } })
+    const agent = board({ backend: http({ url: s.serving.url, token: minted.token }) })
+    expect(await reason(agent.backend.tokens.create({ profile: 'claude', can: { general: ['read', 'post'] }, ttl: 600 }))).toBe('forbidden')
+    expect(await reason(agent.backend.tokens.list())).toBe('forbidden')
+    expect(await reason(agent.backend.tokens.revoke({ id: minted.record.id }))).toBe('forbidden')
+    expect(await reason(agent.backend.joins.list())).toBe('forbidden')
+    // What it writes itself is marked and held.
+    await agent.reply({ to: root, text: 'from the run' })
+    await s.tick()
+    expect(s.posted()).toEqual([])
+  })
 })

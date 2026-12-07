@@ -143,7 +143,8 @@ thread held such text, and a person lets each message go:
   comes from a token made for the run. The board stamps the run on what the
   token writes (`run: { task, epoch }`), from its own record of the token,
   so the agent can't drop it. Releasing or completing the claim changes
-  nothing: the token stays the run's.
+  nothing: the token stays the run's. A run's token can't make another
+  token, which wouldn't carry the mark.
 - **When it is held:** the run's task thread held an untrusted message
   before the write. This is the least the board can tell: reads aren't
   logged, so outside text the agent read anywhere else doesn't count.
