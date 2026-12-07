@@ -1,0 +1,67 @@
+// The note a `mu run` refused before its claim leaves on the board. Its error goes to whoever started it: a person's terminal, or
+// the daemon's log when a watcher or workflow started it. The note is for the task's people, who see neither: it says which
+// refusal and what to do about it, in fixed words, never a path, as the refusals' own messages name this machine's folders.
+import { existsSync } from 'node:fs'
+import type { Board } from '../handle.ts'
+import { Failure } from '../failure.ts'
+import { channelScope } from '../model.ts'
+
+/**
+ * The refusals a run makes before it claims anything, and what each note says. `check_needs_trust` isn't one: a run asks it only
+ * after the claim, and holds the task, so the task says why already.
+ */
+const NOTES: Record<string, string> = {
+  path_relative: "PATH has a relative or empty entry, which names a folder a confined agent may write. Take those entries out of the PATH the run starts with, or run it with --bypass-permissions, which runs the agent unconfined.",
+  board_folder_unsafe: "the board's folder holds what muster runs or trusts outside a confined agent's sandbox. Keep the board in a folder of its own: --dir <dir> or MUSTER_DIR.",
+  program_in_tree: 'the only copy of a program muster runs is in a folder a confined agent may write. Install it elsewhere on PATH.',
+  cwd_holds_config: "the folder it works in holds muster's config folder, as a home folder does by default. Start it from the project's own folder, or give it --cwd <project>.",
+  sandbox_unavailable: "this machine can't sandbox the agent as asked. Run the same mu run by hand there to see why, or run it without --sandbox.",
+}
+
+/** How long a note stands for its reason, on its task or channel: a watcher that wakes the run again meanwhile adds none. */
+export const TRACE_WINDOW = 24 * 60 * 60 * 1000
+
+/** The label a note carries, by which the next one finds it. */
+const LABEL = 'refused'
+
+/** How long a note may take: past this, the refusal goes on without it. A board over HTTP has no timeout of its own. */
+const WAIT = 5000
+
+/** Where a run's note goes: the task it names, or the channel `--ready` names. */
+export type TraceTarget = { task?: string | undefined; ready?: string | undefined }
+
+/**
+ * Notes a refusal before the claim on the board, once a window per reason and task or channel. The writer is the run's own board,
+ * which needs no claim: on a board in a file, you; over HTTP, the run's token. It never throws and prints nothing, so the refusal
+ * reaches whoever started the run as it would have. A board in a file that isn't there yet isn't made for it; a window that can't
+ * be read posts nothing, as a note the run can't see would let a watcher it wakes add one each time.
+ */
+export async function traceRefusal(team: Board, now: number, target: TraceTarget, error: unknown): Promise<void> {
+  if (!(error instanceof Failure) || !(error.reason in NOTES)) return
+  if (team.backend.kind === 'file' && team.backend.where !== ':memory:' && !existsSync(team.backend.where)) return
+  let timer: NodeJS.Timeout | undefined
+  const late = new Promise<void>((resolve) => (timer = setTimeout(resolve, WAIT).unref()))
+  try {
+    await Promise.race([note(team, now, target, error.reason), late])
+  } catch {
+    // The refusal is what the run reports; a note that couldn't be posted changes nothing of it.
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+async function note(team: Board, now: number, target: TraceTarget, reason: string): Promise<void> {
+  const labels = [`${LABEL}=${reason}`]
+  const recent = (at: string) => now - Date.parse(at) < TRACE_WINDOW
+  if (target.task !== undefined) {
+    if (!/^#?[0-9]+$/.test(target.task)) return
+    const task = Number(target.task.replace(/^#/, ''))
+    if ((await team.readThread({ id: task, labels })).replies.some((reply) => recent(reply.at))) return
+    await team.reply({ to: task, text: `mu run didn't start on this task (${reason}): ${NOTES[reason]}`, labels: { [LABEL]: reason } })
+    return
+  }
+  if (target.ready === undefined) return
+  const channel = channelScope(target.ready).path
+  if ((await team.readChannel({ channel, labels })).threads.some((thread) => thread.message.channel === channel && recent(thread.message.at))) return
+  await team.post({ channel, text: `mu run --ready didn't take a task from this channel (${reason}): ${NOTES[reason]}`, labels: { [LABEL]: reason } })
+}

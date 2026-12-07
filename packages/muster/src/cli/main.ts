@@ -36,6 +36,7 @@ import { SHELLS, completion, type Shell } from './completion.ts'
 import { PLAIN, painter, type Paint } from './colour.ts'
 import { DOCTOR_SPEC, doctor, doctorText } from './doctor.ts'
 import { JUDGE_SPEC, judgeCommand } from './judge.ts'
+import { traceRefusal } from './refusals.ts'
 import { addSpend, type Spend } from './spend.ts'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -2604,8 +2605,22 @@ function refuseRelativePath(path: string | undefined): void {
   })
 }
 
-/** Starts an agent on a task and stays with it: renews the claim while it works, and settles what it left unsettled. */
+/**
+ * Starts an agent on a task and stays with it. A refusal before the claim, which a watcher's run would leave in the daemon's log
+ * alone, is noted on the task it names or the --ready channel (traceRefusal), and thrown as it was.
+ */
 async function runAgent(run: Run, parsed: Parsed, onKind?: (kind: string) => void, onCost?: (cost: number) => void): Promise<number> {
+  const at = { claiming: false }
+  try {
+    return await startAgent(run, parsed, at, onKind, onCost)
+  } catch (error) {
+    if (!at.claiming) await traceRefusal(run.team, run.now(), { task: parsed.positionals[0], ready: str(parsed.flags, 'ready') }, error)
+    throw error
+  }
+}
+
+/** Starts an agent on a task and stays with it: renews the claim while it works, and settles what it left unsettled. `at.claiming` is set once it goes to claim. */
+async function startAgent(run: Run, parsed: Parsed, at: { claiming: boolean }, onKind?: (kind: string) => void, onCost?: (cost: number) => void): Promise<number> {
   const named = str(parsed.flags, 'agent')
   const agent = named !== undefined ? AGENTS[named] : parsed.rest.length ? generic(parsed.rest[0]!, parsed.rest.slice(1)) : undefined
   if (!agent) throw misuse('unknown_agent', named ? `No agent "${named}".` : 'Name an agent: --agent claude, --agent codex, or a command after "--".', `Known agents: ${Object.keys(AGENTS).join(', ')}.`)
@@ -2632,7 +2647,10 @@ async function runAgent(run: Run, parsed: Parsed, onKind?: (kind: string) => voi
   // is what it finds; every git after it skips that one too (`agentFolders`).
   const planned = planTree({ on: on(parsed.flags, 'task-worktree'), cwd: resolvePath(str(parsed.flags, 'cwd') ?? process.cwd()), where, worktree: str(parsed.flags, 'worktree'), base: str(parsed.flags, 'base'), root: treeRootFlag, boardDir, also: [...(boardDir !== null ? [boardDir] : []), join(configDir(), 'claims')] })
   // Checked before the board is asked anything: starting a sandbox needs only where the board is.
-  if (where !== 'local') return runInCloud(run, parsed, where, agent)
+  if (where !== 'local') {
+    at.claiming = true
+    return runInCloud(run, parsed, where, agent)
+  }
   // Before the claim, and before muster runs any git there, in any local run whatever its flags: a hostile `commondir` in the git
   // folders of the working folder or the --worktree repository refuses it (`commondir_unsafe`, exit 2), as planTree refused one in
   // --task-worktree's repository above. One is never legitimate there (see `commonByShape`), and muster runs git there in every mode.
@@ -2710,6 +2728,7 @@ async function runAgent(run: Run, parsed: Parsed, onKind?: (kind: string) => voi
     const ready = sandboxed ? sandboxFor(run, agent, cwd, writable, roots, [...boardHost(run.io.env.MUSTER_URL), ...allowHost], caches, { git: 'git' in planGit ? planGit.git : null, within: [clones ?? cwd, ...writable], path: sandboxPath }) : undefined
     if (ready && 'secret' in ready) throw misuse('sandbox_cwd_has_secrets', `--sandbox can't open a working folder that holds your secrets (${ready.secret}).`, "Run it in the repository's folder: --cwd <repo>.")
     if (ready && 'detail' in ready) throw new Failure('sandbox_unavailable', ready.message, { hint: ready.hint, next: ready.next })
+    at.claiming = true
     return await runClaimed(run, parsed, agent, me, cwd, writable, ready?.plan, caches, { planned, idleMs, roots, unrooted, git: planGit, path: sandboxPath, folders: agentFolders }, onKind, onCost)
   } finally {
     for (const cache of caches) rmSync(cache, { recursive: true, force: true })
