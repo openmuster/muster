@@ -3,7 +3,7 @@ import { randomBytes } from 'node:crypto'
 import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { delimiter, dirname, join, sep } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { boardMark, closeTree, commonByShape, defaultRoot, gitFoldersByShape, howToDelete, howToLook, importBranch, listTrees, movedRefs, openTree, planTree, pruneTrees, refsOf, refuseWritableRoot, removeTree, repoOf, strayGit, treeFolder, unpushed, workspaceRoot } from '../src/runner/worktrees.ts'
+import { boardMark, closeTree, commonByShape, defaultRoot, gitFoldersByShape, howToDelete, howToLook, importBranch, listTrees, movedRefs, openTree, planTree, pruneTrees, refsOf, refuseWritableRoot, removeTree, repoOf, rootsWithoutGit, strayGit, treeFolder, unpushed, workspaceRoot } from '../src/runner/worktrees.ts'
 import { board, file } from '../src/index.ts'
 import { fold, tables } from '../src/store/fold.ts'
 import { openDb } from '../src/store/sqlite.ts'
@@ -687,6 +687,29 @@ describe.skipIf(WINDOWS)("a git folder's commondir, judged by its shape", () => 
     writeFileSync(join(tree, '.git'), `gitdir: ${join(at, '.git')}\n`)
     expect(gitFoldersByShape(tree)?.gitDir).toBe(join(at, '.git'))
     expect(strayGit(tree)).toBeUndefined()
+  })
+
+  it('counts the nearest .git git passes over wherever it is, as a sandboxed run from below it may have written it', () => {
+    const home = join(realpathSync(tempDir()), 'home')
+    const work = join(home, 'work')
+    mkdirSync(join(home, '.git'), { recursive: true })
+    mkdirSync(work)
+    // An empty .git above, outside the working folder: whenever it was sound, a sandboxed run here could write inside it.
+    expect(strayGit(work)).toBe(join(home, '.git'))
+    // The nearest one is the one judged: one in the working folder first.
+    mkdirSync(join(work, '.git'))
+    expect(strayGit(work)).toBe(join(work, '.git'))
+  })
+
+  it('finds the folders task worktrees went in by path: a relative root from the nearest folder up that holds .git', () => {
+    const at = repo()
+    const sub = join(at, 'sub')
+    for (const folder of [join(at, 'trees'), join(sub, 'trees'), join(sub, '.muster', 'worktrees')]) mkdirSync(folder, { recursive: true })
+    // `--worktree-root trees` from <top>/sub puts task worktrees in <top>/trees, as git takes it from the top: never <top>/sub/trees.
+    expect(rootsWithoutGit(sub, 'trees')).toEqual([join(sub, '.muster', 'worktrees'), join(at, 'trees')])
+    // With no .git on the way up, from the folder itself.
+    rmSync(join(at, '.git'), { recursive: true, force: true })
+    expect(rootsWithoutGit(sub, 'trees')).toEqual([join(sub, '.muster', 'worktrees'), join(sub, 'trees')])
   })
 
   it("refuses one anywhere git doesn't make one, or naming another folder, as a file, a folder or a link, before git runs", () => {

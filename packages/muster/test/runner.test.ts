@@ -3277,22 +3277,32 @@ describe.skipIf(WINDOWS)('mu run with outside text', () => {
   }, 30_000)
 
   // Enclosed, git walks past that .git to the repository above it, whose task worktrees aren't this one's.
-  it.each([{ where: 'on its own' }, { where: 'inside another repository' }])("is held, and --sandbox refused, when the working folder's .git is one git wouldn't take, as after its agent renamed HEAD, $where", async ({ where }) => {
+  // From a subfolder, the git folder lies outside the working folder, and the sandbox grants writes inside it, for commits.
+  it.each([{ where: 'on its own' }, { where: 'inside another repository' }, { where: 'from a subfolder, inside another repository' }])("is held, and --sandbox refused, when the working folder's .git is one git wouldn't take, as after its agent renamed HEAD, $where", async ({ where }) => {
     const dir = tempDir()
     const at = where === 'on its own' ? gitRepo(dir) : gitRepo(gitRepo(dir, 'home'))
+    const cwd = where.startsWith('from a subfolder') ? join(at, 'sub') : at
+    mkdirSync(cwd, { recursive: true })
     const { mark } = await markOf(dir)
     const board = await synced(dir)
     try {
       // A first run leaves a task's clone, which every later sandbox locks: muster finds it by asking git about the repository.
       const first = await board.task('fix the login redirect')
-      expect((await cli(dir, ['run', String(first.id), '--agent', 'claude', '--cwd', at, '--sandbox', '--task-worktree'], { env: leavesWork(dir) })).code).toBe(0)
+      expect((await cli(dir, ['run', String(first.id), '--agent', 'claude', '--cwd', cwd, '--sandbox', '--task-worktree'], { env: leavesWork(dir) })).code).toBe(0)
       expect(existsSync(treeFolder(at, mark, first.id))).toBe(true)
+      if (cwd !== at) {
+        // A sandboxed run there may write inside the repository's .git, whose folder isn't one it works in.
+        const there = await board.task('and the footer')
+        expect((await cli(dir, ['run', String(there.id), '--agent', 'claude', '--cwd', cwd, '--sandbox'], { env: notesArgs(dir) })).code).toBe(0)
+        expect(settingsOf(dir).sandbox.filesystem.allowWrite).toContain(`/${join(at, '.git')}`)
+        rmSync(join(dir, 'claude.args'))
+      }
       // Its agent, which may write the repository's .git, moves HEAD away: git then takes the folder for no repository at all.
       renameSync(join(at, '.git', 'HEAD'), join(at, '.git', 'HEAD.moved'))
       const env = notesArgs(dir)
       const made = await board.task('and the logout')
       await board.comment(made.issue, 'nico', 'please')
-      const run = await cli(dir, ['run', String(made.id), '--agent', 'claude', '--cwd', at, '--bypass-permissions'], { env })
+      const run = await cli(dir, ['run', String(made.id), '--agent', 'claude', '--cwd', cwd, '--bypass-permissions'], { env })
       expect(run.code, run.stderr).toBe(1)
       const reason = "its thread has text from gh:user:nico, and a .git in its working folder, or above it, isn't one git reads as a repository, so the agent's sandbox couldn't lock its task worktrees. Run it with --trust-external, or put that repository's HEAD back."
       expect(run.stderr).toContain(`blocked  #${made.id}  ${reason}\n         ${join(at, '.git')}\n`)
@@ -3301,12 +3311,35 @@ describe.skipIf(WINDOWS)('mu run with outside text', () => {
       // --sandbox is refused, before the claim.
       const asked = await board.task('and the signup')
       const before = await one(dir, asked.id)
-      const refused = await cli(dir, ['run', String(asked.id), '--agent', 'claude', '--cwd', at, '--sandbox', '--json'], { env })
+      const refused = await cli(dir, ['run', String(asked.id), '--agent', 'claude', '--cwd', cwd, '--sandbox', '--json'], { env })
       const error = JSON.parse(refused.stderr).error
       expect([refused.code, error.reason]).toEqual([2, 'sandbox_unavailable'])
       expect(error.message).toContain(join(at, '.git'))
       expect(await one(dir, asked.id)).toEqual(before)
       expect(existsSync(join(dir, 'claude.args'))).toBe(false)
+    } finally {
+      board.close()
+    }
+  }, 40_000)
+
+  it("refuses --sandbox under a .git git won't read, even above the working folder, and says to move it", async () => {
+    const dir = tempDir()
+    const home = join(realpathSync(dir), 'home')
+    const work = join(home, 'work')
+    mkdirSync(join(home, '.git'), { recursive: true })
+    mkdirSync(work)
+    const board = await synced(dir)
+    try {
+      // An empty .git above a working folder in no repository: muster can't tell it from a git folder an earlier sandboxed run here
+      // wrote into, so it fails closed.
+      const asked = await board.task('fix the login redirect')
+      const before = await one(dir, asked.id)
+      const refused = await cli(dir, ['run', String(asked.id), '--agent', 'claude', '--cwd', work, '--sandbox', '--json'], { env: notesArgs(dir) })
+      const error = JSON.parse(refused.stderr).error
+      expect([refused.code, error.reason]).toEqual([2, 'sandbox_unavailable'])
+      expect(error.message).toContain(join(home, '.git'))
+      expect(error.hint).toBe('Put its HEAD back if that is your repository, or move that .git away if no repository is meant there. Then run again.')
+      expect(await one(dir, asked.id)).toEqual(before)
     } finally {
       board.close()
     }

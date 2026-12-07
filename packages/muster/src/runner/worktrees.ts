@@ -315,9 +315,12 @@ export function gitFoldersByShape(cwd: string): { gitDir: string; common: string
  * The nearest `.git` from `folder` up, when it isn't the one of the repository git would take there: git won't read it as one (a
  * folder whose HEAD, objects or refs aren't what git looks for, or a file naming none), so git found no repository, or one above
  * it. A confined agent can make its working folder's `.git` one by renaming HEAD. A run that took that for "in no repository", or
- * for the repository enclosing it, would lock none of its task worktrees. Looked for from the nearest folder that is there: one
- * not made yet (`--worktree`'s first round) is in the repository above it, or in none. A `.git` muster may not look at counts.
- * Undefined when there is none on the way, or it is the repository's own, or a bare repository or git folder comes first.
+ * for the repository enclosing it, would lock none of its task worktrees. None is passed over, even outside the folders the agent
+ * works in: the nearest `.git` is the git folder a sandboxed run from below it was given to write, for its commits, whenever it was
+ * sound. So an empty `.git` left in a home folder counts too. Only the git folder as the claim found it (a follow-up) could tell
+ * the two apart. Looked for from the nearest folder that is there: one not made yet (`--worktree`'s first round) is in the
+ * repository above it, or in none. A `.git` muster may not look at counts. Undefined when there is none on the way, or it is the
+ * repository's own, or a bare repository or git folder comes first.
  */
 export function strayGit(folder: string): string | undefined {
   let at = resolve(folder)
@@ -348,13 +351,14 @@ export function strayGit(folder: string): string | undefined {
 }
 
 /**
- * The folders task worktrees go in by default, that are there in `folder`, found without git: `DEFAULT_ROOT`, `SIBLING_ROOT`, and
- * a relative `root`, each as if `folder` were the top of its repository. For a sandbox whose agent changed `.git` after an earlier
- * run made task worktrees there: removed it, or made it a file naming another repository's git folder. One muster can't look at
- * counts as there.
+ * The folders task worktrees go in by default, that are there in `folder`, found without git: `DEFAULT_ROOT` and `SIBLING_ROOT`
+ * as if `folder` were the top of its repository, and a relative `root` from the nearest folder up that holds a `.git` (else
+ * `folder`), where git would take it from. For a sandbox whose agent changed `.git` after an earlier run made task worktrees there:
+ * removed it, or made it a file naming another repository's git folder. One muster can't look at counts as there.
  */
 export function rootsWithoutGit(folder: string, root?: string): string[] {
-  return [DEFAULT_ROOT, SIBLING_ROOT, ...(root !== undefined && !isAbsolute(root) ? [root] : [])].map((one) => resolve(folder, one)).filter((one) => {
+  const named = root !== undefined && !isAbsolute(root) ? [resolve(topOf(folder), root)] : []
+  return [...[DEFAULT_ROOT, SIBLING_ROOT].map((one) => resolve(folder, one)), ...named].filter((one) => {
     try {
       lstatSync(one)
       return true
@@ -362,6 +366,22 @@ export function rootsWithoutGit(folder: string, root?: string): string[] {
       return !['ENOENT', 'ENOTDIR'].includes((error as { code?: string }).code ?? '')
     }
   })
+}
+
+/**
+ * The nearest folder from `folder` up that holds a `.git` of any kind, read or not: its repository's top, as far as a path tells.
+ * One muster can't look at counts.
+ */
+function topOf(folder: string): string {
+  for (let at = resolve(folder); ; at = dirname(at)) {
+    try {
+      lstatSync(join(at, '.git'))
+      return at
+    } catch (error) {
+      if (!['ENOENT', 'ENOTDIR'].includes((error as { code?: string }).code ?? '')) return at
+    }
+    if (dirname(at) === at) return resolve(folder)
+  }
 }
 
 /**
