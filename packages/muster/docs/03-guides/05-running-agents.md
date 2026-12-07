@@ -84,14 +84,18 @@ Each agent `mu run` starts gets:
   Windows looks in the working folder first. An entry counts as inside when
   it passes through that folder at any link on the way to where it ends. The
   agent could make a folder there a link to a folder of its own elsewhere.
-  When the only match is in there, the task is released and `mu run` says so
-  with kind `program_in_tree`.
+  An entry muster can't judge, such as one in a loop of links, is passed
+  over too. When the only match is in there, the task is released and
+  `mu run` says so with kind `program_in_tree`. A program the agent left
+  there still runs when you type its name yourself, or run `mu` from a
+  subfolder whose `PATH` holds that folder.
   Without `--bypass-permissions`, `--agent claude` and `--agent codex` refuse
   a `PATH` with a relative or empty entry before claiming anything
   (`path_relative`).
   `MUSTER_CLAUDE` and `MUSTER_CODEX` name the CLI by its absolute path
-  instead, judged the same way. A command given with a folder in it, such as
-  `./agent.sh`, is started as given.
+  instead, judged the same way: one inside, or one that can't be judged, is
+  refused with `program_in_tree`. A command given with a folder in it, such
+  as `./agent.sh`, is started as given.
 - **Not in a folder that holds muster's config folder.** Without
   `--bypass-permissions`, `--agent claude` and `--agent codex` refuse a
   working folder that is muster's config folder, holds it or lies inside it
