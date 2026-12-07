@@ -1123,8 +1123,12 @@ describe.skipIf(WINDOWS)('mu run --sandbox', () => {
     symlinkSync(join(at, 'tools'), link)
     const env = sandboxFakes(dir, [`printf '%s' "$PATH" > ${dir}/agent.path`, 'cat >/dev/null', complete, ...done])
     await cli(dir, ['tasks', 'create', 'work', 't'])
-    // --env PATH doesn't change it: muster finds what it runs for the run on the same list as the agent.
-    const run = await cli(dir, ['run', '1', '--agent', 'claude', '--cwd', at, '--sandbox', '--env', `PATH=${bin}`], { env: { ...env, PATH: [bin, outside, link, env.PATH].join(delimiter) } })
+    // --env PATH, when given, is what it starts from, in place of the run's own: there, with no Claude Code, the run couldn't start.
+    // muster finds what it runs for the run on the same list as the agent.
+    const shell = join(dir, 'shell')
+    mkdirSync(shell)
+    const given = [bin, outside, link, env.PATH].join(delimiter)
+    const run = await cli(dir, ['run', '1', '--agent', 'claude', '--cwd', at, '--sandbox', '--env', `PATH=${given}`], { env: { ...env, PATH: [shell, without('claude')].join(delimiter) } })
     expect(run.code, run.stderr).toBe(0)
     expect(readFileSync(join(dir, 'agent.path'), 'utf8')).toBe([outside, env.PATH].join(delimiter))
     expect(run.stderr).toContain(`note     the agent's PATH leaves out 2 entries, folders it may write: ${bin}, ${link}. It runs tools from them by path or through npx\n`)

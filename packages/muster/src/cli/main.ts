@@ -2754,11 +2754,11 @@ async function runAgent(run: Run, parsed: Parsed, onKind?: (kind: string) => voi
   }
   // Before the claim: a confined agent may write the folders above, and task worktrees in one would be every task's agent's to change. Bypassed, it may write anything.
   if (planned && !on(parsed.flags, 'bypass-permissions')) refuseWritableRoot(planned, writable)
-  // A sandboxed agent's PATH: the run's, without each entry in a folder the agent works in or may write (agentPath). Claude Code looks
-  // up the programs it runs outside its sandbox on it, and muster finds git, the agent's CLI and bwrap on it too: one list. Made for a
-  // bypassed run as well, which outside text may sandbox; an unsandboxed agent keeps the run's PATH.
+  // A sandboxed agent's PATH: the one --env PATH gives, or the run's, without each entry in a folder the agent works in or may write
+  // (agentPath). Claude Code looks up the programs it runs outside its sandbox on it, and muster finds git, the agent's CLI and bwrap
+  // on it too: one list. Made for a bypassed run as well, which outside text may sandbox; an unsandboxed agent keeps its PATH as given.
   const agentFolders = [cwd, ...writable, ...(clones ? [clones] : [])]
-  const sandboxPath = agentPath(pathOf(run.io.env), agentFolders)
+  const sandboxPath = agentPath(pairs(list(parsed.flags, 'env'), 'env').PATH ?? pathOf(run.io.env), agentFolders)
   // The git a sandbox's planning asks, found once by its absolute path, never in a folder the agent works in or writes: one the agent
   // left there on PATH (node_modules/.bin) would run outside the sandbox, on this round or the next. When that is the only git,
   // --sandbox is refused, before the claim; a bypassed run asks no git, and is held if outside text sandboxes it.

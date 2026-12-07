@@ -548,10 +548,10 @@ Expect these:
   them yourself when you merge.
 - **The agent's `PATH` leaves out the folders it may write.** An entry in
   one, such as `node_modules/.bin` in the working folder, is left out, and
-  so is an entry that links into one. The rest is your shell's `PATH`:
-  `--env PATH=...` doesn't change it. With nothing left, it is `/usr/bin`
-  and `/bin`. muster names the entries it left out on stderr. The agent
-  runs their tools by path, or through `npx`.
+  so is an entry that links into one. The rest is the `PATH` that
+  `--env PATH=...` gives, or your shell's. With nothing left, it is
+  `/usr/bin` and `/bin`. muster names the entries it left out on stderr.
+  The agent runs their tools by path, or through `npx`.
 - **A `mu` or agent CLI found only in such a folder refuses the run.** The
   agent could have put it there. Install muster where the agent can't
   write, with `npm install -g @openmuster/muster`. Put Claude Code or Codex
