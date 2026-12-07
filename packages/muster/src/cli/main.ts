@@ -2492,6 +2492,9 @@ async function runAgent(run: Run, parsed: Parsed, onKind?: (kind: string) => voi
     if (named !== undefined && !on(parsed.flags, 'task-worktree')) refuseConfigIn(resolvePath(str(parsed.flags, 'cwd') ?? process.cwd()), { name: 'The working folder', fix: "Run from the project's own folder, --cwd <project>" })
   }
   const planned = planTree({ on: on(parsed.flags, 'task-worktree'), cwd: resolvePath(str(parsed.flags, 'cwd') ?? process.cwd()), where, worktree: str(parsed.flags, 'worktree'), base: str(parsed.flags, 'base'), root: str(parsed.flags, 'worktree-root') ?? run.io.env.MUSTER_WORKTREE_ROOT, boardDir: boardDirOf(run) })
+  // No git muster runs for the task's worktree is found in the folder the run names: a linked worktree's lies outside the
+  // repository's folder, and an agent may have worked there (see `gitIn`).
+  const cwd = resolvePath(str(parsed.flags, 'cwd') ?? process.cwd())
   // Checked before the board is asked anything: starting a sandbox needs only where the board is.
   if (where !== 'local') return runInCloud(run, parsed, where, agent)
   // These are about a sandbox: on this machine they would do nothing, so they are refused, not ignored.
@@ -2505,11 +2508,10 @@ async function runAgent(run: Run, parsed: Parsed, onKind?: (kind: string) => voi
   if (me.mode === 'file' && !on(parsed.flags, 'bypass-permissions')) refuseHostFolder(granted[0]!, hostPaths(run, parsed, planned), pathEntries(run))
   // And the folder of the task's clone, which its agent works in, before anything is made. That needs the task's number, so the
   // folder this board's clones go in stands for it.
-  if (planned && named !== undefined && !on(parsed.flags, 'bypass-permissions')) refuseConfigIn(dirname(treeFolder(planned.repo, boardMark(me.where), 1, planned.root)), { name: "The task worktrees' folder", fix: 'Put task worktrees elsewhere, --worktree-root <dir> or MUSTER_WORKTREE_ROOT' })
+  if (planned && named !== undefined && !on(parsed.flags, 'bypass-permissions')) refuseConfigIn(dirname(treeFolder(planned.repo, boardMark(me.where), 1, planned.root, [cwd])), { name: "The task worktrees' folder", fix: 'Put task worktrees elsewhere, --worktree-root <dir> or MUSTER_WORKTREE_ROOT' })
   for (const folder of granted) mkdirSync(folder, { recursive: true, mode: 0o700 })
   // Before the claim: a confined agent that could write where task worktrees go could change another task's.
-  if (planned && !on(parsed.flags, 'bypass-permissions')) refuseWritableRoot(planned, granted)
-  const cwd = resolvePath(str(parsed.flags, 'cwd') ?? process.cwd())
+  if (planned && !on(parsed.flags, 'bypass-permissions')) refuseWritableRoot(planned, granted, [cwd])
   const worktree = str(parsed.flags, 'worktree')
   const verifier = newVerifier()
   // For a task workspace, the import is part of finishing: the agent's `complete` leaves the task verifying until it is in.
@@ -2525,20 +2527,20 @@ async function runAgent(run: Run, parsed: Parsed, onKind?: (kind: string) => voi
     return 1
   }
   // A task worktree of its own, made or picked up after the claim, so two runs never make one for one task.
-  const tree = planned ? await openTreeOr(planned, task, me.where, { hold: (reason, detail) => heldTree(run, me, task, token, reason, detail), release: () => run.team.taskRelease({ id: task, token }).then(() => dropClaim(me, task)) }) : null
+  const tree = planned ? await openTreeOr(planned, task, me.where, { hold: (reason, detail) => heldTree(run, me, task, token, reason, detail), release: () => run.team.taskRelease({ id: task, token }).then(() => dropClaim(me, task)) }, [cwd]) : null
   if (tree === false) return 1
   const at = tree?.path ?? cwd
   // What the run must leave as it was, compared after each run of the agent and before each check and verdict,
   // whatever the agent's own sandbox allowed; then the branch is brought in from the clone, its objects checked.
   // Once either fails, the task is held, and nothing more is answered.
-  const refsBefore = tree && planned ? refsOf(planned.repo) : null
+  const refsBefore = tree && planned ? refsOf(planned.repo, [cwd]) : null
   let moved = false
   // Whether this runner gave the task the passing verdict it owes it, its check's or its import's. A task with
   // either that is completed otherwise was completed past them, and one whose claim was lost may be anyone's:
   // its branch is not brought in.
   let passed = false
   const pastUs = async () => !passed && (lost || (await run.team.task(task).then((now) => now?.state === 'completed', () => false)))
-  const refsMoved = async () => (moved ||= refsBefore && tree && planned ? (await heldRefs(run, me, task, token, movedRefs(planned.repo, refsBefore))) || (!(await pastUs()) && (await heldImport(run, me, task, token, () => importBranch(planned.repo, tree)))) : false)
+  const refsMoved = async () => (moved ||= refsBefore && tree && planned ? (await heldRefs(run, me, task, token, movedRefs(planned.repo, refsBefore, [cwd]))) || (!(await pastUs()) && (await heldImport(run, me, task, token, () => importBranch(planned.repo, tree, [cwd])))) : false)
   const leaseS = (Date.parse(claimed.task.claim!.until) - Date.now()) / 1000
   const env: Record<string, string> = { MUSTER_TASK: String(task), ...(me.profile ? { MUSTER_PROFILE: me.profile } : {}), ...pairs(list(parsed.flags, 'env'), 'env') }
   // With the board's address goes what its owner said of the network it is on, or the agent's own mu would refuse it,
@@ -2660,7 +2662,7 @@ async function runAgent(run: Run, parsed: Parsed, onKind?: (kind: string) => voi
     outcome = await settle().catch(() => 'unsettled')
   }
   if (tree && planned && !lost) {
-    const closed = closeTree(planned.repo, tree, outcome === 'completed' && !moved)
+    const closed = closeTree(planned.repo, tree, outcome === 'completed' && !moved, [cwd])
     if (closed.detail) run.io.err(`warning  #${task}  ${redact(closed.detail)}`)
     await run.team.reply({ to: task, text: closed.text }).catch(() => {})
   }
@@ -2728,15 +2730,17 @@ async function worktreesCommand(run: Run, parsed: Parsed) {
   const verb = parsed.positionals[0]
   if (verb !== undefined && verb !== 'prune') throw misuse('unknown_command', `Unknown worktrees command "${verb}".`, 'mu worktrees lists them; mu worktrees prune removes those of tasks that are over.')
   if (verb === undefined && (on(parsed.flags, 'force') || on(parsed.flags, 'include-gone'))) throw misuse('invalid_args', '--force and --include-gone are for mu worktrees prune.')
-  const repo = repoOf(resolvePath(str(parsed.flags, 'cwd') ?? process.cwd()))
-  const root = workspaceRoot({ repo, boardDir: boardDirOf(run), root: str(parsed.flags, 'worktree-root') ?? run.io.env.MUSTER_WORKTREE_ROOT })
+  const cwd = resolvePath(str(parsed.flags, 'cwd') ?? process.cwd())
+  const repo = repoOf(cwd)
+  // No git after it is found in the folder named either: a linked worktree's lies outside the repository's folder (see `gitIn`).
+  const root = workspaceRoot({ repo, boardDir: boardDirOf(run), root: str(parsed.flags, 'worktree-root') ?? run.io.env.MUSTER_WORKTREE_ROOT, also: [cwd] })
   // Only this board's worktrees are looked up: another board's task 12 is not this one's. A lookup that fails is unknown, and kept.
   const mark = boardMark(run.team.backend.where)
   const state = async (row: TreeRow) => (row.board !== mark ? 'other board' : run.team.task(row.task).then((task) => task?.state ?? 'gone', (error: { reason?: string }) => (error.reason === 'not_found' ? 'gone' : 'unknown')))
-  const rows = await Promise.all(listTrees(repo, root).map(async (row) => ({ ...row, state: await state(row) })))
+  const rows = await Promise.all(listTrees(repo, root, [cwd]).map(async (row) => ({ ...row, state: await state(row) })))
   const line = (row: (typeof rows)[number]) => `#${row.task}  ${row.state}  ${row.branch ?? 'no branch'}${row.changes ? `  ${row.changes} uncommitted` : ''}${row.unimported ? `  ${row.unimported} unimported` : ''}${row.unpushed ? `  ${row.unpushed} unpushed` : ''}  ${row.path}`
   if (verb === undefined) return print(run, { repo, worktrees: rows }, () => (rows.length ? rows.map(line).join('\n') : `no task worktrees in ${repo}`))
-  const pruned = pruneTrees(repo, rows, { board: run.team.backend.where, force: on(parsed.flags, 'force'), gone: on(parsed.flags, 'include-gone') })
+  const pruned = pruneTrees(repo, rows, { board: run.team.backend.where, force: on(parsed.flags, 'force'), gone: on(parsed.flags, 'include-gone') }, [cwd])
   print(run, { repo, pruned: pruned.map((row) => (row.detail ? { ...row, detail: redact(row.detail) } : row)) }, () => (pruned.length ? pruned.map((row) => `${row.removed ? 'removed' : 'kept   '}  ${line(row)}${row.why ? `\n         ${row.why}` : ''}${row.detail ? `\n         ${redact(row.detail).split('\n')[0]}` : ''}`).join('\n') : `no task worktrees in ${repo}`))
 }
 
