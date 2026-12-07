@@ -7,6 +7,7 @@ import { keepSecret, redact } from '../config/redact.ts'
 import { Failure } from '../failure.ts'
 import type { VercelRule } from './cloud.ts'
 import { githubApp, installationToken } from './github-app.ts'
+import { gitIn } from './worktrees.ts'
 
 /** A repository on github.com, as `owner/name`, from its HTTPS clone address. Null when it isn't one. */
 export function githubRepo(url: string): { owner: string; name: string; slug: string } | null {
@@ -215,6 +216,8 @@ export async function pushBundle(options: { repo: { slug: string }; token: strin
   if (!/^mu\/task-\d+$/.test(options.branch)) throw new Failure('push_failed', `${options.branch} isn't a branch mu run pushes.`)
   if (options.bundle.length > BUNDLE_MAX) throw new Failure('push_failed', `The agent's changes are over ${BUNDLE_MAX / 1024 / 1024} MB as a bundle: nothing was pushed.`)
   keepSecret(options.token)
+  // git by its absolute path, never one in the folder mu runs in: an agent may have left one there, and it would get the token.
+  const bin = gitIn([])
   const dir = await mkdtemp(join(tmpdir(), 'mu-push-'))
   const remote = options.remote ?? `https://github.com/${options.repo.slug}.git`
   const env = {
@@ -227,7 +230,7 @@ export async function pushBundle(options: { repo: { slug: string }; token: strin
     GIT_CONFIG_KEY_0: 'http.https://github.com/.extraheader',
     GIT_CONFIG_VALUE_0: `AUTHORIZATION: basic ${Buffer.from(`x-access-token:${options.token}`).toString('base64')}`,
   }
-  const git = (...args: string[]) => run('git', ['-C', dir, ...args], { env, maxBuffer: 16 * 1024 * 1024, timeout: 120_000 })
+  const git = (...args: string[]) => run(bin, ['-C', dir, ...args], { env, maxBuffer: 16 * 1024 * 1024, timeout: 120_000 })
   try {
     await git('init', '-q', '--bare')
     await git('fetch', '-q', '--depth=1', '--end-of-options', remote, options.base)
@@ -245,7 +248,7 @@ export async function pushBundle(options: { repo: { slug: string }; token: strin
     // Which of `paths` are files in the pushed commit, read here, from what was pushed: no call to GitHub.
     const files = new Set<string>()
     if (options.paths?.length) {
-      const listed = await run('git', ['-C', dir, 'ls-tree', '-r', '-z', '--name-only', 'refs/mu/head', '--', ...options.paths], { env: { ...env, GIT_LITERAL_PATHSPECS: '1' }, maxBuffer: 16 * 1024 * 1024, timeout: 120_000 }).catch(() => null)
+      const listed = await run(bin, ['-C', dir, 'ls-tree', '-r', '-z', '--name-only', 'refs/mu/head', '--', ...options.paths], { env: { ...env, GIT_LITERAL_PATHSPECS: '1' }, maxBuffer: 16 * 1024 * 1024, timeout: 120_000 }).catch(() => null)
       const wanted = new Set(options.paths)
       for (const path of listed?.stdout.split('\0') ?? []) if (wanted.has(path)) files.add(path)
     }
