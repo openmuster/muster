@@ -327,6 +327,27 @@ describe('task worktrees', () => {
     expect(movedRefs(at, before)).toEqual([`refs/heads/${tree.branch}`])
   })
 
+  // A run's plan finds the repository, the commit a task's branch starts from and where task worktrees go, before the claim. Its
+  // gits skip the folders `also` names, which a confined agent may write (the board's folder, for a run). The last of them asks only
+  // when the board has a folder and no root is named, so a git planted there, first on PATH, is the one it would find.
+  it.skipIf(WINDOWS)('planTree never runs a git in a folder `also` names, the one that finds where task worktrees go included', () => {
+    const at = repo()
+    const boardDir = join(tempDir(), 'board')
+    const bin = join(boardDir, 'bin')
+    mkdirSync(bin, { recursive: true })
+    const ran = join(dirname(at), 'planted.log')
+    writeFileSync(join(bin, 'git'), `#!/bin/sh\necho "$*" >> ${ran}\nexit 1\n`)
+    chmodSync(join(bin, 'git'), 0o755)
+    const path = process.env.PATH
+    process.env.PATH = `${bin}${delimiter}${path}`
+    try {
+      expect(planTree({ on: true, cwd: at, where: 'local', boardDir, also: [boardDir] })).toMatchObject({ root: join('.muster', 'worktrees') })
+    } finally {
+      process.env.PATH = path
+    }
+    expect(existsSync(ran) ? readFileSync(ran, 'utf8') : '').toBe('')
+  })
+
   it("the default folder is .muster/worktrees, or .muster-worktrees beside it when the board's folder would hold that", () => {
     const at = repo()
     expect(defaultRoot(at, null)).toBe(join('.muster', 'worktrees'))
