@@ -3,7 +3,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import type { Backend } from '../backend/types.ts'
 import { VERSION } from '../version.ts'
 import { cursorAhead, Failure, misuse } from '../failure.ts'
-import { parseCause, profileName, WORKFLOWS_PROFILE, type Caller, type Permission } from '../model.ts'
+import { parseCause, profileName, runMarkOf, WORKFLOWS_PROFILE, type Caller, type Permission } from '../model.ts'
 import { memoryRegistry, mintToken, PERMISSIONS, type MintRequest, type Registry } from './tokens.ts'
 import { verify, type Claims } from './token.ts'
 import { normalCode } from './joins.ts'
@@ -184,6 +184,7 @@ export function createHandler(options: ServeOptions) {
     revoked: (id) => registry().revoked(id),
     stopped: (id) => registry().stopped(id),
     list: (at) => registry().list(at),
+    run: (id) => registry().run?.(id) ?? null,
   }
   const claimsOf = (req: IncomingMessage): Claims => {
     const header = req.headers.authorization
@@ -240,7 +241,9 @@ export function createHandler(options: ServeOptions) {
     // What woke the run making the request, as its header says. The policy reads the event again, and
     // ignores one the caller can't read: the most a caller can do is leave it out, and write as a person.
     const cause = parseCause(typeof req.headers['x-muster-cause'] === 'string' ? req.headers['x-muster-cause'] : null)
-    return { principal: claims.sub, profile, ...(cause ? { cause } : {}), ...(claims.can ? { can: claims.can, meter: claims.sub.startsWith('oidc:') ? '' : (claims.jti ?? claims.profile ?? '') } : {}), ...(claims.noSync ? { noSync: true as const } : {}), ...(claims.profile ? { profileHeld: true as const } : {}), ...(claims.jti ? { token: claims.jti } : {}) }
+    // The run the token was made for, as the board recorded it: never from the request, so the agent can't drop it.
+    const run = claims.jti ? tokens.run!(claims.jti) : null
+    return { principal: claims.sub, profile, ...(cause ? { cause } : {}), ...(run ? { run } : {}), ...(claims.can ? { can: claims.can, meter: claims.sub.startsWith('oidc:') ? '' : (claims.jti ?? claims.profile ?? '') } : {}), ...(claims.noSync ? { noSync: true as const } : {}), ...(claims.profile ? { profileHeld: true as const } : {}), ...(claims.jti ? { token: claims.jti } : {}) }
   }
   /**
    * The caller the owner's `authenticate` names for a request with no token. Nobody, or a hook that fails, is
@@ -491,7 +494,11 @@ export function createHandler(options: ServeOptions) {
           feeds.revoked(id)
           return send(res, 200, { ok: { revoked: id } })
         }
-        return send(res, 200, { ok: mintToken(options.key, tokens, { principal: held.sub, claims: held }, (request ?? {}) as MintRequest, now()) })
+        const asked = (request ?? {}) as MintRequest
+        // Who holds the run's claim, read before the token is made: a run's token is made only by its holder.
+        const run = runMarkOf(asked.run)
+        const live = run && options.backend.liveClaim ? await options.backend.liveClaim(run.task) : null
+        return send(res, 200, { ok: mintToken(options.key, tokens, { principal: held.sub, claims: held, claimOf: () => live }, asked, now()) })
       }
       if (route === 'mcp' && options.mcp) {
         // A page in a browser can't hold a token, but refuse one that came from another site all the same.

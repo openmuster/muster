@@ -5,9 +5,10 @@ import { findMessage } from '../core/context.ts'
 import { readBytes } from '../core/files.ts'
 import { head } from '../core/reads.ts'
 import { holdIfEdited } from '../core/tasks.ts'
-import { LIMITS, PROGRESS, labelKey, labelValue, type By, type Untrusted } from '../model.ts'
+import { LIMITS, PROGRESS, labelKey, labelValue, type BoardEvent, type By, type Message, type Untrusted } from '../model.ts'
 import { append, toEvent } from '../store/log.ts'
 import { FILTERED, withLines } from './files.ts'
+import { holdReason, recordHold } from './holds.ts'
 import { DELIVERY_ATTEMPTS, IMPORT_ATTEMPTS, OUTAGE_MS, OUTAGE_PAUSE_MS, SEND_MS, isOutage, type Delivery, type Inbound, type Provider, type Received } from './types.ts'
 
 export type Sync = Record<string, Provider>
@@ -436,9 +437,11 @@ function importOne(ctx: Context, provider: Provider, key: string, event: Inbound
 /**
  * Sends board replies in synced threads back to their platform, where the mapping mirrors. Each
  * message goes out once: a delivery is recorded with the ID the platform gave, and after five failed
- * tries the failure is recorded on the thread and the next message goes.
+ * tries the failure is recorded on the thread and the next message goes. With `hold` (the default), a
+ * write a run made after its task's thread held untrusted text is held instead (`holdReason`), and goes
+ * out, once and as it then stands, after a person releases it: released holds go first, then the log.
  */
-export async function deliverPending(ctx: Context, sync: Sync, fetcher: typeof fetch = fetch): Promise<{ delivered: number; failed: number; stale: string[] }> {
+export async function deliverPending(ctx: Context, sync: Sync, fetcher: typeof fetch = fetch, hold = true): Promise<{ delivered: number; failed: number; stale: string[] }> {
   let delivered = 0
   let failed = 0
   const stale: string[] = []
@@ -448,18 +451,148 @@ export async function deliverPending(ctx: Context, sync: Sync, fetcher: typeof f
     const stored = ctx.db.raw.prepare("select seq from cursors where name = ? and profile = ''").get(name) as { seq: number } | undefined
     let cursor = stored?.seq ?? head(ctx)
     if (!stored) ctx.db.write(() => ctx.db.raw.prepare("insert or ignore into cursors (name, profile, seq) values (?, '', ?)").get(name, cursor))
+
+    /**
+     * Sends one message to this platform: claimed first, looked for there when a try nobody heard back from may
+     * have landed, and recorded once sent. `settle` is what else the write that records the outcome does: move
+     * the cursor past it, or end its hold. Says whether this platform's queue goes on.
+     */
+    const send = async (event: BoardEvent, message: Message, at: { place: string; isRoot: boolean; threadExternal: string | null; external: boolean }, done: () => boolean, settle: () => void): Promise<'next' | 'stop'> => {
+      // Claimed before it goes, in one write: a sender on this board that got here first is sending it, or has
+      // sent it, and this one leaves it to them. A claim older than a send can take is from a sender that died.
+      const claim = ctx.db.write(() => {
+        if (done()) return { done: true }
+        const held = ctx.db.raw.prepare('select since from sending where key = ? and seq = ?').get(key, event.seq) as { since: string } | undefined
+        if (held && Date.parse(held.since) > ctx.now().getTime() - SENDING_STALE_MS) return { held: true }
+        ctx.db.raw.prepare('insert or replace into sending (key, seq, since) values (?, ?, ?)').get(key, event.seq, ctx.now().toISOString())
+        // A claim left behind is a send whose outcome nobody knows: its sender died, or the platform never said.
+        return held ? { unsure: true } : {}
+      })
+      if ('done' in claim) return 'next'
+      // Later messages in this platform's queue wait behind it, as they wait behind a failure.
+      if ('held' in claim) return 'stop'
+      const marker = markerOf(key, event)
+      // Whether the platform may have this message already, from a try nobody heard back from.
+      let unsure = 'unsure' in claim
+      try {
+        let sent: Delivery | null = null
+        if (unsure) {
+          // Looked for before it is sent again, by the marker every try carries. A platform with no way to look
+          // isn't sent it twice: the person sees it may not have gone, and sends it again if it didn't.
+          if (!provider.find) throw new Failure('unconfirmed', 'The platform never said whether it took the message.')
+          sent = await provider.find(marker, message, { place: at.place, threadExternal: at.threadExternal }, fetcher)
+          unsure = false
+        }
+        // Text that came from another platform: this one may treat some of it as more than text.
+        sent ??= await provider.deliver(message, { place: at.place, threadExternal: at.threadExternal, external: at.external }, fetcher, (id) => readBytes(ctx, id), marker)
+        answered(ctx, key)
+        ctx.db.write(() => {
+          // Recorded and released at once: a webhook for it, imported after this, finds the link.
+          ctx.db.raw.prepare('delete from sending where key = ? and seq = ?').get(key, event.seq)
+          const now = ctx.now().toISOString()
+          append(ctx.db, { type: 'sync.delivered', by: board, channel: message.channel, thread: message.thread, data: { id: message.id, key, external: sent.external, thread: sent.thread ?? at.threadExternal, place: at.place, ...(sent.files?.length ? { files: sent.files } : {}) } }, now)
+          if (at.isRoot && sent.labels) {
+            // The labels an imported thread would have had, so a reader can't tell where a thread started.
+            const current = findMessage(ctx.db, message.id)!
+            const set: Record<string, string> = {}
+            for (const [label, value] of Object.entries({ ...sent.labels, source: key })) if (current.labels[label] !== value) set[label] = value
+            if (Object.keys(set).length) append(ctx.db, { type: 'labels.changed', by: board, channel: current.channel, thread: current.thread, data: { id: current.id, set, unset: [], before: current.labels } }, now)
+          }
+          settle()
+        })
+        delivered++
+        return 'next'
+      } catch (error) {
+        const unconfirmed = error instanceof Failure && error.reason === 'unconfirmed'
+        // A try the platform may have taken stays claimed, as from long ago: the next one looks for it first.
+        if (!unconfirmed && (unsure || mayHaveLanded(error))) ctx.db.write(() => ctx.db.raw.prepare('update sending set since = ? where key = ? and seq = ?').get(new Date(0).toISOString(), key, event.seq))
+        else ctx.db.write(() => ctx.db.raw.prepare('delete from sending where key = ? and seq = ?').get(key, event.seq))
+        failed++
+        answered(ctx, key, error)
+        // A platform that is down says nothing about this message: it waits its turn, without using a try, for a day.
+        if (isOutage(error) && !tooLong(ctx, key)) return 'stop'
+        const attempts = isOutage(error) || unconfirmed ? DELIVERY_ATTEMPTS : ((ctx.db.raw.prepare('select attempts from outbox_attempts where key = ? and seq = ?').get(key, event.seq) as { attempts: number } | undefined)?.attempts ?? 0) + 1
+        if (attempts < DELIVERY_ATTEMPTS) {
+          ctx.db.write(() => ctx.db.raw.prepare('insert into outbox_attempts (key, seq, attempts) values (?, ?, ?) on conflict (key, seq) do update set attempts = excluded.attempts').get(key, event.seq, attempts))
+          // Later messages in this platform's queue wait their turn behind it.
+          return 'stop'
+        }
+        ctx.db.write(() => {
+          ctx.db.raw.prepare('delete from sending where key = ? and seq = ?').get(key, event.seq)
+          append(ctx.db, { type: 'sync.failed', by: board, channel: message.channel, thread: message.thread, data: { id: message.id, key, error: failureOf(error) } }, ctx.now().toISOString())
+          settle()
+        })
+        return 'next'
+      }
+    }
+
+    /** Where a reply goes on this platform, or a thread started on the board: null when it doesn't go there. */
+    const placeOf = (message: Message, isRoot: boolean) => {
+      const rootLink = isRoot ? undefined : (ctx.db.raw.prepare('select external, thread_external, place from links where message = ? and key = ?').get(message.thread, key) as { external: string; thread_external: string | null; place: string | null } | undefined)
+      // A reply goes where its thread already is; a thread started on the board goes where its channel mirrors to.
+      const place = isRoot ? provider.placeFor(message.channel) : (rootLink?.place ?? null)
+      if (!place || !provider.mirrors(place) || (isRoot ? ctx.db.raw.prepare('select 1 from links where message = ? and key = ?').get(message.id, key) !== undefined : !rootLink)) return null
+      return { place, isRoot, threadExternal: isRoot ? null : (rootLink!.thread_external ?? rootLink!.external) }
+    }
+
+    // What a person released: each goes once, as its message stands now, and its hold ends with it.
+    let stopped = false
+    const released = ctx.db.raw.prepare('select seq, message, kind, at from sync_holds where key = ? and released = 1 order by seq').all(key) as { seq: number; message: number; kind: string; at: string }[]
+    for (const row of released) {
+      const message = findMessage(ctx.db, row.message)
+      const unheld = () => {
+        ctx.db.raw.prepare('delete from sending where key = ? and seq = ?').get(key, row.seq)
+        append(ctx.db, { type: 'sync.unheld', by: board, channel: message?.channel ?? null, thread: message?.thread ?? null, data: { key, seq: row.seq, id: row.message } }, ctx.now().toISOString())
+      }
+      const gone = () => ctx.db.write(() => unheld())
+      if (row.kind === 'posted') {
+        const at = message && !message.deleted ? placeOf(message, message.re === null) : null
+        if (!message || !at) {
+          gone()
+          continue
+        }
+        const event: BoardEvent = { seq: row.seq, at: row.at, type: 'message.posted', by: message.by, channel: message.channel, thread: message.thread, data: {} }
+        const still = () => ctx.db.raw.prepare('select 1 from sync_holds where key = ? and seq = ? and released = 1').get(key, row.seq) === undefined
+        if ((await send(event, message, { ...at, external: false }, still, unheld)) === 'stop') {
+          stopped = true
+          break
+        }
+        continue
+      }
+      // A change to a copy this platform has follows it there, once, with no retry: the message as it stands now.
+      const copy = ctx.db.raw.prepare('select external, place from links where message = ? and key = ?').get(row.message, key) as { external: string; place: string | null } | undefined
+      const rootCopy = message ? (ctx.db.raw.prepare('select place from links where message = ? and key = ?').get(message.thread, key) as { place: string | null } | undefined) : undefined
+      const where = copy?.place ?? rootCopy?.place ?? null
+      if (copy && where && provider.mirrors(where)) {
+        try {
+          if (row.kind === 'edited' && message && !message.deleted) await provider.update?.(copy.external, message.text, where, fetcher, { external: false })
+          else if (row.kind === 'deleted') await provider.remove?.(copy.external, where, fetcher)
+        } catch {
+          // Best effort, as any change: the board's copy is the record.
+        }
+      }
+      gone()
+    }
+    if (stopped) {
+      stale.push(...importPending(ctx, sync, key).stale)
+      continue
+    }
+
     const rows = ctx.db.raw.prepare("select * from events where seq > ? and type in ('message.posted', 'message.edited', 'message.deleted') order by seq limit 200").all(cursor) as Parameters<typeof toEvent>[0][]
     for (const row of rows) {
       const event = toEvent(row)
       const data = event.data as Record<string, any>
-      const advance = () => {
+      const advance = (held?: { reason: string; message: { id: number; channel: string; thread: number } }) => {
         cursor = event.seq
         ctx.db.write(() => {
           ctx.db.raw.prepare("update cursors set seq = ? where name = ? and profile = ''").get(cursor, name)
           // A claim left by a try nobody heard back from, for a message that no longer goes: nothing waits on it.
           ctx.db.raw.prepare('delete from sending where key = ? and seq = ?').get(key, event.seq)
+          // Held: recorded in the write that moves past it, so it is never both held and lost.
+          if (held) recordHold(ctx, key, event, held.message, held.reason)
         })
       }
+      const reason = hold ? holdReason(ctx, event) : null
       if (event.type !== 'message.posted') {
         // A change to something this platform has a copy of follows it there, once, with no retry.
         const copy = ctx.db.raw.prepare('select external, place from links where message = ? and key = ?').get(data.id, key) as { external: string; place: string | null } | undefined
@@ -467,6 +600,10 @@ export async function deliverPending(ctx: Context, sync: Sync, fetcher: typeof f
         const where = copy?.place ?? rootCopy?.place ?? null
         // A change by a caller held to the board stays on the board, like what that caller posts.
         if (copy && where && data.origin?.key !== key && !data.noSync && provider.mirrors(where)) {
+          if (reason !== null) {
+            advance({ reason, message: { id: data.id as number, channel: event.channel!, thread: event.thread! } })
+            continue
+          }
           try {
             if (event.type === 'message.edited') await provider.update?.(copy.external, String(data.text ?? ''), where, fetcher, { external: data.origin !== undefined })
             else await provider.remove?.(copy.external, where, fetcher)
@@ -478,15 +615,9 @@ export async function deliverPending(ctx: Context, sync: Sync, fetcher: typeof f
         continue
       }
       const isRoot = data.re === null
-      const rootLink = event.thread === null ? undefined : (ctx.db.raw.prepare('select external, thread_external, place from links where message = ? and key = ?').get(event.thread, key) as { external: string; thread_external: string | null; place: string | null } | undefined)
-      // A reply goes where its thread already is; a thread started on the board goes where its channel mirrors to.
-      const place = isRoot ? (event.channel === null ? null : provider.placeFor(event.channel)) : (rootLink?.place ?? null)
-      if (data.origin?.key === key || data.noSync || !place || !provider.mirrors(place) || (isRoot ? rootLink !== undefined : !rootLink)) {
-        advance()
-        continue
-      }
       const message = findMessage(ctx.db, event.seq)
-      if (!message || message.deleted) {
+      const at = message && !data.noSync && data.origin?.key !== key ? placeOf(message, isRoot) : null
+      if (!message || message.deleted || !at) {
         advance()
         continue
       }
@@ -496,77 +627,19 @@ export async function deliverPending(ctx: Context, sync: Sync, fetcher: typeof f
         advance()
         continue
       }
-      // Claimed before it goes, in one write: a sender on this board that got here first is sending it, or has
-      // sent it, and this one leaves it to them. A claim older than a send can take is from a sender that died.
-      const claim = ctx.db.write(() => {
-        const done = ctx.db.raw.prepare("select seq from cursors where name = ? and profile = ''").get(name) as { seq: number } | undefined
-        if (done && done.seq >= event.seq) return { done: done.seq }
-        const held = ctx.db.raw.prepare('select since from sending where key = ? and seq = ?').get(key, event.seq) as { since: string } | undefined
-        if (held && Date.parse(held.since) > ctx.now().getTime() - SENDING_STALE_MS) return { held: true }
-        ctx.db.raw.prepare('insert or replace into sending (key, seq, since) values (?, ?, ?)').get(key, event.seq, ctx.now().toISOString())
-        // A claim left behind is a send whose outcome nobody knows: its sender died, or the platform never said.
-        return held ? { unsure: true } : {}
-      })
-      if ('done' in claim) {
-        cursor = claim.done!
+      if (reason !== null) {
+        advance({ reason, message })
         continue
       }
-      // Later messages in this platform's queue wait behind it, as they wait behind a failure.
-      if ('held' in claim) break
-      const marker = markerOf(key, event)
-      // Whether the platform may have this message already, from a try nobody heard back from.
-      let unsure = 'unsure' in claim
-      try {
-        const threadExternal = isRoot ? null : (rootLink!.thread_external ?? rootLink!.external)
-        let sent: Delivery | null = null
-        if (unsure) {
-          // Looked for before it is sent again, by the marker every try carries. A platform with no way to look
-          // isn't sent it twice: the person sees it may not have gone, and sends it again if it didn't.
-          if (!provider.find) throw new Failure('unconfirmed', 'The platform never said whether it took the message.')
-          sent = await provider.find(marker, message, { place, threadExternal }, fetcher)
-          unsure = false
-        }
-        // Text that came from another platform: this one may treat some of it as more than text.
-        sent ??= await provider.deliver(message, { place, threadExternal, external: data.origin !== undefined }, fetcher, (id) => readBytes(ctx, id), marker)
-        answered(ctx, key)
-        ctx.db.write(() => {
-          // Recorded and released at once: a webhook for it, imported after this, finds the link.
-          ctx.db.raw.prepare('delete from sending where key = ? and seq = ?').get(key, event.seq)
-          const at = ctx.now().toISOString()
-          append(ctx.db, { type: 'sync.delivered', by: board, channel: message.channel, thread: message.thread, data: { id: message.id, key, external: sent.external, thread: sent.thread ?? threadExternal, place, ...(sent.files?.length ? { files: sent.files } : {}) } }, at)
-          if (isRoot && sent.labels) {
-            // The labels an imported thread would have had, so a reader can't tell where a thread started.
-            const current = findMessage(ctx.db, message.id)!
-            const set: Record<string, string> = {}
-            for (const [name, value] of Object.entries({ ...sent.labels, source: key })) if (current.labels[name] !== value) set[name] = value
-            if (Object.keys(set).length) append(ctx.db, { type: 'labels.changed', by: board, channel: current.channel, thread: current.thread, data: { id: current.id, set, unset: [], before: current.labels } }, at)
-          }
-          ctx.db.raw.prepare("update cursors set seq = ? where name = ? and profile = ''").get(event.seq, name)
-        })
-        cursor = event.seq
-        delivered++
-      } catch (error) {
-        const unconfirmed = error instanceof Failure && error.reason === 'unconfirmed'
-        // A try the platform may have taken stays claimed, as from long ago: the next one looks for it first.
-        if (!unconfirmed && (unsure || mayHaveLanded(error))) ctx.db.write(() => ctx.db.raw.prepare('update sending set since = ? where key = ? and seq = ?').get(new Date(0).toISOString(), key, event.seq))
-        else ctx.db.write(() => ctx.db.raw.prepare('delete from sending where key = ? and seq = ?').get(key, event.seq))
-        failed++
-        answered(ctx, key, error)
-        // A platform that is down says nothing about this message: it waits its turn, without using a try, for a day.
-        if (isOutage(error) && !tooLong(ctx, key)) break
-        const attempts = isOutage(error) || unconfirmed ? DELIVERY_ATTEMPTS : ((ctx.db.raw.prepare('select attempts from outbox_attempts where key = ? and seq = ?').get(key, event.seq) as { attempts: number } | undefined)?.attempts ?? 0) + 1
-        if (attempts < DELIVERY_ATTEMPTS) {
-          ctx.db.write(() => ctx.db.raw.prepare('insert into outbox_attempts (key, seq, attempts) values (?, ?, ?) on conflict (key, seq) do update set attempts = excluded.attempts').get(key, event.seq, attempts))
-          // Later messages in this platform's queue wait their turn behind it.
-          break
-        }
-        ctx.db.write(() => {
-          ctx.db.raw.prepare('delete from sending where key = ? and seq = ?').get(key, event.seq)
-          append(ctx.db, { type: 'sync.failed', by: board, channel: message.channel, thread: message.thread, data: { id: message.id, key, error: failureOf(error) } }, ctx.now().toISOString())
-          ctx.db.raw.prepare("update cursors set seq = ? where name = ? and profile = ''").get(event.seq, name)
-        })
-        cursor = event.seq
+      const done = () => {
+        const moved = ctx.db.raw.prepare("select seq from cursors where name = ? and profile = ''").get(name) as { seq: number } | undefined
+        return moved !== undefined && moved.seq >= event.seq
       }
+      const settle = () => ctx.db.raw.prepare("update cursors set seq = ? where name = ? and profile = ''").get(event.seq, name)
+      const next = await send(event, message, { ...at, external: data.origin !== undefined }, done, settle)
+      // Another sender moved past it, or this one sent it or gave up on it: the cursor is where the board has it.
+      cursor = (ctx.db.raw.prepare("select seq from cursors where name = ? and profile = ''").get(name) as { seq: number }).seq
+      if (next === 'stop') break
     }
     // What the platform sent while it was being written to waited; its answers are recorded now.
     stale.push(...importPending(ctx, sync, key).stale)

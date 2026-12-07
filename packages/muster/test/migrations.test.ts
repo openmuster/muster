@@ -43,7 +43,20 @@ async function atTwelve(path: string) {
   team.close()
   cpSync(join(dir, 'main.db'), path)
   const raw = new DatabaseSync(path)
-  raw.exec('alter table schedules drop column cron; alter table schedules drop column tz; pragma user_version = 12')
+  raw.exec('alter table schedules drop column run; alter table schedules drop column cron; alter table schedules drop column tz; pragma user_version = 12')
+  raw.close()
+}
+
+/** A board made by this muster, taken back to version 17's tables: no run on tokens or schedules, and no sync_holds. */
+async function atSeventeen(path: string) {
+  const dir = join(path, '..', 'made17')
+  const team = board({ dir, principal: 'local:user:ada' })
+  await team.scheduleCreate({ channel: 'dev', text: 'standup', every: 3600 })
+  await team.backend.tokens.create({ profile: 'claude', can: { dev: ['read'] }, ttl: 600 })
+  team.close()
+  released(join(dir, 'main.db'), 17, ['sync_holds'])(path)
+  const raw = new DatabaseSync(path)
+  raw.exec('alter table tokens drop column run; alter table schedules drop column run')
   raw.close()
 }
 
@@ -103,6 +116,7 @@ const atSixteen = (compacted = false) => async (path: string) => {
 
 /** Every board shape this muster upgrades, by the store version it says it is at. */
 const SHAPES: [string, (path: string) => void | Promise<void>][] = [
+  ['17, before run holds', atSeventeen],
   ['16, before trust marks', atSixteen()],
   ['13, before sync outages were kept', atThirteen],
   ['12, before cron schedules', atTwelve],

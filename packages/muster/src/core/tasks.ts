@@ -421,10 +421,23 @@ function makeTask(
  * board, not by `MUSTER_TASK` on the client, which a confined agent can unset.
  */
 function fromRunNow(ctx: Context, caller: Caller): boolean {
-  if (caller.can !== undefined) return true
+  return caller.can !== undefined || holdsLiveClaim(ctx, caller.principal)
+}
+
+/** Whether a principal holds a live claim now, under any profile: a claim past its lease counts while its process is alive. */
+export function holdsLiveClaim(ctx: Context, principal: string): boolean {
   const now = ctx.now().getTime()
-  const held = ctx.db.raw.prepare("select * from tasks where state = 'claimed' and claim_principal = ?").all(caller.principal) as TaskRow[]
+  const held = ctx.db.raw.prepare("select * from tasks where state = 'claimed' and claim_principal = ?").all(principal) as TaskRow[]
   return held.some((row) => !lapsed(row, now) || kept(ctx, row, now))
+}
+
+/** Who holds a task's live claim, and at what epoch; null when nobody does. What a run's token is checked against when it is made. */
+export function liveClaim(ctx: Context, id: number): { principal: string; profile: string | null; epoch: number } | null {
+  if (!Number.isSafeInteger(id)) return null
+  const row = ctx.db.raw.prepare("select * from tasks where id = ? and state = 'claimed'").get(id) as TaskRow | undefined
+  const now = ctx.now().getTime()
+  if (!row || (lapsed(row, now) && !kept(ctx, row, now))) return null
+  return { principal: row.claim_principal!, profile: row.claim_profile, epoch: row.epoch }
 }
 
 /**

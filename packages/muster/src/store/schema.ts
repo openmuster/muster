@@ -542,6 +542,31 @@ create table if not exists sync_outages (
       }
     },
   },
+  {
+    // The run a token was made for (`run`, JSON `{ task, epoch }`), kept with the token's record, and the run a
+    // schedule was set by, so what it sends later carries the run's mark. And what sync holds back from each
+    // platform (`sync_holds`): a message, an edit or a delete a run wrote after its task's thread held untrusted
+    // text, until a person releases it. Folded from `sync.held`, `sync.released` and `sync.unheld`.
+    version: 18,
+    up: (raw) => {
+      const columnsOf = (table: string) => (raw.prepare(`pragma table_info(${table})`).all() as { name: string }[]).map((column) => column.name)
+      if (!columnsOf('tokens').includes('run')) raw.exec('alter table tokens add column run text')
+      if (!columnsOf('schedules').includes('run')) raw.exec('alter table schedules add column run text')
+      raw.exec(`
+create table if not exists sync_holds (
+  key text not null,
+  seq integer not null,
+  message integer not null,
+  kind text not null,
+  reason text not null,
+  at text not null,
+  released integer not null default 0,
+  primary key (key, seq)
+) without rowid;
+create index if not exists sync_holds_message on sync_holds (message);
+`)
+    },
+  },
 ]
 
 /** The version of the tables this muster uses: the last step's. A file with a newer one is refused. */
@@ -610,4 +635,4 @@ export async function settle(path: string, sleep: (ms: number) => Promise<void>,
 }
 
 /** The tables a fold of the log rebuilds, and a checkpoint keeps, for the fold test and for repair. */
-export const DERIVED_TABLES = ['channels', 'messages', 'actors', 'idempotency', 'tasks', 'needs', 'schedules', 'slots', 'links', 'schemas', 'budgets', 'task_holds', 'actor_channels', 'label_times'] as const
+export const DERIVED_TABLES = ['channels', 'messages', 'actors', 'idempotency', 'tasks', 'needs', 'schedules', 'slots', 'links', 'schemas', 'budgets', 'task_holds', 'actor_channels', 'label_times', 'sync_holds'] as const
