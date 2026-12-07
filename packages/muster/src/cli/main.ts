@@ -3015,7 +3015,8 @@ async function runClaimed(run: Run, parsed: Parsed, agent: Agent, me: Holder, cw
   const inRunner = Boolean(run.io.env.MUSTER_RUNNER) || run.io.env.IS_SANDBOX === '1'
   const asks = !inRunner && ((!agent.sandboxes && !trusted) || makePlan !== undefined || (bypass && !trusted))
   // Looked for too when the agent would get your token, which it never gets in a thread with outside text.
-  const authors = asks || unmade ? await outsideAuthors(run.team, task).catch(giveBack) : []
+  const looked = asks || Boolean(unmade)
+  const authors = looked ? await outsideAuthors(run.team, task).catch(giveBack) : []
   if (unmade && authors.length) return giveBack(tokenNeeded(unmade, 'its thread has text from outside the board'))
   // Outside text makes a bypassed run a sandboxed one: confined, the agent may write the board's folder, and task worktrees there would
   // be every task's agent's to change. Held before its worktree is made; the thread gets why, and this machine where.
@@ -3227,7 +3228,11 @@ async function runClaimed(run: Run, parsed: Parsed, agent: Agent, me: Holder, cw
   if (runMade) env.MUSTER_TOKEN = runMade.token
   if (minted && 'why' in minted) unmarked = minted.why
   // The board said no only now: a sandboxed run, or one whose thread has outside text, is refused as above.
-  if (minted && 'why' in minted && (sandbox !== undefined || authors.length)) return giveBack(tokenNeeded(minted.why, sandbox !== undefined ? 'the run is sandboxed' : 'its thread has text from outside the board'))
+  // Looked for now if it wasn't above, as fail-closed as there: a thread the board can't answer for refuses.
+  if (minted && 'why' in minted) {
+    if (sandbox !== undefined) return giveBack(tokenNeeded(minted.why, 'the run is sandboxed'))
+    if ((looked ? authors : await outsideAuthors(run.team, task).catch(giveBack)).length) return giveBack(tokenNeeded(minted.why, 'its thread has text from outside the board'))
+  }
   // Yours can't make one: the agent gets yours, as before, and is told so.
   if (unmarked) run.io.err(`warning  #${task}  ${unmarkedLine(unmarked)}`)
   const launch = (resume: string | undefined, again?: string) => runLocal({
