@@ -1057,8 +1057,9 @@ describe('sandboxSupport', () => {
     expect(agentPath(bin, [work])).toEqual({ path: ['/usr/bin', '/bin'].join(delimiter), left: [bin] })
     expect(agentPath('', [work])).toEqual({ path: ['/usr/bin', '/bin'].join(delimiter), left: [''] })
     expect(agentPath(undefined, [work])).toEqual({ path: ['/usr/bin', '/bin'].join(delimiter), left: [] })
-    // Those folders too only when the agent can't write them.
-    expect(agentPath(bin, [work, '/usr'])).toEqual({ path: '/bin', left: [bin] })
+    // Those folders too only when the agent can't write them. Where /usr is merged, as on Ubuntu, /bin links into /usr: left out too.
+    const real = realpathSync('/bin')
+    expect(agentPath(bin, [work, '/usr'])).toEqual({ path: real === '/usr' || real.startsWith('/usr/') ? '' : '/bin', left: [bin] })
   })
   it('has no sandbox elsewhere', () => {
     const r = sandboxSupport({ platform: 'win32' })
