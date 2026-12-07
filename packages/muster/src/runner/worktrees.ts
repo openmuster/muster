@@ -311,6 +311,35 @@ export function gitFoldersByShape(cwd: string): { gitDir: string; common: string
 }
 
 /**
+ * A `.git` from `folder` up that git wouldn't take for a repository's: a folder or file whose HEAD, objects or refs aren't what git
+ * looks for, when `gitFoldersByShape` finds no repository there. A confined agent can make its working folder's `.git` one (by
+ * renaming HEAD), and a run that took that for "in no repository" would lock none of the repository's task worktrees. Looked for
+ * from the nearest folder that is there: one not made yet (`--worktree`'s first round) is in the repository above it, or in none.
+ * A `.git` muster may not look at counts as one. Undefined when there is none on the way, or a repository after all.
+ */
+export function brokenGit(folder: string): string | undefined {
+  let at = resolve(folder)
+  while (statOf(at) === null) {
+    const up = dirname(at)
+    if (up === at) return undefined
+    at = up
+  }
+  if (gitFoldersByShape(at) !== undefined) return undefined
+  for (;;) {
+    const dotGit = join(at, '.git')
+    try {
+      lstatSync(dotGit)
+      return dotGit
+    } catch (error) {
+      if (!['ENOENT', 'ENOTDIR'].includes((error as { code?: string }).code ?? '')) return dotGit
+    }
+    const up = dirname(at)
+    if (up === at) return undefined
+    at = up
+  }
+}
+
+/**
  * Refuses, before anything is claimed, a run whose folders hold a hostile `commondir` in their git folders (see `commonByShape`):
  * each of `folders` that is a folder is judged by `gitFoldersByShape`, which throws `commondir_unsafe` (exit 2). One in no repository
  * passes.

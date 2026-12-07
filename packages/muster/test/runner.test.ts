@@ -3276,6 +3276,41 @@ describe.skipIf(WINDOWS)('mu run with outside text', () => {
     }
   }, 30_000)
 
+  it("is held, and --sandbox refused, when the working folder's .git is one git wouldn't take, as after its agent renamed HEAD", async () => {
+    const dir = tempDir()
+    const at = gitRepo(dir)
+    const { mark } = await markOf(dir)
+    const board = await synced(dir)
+    try {
+      // A first run leaves a task's clone, which every later sandbox locks: muster finds it by asking git about the repository.
+      const first = await board.task('fix the login redirect')
+      expect((await cli(dir, ['run', String(first.id), '--agent', 'claude', '--cwd', at, '--sandbox', '--task-worktree'], { env: leavesWork(dir) })).code).toBe(0)
+      expect(existsSync(treeFolder(at, mark, first.id))).toBe(true)
+      // Its agent, which may write the repository's .git, moves HEAD away: git then takes the folder for no repository at all.
+      renameSync(join(at, '.git', 'HEAD'), join(at, '.git', 'HEAD.moved'))
+      const env = notesArgs(dir)
+      const made = await board.task('and the logout')
+      await board.comment(made.issue, 'nico', 'please')
+      const run = await cli(dir, ['run', String(made.id), '--agent', 'claude', '--cwd', at, '--bypass-permissions'], { env })
+      expect(run.code, run.stderr).toBe(1)
+      const reason = "its thread has text from gh:user:nico, and a .git in its working folder, or above it, isn't one git reads as a repository, so the agent's sandbox couldn't lock its task worktrees. Run it with --trust-external, or put that repository's HEAD back."
+      expect(run.stderr).toContain(`blocked  #${made.id}  ${reason}\n         ${join(at, '.git')}\n`)
+      expect(await one(dir, made.id)).toMatchObject({ state: 'blocked', hold: { kind: 'sandbox_unavailable', reason } })
+      expect(existsSync(join(dir, 'claude.args'))).toBe(false)
+      // --sandbox is refused, before the claim.
+      const asked = await board.task('and the signup')
+      const before = await one(dir, asked.id)
+      const refused = await cli(dir, ['run', String(asked.id), '--agent', 'claude', '--cwd', at, '--sandbox', '--json'], { env })
+      const error = JSON.parse(refused.stderr).error
+      expect([refused.code, error.reason]).toEqual([2, 'sandbox_unavailable'])
+      expect(error.message).toContain(join(at, '.git'))
+      expect(await one(dir, asked.id)).toEqual(before)
+      expect(existsSync(join(dir, 'claude.args'))).toBe(false)
+    } finally {
+      board.close()
+    }
+  }, 40_000)
+
   it("is held as program_in_tree, and --sandbox refused, when --env PATH has a git but the run's own PATH has only one the agent may write", async () => {
     const dir = tempDir()
     const at = gitRepo(dir)
