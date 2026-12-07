@@ -16,9 +16,14 @@ for (const signal of ['SIGINT', 'SIGTERM'] as const) process.on(signal, () => st
 // the token it made, rather than die with them unsettled.
 process.on('SIGHUP', () => stop.abort('SIGTERM'))
 // A stderr nobody reads any more (the terminal or the parent went away) loses what is said there, and nothing
-// else: a run still stops its agent and settles its task. stdout keeps failing, so `mu tail | head` ends.
+// else: a run still stops its agent and settles its task. A closed pipe says EPIPE, a terminal that hung up EIO.
 process.stderr.on('error', (error: NodeJS.ErrnoException) => {
-  if (error.code !== 'EPIPE') throw error
+  if (error.code !== 'EPIPE' && error.code !== 'EIO') throw error
+})
+// So does a stdout whose terminal hung up, so a run stopped by the hangup still settles and revokes its token. A closed pipe
+// on stdout keeps failing, so `mu tail | head` ends.
+process.stdout.on('error', (error: NodeJS.ErrnoException) => {
+  if (error.code !== 'EIO') throw error
 })
 
 // Node 22 says on stderr, on every run, that its SQLite is experimental. That is noise for a person and
