@@ -1,9 +1,10 @@
 import { execFileSync } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
 import { appendFileSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { Failure, misuse } from '../failure.ts'
-import { programFor } from './program.ts'
+import { insideAny, programFor } from './program.ts'
 
 /**
  * The branch a task works on: `muster/<board>/<task>`, the board by the first 8 characters of its mark.
@@ -39,10 +40,15 @@ const gitEnv = (extra: Record<string, string> = {}) => ({
 /**
  * git by its absolute path, found on this process's own PATH and never in the folder it runs in: that folder is
  * the repository or a task's clone, which an agent writes, and Windows would look for a bare `git` there first.
- * `also` names more such folders: the repository, for a call in a clone. See program.ts.
+ * `also` names more such folders: the repository, for a call in a clone. Nor in the folder `mu` runs in, where a confined agent
+ * may have worked: a linked worktree outside the repository's top folder, or one of a bare repository, isn't the repository's own
+ * folder, and tools such as npx, direnv and mise put its `node_modules/.bin` first on PATH. Except your home folder, or one that
+ * holds it, such as `/`: it holds the git you installed, or every git, and `mu run` confines no agent there while it holds
+ * muster's config folder (`cwd_holds_config`). See program.ts.
  */
 const gitIn = (within: string[]) => {
-  const found = programFor('git', within)
+  const worked = [process.cwd()].filter((folder) => !insideAny(homedir(), [folder]))
+  const found = programFor('git', [...within, ...worked])
   if ('refused' in found) throw new Failure(found.refused.kind, `muster won't run git from where an agent can write: ${found.refused.message}`)
   return found.path
 }
