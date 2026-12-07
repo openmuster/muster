@@ -163,6 +163,23 @@ describe('traceRefusal', () => {
     for (const id of [first.task.id, second.task.id]) expect(traces((await team.readThread({ id })).replies)).toHaveLength(1)
   })
 
+  it('keeps each task its window however many tasks in its channel are refused: 21 tasks, 3 rounds, one note each', async () => {
+    const { team, time } = memoryBoard()
+    const ids: number[] = []
+    for (let i = 0; i < 21; i++) ids.push((await team.taskCreate({ channel: 'work', text: `t${i}` })).task.id)
+    // A --ready worker on the same channel, refused too: its note stands beside the tasks'.
+    await traceRefusal(team, time.now().getTime(), { ready: 'work' }, refusal)
+    for (let round = 0; round < 3; round++) {
+      for (const id of ids) {
+        await traceRefusal(team, time.now().getTime(), { task: String(id) }, refusal)
+        time.advance(1000)
+      }
+      await traceRefusal(team, time.now().getTime(), { ready: 'work' }, refusal)
+    }
+    for (const id of ids) expect(traces((await team.readThread({ id })).replies)).toHaveLength(1)
+    expect(traces((await team.readChannel({ channel: 'work' })).threads.map((thread) => thread.message))).toHaveLength(1)
+  })
+
   it('with --ready <channel>/ notes in that channel when its tasks are all in channels under it', async () => {
     const { team, time } = memoryBoard()
     await team.taskCreate({ channel: 'work/api', text: 't' })
