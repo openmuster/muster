@@ -495,7 +495,7 @@ describe('the daemon', () => {
     // When the agent's is the only one, none runs, and the install says why.
     const alone = await cli(dir, ['daemon', 'install', '--json'], { env: { PATH: planted }, cwd: worked })
     expect(alone.code).toBe(1)
-    expect(JSON.parse(alone.stderr).error).toMatchObject({ reason: 'program_in_tree', message: expect.stringContaining(join(planted, name)) })
+    expect(JSON.parse(alone.stderr).error).toMatchObject({ reason: 'program_in_tree', message: expect.stringMatching(new RegExp(`${join(planted, name)}, in the folder mu runs in`)), hint: expect.stringContaining('another folder') })
     expect(existsSync(join(worked, 'ran'))).toBe(false)
   })
 
@@ -515,7 +515,7 @@ describe('the daemon', () => {
       for (const verb of ['uninstall', 'status', 'reset']) {
         const ran = await cli(dir, ['daemon', verb, '--json'], { env })
         expect(ran.code, `${name} ${verb}: ${ran.stdout}`).toBe(1)
-        expect(JSON.parse(ran.stderr).error, `${name} ${verb}`).toMatchObject({ reason: 'program_setting_invalid' })
+        expect(JSON.parse(ran.stderr).error, `${name} ${verb}`).toMatchObject({ reason: 'program_setting_invalid', message: `${setting} must name ${name} by its absolute path, not "${name}".`, hint: expect.stringContaining(setting) })
       }
       expect(existsSync(at), name).toBe(true)
       expect(readFileSync(calls, 'utf8'), name).toBe(before)

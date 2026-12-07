@@ -243,12 +243,24 @@ export const runFolder = (): string[] => {
 /**
  * A system program muster starts for you, such as `launchctl` or `systemctl`, by its absolute path: found on PATH as `ps` is
  * (`startFromPs`), never in the folder this process runs in (`runFolder`), where an agent may have left one. `setting` names a
- * variable that names it outright, by an absolute path outside that folder. A `Failure` with the refusal's kind otherwise.
+ * variable that names it outright, by an absolute path outside that folder. A `Failure` with the refusal's kind otherwise, that
+ * names the folder or the setting, with what to do.
  */
-export function systemProgram(bin: string, setting: string): string {
-  const found = programFor(bin, runFolder(), { setting })
-  if ('refused' in found) throw new Failure(found.refused.kind, found.refused.kind === 'program_not_found' ? found.refused.message : `muster won't run ${bin} from where an agent can write: ${found.refused.message}`)
-  return found.path
+export function systemProgram(bin: string, setting?: string): string {
+  const within = runFolder()
+  const set = setting ? process.env[setting] : undefined
+  const instead = setting ? `, or set ${setting} to its absolute path` : ''
+  if (set) {
+    if (!isAbsolute(set)) throw new Failure('program_setting_invalid', `${setting} must name ${bin} by its absolute path, not "${set}".`, { hint: `Set ${setting} to the absolute path of ${bin}, or unset it.` })
+    const named = findProgram(set, within)
+    if (named === null) throw new Failure('program_not_found', `${setting} names ${set}, which isn't a program that can be started.`, { hint: `Set ${setting} to the absolute path of ${bin}, or unset it.` })
+    if ('inside' in named) throw new Failure('program_in_tree', `${setting} names ${set}, in the folder mu runs in, where an agent may have put it.`, { hint: `Set ${setting} to a ${bin} outside it, or run mu from another folder.` })
+    return named.found
+  }
+  const found = findProgram(bin, within)
+  if (found === null) throw new Failure('program_not_found', `${bin} isn't on PATH, outside the folder mu runs in.`, { hint: `Install ${bin}${instead}.` })
+  if ('inside' in found) throw new Failure('program_in_tree', `The only ${bin} on PATH is ${found.inside}, in the folder mu runs in, where an agent may have left it. muster won't run it.`, { hint: `Run mu from another folder${instead}.` })
+  return found.found
 }
 
 /**

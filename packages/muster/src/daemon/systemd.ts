@@ -61,7 +61,8 @@ function reachable(): void {
   } catch (error) {
     // One that is only where an agent could have put it, or a MUSTER_SYSTEMCTL that isn't an absolute path, is said as itself.
     if (error instanceof Failure && error.reason !== 'program_not_found') throw error
-    const said = (error as { code?: string }).code === 'ENOENT' || error instanceof Failure ? "systemctl isn't installed" : ((error as { stderr?: string }).stderr ?? '').trim() || (error as Error).message
+    // A MUSTER_SYSTEMCTL that names nothing says which setting was wrong; otherwise there is no systemctl.
+    const said = error instanceof Failure && process.env.MUSTER_SYSTEMCTL ? error.message : (error as { code?: string }).code === 'ENOENT' || error instanceof Failure ? "systemctl isn't installed" : ((error as { stderr?: string }).stderr ?? '').trim() || (error as Error).message
     throw new Failure('no_service_manager', `This machine has no systemd user manager to install the daemon with: ${said.split('\n')[0]}`, {
       hint: 'Run mu daemon run under the supervisor you have, and treat exit 0 as "don\'t restart".',
     })
