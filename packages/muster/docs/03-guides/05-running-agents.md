@@ -139,25 +139,27 @@ elsewhere. Run the same `mu run` yourself to see them.
 
 The note has the label `refused=<reason>`. `mu run` posts one per reason
 and task or channel in 24 hours, so a watcher that wakes the run again adds
-no more. It writes as the run's board does, without a claim: on a board in
-a file as you, and over HTTP with the run's token. On a board in a file,
+no more. Anyone who can write the thread or channel can post a message with
+that label, and no note follows for 24 hours. The refusal itself always
+reaches the run's own output.
+
+The note is written as the run's board writes, without a claim: on a board
+in a file as you, and over HTTP with the run's token. On a board in a file,
 that writes the board and its proof record, and may wait on the board's
 lock. On a board at a URL, a note that can't be posted within 5 seconds is
-given up. Either way, the run is refused with the same error and exit
-code. Anyone who can write the thread or channel can post a
-message with that label, and no note follows for 24 hours. The refusal
-itself always reaches the run's own output.
+given up. Either way, the run is refused with the same error and exit code.
 
 Installed with a [board module](../01-concepts/17-board-module.md), the
 daemon starts its watchers' commands in the folder you ran
 `mu daemon install` from. Installed without one, launchd starts it in `/`
 and systemd in your home folder. Your home folder holds muster's config
 folder by default, so a confined `mu run` started there without `--cwd` is
-refused with `cwd_holds_config`. `mu doctor` reports this in its `watchers`
-check, for each watcher whose `command([...])` is such a run. It can't read
-what a function or a shell runs, so it only says so. Give that `mu run`
-`--cwd <project>`, or install the daemon again from the project's own
-folder.
+refused with `cwd_holds_config`.
+
+`mu doctor` reports this in its `watchers` check, for each watcher whose
+`command([...])` is such a run. It can't read what a function or a shell
+runs, so it only says so. Give that `mu run` `--cwd <project>`, or install
+the daemon again from the project's own folder.
 
 The check flags only what a confined run refuses for its working folder.
 With `MUSTER_CONFIG` elsewhere, your home folder alone isn't refused, so it
