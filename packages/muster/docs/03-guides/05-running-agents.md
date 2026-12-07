@@ -70,7 +70,8 @@ Each agent `mu run` starts gets:
   Only `--sandbox` keeps the agent from your token. Without it the agent
   runs as you, and can still read your token from `mu run`'s own
   environment, or from any file of yours that holds it.
-  This needs `--as <name>` and a token of yours that can make tokens.
+  This needs a profile, `--as <name>` or `MUSTER_PROFILE`, and a token of
+  yours that can make tokens.
   Without them a plain run gives the agent your token, as before, and
   `mu run` warns that the run's writes aren't marked or held. A token held
   to channels, as a request to join or `mu token exchange` gives, can't
