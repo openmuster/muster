@@ -723,7 +723,8 @@ describe('the restart guard', () => {
     await until(() => /It tries again at \S+\. Fix it, then, to try now: mu daemon reset/.test(stderr))
     await new Promise((resolve) => setTimeout(resolve, 2500))
     expect([daemon.child.exitCode, stderr]).toEqual([null, expect.not.stringMatching(/EEXIST|ENOTDIR|trying again/)])
-    await cli(dir, ['daemon', 'reset'], { env })
+    // Windows can't run the fake launchctl, a shell script, and a reset asks it first: there, no service manager is named.
+    await cli(dir, ['daemon', 'reset'], { env: WINDOWS ? {} : env })
     // Reset, it tries: this board still can't be opened, so this start crashes, and counts.
     const ended = await daemon.done
     expect(ended.code).toBe(1)
