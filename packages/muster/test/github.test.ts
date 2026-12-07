@@ -3,12 +3,13 @@ import { claude, vercel } from '../src/index.ts'
 import { pullRequests, type PullRequest } from '@openmuster/muster'
 import type { VercelRule } from '../src/runner/cloud.ts'
 import { execFileSync } from 'node:child_process'
-import { chmodSync, existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { delimiter, join } from 'node:path'
 import type { Failure } from '../src/failure.ts'
 import { keepSecret } from '../src/config/redact.ts'
 import { BUNDLE, BUNDLE_MAX, commentOnPullRequest, gitRules, githubRepo, openPullRequest, pushBundle } from '../src/runner/github.ts'
 import { DESCRIPTION_MAX, pullDescription } from '../src/daemon/steps.ts'
+import { programFor } from '../src/runner/program.ts'
 import { tempDir, WINDOWS } from './helpers.ts'
 
 /** What Vercel Sandbox's proxy does with one request under these rules: the first that matches handles it. */
@@ -302,6 +303,58 @@ describe('GitHub in a sandbox', () => {
     const clean = tempDir()
     execFileSync('git', ['clone', '-q', remote, clean])
     expect(execFileSync('sh', ['-c', BUNDLE], { cwd: clean, encoding: 'utf8', env: { PATH: process.env.PATH, HOME: tempDir(), MU_OUT: join(tempDir(), 'x.bundle'), MU_BASE: base, MU_TITLE: 't', MU_BODY: 'b', MU_NAME: 'n', MU_EMAIL: 'n@e' } }).trim()).toBe('unchanged')
+  })
+
+  it.skipIf(WINDOWS)('pushes with your git, never one an agent left first on PATH in the folder mu runs in: it would get the token', async () => {
+    const git = (cwd: string, ...args: string[]) => execFileSync('git', ['-C', cwd, '-c', 'user.name=t', '-c', 'user.email=t@e', ...args], { encoding: 'utf8' }).trim()
+    const origin = tempDir()
+    git(origin, 'init', '-q', '-b', 'main')
+    writeFileSync(join(origin, 'a.txt'), 'one\n')
+    git(origin, 'add', '-A')
+    git(origin, 'commit', '-q', '-m', 'base')
+    const remote = join(tempDir(), 'web.git')
+    execFileSync('git', ['clone', '-q', '--bare', origin, remote])
+    const checkout = tempDir()
+    execFileSync('git', ['clone', '-q', remote, checkout])
+    const base = git(checkout, 'rev-parse', 'HEAD')
+    writeFileSync(join(checkout, 'b.txt'), 'two\n')
+    const out = join(tempDir(), 'mu.bundle')
+    execFileSync('sh', ['-c', BUNDLE], { cwd: checkout, env: { PATH: process.env.PATH, HOME: tempDir(), MU_OUT: out, MU_BASE: base, MU_TITLE: 't', MU_BODY: 'Task #12', MU_NAME: 'fixer', MU_EMAIL: 'f@e' } })
+    const made = git(checkout, 'rev-parse', 'HEAD')
+    // A git that notes each run in `log`, then runs the real one: the agent's, in the folder mu runs in, and yours, outside it.
+    const real = programFor('git', [])
+    if (!('path' in real)) throw new Error('this test needs git on PATH')
+    const logging = (bin: string, log: string) => {
+      mkdirSync(bin, { recursive: true })
+      writeFileSync(join(bin, 'git'), `#!/bin/sh\necho "$*" >> '${log}'\nexec '${real.path}' "$@"\n`)
+      chmodSync(join(bin, 'git'), 0o755)
+    }
+    const ran = (log: string) => (existsSync(log) ? readFileSync(log, 'utf8').split('\n').filter(Boolean) : [])
+    const worked = tempDir()
+    const planted = join(tempDir(), 'planted')
+    logging(join(worked, 'node_modules', '.bin'), planted)
+    const yours = join(tempDir(), 'bin')
+    const installed = join(tempDir(), 'installed')
+    logging(yours, installed)
+    const push = () => pushBundle({ repo, token: 'ghp_secret', bundle: readFileSync(out), base, branch: 'mu/task-12', expect: null, remote })
+    const before = { cwd: process.cwd(), path: process.env.PATH }
+    let alone: unknown
+    try {
+      // mu runs in the folder an agent worked in, with its node_modules/.bin first on PATH, as direnv, mise or npx put it.
+      process.chdir(worked)
+      process.env.PATH = [join(worked, 'node_modules', '.bin'), yours, before.path].join(delimiter)
+      await push()
+      // When the agent's is the only git, nothing runs.
+      process.env.PATH = join(worked, 'node_modules', '.bin')
+      alone = await push().catch((error: Failure) => error.reason)
+    } finally {
+      process.chdir(before.cwd)
+      process.env.PATH = before.path
+    }
+    expect(ran(planted)).toEqual([])
+    expect(ran(installed).filter((line) => /^-C \S+ push /.test(line))).toHaveLength(1)
+    expect(git(remote, 'rev-parse', 'refs/heads/mu/task-12')).toBe(made)
+    expect(alone).toBe('program_in_tree')
   })
 
   it('a second round adds to the branch the first one pushed, and a branch that moved meanwhile is left as it is', async () => {

@@ -90,7 +90,7 @@ export function checkShell(cwd: string, from: NodeJS.ProcessEnv = process.env, p
   if (platform !== 'win32') return '/bin/sh'
   const installs = [from.ProgramFiles, from.ProgramW6432].filter((dir) => dir !== undefined).flatMap((dir) => [win32.join(dir, 'Git', 'bin', 'sh.exe'), win32.join(dir, 'Git', 'usr', 'bin', 'sh.exe')])
   for (const shell of [from.MUSTER_SH, ...installs]) {
-    if (shell === undefined || !win32.isAbsolute(shell) || !existsSync(shell) || insideAny(shell, [cwd], platform)) continue
+    if (shell === undefined || !win32.isAbsolute(shell) || !existsSync(shell) || insideAny(shell, [cwd])) continue
     return shell
   }
   return null

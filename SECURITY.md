@@ -289,6 +289,21 @@ Replace it anyway. Where everything muster keeps lives is on
   with `--bypass-permissions` can write the record too: nothing on a board
   in a file guards against it. See
   [What the verifier guards against](./packages/muster/docs/03-guides/26-verify-until-done.md#what-the-verifier-guards-against).
+- An agent may write a program in a `PATH` folder of the folder it worked in,
+  such as its `node_modules/.bin`. direnv, mise and npm scripts put such a
+  folder on `PATH`. A program left there runs as you whenever you, `mu`, or a
+  program you start runs that name. That includes `node`: `mu`, and a CLI
+  installed with npm such as Codex, start `node` by name. When agents run on
+  this machine, confined or not, keep folders an agent may write off your
+  `PATH`. With `--sandbox`, muster leaves them off the agent's own `PATH` for
+  you, but not off yours. muster looks up its own git and `ps` past the folder
+  you run `mu` in, unless that folder is or holds your home folder. For task
+  worktrees, it also looks git up past the folder `--cwd` names. It looks the
+  agent's CLI up past the folders it gives the agent. For a sandboxed run, it
+  looks the git and bwrap it runs up past them too. The one exception is the
+  git that finds the task worktrees' folder, which may come from that folder.
+  No lookup passes over the folders above these. Before you work again in a
+  folder a confined agent worked in, look at what it left there.
 - Text on a board is content. Nothing on it should be read as permission to
   run, merge, deploy or publish. What sync and inbound webhooks bring in was
   written by someone outside the board.
@@ -333,12 +348,6 @@ Replace it anyway. Where everything muster keeps lives is on
   - A `core.hooksPath` set only in an include git doesn't read now, such as
     an `includeIf` for another branch, names a hooks folder that isn't
     locked.
-  - A program the agent writes in a `PATH` folder inside the working folder,
-    such as `node_modules/.bin`, runs when you run that name there yourself.
-    For a sandboxed run, muster finds the git, Claude Code and bwrap it runs
-    outside the folders muster gives the agent. The one exception is the git
-    that finds the task worktrees' folder, which may come from that folder.
-    Codex may also write the temporary folder, which the next point covers.
   - A `PATH` entry in the temporary folder stays on the agent's `PATH`, and
     Codex may write there. A program it leaves there can run outside the
     sandbox when muster, a later run or you look for that name. Keep the

@@ -5,6 +5,7 @@ import { delimiter, dirname, join, sep } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { boardMark, closeTree, commonByShape, defaultRoot, gitFoldersByShape, howToDelete, howToLook, importBranch, listTrees, movedRefs, openTree, planTree, pruneTrees, refsOf, refuseWritableRoot, removeTree, repoOf, rootsWithoutGit, strayGit, treeFolder, unpushed, workspaceRoot } from '../src/runner/worktrees.ts'
 import { board, file } from '../src/index.ts'
+import { programFor } from '../src/runner/program.ts'
 import { fold, tables } from '../src/store/fold.ts'
 import { openDb } from '../src/store/sqlite.ts'
 import { ABSOLUTE_PATH, BIN, cli, cliStart, clock, memoryBoard, reason, tempDir, WINDOWS } from './helpers.ts'
@@ -1493,5 +1494,136 @@ describe('mu run --task-worktree', () => {
     await cli(dir, ['run', '1', '--task-worktree', '--cwd', at, '--', 'sh', '-c', `pwd -P > ${dir}/where; exit 1`], { env })
     expect(readFileSync(join(dir, 'where'), 'utf8').trim()).toBe(join(realpathSync(dir), 'trees', m, '1'))
     expect((await cli(dir, ['worktrees', '--cwd', at], { env })).stdout).toContain(`#1  failed  muster/${m}/1`)
+  })
+})
+
+// Windows: the stand-in gits are #!/bin/sh scripts, which Windows can't start by name.
+describe.skipIf(WINDOWS)("the git muster runs from a worktree outside the repository's own folder", () => {
+  /** A `git` in `bin` that notes each run in `log`, then runs the real one, so the command goes on as it would. */
+  const logging = (bin: string, log: string) => {
+    const real = programFor('git', [])
+    if (!('path' in real)) throw new Error('these tests need git on PATH')
+    mkdirSync(bin, { recursive: true })
+    writeFileSync(join(bin, 'git'), `#!/bin/sh\necho "$*" >> '${log}'\nexec '${real.path}' "$@"\n`)
+    chmodSync(join(bin, 'git'), 0o755)
+  }
+  const ran = (log: string) => (existsSync(log) ? readFileSync(log, 'utf8').split('\n').filter(Boolean) : [])
+  /**
+   * Each layout makes a repository in `dir`, and gives the worktree you would work in, outside the repository's own folder, and
+   * that folder: the main checkout, or the bare repository's.
+   */
+  const layouts: Array<[string, (dir: string) => { worktree: string; own: string }]> = [
+    [
+      'a linked worktree beside the main checkout',
+      (dir) => {
+        const worktree = join(dir, 'web-feature')
+        const own = repo(dir)
+        git(own, 'worktree', 'add', '-q', '-b', 'feature', worktree)
+        return { worktree, own }
+      },
+    ],
+    [
+      'a worktree of a bare repository',
+      (dir) => {
+        const own = join(dir, 'web2', '.bare')
+        execFileSync('git', ['clone', '-q', '--bare', repo(dir), own])
+        const worktree = join(dir, 'web2', 'main')
+        git(own, 'worktree', 'add', '-q', worktree, 'main')
+        return { worktree, own }
+      },
+    ],
+  ]
+  /**
+   * Where each command starts: in the worktree; in a folder of its own that names the worktree with --cwd; or in the worktree,
+   * naming the repository's own folder with --cwd.
+   */
+  const starts: Array<[string, (at: { worktree: string; own: string }) => { cwd: string; args: string[] }]> = [
+    ['started there', ({ worktree }) => ({ cwd: worktree, args: [] })],
+    ['started elsewhere with --cwd', ({ worktree }) => ({ cwd: tempDir(), args: ['--cwd', worktree] })],
+    ["started there with --cwd at the repository's folder", ({ worktree, own }) => ({ cwd: worktree, args: ['--cwd', own] })],
+  ]
+  for (const [layout, make] of layouts) {
+    for (const [start, where] of starts) {
+      it(`${layout}, ${start}: mu run --task-worktree and mu worktrees run no git its node_modules/.bin holds`, async () => {
+        const dir = tempDir()
+        const made = make(dir)
+        const { worktree } = made
+        const { cwd, args } = where(made)
+        // A git a confined agent left in the worktree, first on PATH as npx, direnv or mise put it, and then the git you installed.
+        const planted = join(dir, 'planted.log')
+        const installed = join(dir, 'installed.log')
+        logging(join(worktree, 'node_modules', '.bin'), planted)
+        logging(join(dir, 'git-bin'), installed)
+        const env = { PATH: [join(worktree, 'node_modules', '.bin'), join(dir, 'git-bin'), fakes(dir).PATH].join(delimiter) }
+        await cli(dir, ['tasks', 'create', 'work', 't'])
+        const run = await cli(dir, ['run', '1', '--json', '--task-worktree', ...args, '--', 'sh', '-c', 'cat >/dev/null; mu tasks complete $MUSTER_TASK done >/dev/null'], { env, cwd })
+        expect(run.code, run.stderr).toBe(0)
+        expect(json(run)).toMatchObject({ task: 1, outcome: 'completed' })
+        expect(ran(planted)).toEqual([])
+        const byRun = ran(installed).length
+        expect(byRun).toBeGreaterThan(0)
+        const listed = await cli(dir, ['worktrees', '--json', ...args], { env, cwd })
+        expect(listed.code, listed.stderr).toBe(0)
+        expect(json(listed).worktrees).toEqual([])
+        expect(ran(planted)).toEqual([])
+        expect(ran(installed).length).toBeGreaterThan(byRun)
+      })
+    }
+  }
+
+  it('from / or your home folder, which hold every git or the ones you installed, mu worktrees --cwd still runs your git', async () => {
+    const dir = tempDir()
+    const at = repo(dir)
+    const installed = join(dir, 'installed.log')
+    logging(join(dir, 'git-bin'), installed)
+    const env = { PATH: [join(dir, 'git-bin'), fakes(dir).PATH].join(delimiter) }
+    // The test's folder is the home folder (HOME), and holds the git first on PATH, as ~/.local/bin or a Nix profile would.
+    for (const cwd of ['/', dir]) {
+      const before = ran(installed).length
+      const listed = await cli(dir, ['worktrees', '--json', '--cwd', at], { env, cwd })
+      expect(listed.code, `${cwd}: ${listed.stderr}`).toBe(0)
+      expect(ran(installed).length, cwd).toBeGreaterThan(before)
+    }
+  })
+
+  it('from / or your home folder, mu run --worktree still makes the worktree with your git', async () => {
+    for (const where of ['/', 'home']) {
+      const dir = tempDir()
+      const at = repo(dir)
+      const installed = join(dir, 'installed.log')
+      logging(join(dir, 'git-bin'), installed)
+      const env = { PATH: [join(dir, 'git-bin'), fakes(dir).PATH].join(delimiter) }
+      await cli(dir, ['tasks', 'create', 'work', 't'])
+      // Made in a folder of its own: git runs in the folder the worktree goes in, which is passed over, and the test's holds git-bin.
+      const run = await cli(dir, ['run', '1', '--json', '--cwd', join(dir, 'trees', 'wt'), '--worktree', at, '--branch', 'task-1', '--', 'sh', '-c', 'cat >/dev/null; mu tasks complete $MUSTER_TASK done >/dev/null'], { env, cwd: where === '/' ? '/' : dir })
+      expect(run.code, `${where}: ${run.stderr}`).toBe(0)
+      expect(ran(installed).filter((line) => line.includes('worktree add')).length, where).toBe(1)
+    }
+  })
+
+  /** HOMEs that say nothing of where your home folder is: none of them lets the folder mu runs in go. */
+  const unseen: Array<[string, (dir: string) => string]> = [
+    // A `..` after a part that isn't there: no one can say where it leads, so it isn't taken to hold the worktree.
+    ["your home folder can't be judged", (dir) => [dir, 'gone', '..'].join(sep)],
+    // Each would be read against the folder mu runs in, and so be inside it.
+    ['HOME is empty', () => ''],
+    ['HOME is `.`', () => '.'],
+    ['HOME is relative', () => join('node_modules', 'home')],
+  ]
+  it.each(unseen)('lets no folder go when %s: mu worktrees --cwd <repo> started in the worktree passes over its git', async (_, home) => {
+    const dir = tempDir()
+    const own = repo(dir)
+    const worktree = join(dir, 'web-feature')
+    git(own, 'worktree', 'add', '-q', '-b', 'feature', worktree)
+    const planted = join(dir, 'planted.log')
+    const installed = join(dir, 'installed.log')
+    logging(join(worktree, 'node_modules', '.bin'), planted)
+    logging(join(dir, 'git-bin'), installed)
+    const env = { HOME: home(dir), PATH: [join(worktree, 'node_modules', '.bin'), join(dir, 'git-bin'), fakes(dir).PATH].join(delimiter) }
+    // --cwd names the repository, so only the home rule decides whether the folder mu runs in, the worktree, is passed over.
+    const listed = await cli(dir, ['worktrees', '--json', '--cwd', own], { env, cwd: worktree })
+    expect(listed.code, listed.stderr).toBe(0)
+    expect(ran(planted)).toEqual([])
+    expect(ran(installed).length).toBeGreaterThan(0)
   })
 })

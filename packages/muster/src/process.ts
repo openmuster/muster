@@ -1,6 +1,7 @@
 import { execFileSync } from 'node:child_process'
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { programFor, runFolder } from './runner/program.ts'
 
 /**
  * When a process started, or null when there is no such process. A pid alone can be recycled; a pid with
@@ -10,6 +11,11 @@ import { join } from 'node:path'
  * Where there is a /proc (Linux, and any container), it is read from there; elsewhere from `ps`. Windows
  * has neither: there a pid alone names a process while it runs, so a pid the system has given to another
  * process since is taken for the one that had it.
+ *
+ * Null also when the start can't be read, and every caller takes it as "not that process". A lapsed claim then
+ * ends with its lease (`kept` in core/tasks.ts), and a claim made with `--pid` is recorded without a start, which
+ * keeps nothing past its lease. The worker lock refuses a holder it can't read (`invalid_pid`), and clears a record
+ * it can't confirm (`workersOf`).
  */
 export function processStart(pid: number, platform: string = process.platform): string | null {
   if (!Number.isInteger(pid) || pid <= 0) return null
@@ -61,10 +67,14 @@ function bootId(root: string): string {
 /**
  * The start as `ps -o lstart=` writes it, in UTC and the C locale: otherwise `ps` writes it in its caller's
  * time zone and language (`Sa.  5 Dez. 13:11:20 2026` in Tokyo and German), and two callers disagree.
+ * `ps` is found on PATH as git is (`gitIn`), never in the folder this process runs in (`runFolder`): one an agent
+ * left there would run as you, with your environment. Null when there is no other `ps`, as when `ps` fails.
  */
 export function startFromPs(pid: number): string | null {
   try {
-    const out = execFileSync('ps', ['-o', 'lstart=', '-p', String(pid)], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], env: { ...process.env, LC_ALL: 'C', TZ: 'UTC' } }).trim()
+    const ps = programFor('ps', runFolder())
+    if (!('path' in ps)) return null
+    const out = execFileSync(ps.path, ['-o', 'lstart=', '-p', String(pid)], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], env: { ...process.env, LC_ALL: 'C', TZ: 'UTC' } }).trim()
     return out.length > 0 ? out : null
   } catch {
     return null

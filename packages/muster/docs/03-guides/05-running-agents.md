@@ -80,18 +80,31 @@ Each agent `mu run` starts gets:
   A filter defined in your repository's own config still runs when muster
   adds the worktree.
 - **Its CLI from your `PATH`, never from its own folder.** `mu run` finds
-  `claude`, `codex` or the command after `--` by its absolute path on its
-  own `PATH`, passing over an entry that isn't absolute (`.`) and any folder
+  `claude`, `codex` or the command after `--` by its absolute path on its own
+  `PATH`. It passes over an entry that isn't absolute (`.`) and any folder
   inside the one the agent works in, such as its `node_modules/.bin`. An agent
   or a repository it cloned could leave a program of that name there, and
-  Windows looks in the working folder first. When the only match is in there,
-  the task is released and `mu run` says so with kind `program_in_tree`.
+  Windows looks in the working folder first. muster judges the path it starts:
+  the entry and the name, joined and tidied. That path counts as inside when
+  it passes through that folder at any link on the way to where it ends. The
+  agent could make a folder there a link to a folder of its own elsewhere. A
+  path muster can't judge, such as one in a loop of links, is passed over too.
+  When the only match is in there, the task is released and `mu run` says so
+  with kind `program_in_tree`.
+  muster only chooses what it starts itself. A program the agent left there
+  still runs whenever you, `mu`, or a program you start runs its name. That
+  includes `node`, which `mu` and a CLI installed with npm start by name. When
+  agents run on this machine, confined or not, keep folders an agent may
+  write, such as `node_modules/.bin`, off your `PATH`. With `--sandbox`,
+  muster leaves them off the agent's own `PATH` for you, but not off yours:
+  see [What is different in a sandboxed run](#what-is-different-in-a-sandboxed-run).
   Without `--bypass-permissions`, `--agent claude` and `--agent codex` refuse
   a `PATH` with a relative or empty entry before claiming anything
   (`path_relative`).
   `MUSTER_CLAUDE` and `MUSTER_CODEX` name the CLI by its absolute path
-  instead. A command given with a folder in it, such as `./agent.sh`, is
-  started as given.
+  instead, judged the same way. One inside, or one that can't be judged, is
+  refused with `program_in_tree`. A command given with a folder in it, such as
+  `./agent.sh`, is started as given.
 - **Not in a folder that holds muster's config folder.** Without
   `--bypass-permissions`, `--agent claude` and `--agent codex` refuse a
   working folder that is muster's config folder, holds it or lies inside it
@@ -568,14 +581,14 @@ Expect these:
   The agent could have put it there. Install muster where the agent can't
   write, with `npm install -g @openmuster/muster`. Put Claude Code or Codex
   elsewhere on `PATH`, or name it with `MUSTER_CLAUDE` or `MUSTER_CODEX`.
-- **A program the agent writes on your `PATH` runs in your shell.** Claude
-  Code finds the programs it starts outside its sandbox on the agent's
-  `PATH`. For a sandboxed run, muster finds the git, Claude Code and bwrap
-  it runs outside the folders muster gives the agent. The one exception
-  is the git that finds the task worktrees' folder, which may come from
-  that folder. Codex may also write the temporary folder, as above. A
-  program the agent writes in a `PATH` folder inside the working folder
-  still runs when you run that name there yourself.
+- **muster runs no git, Claude Code or bwrap from the agent's folders.**
+  Claude Code finds the programs it starts outside its sandbox on the
+  agent's `PATH`. For a sandboxed run, muster finds the git, Claude Code
+  and bwrap it runs outside the folders muster gives the agent. The one
+  exception is the git that finds the task worktrees' folder, which may come
+  from that folder. Codex may also write the temporary folder, as above.
+  What the agent leaves on your own `PATH` still runs in your shell: see
+  [What the agent starts with](#what-the-agent-starts-with).
 - **Each run gets a fresh npm cache.** It is removed when the run ends, so
   a repeated `npm install` downloads again. Only npm's cache is moved into
   it: see [What goes wrong](#what-goes-wrong) for the others.

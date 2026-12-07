@@ -3,7 +3,7 @@ import { createHash, randomBytes } from 'node:crypto'
 import { accessSync, appendFileSync, closeSync, constants, existsSync, fstatSync, linkSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync, writeFileSync, type Stats } from 'node:fs'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { Failure, misuse } from '../failure.ts'
-import { programFor } from './program.ts'
+import { programFor, runFolder } from './program.ts'
 
 /**
  * The branch a task works on: `muster/<board>/<task>`, the board by the first 8 characters of its mark.
@@ -42,11 +42,20 @@ const gitEnv = (extra: Record<string, string> = {}) => ({
 /**
  * git by its absolute path, found on this process's own PATH and never in the folder it runs in: that folder is
  * the repository or a task's clone, which an agent writes, and Windows would look for a bare `git` there first.
- * `also` names more such folders: the repository, for a call in a clone, and for a run, every folder its agent may write, for
- * its plan (`repoOf`, `workspaceRoot`, `treeFolder`) and its task's clone (`openTree`, `importBranch`, `closeTree`). See program.ts.
+ * `also` names more such folders: the repository, for a call in a clone; for a run, every folder its agent may write, the folder
+ * `--cwd` names among them, for its plan (`repoOf`, `workspaceRoot`, `treeFolder`) and its task's clone (`openTree`,
+ * `importBranch`, `closeTree`); and for `mu worktrees`, the folder `--cwd` names, for every git it runs on task worktrees. Nor in
+ * the folder `mu` runs in. In either, a confined agent may have worked: a linked worktree outside the repository's top folder, or one
+ * of a bare repository, isn't the repository's own folder, and tools such as npx, direnv and mise put its `node_modules/.bin`
+ * first on PATH. The folder `mu` runs in is let go when it is your home folder, or one that holds it, such as `/`: it may hold
+ * the git you installed, or every git, and `mu run` confines no agent there while it holds muster's config folder
+ * (`cwd_holds_config`). Only when it is seen to hold it: a home folder that can't be judged lets nothing go, nor does an empty or
+ * relative `HOME` (`runFolder`). A `HOME` inside a folder a confined agent may write, such as `/tmp` in a container, lets
+ * that folder go too: the agent could write your shell's startup files there already. `pushBundle` finds its git here too: it
+ * runs with the GitHub token in its environment. See program.ts.
  */
-const gitIn = (within: string[]) => {
-  const found = programFor('git', within)
+export const gitIn = (within: string[]) => {
+  const found = programFor('git', [...within, ...runFolder()])
   if ('refused' in found) throw new Failure(found.refused.kind, `muster won't run git from where an agent can write: ${found.refused.message}`)
   return found.path
 }
@@ -399,11 +408,12 @@ export function refuseHostileCommondir(folders: readonly (string | undefined)[])
  * process's own reaches git. Nor is your global or system config read, as for task clones: `SAFE` doesn't turn off a filter it
  * names, which runs here, and it may include a file in the board's folder. A filter such as Git LFS's could also take where to
  * fetch from the branch checked out (`.lfsconfig`), which an agent may have written. So a filter set only there doesn't run.
- * git is found as `gitIn` finds it, never in the repository or this process's own folder, either of which can be an agent's, nor
- * in `also`, the folders a run's agent may write.
+ * git is found as `gitIn` finds it, never in the repository or this process's own folder, either of which can be an agent's:
+ * `gitIn` adds that one, and lets it go as it does for every git, when it is your home folder or holds it. Nor in `also`, the
+ * folders a run's agent may write.
  */
 export function addWorktree(repo: string, branch: string, path: string, from?: string, also: string[] = []) {
-  run(['-C', repo, 'worktree', 'add', '-b', branch, path, ...(from ? [from] : [])], dirname(path), gitEnv(), [repo, process.cwd(), ...also])
+  run(['-C', repo, 'worktree', 'add', '-b', branch, path, ...(from ? [from] : [])], dirname(path), gitEnv(), [repo, ...also])
 }
 
 /**
@@ -801,8 +811,8 @@ function unimported(gitDir: string, repo: string, branch: string, also: string[]
 }
 
 /** Commits only this branch has, on no remote and no other branch: what deleting it would lose. */
-export function unpushed(repo: string, branch: string): number {
-  const out = tryRepoGit(repo, ['rev-list', '--count', `refs/heads/${branch}`, '--not', `--exclude=${branch}`, '--branches', '--remotes'])
+export function unpushed(repo: string, branch: string, also: string[] = []): number {
+  const out = tryRepoGit(repo, ['rev-list', '--count', `refs/heads/${branch}`, '--not', `--exclude=${branch}`, '--branches', '--remotes'], also)
   return out === null ? 0 : Number(out)
 }
 
@@ -896,9 +906,9 @@ const real = (path: string) => {
   }
 }
 
-/** The task clones under a repository's root, by task: what `mu worktrees` lists and prunes. No link is followed. */
-export function listTrees(repo: string, root = DEFAULT_ROOT): TreeRow[] {
-  const folder = workspaceRoot({ repo, boardDir: null, root })
+/** The task clones under a repository's root, by task: what `mu worktrees` lists and prunes. No link is followed, nor git run from `also`. */
+export function listTrees(repo: string, root = DEFAULT_ROOT, also: string[] = []): TreeRow[] {
+  const folder = workspaceRoot({ repo, boardDir: null, root, also })
   const entries = (dir: string, pattern: RegExp) => {
     const found = lstatOf(dir)
     if (found === null || found.isSymbolicLink() || !found.isDirectory()) return []
@@ -914,12 +924,12 @@ export function listTrees(repo: string, root = DEFAULT_ROOT): TreeRow[] {
     .sort((a, b) => a.task - b.task || a.path.localeCompare(b.path))
     .map(({ task, path }) => {
       const blank = { task, path, branch: null, changes: 0, unpushed: 0, unimported: 0, board: null }
-      const clone = cloneOf(repo, path)
+      const clone = cloneOf(repo, path, also)
       if ('why' in clone) return clone.unregistered ? { ...blank, registered: false } : { ...blank, registered: true, changed: clone.why }
-      const board = record(repo, clone.branch, 'musterBoard')
-      const changes = uncommitted(clone.gitDir, repo, path)
-      const behind = unimported(clone.gitDir, repo, clone.branch)
-      const row = { ...blank, registered: true, board, branch: headOf(clone.gitDir)?.branch ?? null, changes: changes?.length ?? 0, unimported: behind ?? 0, unpushed: unpushed(repo, clone.branch) }
+      const board = record(repo, clone.branch, 'musterBoard', also)
+      const changes = uncommitted(clone.gitDir, repo, path, also)
+      const behind = unimported(clone.gitDir, repo, clone.branch, also)
+      const row = { ...blank, registered: true, board, branch: headOf(clone.gitDir)?.branch ?? null, changes: changes?.length ?? 0, unimported: behind ?? 0, unpushed: unpushed(repo, clone.branch, also) }
       if (changes === null) return { ...row, changed: "its changes couldn't be read" }
       if (behind === null) return { ...row, changed: "its branch couldn't be read" }
       return row
@@ -1120,8 +1130,10 @@ export type Pruned = TreeRow & { state: string; removed: boolean; why?: string; 
  * - without `force`, one with uncommitted changes, commits the repository doesn't have, commits on its branch
  *   alone, or no branch, is kept
  * - no branch is deleted
+ *
+ * Its gits are never in `also` (see `gitIn`).
  */
-export function pruneTrees(repo: string, rows: Array<TreeRow & { state: string }>, options: { board: string; force?: boolean; gone?: boolean }): Pruned[] {
+export function pruneTrees(repo: string, rows: Array<TreeRow & { state: string }>, options: { board: string; force?: boolean; gone?: boolean }, also: string[] = []): Pruned[] {
   const mark = boardMark(options.board)
   const force = options.force === true
   const kept = (row: TreeRow & { state: string }, why: string): Pruned => ({ ...row, removed: false, why })
@@ -1136,7 +1148,7 @@ export function pruneTrees(repo: string, rows: Array<TreeRow & { state: string }
       if (row.branch === null) return kept(row, 'it is on no branch, so its commits would be lost')
       if (row.unpushed) return kept(row, `${row.unpushed} ${row.unpushed === 1 ? 'commit is' : 'commits are'} on its branch alone`)
     }
-    return { ...row, ...removeTree(repo, row.path, force) }
+    return { ...row, ...removeTree(repo, row.path, force, also) }
   })
 }
 
