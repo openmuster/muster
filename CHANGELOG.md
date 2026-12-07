@@ -7,8 +7,8 @@ versions are affected.
 
 ### Security
 
-Affects every release up to 0.3.1-alpha.12 on macOS, and 0.3.1-alpha.8 to
-0.3.1-alpha.12 on Linux, for the commands that ask launchd or systemd about
+Affects every release up to 0.3.1-alpha.13 on macOS, and 0.3.1-alpha.8 to
+0.3.1-alpha.13 on Linux, for the commands that ask launchd or systemd about
 the daemon:
 
 - `mu daemon install`, `uninstall`, `status` and `reset`, and `mu doctor`,
@@ -28,20 +28,88 @@ the daemon:
 
 For `mu run --push` on a cloud runner:
 
-- 0.3.1-alpha.12 refuses to push with a `git` found only in the folder you
-  run `mu` in (`program_in_tree`). It found that out after the sandbox ran,
-  so the agent's work was lost. `mu run --push` now finds git before it
-  claims a task or starts a sandbox, and refuses then, with the same kind.
-  A worker with `--ready --loop` refuses before it claims its first task.
+- 0.3.1-alpha.12 and 0.3.1-alpha.13 refuse to push with a `git` found only
+  in the folder you run `mu` in (`program_in_tree`). They found that out
+  after the sandbox ran, so the agent's work was lost. `mu run --push` now
+  finds git before it claims a task or starts a sandbox, and refuses then,
+  with the same kind. A worker with `--ready --loop` refuses before it
+  claims its first task.
 
-For `mu run --worktree --bypass-permissions` on a board in a file:
+For `mu run --worktree` without `--sandbox`:
 
 - The git that makes the worktree passed over the repository and the folder
-  you run `mu` in. It didn't pass over the board's folder or muster's
-  claims folder, which `mu run` gives the agent to write. A `git` in one of
-  them, on your `PATH`, ran as you. muster now passes over both. A confined
-  run already refuses a `PATH` entry in the board's folder
-  (`board_folder_unsafe`).
+  you run `mu` in. It didn't pass over the board's folder or the run's
+  claim folder, which `mu run` gives the agent to write. A `git` in one of
+  them, on your `PATH`, ran as you. muster now passes over every folder the
+  agent works in or may write, as `--sandbox` already did. Without
+  `--bypass-permissions`, a board in a file already refused a `PATH` entry
+  in the board's folder (`board_folder_unsafe`).
+
+## 0.3.1-alpha.13
+
+### Security
+
+Affects 0.3.1-alpha.8 to 0.3.1-alpha.12, for a board in a file, with Codex
+run by `mu run` without `--bypass-permissions`.
+
+- The agent could write the claims kept for every board and principal, in
+  `claims/` in the config folder. It now writes only the claim folder for its
+  own board and principal.
+
+### Added
+
+- `mu run --sandbox` runs Claude Code or Codex in an operating system
+  sandbox on this machine. Claude Code reads no secrets. Under your home
+  folder it reads the folders it writes, your tools, git's global files and
+  muster's own package. It also reads the git folder of the repository it
+  works in and, in a task's clone, your repository's objects. It reads
+  nothing else there. It writes only to the working folder, the board's
+  folder, its claims and git. It reaches only the board's host and the
+  hosts you name with `--allow-host`. Its `PATH` leaves out each entry in a
+  folder muster lets it write, such as `node_modules/.bin`. Entries in the
+  folder you run `mu` in are left out too, unless that folder is or holds
+  your home folder. It can't write git's hooks and config files, the hooks
+  folder `core.hooksPath` names, or a config file git includes from a folder
+  it writes. Git config that names a program in the working folder still runs
+  what the agent wrote. So does a `core.hooksPath` git doesn't read now. On
+  Linux, the agent can create `.git/commondir` in a repository that isn't a
+  linked worktree. muster refuses any `commondir` git wouldn't make: before
+  the claim of any local run, as `commondir_unsafe`, and before each git
+  command it runs. During a run it kills the agent the moment it sees one,
+  and removes the file once the agent has exited. Then it holds the task as
+  `commondir_created` and fails the run. See
+  [Run an agent in a sandbox on this machine](./packages/muster/docs/03-guides/05-running-agents.md#run-an-agent-in-a-sandbox-on-this-machine).
+  Codex gets limited writes and an all-or-nothing network, and still reads
+  your files. On Linux it needs bubblewrap and socat, and on Ubuntu 24.04
+  and later an AppArmor profile for bwrap. Claude Code needs 2.1.336 or
+  later.
+- `mu doctor` has a `sandbox` check: it says whether this machine can run
+  `mu run --sandbox`, and what to install when it can't. It is never a
+  problem, so `mu doctor` doesn't exit 1 on a machine without a sandbox. A
+  `sandbox_unavailable` for the machine points to it.
+- `--trust-external` keeps `--bypass-permissions` on a task that has text
+  from another platform or an inbound webhook, and leaves out the warning
+  for a command after `--`. See
+  [Run an agent in a sandbox on this machine](./packages/muster/docs/03-guides/05-running-agents.md#run-an-agent-in-a-sandbox-on-this-machine).
+
+### Changed
+
+- `--bypass-permissions` on a task whose thread holds text that sync wrote,
+  or a message an inbound webhook posted, runs sandboxed, with `--full`
+  dropped. Where `--sandbox` would be refused, it blocks the task instead.
+  That is when the machine can't sandbox it, the working folder holds
+  secrets, the board's folder holds what muster runs, or task worktrees
+  would go in a folder the agent may write. Those block as
+  `sandbox_unavailable`. A relative or empty `PATH` entry blocks it as
+  `path_relative`. A working folder or task worktrees' folder that holds
+  muster's config folder, or lies inside it, blocks it as
+  `cwd_holds_config`. The only git, `mu` or agent CLI on `PATH` in a folder
+  the agent may write blocks it as `program_in_tree`. So does one in the
+  folder you ran `mu` in. `--sandbox` refuses each of those three there. An
+  untrusted check blocks it as `check_needs_trust`. It applies to a `mu run`
+  you start yourself, and not to a cloud runner's own run. A thread whose
+  first message `mu board compact` removed counts as such text, as muster
+  can't tell who wrote what is gone.
 
 ## 0.3.1-alpha.12
 

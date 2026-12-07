@@ -26,7 +26,7 @@ mu demo
 In a project, `npm i @openmuster/muster` and run it as `npx mu` there. Outside
 one, use `npx @openmuster/muster`: `mu` on npm is not muster.
 
-To pin a version, name it: `npm install -g @openmuster/muster@0.3.1-alpha.12`.
+To pin a version, name it: `npm install -g @openmuster/muster@0.3.1-alpha.13`.
 Every release is also a tarball on GitHub, which npm installs from its URL:
 `https://github.com/openmuster/muster/releases/latest/download/muster.tgz`.
 
@@ -269,6 +269,7 @@ been used against the real thing, and what has not.
 | --- | --- |
 | The board, CLI, daemon, served mode, inspector | Used by hand and by agents on macOS; the tests also run on Linux. The inspector and both templates are also driven in Chromium by a test |
 | `mu run` with Claude Code and Codex on this machine | Run with both |
+| `mu run --sandbox`, and outside text sandboxing a bypassed run | Run on 5 Dec 2026 on macOS with Claude Code 2.1.337. An agent sandboxed in a new worktree edited a file, committed and completed its task. A run whose working folder held the board's keys was refused before it claimed. On a board served on this machine, a signed inbound webhook made a task, and `mu run --bypass-permissions` on it ran sandboxed. The agent declined that task's request to write `CLAUDE.md` and blocked the task, so the lock on instruction files wasn't reached live; the escape suite covers it, against a scripted model. Not run live: Linux, Codex with `--sandbox`, Windows, and a task with text from sync |
 | Two Claude Code workers on one queue | Run once: four tasks, each taken once, the one that waited for the others last |
 | `mu daemon install` | Run once on macOS: it sent a scheduled message and came back after being killed. Not built for Linux |
 | `mu run --runner vercel` | Run live on 23 Nov 2026 against a scratch board through a tunnel, with Claude Code: a run attached to its end, the sandbox deleted and the agent's token revoked after; inside, the board's token and the model's key were placeholders, no Vercel credential, the npm registry blocked; `--repo` cloned, its dependencies installed from the lockfile, the agent working in the checkout; a kept base forked for later runs; two `--ready --loop` workers over three tasks, each task taken once. `--push` with a GitHub App: a private repository cloned with the App's read token, an agent fixing a bug and running the repository's tests offline, and the change pushed to `mu/task-<id>` with a pull request opened, the App its author |

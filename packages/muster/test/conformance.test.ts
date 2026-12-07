@@ -1579,4 +1579,33 @@ export const Sandbox = { async create(template, options) {
     expect(await reason(['run', '1', '--runner', 'vercel', '--agent', 'claude'], { ...board, MUSTER_VERCEL_SDK: '/no/such/module.mjs' })).toMatch(/runner_not_installed|network_error/)
     expect(await reason(['run', '1', '--runner', 'mars', '--agent', 'claude'], board)).toMatch(/unknown_runner|network_error/)
   })
+
+  it("a runner's own mu run is told which runner it runs in", async () => {
+    // Vercel: the sandbox's environment, as the SDK is asked to create it.
+    const vercelDir = tempDir()
+    const vercelSdk = fakeSdk(vercelDir, { exit: 0, after: 50 })
+    await cli(vercelDir, ['run', '12', '--runner', 'vercel', '--agent', 'claude', '--json'], { env: { ...board, MUSTER_VERCEL_BASE: 'off', ...vercelSdk.env } })
+    expect((await vercelSdk.read()).find((e) => e.create)!.create.env).toMatchObject({ MUSTER_RUNNER: 'vercel' })
+    // Cloudflare: the environment the Worker is asked to start the container with.
+    const got: any[] = []
+    const worker = createServer((req, res) => {
+      let body = ''
+      req.on('data', (chunk) => (body += chunk))
+      req.on('end', () => {
+        got.push(JSON.parse(body))
+        res.setHeader('content-type', 'application/json')
+        res.end(JSON.stringify({ id: 'cf-run-2' }))
+      })
+    })
+    await new Promise<void>((resolve) => worker.listen(0, '127.0.0.1', resolve))
+    const cfEnv = { ...board, MUSTER_CF_WORKER: `http://127.0.0.1:${(worker.address() as { port: number }).port}`, MUSTER_CF_SECRET: 'worker-secret' }
+    await cli(tempDir(), ['run', '12', '--runner', 'cloudflare', '--agent', 'claude', '--json'], { env: cfEnv })
+    worker.close()
+    expect(got[0].env).toMatchObject({ MUSTER_RUNNER: 'cloudflare' })
+    // E2B: the environment the sandbox is created with.
+    const e2bDir = tempDir()
+    const e2bSdk = fakeE2b(e2bDir, { exit: 0, after: 50 })
+    await cli(e2bDir, ['run', '12', '--runner', 'e2b', '--agent', 'claude', '--json'], { env: { ...marked, ...e2bSdk.env } })
+    expect((await e2bSdk.read()).find((e) => e.create)!.create.envs).toMatchObject({ MUSTER_RUNNER: 'e2b' })
+  })
 })

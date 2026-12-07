@@ -42,8 +42,9 @@ After it claims the task, `mu run`:
 - adds `/.muster/worktrees/` to the repository's `.git/info/exclude`, so the
   folder doesn't show in `git status`. No tracked file changes
 - runs the agent there, gives a sandboxed agent that clone's folder to
-  write, `.git` included, and nothing in your repository's git folder, and
-  tells it to commit its work on that branch
+  write, `.git` included, and your repository's objects to read, and
+  nothing else in your repository's git folder, and tells it to commit its
+  work on that branch
 - runs the task's [check](./26-verify-until-done.md), if it has one, there
   too
 
@@ -64,7 +65,8 @@ board's folder to write the board, and one task's agent must not reach
 another task's clone. For the same reason, a run whose agent is confined
 (no `--bypass-permissions`) is refused with `worktree_root_writable`, before
 it claims anything, when the root you name is inside a folder its agent is
-given: the board's folder or muster's config folder.
+given: the board's folder or the folder muster keeps its claims for that
+board in.
 
 muster makes the root and each board's folder in it readable by you alone
 (mode 0700), one folder at a time. It refuses a root, board or task folder
@@ -90,6 +92,18 @@ verdict, it does two things:
 
 Either hold comes before the check runs and with no verdict written, and
 the task is never completed.
+
+A sandboxed run checks one thing first. On Linux, the sandbox can't stop
+the agent from creating `.git/commondir` in its clone. That file would point
+git there at the config and hooks of a folder the agent chose. muster
+watches for one until the run ends, and looks again before each step. If
+the agent made one, muster kills the agent at once, and removes the file
+once the agent has exited. Then it holds the task with kind
+`commondir_created`. It
+runs no git and no check in the clone, brings nothing in, and keeps the
+clone. `mu run` names the file on stderr alone. A file muster can't remove
+holds every later run of the task, as `commondir_unsafe`, until you delete
+it.
 
 muster is the one writer of a task branch in your repository, and records
 each commit it sets one to. So a branch another task's run brought in while
@@ -180,7 +194,7 @@ runner holds that task as `needs_unverified`. See
 | Completes | Kept, with the clone's commits | Removed | The branch, and `git diff --stat` from the base |
 | Completes, with changes it didn't commit | Kept | Kept, so nothing is lost | The same, and that the clone was kept |
 | Fails, is released or canceled | Kept, with the clone's commits | Kept, for a look | That the clone is kept |
-| Is held as `refs_changed` or `import_refused` | As muster last set it | Kept, for a look | Why it was held |
+| Is held as `refs_changed`, `import_refused` or `commondir_created` | As muster last set it | Kept, for a look | Why it was held |
 
 A branch is never deleted. The thread is told the branch name and the paths
 of changed files in the repository, never a folder on your machine. The
@@ -298,6 +312,40 @@ What it doesn't protect:
   guards a `.git` inside what it grants. If Codex refuses anyway, the commit
   fails, and the clone is kept with the agent's changes uncommitted, for
   you to commit.
+- A sandboxed Claude Code run is `mu run --sandbox`, or a
+  `--bypass-permissions` run that
+  [outside text](./05-running-agents.md#text-from-outside) sandboxes. It
+  is given its clone to write and your repository's objects to read, and
+  nothing else of your repository. In a folder it may write, it can't
+  change any of these:
+  - the folders task worktrees go in: `.muster/worktrees`,
+    `.muster-worktrees` and the one `--worktree-root` names
+  - muster's state in `.git/muster`
+  - another task's clone
+  - a worktree of your repository that `git worktree add` made
+
+  muster finds the clones from what it records in your repository's
+  config, wherever their root is. On Linux, the agent can create
+  `.git/commondir` in its own clone: see
+  [What muster checks after the run](#what-muster-checks-after-the-run).
+  Until muster removes it, git you run in the clone could follow it. Don't
+  run git there until the run ends.
+- Codex gets no locks, as muster can't lock files for it. It may write all
+  of its working folder and, on a board that is a file, all of the board's
+  folder. A Codex run whose working folder is your repository can write the
+  folders task clones go in there (`.muster/worktrees` and
+  `.muster-worktrees`), and every clone in them. The refusal before the
+  claim covers only a run with `--task-worktree`.
+- A sandboxed run with `--cwd` set to a task's clone, instead of
+  `--task-worktree`, isn't given your repository's objects, so git in the
+  clone can fail. muster still locks the other clones once it finds the
+  repository the clone came from: through the folder that holds the clone,
+  or the objects the clone borrows. A sandboxed Claude Code run can't
+  change which objects a clone borrows, but you, a `--bypass-permissions`
+  run or Codex can. Once one has, muster can't tell where a clone whose
+  folder isn't inside your repository came from, and other clones in the
+  board's folder aren't locked then. Run the task with `--task-worktree`
+  from your repository instead.
 
 ## What goes wrong
 
@@ -327,5 +375,18 @@ What it doesn't protect:
   `mu run`'s stderr. Look at the clone, then prune it with `--force` or fix
   it, and `mu tasks unblock` the task. Its next `mu run --task-worktree`
   brings the branch in again.
+- **`commondir_created`.** On Linux, the sandboxed agent created
+  `.git/commondir` in its clone. muster killed the agent, removed the file,
+  ran no git and no check there, and brought nothing in. `mu run`'s stderr
+  names the file. If muster couldn't remove it, the stderr also gives the
+  command that deletes it, or names a link to check first. Delete the file
+  before any git there. Then look at the clone, and `mu tasks unblock` the
+  task.
+- **`commondir_unsafe`.** Before the agent started, a git folder in the
+  task's clone or your repository had a `commondir` file git never makes,
+  or muster couldn't look in it. muster ran no agent and no git there, and
+  removed nothing. Run the command on `mu run`'s stderr: it deletes the
+  file, or, for a folder or file muster couldn't read, gives the owner's
+  bits back. Then `mu tasks unblock` the task.
 - **The branch has no commits.** The agent left its work uncommitted. The
   clone is kept: commit there by hand, or tell the agent to commit.

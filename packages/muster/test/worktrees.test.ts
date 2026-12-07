@@ -3,7 +3,7 @@ import { randomBytes } from 'node:crypto'
 import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { delimiter, dirname, join, sep } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { boardMark, closeTree, defaultRoot, importBranch, listTrees, movedRefs, openTree, pruneTrees, refsOf, refuseWritableRoot, removeTree, repoOf, treeFolder, unpushed, workspaceRoot } from '../src/runner/worktrees.ts'
+import { boardMark, closeTree, commonByShape, defaultRoot, gitFoldersByShape, howToDelete, howToLook, importBranch, listTrees, movedRefs, openTree, planTree, pruneTrees, refsOf, refuseWritableRoot, removeTree, repoOf, rootsWithoutGit, strayGit, treeFolder, unpushed, workspaceRoot } from '../src/runner/worktrees.ts'
 import { board, file } from '../src/index.ts'
 import { programFor } from '../src/runner/program.ts'
 import { fold, tables } from '../src/store/fold.ts'
@@ -234,6 +234,119 @@ describe('task worktrees', () => {
     git(at, 'update-ref', `refs/heads/${one.branch}`, other)
     git(at, 'update-ref', 'refs/tags/v9', 'HEAD')
     expect(movedRefs(at, before)).toEqual([`refs/heads/muster/${M}/1`, `refs/heads/muster/${M}/2`, 'refs/tags/v9'])
+  })
+
+  /** A repository with refs, config and objects of its own, as a `commondir` planted in the repository's `.git` could name it. */
+  const lure = (at: string) => {
+    const evil = join(dirname(at), 'evil')
+    git(dirname(at), 'init', '-q', '--bare', evil)
+    return evil
+  }
+  /** Nothing of muster's is in `evil`: no lock or view, no ref, no object. */
+  const untouched = (evil: string) => {
+    expect(existsSync(join(evil, 'muster'))).toBe(false)
+    expect(git(evil, 'for-each-ref')).toBe('')
+    expect(git(evil, 'count-objects')).toBe('0 objects, 0 kilobytes')
+  }
+  /**
+   * Runs `body` with a `git` first on PATH that does `script` and then runs the real git: what muster runs, as a person can't see
+   * it. `script` sees the arguments as "$@".
+   */
+  const shimmed = <T,>(script: string, body: () => T): T => {
+    const real = execFileSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim()
+    const bin = join(tempDir(), 'bin')
+    mkdirSync(bin)
+    writeFileSync(join(bin, 'git'), `#!/bin/sh\n${script}\nexec ${real} "$@"\n`)
+    chmodSync(join(bin, 'git'), 0o755)
+    const path = process.env.PATH
+    process.env.PATH = `${bin}:${path}`
+    try {
+      return body()
+    } finally {
+      process.env.PATH = path
+    }
+  }
+  const unsafeAt = (file: string) => expect.objectContaining({ reason: 'commondir_unsafe', exit: 2, data: { path: file } })
+
+  // The commondir cases plant git folders and run a #!/bin/sh git shim, as on macOS and Linux, where muster's sandbox runs.
+  it.skipIf(WINDOWS)("a commondir in the repository's .git refuses muster's git there before any runs: the plan, the refs check and the import throw, and nothing is written where it points", () => {
+    const at = repo()
+    const tree = openTree({ repo: at, board: B, task: 1, base: 'main' })
+    const before = refsOf(at)
+    commit(tree.path, 'one.txt', '1\n')
+    const made = git(at, 'rev-parse', `refs/heads/${tree.branch}`)
+    const evil = lure(at)
+    // Its config says the task's branch was last set to the clone's commit, which would let the import through.
+    git(evil, 'config', `branch.${tree.branch}.musterTip`, git(tree.path, 'rev-parse', 'HEAD'))
+    const planted = join(at, '.git', 'commondir')
+    writeFileSync(planted, `${evil}\n`)
+    const ran = join(dirname(at), 'ran')
+    try {
+      shimmed(`echo "$*" >> ${ran}`, () => {
+        for (const step of [() => planTree({ on: true, cwd: at, where: 'local' }), () => repoOf(at), () => refsOf(at), () => movedRefs(at, before), () => importBranch(at, tree)]) expect(step).toThrow(unsafeAt(planted))
+      })
+      // No git ran at all: each look was made on the filesystem.
+      expect(existsSync(ran)).toBe(false)
+    } finally {
+      rmSync(planted)
+    }
+    untouched(evil)
+    // The repository is as it was, and once the file is gone muster goes on as before.
+    expect(git(at, 'rev-parse', `refs/heads/${tree.branch}`)).toBe(made)
+    expect(movedRefs(at, before)).toEqual([])
+    bring(at, tree)
+  })
+
+  // A #!/bin/sh git shim plants the file mid-call, which Windows can't start by name; muster's sandbox runs on macOS and Linux only.
+  it.skipIf(WINDOWS)("a commondir made between muster's look and git's own read is never followed: the import's fetch at that instant writes nothing where it points, and the branch lands in the repository or the refs check holds it", () => {
+    const at = repo()
+    const tree = openTree({ repo: at, board: B, task: 1, base: 'main' })
+    const before = refsOf(at)
+    commit(tree.path, 'one.txt', '1\n')
+    const tip = git(tree.path, 'rev-parse', 'HEAD')
+    const evil = lure(at)
+    const planted = join(at, '.git', 'commondir')
+    // The git that fetches makes the file just before it starts: after muster looked, before git reads its git folder.
+    let threw: unknown
+    try {
+      shimmed(`case "$*" in *" fetch "*) printf '%s\\n' ${evil} > ${planted};; esac`, () => {
+        try {
+          importBranch(at, tree)
+        } catch (error) {
+          threw = error
+        }
+      })
+    } finally {
+      rmSync(planted, { force: true })
+    }
+    // muster's next look found it, so the import didn't say it was done.
+    expect(threw).toEqual(unsafeAt(planted))
+    untouched(evil)
+    // The fetch took git's folder from muster's view, not from the file: the branch is in the repository. muster recorded no new tip
+    // for it, so the refs check names it, and a run holds the task.
+    expect(git(at, 'rev-parse', `refs/heads/${tree.branch}`)).toBe(tip)
+    expect(movedRefs(at, before)).toEqual([`refs/heads/${tree.branch}`])
+  })
+
+  // A run's plan finds the repository, the commit a task's branch starts from and where task worktrees go, before the claim. Its
+  // gits skip the folders `also` names, which a confined agent may write (the board's folder, for a run). The last of them asks only
+  // when the board has a folder and no root is named, so a git planted there, first on PATH, is the one it would find.
+  it.skipIf(WINDOWS)('planTree never runs a git in a folder `also` names, the one that finds where task worktrees go included', () => {
+    const at = repo()
+    const boardDir = join(tempDir(), 'board')
+    const bin = join(boardDir, 'bin')
+    mkdirSync(bin, { recursive: true })
+    const ran = join(dirname(at), 'planted.log')
+    writeFileSync(join(bin, 'git'), `#!/bin/sh\necho "$*" >> ${ran}\nexit 1\n`)
+    chmodSync(join(bin, 'git'), 0o755)
+    const path = process.env.PATH
+    process.env.PATH = `${bin}${delimiter}${path}`
+    try {
+      expect(planTree({ on: true, cwd: at, where: 'local', boardDir, also: [boardDir] })).toMatchObject({ root: join('.muster', 'worktrees') })
+    } finally {
+      process.env.PATH = path
+    }
+    expect(existsSync(ran) ? readFileSync(ran, 'utf8') : '').toBe('')
   })
 
   it("the default folder is .muster/worktrees, or .muster-worktrees beside it when the board's folder would hold that", () => {
@@ -540,6 +653,228 @@ describe('task worktrees', () => {
 
 const verifier = () => randomBytes(24).toString('base64url')
 
+// Links, folder modes and git's POSIX layout: the commondir a sandboxed agent can make is a macOS and Linux case.
+describe.skipIf(WINDOWS)("a git folder's commondir, judged by its shape", () => {
+  const unsafeAt = (file: string) => expect.objectContaining({ reason: 'commondir_unsafe', exit: 2, data: { path: file } })
+
+  it('takes the commondir git makes, in a linked worktree of a repository, of a bare one, and of a submodule', () => {
+    const at = repo()
+    const main = join(at, '.git')
+    // git worktree add writes `../..` in `<common>/worktrees/<id>/commondir`, relative paths asked for or not.
+    git(at, 'worktree', 'add', '-q', join(dirname(at), 'wt'), '-b', 'wt')
+    git(at, '-c', 'worktree.useRelativePaths=true', 'worktree', 'add', '-q', join(dirname(at), 'rel'), '-b', 'rel')
+    for (const tree of ['wt', 'rel']) expect(gitFoldersByShape(join(dirname(at), tree))).toEqual({ gitDir: join(main, 'worktrees', tree), common: join(main, 'worktrees', tree, '..', '..') })
+    expect(commonByShape(join(main, 'worktrees', 'wt'))).toBe(join(main, 'worktrees', 'wt', '..', '..'))
+    expect(gitFoldersByShape(at)).toEqual({ gitDir: main, common: main })
+    expect(gitFoldersByShape(join(main, 'refs'))).toEqual({ gitDir: main, common: main })
+    const bare = join(dirname(at), 'bare.git')
+    git(dirname(at), 'clone', '-q', '--bare', at, bare)
+    git(bare, 'worktree', 'add', '-q', join(dirname(at), 'bwt'), 'main')
+    expect(gitFoldersByShape(bare)).toEqual({ gitDir: bare, common: bare })
+    expect(realpathSync(gitFoldersByShape(join(dirname(at), 'bwt'))!.common)).toBe(realpathSync(bare))
+    expect(gitFoldersByShape(dirname(dirname(at)))).toBeUndefined()
+  })
+
+  it("takes a gitfile's one line only, as git does: a gitdir on a later line, or one with more after it, names none", () => {
+    const at = repo()
+    const tree = join(dirname(at), 'w')
+    mkdirSync(tree)
+    // git says "invalid gitfile format" for the first, and finds no repository for the second: a `.git` that is no repository's.
+    for (const text of [`# note\ngitdir: ${join(at, '.git')}\n`, `gitdir: ${join(at, '.git')}\n# note\n`]) {
+      writeFileSync(join(tree, '.git'), text)
+      expect(gitFoldersByShape(tree)).toBeUndefined()
+      expect(strayGit(tree)).toBe(join(tree, '.git'))
+    }
+    writeFileSync(join(tree, '.git'), `gitdir: ${join(at, '.git')}\n`)
+    expect(gitFoldersByShape(tree)?.gitDir).toBe(join(at, '.git'))
+    expect(strayGit(tree)).toBeUndefined()
+  })
+
+  it('counts the nearest .git git passes over wherever it is, as a sandboxed run from below it may have written it', () => {
+    const home = join(realpathSync(tempDir()), 'home')
+    const work = join(home, 'work')
+    mkdirSync(join(home, '.git'), { recursive: true })
+    mkdirSync(work)
+    // An empty .git above, outside the working folder: whenever it was sound, a sandboxed run here could write inside it.
+    expect(strayGit(work)).toBe(join(home, '.git'))
+    // The nearest one is the one judged: one in the working folder first.
+    mkdirSync(join(work, '.git'))
+    expect(strayGit(work)).toBe(join(work, '.git'))
+  })
+
+  it('finds the folders task worktrees went in by path: a relative root from the nearest folder up that holds .git', () => {
+    const at = repo()
+    const sub = join(at, 'sub')
+    for (const folder of [join(at, 'trees'), join(sub, 'trees'), join(sub, '.muster', 'worktrees')]) mkdirSync(folder, { recursive: true })
+    // `--worktree-root trees` from <top>/sub puts task worktrees in <top>/trees, as git takes it from the top: never <top>/sub/trees.
+    expect(rootsWithoutGit(sub, 'trees')).toEqual([join(sub, '.muster', 'worktrees'), join(at, 'trees')])
+    // With no .git on the way up, from the folder itself.
+    rmSync(join(at, '.git'), { recursive: true, force: true })
+    expect(rootsWithoutGit(sub, 'trees')).toEqual([join(sub, '.muster', 'worktrees'), join(sub, 'trees')])
+  })
+
+  it("refuses one anywhere git doesn't make one, or naming another folder, as a file, a folder or a link, before git runs", () => {
+    const at = repo()
+    const main = join(at, '.git')
+    git(at, 'worktree', 'add', '-q', join(dirname(at), 'wt'), '-b', 'wt')
+    const evil = join(dirname(at), 'evil')
+    git(dirname(at), 'init', '-q', '--bare', evil)
+    const own = join(main, 'worktrees', 'wt', 'commondir')
+    const cases: [string, () => void][] = [
+      // In a repository's .git, even one naming the repository's own folder, and as git would write it.
+      [join(main, 'commondir'), () => writeFileSync(join(main, 'commondir'), `${evil}\n`)],
+      [join(main, 'commondir'), () => writeFileSync(join(main, 'commondir'), '.\n')],
+      [join(main, 'commondir'), () => mkdirSync(join(main, 'commondir'))],
+      [join(main, 'commondir'), () => symlinkSync(join(evil, 'HEAD'), join(main, 'commondir'))],
+      // In a linked worktree's folder: naming another folder, as a folder, as a link, or empty.
+      [own, () => writeFileSync(own, `${evil}\n`)],
+      [own, () => (rmSync(own), mkdirSync(own))],
+      [own, () => (rmSync(own), symlinkSync(join(main, 'HEAD'), own))],
+      [own, () => writeFileSync(own, '\n')],
+    ]
+    for (const [file, plant] of cases) {
+      const kept = existsSync(own) && lstatSync(own).isFile() ? readFileSync(own, 'utf8') : '../..\n'
+      plant()
+      try {
+        expect(() => gitFoldersByShape(file === own ? join(dirname(at), 'wt') : at)).toThrow(unsafeAt(file))
+      } finally {
+        rmSync(file, { recursive: true, force: true })
+        if (file === own) writeFileSync(own, kept)
+      }
+    }
+    expect(gitFoldersByShape(join(dirname(at), 'wt'))?.gitDir).toBe(join(main, 'worktrees', 'wt'))
+  })
+
+  it("refuses where it can't look for one, never taking that for no repository, and deletes nothing: a .git or a linked worktree's git folder with no bits", () => {
+    const at = repo()
+    const main = join(at, '.git')
+    const wt = join(dirname(at), 'wt')
+    git(at, 'worktree', 'add', '-q', wt, '-b', 'wt')
+    const own = join(main, 'worktrees', 'wt')
+    // A .git with none, with one planted, and a linked worktree's own folder, with the commondir git made in it, met from the
+    // worktree or from the .git above it. muster can't tell which is git's own, so how to go on gives the folder it can't look in
+    // its owner's bits back and removes nothing: the next run judges the file.
+    const cases = [[main, at, main, false], [main, at, main, true], [own, wt, own, false], [main, wt, own, false]] as const
+    for (const [folder, from, holder, planted] of cases) {
+      if (planted) writeFileSync(join(main, 'commondir'), '/elsewhere\n')
+      chmodSync(folder, 0o000)
+      try {
+        const spot = join(holder, 'commondir')
+        const hint = `Give the folder muster can't look in its owner's bits back, then run again so muster can judge the file: chmod u+rwx '${folder}'`
+        expect(() => gitFoldersByShape(from)).toThrow(expect.objectContaining({ reason: 'commondir_unsafe', exit: 2, data: { path: spot, unseen: true }, hint }))
+        expect(() => gitFoldersByShape(from)).toThrow(expect.objectContaining({ hint: expect.not.stringContaining('rm -rf') }))
+      } finally {
+        chmodSync(folder, 0o755)
+        if (planted) rmSync(join(main, 'commondir'))
+      }
+    }
+    expect(gitFoldersByShape(at)).toEqual({ gitDir: main, common: main })
+    expect(gitFoldersByShape(wt)?.gitDir).toBe(own)
+  })
+
+  it("met from a linked worktree, a checkout muster can't look in gets a command for that folder alone, whatever the folders above it are", () => {
+    // Named through a link, as a path through macOS's /var is: that is checked no more than the folders above it.
+    const via = join(tempDir(), 'via')
+    symlinkSync(tempDir(), via)
+    repo(via)
+    const at = join(via, 'web')
+    const wt = join(via, 'wt')
+    git(at, 'worktree', 'add', '-q', wt, '-b', 'wt')
+    // git writes the path with its links resolved: the worktree's pointer is given one through the link, which git takes too.
+    const gitDir = join(at, '.git', 'worktrees', 'wt')
+    writeFileSync(join(wt, '.git'), `gitdir: ${gitDir}\n`)
+    chmodSync(at, 0o000)
+    try {
+      const hint = `Give the folder muster can't look in its owner's bits back, then run again so muster can judge the file: chmod u+rwx '${at}'`
+      expect(() => gitFoldersByShape(wt)).toThrow(expect.objectContaining({ reason: 'commondir_unsafe', data: { path: join(gitDir, 'commondir'), unseen: true }, hint }))
+    } finally {
+      chmodSync(at, 0o755)
+    }
+  })
+
+  it("refuses the commondir git made in a linked worktree's own folder when it can't read it, and deletes nothing: the file gets its read bit back", () => {
+    const at = repo()
+    const wt = join(dirname(at), 'wt')
+    git(at, 'worktree', 'add', '-q', wt, '-b', 'wt')
+    const own = join(at, '.git', 'worktrees', 'wt', 'commondir')
+    chmodSync(own, 0o000)
+    try {
+      const hint = `Give the file its owner's read bit back, then run again so muster can judge the file: chmod u+r '${own}'`
+      expect(() => gitFoldersByShape(wt)).toThrow(expect.objectContaining({ reason: 'commondir_unsafe', exit: 2, data: { path: own, unseen: true }, hint }))
+      expect(() => gitFoldersByShape(wt)).toThrow(expect.objectContaining({ hint: expect.not.stringContaining('rm -rf') }))
+      // The command it gives is all it takes: the next look judges the file git made, and takes it.
+      execFileSync('sh', ['-c', `chmod u+r '${own}'`])
+      expect(gitFoldersByShape(wt)?.gitDir).toBe(dirname(own))
+    } finally {
+      chmodSync(own, 0o644)
+    }
+  })
+
+  it("refuses where it can't look for another reason than the bits, with that reason and no command: no mode would help", () => {
+    // A name longer than any folder may have: lstat fails with ENAMETOOLONG, not EACCES.
+    const gitDir = join(tempDir(), 'g'.repeat(300))
+    const spot = join(gitDir, 'commondir')
+    expect(() => commonByShape(gitDir)).toThrow(expect.objectContaining({ reason: 'commondir_unsafe', exit: 2, data: { path: spot, code: 'ENAMETOOLONG' }, hint: "Find out why muster can't read it (ENAMETOOLONG), then run again." }))
+  })
+
+  it("refuses a .git that is a git folder only through its commondir, and one in a task clone's .git", () => {
+    const dir = tempDir()
+    const evil = join(dir, 'evil')
+    git(dir, 'init', '-q', '--bare', evil)
+    // A HEAD and a commondir, and no objects or refs of its own: to git a git folder, whose config and refs are evil's.
+    const top = join(dir, 'top')
+    mkdirSync(join(top, '.git'), { recursive: true })
+    writeFileSync(join(top, '.git', 'HEAD'), 'ref: refs/heads/main\n')
+    writeFileSync(join(top, '.git', 'commondir'), `${evil}\n`)
+    expect(() => gitFoldersByShape(join(top))).toThrow(unsafeAt(join(top, '.git', 'commondir')))
+    const at = repo()
+    const tree = openTree({ repo: at, board: B, task: 1, base: 'main' })
+    writeFileSync(join(tree.path, '.git', 'commondir'), '../..\n')
+    expect(() => gitFoldersByShape(tree.path)).toThrow(unsafeAt(join(tree.path, '.git', 'commondir')))
+  })
+})
+
+// The commands it gives are chmod and rm, through POSIX folders and links: a macOS and Linux case.
+describe.skipIf(WINDOWS)("how a person deletes a commondir muster couldn't", () => {
+  it('gives a command to paste when each folder up to the git folder is a real one, and it works on a folder left with no bits', () => {
+    for (const top of [join(tempDir(), 'repo'), join(tempDir(), "it's")]) {
+      const main = join(top, '.git')
+      mkdirSync(main, { recursive: true })
+      const file = join(main, 'commondir')
+      writeFileSync(file, '/elsewhere\n')
+      const how = howToDelete(file)
+      expect(how).toEqual({ command: `chmod u+rwx '${main.replaceAll("'", `'\\''`)}' && rm -rf '${file.replaceAll("'", `'\\''`)}'` })
+      chmodSync(main, 0o000)
+      try {
+        execFileSync('sh', ['-c', (how as { command: string }).command])
+      } finally {
+        chmodSync(main, 0o755)
+      }
+      expect(existsSync(file)).toBe(false)
+    }
+  })
+
+  it('gives no command through a link, and names the link as found: a .git, or a folder in it, that is one', () => {
+    const dir = tempDir()
+    const elsewhere = join(dir, 'elsewhere')
+    mkdirSync(join(elsewhere, 'worktrees', 'x'), { recursive: true })
+    const top = join(dir, 'top')
+    mkdirSync(top)
+    symlinkSync(elsewhere, join(top, '.git'))
+    const linked = join(top, '.git')
+    for (const file of [join(linked, 'commondir'), join(linked, 'worktrees', 'x', 'commondir')]) {
+      expect(howToDelete(file)).toEqual({ why: `${linked} is a link: check where it leads before you remove the link or the file` })
+      // Nor how to let muster look: chmod follows a link too.
+      expect(howToLook(file)).toEqual({ why: `${linked} is a link: check where it leads before you remove the link or the file` })
+    }
+    // A worktrees folder that is a link, inside a real .git.
+    const other = join(dir, 'other')
+    mkdirSync(join(other, '.git'), { recursive: true })
+    symlinkSync(join(elsewhere, 'worktrees'), join(other, '.git', 'worktrees'))
+    expect(howToDelete(join(other, '.git', 'worktrees', 'x', 'commondir'))).toEqual({ why: `${join(other, '.git', 'worktrees')} is a link: check where it leads before you remove the link or the file` })
+  })
+})
+
 describe('a task worked in a task workspace', () => {
   /** A task claimed as `mu run --task-worktree` claims it: with a verifier, for a workspace. */
   async function inWorkspace() {
@@ -683,6 +1018,19 @@ const boardOf = async (dir: string, env: Record<string, string> = {}) => {
   return { mark, m: mark.slice(0, 8) }
 }
 const replies = async (dir: string, id: number): Promise<string[]> => json(await cli(dir, ['read', String(id), '--json'])).replies.map((reply: { text: string }) => reply.text)
+/** A path as sh reads it in a command: on Windows with `/`, as sh takes a backslash for an escape. */
+const shPath = (path: string) => path.replaceAll('\\', '/')
+/** What a run left to say why it ended as it did: its output, the task's thread and its log file, for a failed assertion's message. */
+const whyRan = async (dir: string, id: number, ran: { stdout: string; stderr: string }) => {
+  const log = (() => {
+    try {
+      return readFileSync(JSON.parse(ran.stdout).log, 'utf8')
+    } catch {
+      return null
+    }
+  })()
+  return JSON.stringify({ stdout: ran.stdout, stderr: ran.stderr, replies: await replies(dir, id), log }, null, 2)
+}
 const tasks = async (dir: string) => json(await cli(dir, ['tasks', '--state', 'all', '--json'])).tasks as Array<{ id: number; state: string; hold?: { kind: string; reason: string } }>
 /** The types of every event on the CLI's board, read in this process. */
 const types = async (dir: string) => {
@@ -728,13 +1076,13 @@ describe('mu run --task-worktree', () => {
     const { mark } = await boardOf(dir)
     const env = fakes(dir)
     const main = git(at, 'rev-parse', 'main')
-    await cli(dir, ['tasks', 'create', 'work', 't', '--verify', `touch ${dir}/checked`])
+    await cli(dir, ['tasks', 'create', 'work', 't', '--verify', `touch ${shPath(dir)}/checked`])
     // An agent whose own sandbox let it write the repository's git folder.
-    const agent = `cat >/dev/null; echo x > x.txt; git add x.txt; git commit -q -m x; new=$(git -C ${at} commit-tree -m x HEAD^{tree}); git -C ${at} update-ref refs/heads/main $new; git -C ${at} tag v9; git -C ${at} replace ${main} $new; mu tasks complete $MUSTER_TASK done >/dev/null`
+    const agent = `cat >/dev/null; echo x > x.txt; git add x.txt; git commit -q -m x; new=$(git -C ${shPath(at)} commit-tree -m x HEAD^{tree}); git -C ${shPath(at)} update-ref refs/heads/main $new; git -C ${shPath(at)} tag v9; git -C ${shPath(at)} replace ${main} $new; mu tasks complete $MUSTER_TASK done >/dev/null`
     const ran = await cli(dir, ['run', '1', '--json', '--trust-check', '--task-worktree', '--cwd', at, '--', 'sh', '-c', agent], { env })
     expect(ran.code).toBe(1)
     const [task] = await tasks(dir)
-    expect(task).toMatchObject({ state: 'blocked', hold: { kind: 'refs_changed' } })
+    expect(task, await whyRan(dir, 1, ran)).toMatchObject({ state: 'blocked', hold: { kind: 'refs_changed' } })
     expect(task!.hold!.reason).toMatch(/^its run changed refs in the repository: refs\/heads\/main, refs\/replace\/[0-9a-f]{40}, refs\/tags\/v9\. muster changed nothing back/)
     expect(JSON.stringify(await replies(dir, 1))).not.toContain(dir)
     expect(existsSync(join(dir, 'checked'))).toBe(false)
@@ -853,10 +1201,10 @@ describe('mu run --task-worktree', () => {
     const at = repo(dir)
     const { m } = await boardOf(dir)
     const env = fakes(dir)
-    await cli(dir, ['tasks', 'create', 'work', 't', '--verify', `test "$(git -C ${at} rev-parse refs/heads/muster/${m}/1)" = "$(git rev-parse HEAD)"`])
+    await cli(dir, ['tasks', 'create', 'work', 't', '--verify', `test "$(git -C ${shPath(at)} rev-parse refs/heads/muster/${m}/1)" = "$(git rev-parse HEAD)"`])
     const agent = 'cat >/dev/null; echo on > on.txt; git add on.txt; git commit -q -m on; mu tasks complete $MUSTER_TASK done >/dev/null'
     const ran = await cli(dir, ['run', '1', '--json', '--trust-check', '--task-worktree', '--cwd', at, '--', 'sh', '-c', agent], { env })
-    expect(json(ran)).toMatchObject({ outcome: 'completed' })
+    expect(json(ran), await whyRan(dir, 1, ran)).toMatchObject({ outcome: 'completed' })
     expect((await replies(dir, 1))[0]).toBe('check passed (attempt 1 of 3): exited 0')
   })
 
@@ -1253,13 +1601,13 @@ describe.skipIf(WINDOWS)("the git muster runs from a worktree outside the reposi
     }
   })
 
-  it("mu run --worktree makes the worktree with no git from the board's folder or the claims folder, which the agent may write", async () => {
+  it("mu run --worktree makes the worktree with no git from the board's folder, which the agent may write", async () => {
     const dir = tempDir()
     const at = repo(dir)
     const installed = join(dir, 'installed.log')
     logging(join(dir, 'git-bin'), installed)
-    // A git in each folder the run gives the agent to write, first on PATH, then the git you installed.
-    const planted = [join(dir, 'board', 'bin'), join(dir, 'config', 'claims', 'bin')]
+    // A git in the board's folder, which the run gives the agent to write, first on PATH, then the git you installed.
+    const planted = [join(dir, 'board', 'bin')]
     for (const bin of planted) logging(bin, join(dir, 'planted.log'))
     const env = { PATH: [...planted, join(dir, 'git-bin'), fakes(dir).PATH].join(delimiter) }
     await cli(dir, ['tasks', 'create', 'work', 't'])

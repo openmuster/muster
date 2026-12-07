@@ -220,6 +220,16 @@ export function programFor(bin: string, within: string[], options: { setting?: s
 }
 
 /**
+ * An agent's CLI, `bin`, as muster starts it: by its absolute path, from its setting (`MUSTER_CLAUDE`) or `path`, never inside
+ * `within`, the folders the agent writes. `path` is a sandboxed agent's PATH (see `agentPath` in sandbox.ts); this process's PATH
+ * when not given. The one lookup for both the run and anything asked of the CLI before it.
+ */
+export function agentProgram(agent: string, bin: string, within: string[], path?: string): ReturnType<typeof programFor> {
+  const from = path === undefined ? process.env : { ...Object.fromEntries(Object.entries(process.env).filter(([name]) => name.toUpperCase() !== 'PATH')), PATH: path }
+  return programFor(bin, within, { setting: PROGRAM_SETTING[agent], from })
+}
+
+/**
  * The folder this process runs in, as one to pass over when muster looks a program up: a confined agent may have worked
  * there, and tools such as npx, direnv and mise put its `node_modules/.bin` first on PATH. None when it is your home folder,
  * or one that holds it, such as `/`: it may hold the programs you installed. Only when it is seen to hold it: a home folder
