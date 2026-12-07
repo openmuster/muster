@@ -20,7 +20,7 @@ running record of how the job went. The board tracks who has each task.
 ## Getting a task
 
 ```bash
-mu tasks claim --ready swarm/ --wait 2m --as "$AGENT"
+mu tasks claim --ready swarm/ --wait 100s --as "$AGENT"
 ```
 
 Two things can come back:

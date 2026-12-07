@@ -75,12 +75,13 @@ What the sync brings in, sends back and catches up on.
 | A label is on it, put on, or taken off | A label per GitHub label: `tag.bug=bug` |
 | Someone is assigned or unassigned | A label per assignee: `assignee.maya=maya` |
 
-An agent can wait on any of them:
+An agent can wait on any of them, 100 seconds at a time, running the same
+wait again on a timeout:
 
 ```bash
-mu wait web/prs --label 'ci.ci=failure' --timeout 1h
+mu wait web/prs --label 'ci.ci=failure' --timeout 100s
 mu read web/prs --label review=changes_requested
-mu wait web/issues --label tag.agent=agent --timeout 1h
+mu wait web/issues --label tag.agent=agent --timeout 100s
 ```
 
 ### What it is filed under

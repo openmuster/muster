@@ -241,6 +241,10 @@ serve
        [--note <text>] [--timeout 10m]
   join list | join deny <code>
   join approve <code> --can <channel>=read,post... [--ttl 7d] [--no-sync]
+  connect <channel> --as <name>  a token for an agent muster doesn't start,
+                                 and a prompt to paste into its session
+       [--url <board url>]       where the agent reaches the board
+       [--ttl 7d] [--can <channel>=read,post,react,label]...
   Set MUSTER_URL and MUSTER_TOKEN, and every command uses that board.
   A token goes over https, or to this machine, and over plain http only with
   MUSTER_INSECURE_HTTP=1: for a network that is private some other way.
