@@ -8,7 +8,7 @@ import { holdIfEdited } from '../core/tasks.ts'
 import { LIMITS, PROGRESS, labelKey, labelValue, type BoardEvent, type By, type Message, type Untrusted } from '../model.ts'
 import { append, toEvent } from '../store/log.ts'
 import { FILTERED, withLines } from './files.ts'
-import { holdReason, recordHold } from './holds.ts'
+import { holdReason, recordHold, type HoldKind } from './holds.ts'
 import { DELIVERY_ATTEMPTS, IMPORT_ATTEMPTS, OUTAGE_MS, OUTAGE_PAUSE_MS, SEND_MS, isOutage, type Delivery, type Inbound, type Provider, type Received } from './types.ts'
 
 export type Sync = Record<string, Provider>
@@ -535,11 +535,17 @@ export async function deliverPending(ctx: Context, sync: Sync, fetcher: typeof f
       return { place, isRoot, threadExternal: isRoot ? null : (rootLink!.thread_external ?? rootLink!.external) }
     }
 
-    // What a person released: each goes once, as its message stands now, and its hold ends with it.
+    // What a person released: each goes once, at the revision they released, and its hold ends with it. One whose
+    // message changed since, by an edit a run made after the release, say, is held again for a person to read.
     let stopped = false
-    const released = ctx.db.raw.prepare('select seq, message, kind, at from sync_holds where key = ? and released = 1 order by seq').all(key) as { seq: number; message: number; kind: string; at: string }[]
+    const released = ctx.db.raw.prepare('select seq, message, kind, reason, at, revision from sync_holds where key = ? and released = 1 order by seq').all(key) as { seq: number; message: number; kind: HoldKind; reason: string; at: string; revision: number | null }[]
     for (const row of released) {
+      // Read once: what is checked against the release is what is sent.
       const message = findMessage(ctx.db, row.message)
+      if (message && !message.deleted && row.kind !== 'deleted' && message.revision !== row.revision) {
+        ctx.db.write(() => recordHold(ctx, key, { seq: row.seq, at: row.at, type: 'message.posted' }, message, row.reason, row.kind))
+        continue
+      }
       const unheld = () => {
         ctx.db.raw.prepare('delete from sending where key = ? and seq = ?').get(key, row.seq)
         append(ctx.db, { type: 'sync.unheld', by: board, channel: message?.channel ?? null, thread: message?.thread ?? null, data: { key, seq: row.seq, id: row.message } }, ctx.now().toISOString())

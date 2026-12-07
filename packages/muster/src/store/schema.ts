@@ -546,7 +546,8 @@ create table if not exists sync_outages (
     // The run a token was made for (`run`, JSON `{ task, epoch }`), kept with the token's record, and the run a
     // schedule was set by, so what it sends later carries the run's mark. And what sync holds back from each
     // platform (`sync_holds`): a message, an edit or a delete a run wrote after its task's thread held untrusted
-    // text, until a person releases it. Folded from `sync.held`, `sync.released` and `sync.unheld`.
+    // text, until a person releases it, with the message's revision they released (`revision`): only that goes out.
+    // Folded from `sync.held`, `sync.released` and `sync.unheld`.
     version: 18,
     up: (raw) => {
       const columnsOf = (table: string) => (raw.prepare(`pragma table_info(${table})`).all() as { name: string }[]).map((column) => column.name)
@@ -561,6 +562,7 @@ create table if not exists sync_holds (
   reason text not null,
   at text not null,
   released integer not null default 0,
+  revision integer,
   primary key (key, seq)
 ) without rowid;
 create index if not exists sync_holds_message on sync_holds (message);

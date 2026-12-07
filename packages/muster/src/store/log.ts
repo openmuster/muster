@@ -189,11 +189,14 @@ export function apply(db: Db, event: BoardEvent) {
 
     // What sync holds back from a platform until a person releases it, and the end of a hold once its release went out.
     case 'sync.held':
-      raw.prepare('insert or ignore into sync_holds (key, seq, message, kind, reason, at) values (?, ?, ?, ?, ?, ?)').get(data.key, data.seq, data.id, data.kind, data.reason, data.at)
+      // Held again when what a person released changed before it went: their release was for the words they read.
+      raw
+        .prepare('insert into sync_holds (key, seq, message, kind, reason, at) values (?, ?, ?, ?, ?, ?) on conflict (key, seq) do update set released = 0, revision = null, reason = excluded.reason')
+        .get(data.key, data.seq, data.id, data.kind, data.reason, data.at)
       break
 
     case 'sync.released':
-      raw.prepare('update sync_holds set released = 1 where message = ?').get(data.id)
+      raw.prepare('update sync_holds set released = 1, revision = ? where message = ? and released = 0').get(data.revision ?? null, data.id)
       break
 
     case 'sync.unheld':
