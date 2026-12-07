@@ -52,6 +52,7 @@ versions are affected.
   person. Turn it off in the board module with
   `board({ sync, holdUntrustedSync: false })`. The store moves to version
   18. A workflow run's summary carries the label `workflow.summary`.
+
 ### Fixed
 
 - The daemon's worker lock no longer clears the record of a worker that is
