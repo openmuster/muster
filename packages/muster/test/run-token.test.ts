@@ -322,6 +322,15 @@ describe.skipIf(WINDOWS)("the run's token lives no longer than it must", () => {
     expect((await s.team.task(root))?.state).toBe('ready')
   }, 60_000)
 
+  it('leaves SIGHUP to end any other command as before, so a supervisor restarts it', async () => {
+    const dir = tempDir()
+    const serving = cliStart(dir, ['serve', '--port', '0'])
+    for (let i = 0; i < 200 && !serving.output().includes('http://'); i++) await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(serving.output()).toContain('http://')
+    serving.child.kill('SIGHUP')
+    expect((await serving.done).signal).toBe('SIGHUP')
+  }, 30_000)
+
   it("says, by its ID, a token the board didn't revoke when the run ended", async () => {
     const s = await served()
     const proxy = await between(s.serving.url, 'keep')

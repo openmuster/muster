@@ -12,9 +12,10 @@ if (process.env.MUSTER_SANDBOXED === '1') {
 
 const stop = new AbortController()
 for (const signal of ['SIGINT', 'SIGTERM'] as const) process.on(signal, () => stop.abort(signal))
-// A closed terminal or a dropped SSH session is a stop too, as SIGTERM: a run then stops its agent, gives its task back and revokes
-// the token it made, rather than die with them unsettled.
-process.on('SIGHUP', () => stop.abort('SIGTERM'))
+// For `mu run`, a closed terminal or a dropped SSH session is a stop too, as SIGTERM: the run then stops its agent, gives its task
+// back and revokes the token it made, rather than die with them unsettled. Every other command keeps SIGHUP's default and dies by
+// it, so a supervisor still restarts `mu daemon run` and `mu serve`, and the daemon's guard counts it as a crash.
+if (process.argv[2] === 'run') process.on('SIGHUP', () => stop.abort('SIGTERM'))
 // A stderr nobody reads any more (the terminal or the parent went away) loses what is said there, and nothing
 // else: a run still stops its agent and settles its task. A closed pipe says EPIPE, a terminal that hung up EIO.
 process.stderr.on('error', (error: NodeJS.ErrnoException) => {
