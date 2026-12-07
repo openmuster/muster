@@ -470,8 +470,11 @@ The caveats, which are why this is for development only:
   copy finds the host already running. `team.fetch` keeps nothing between
   requests: its token list is in the board's file, so both copies agree.
 
-`team.watchers` lists what a handle declares: `{ name, tail, as }` for each,
-declared and not necessarily running.
+`team.watchers` lists what a handle declares: `{ name, tail, as, runs }`
+for each, declared and not necessarily running. `runs` is the list of words
+a `command([...])` starts, when it was given a list. It is `null` for a
+function, or for words made from each event. `mu doctor` reads it to judge
+a watcher's `mu run`.
 
 ### Sync in the module
 

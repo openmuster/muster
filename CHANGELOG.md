@@ -21,6 +21,8 @@ versions are affected.
 - `mu doctor` has a `watchers` check. It reports a watcher whose
   `command([...])` is a confined `mu run` that the installed daemon starts
   in a folder the run refuses, as your home folder is by default.
+- `team.watchers` gives each watcher's `runs`: the words its
+  `command([...])` starts when given as a list, or `null`.
 
 ### Fixed
 
