@@ -42,6 +42,15 @@ export function agentPath(path: string | undefined, folders: string[], lies: (en
 const SYSTEM_PATH = ['/usr/bin', '/bin']
 
 /**
+ * Refuses a sandboxed agent a PATH with no entry left (see `agentPath`): every folder on it, the system's own included, is one the
+ * agent works in or may write, as with a working folder of /usr where /bin links into it. With an empty PATH, a lookup by name
+ * searches the folder it runs in: Claude Code, and the agent, would run a program the agent left there.
+ */
+export function refuseEmptyPath(ask: AgentPath): void {
+  if (ask.path === '') throw new Failure('sandbox_unavailable', "muster won't start a sandboxed agent with an empty PATH: every folder on it, /usr/bin and /bin included, is one the agent works in or may write.", { hint: 'Give it a working folder, and a board, that hold neither /usr/bin nor /bin. Or run it without --sandbox.', exit: 2 })
+}
+
+/**
  * A program on `path` (this process's PATH when not given) by its absolute path, never in `within`: a folder the agent works in or
  * writes, where it could have left one of that name for muster to run outside the sandbox. One found only there is none.
  */

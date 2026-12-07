@@ -51,7 +51,7 @@ import { spawn as spawnProcess } from 'node:child_process'
 import { AGENTS, generic, isSessionId, type Agent, type Unsandboxed } from '../runner/agents.ts'
 import { KEEP_LOGS_MS, agentEnv, ensureWorktree, runLocal } from '../runner/local.ts'
 import { noRunLog, readRunLog, runLogFolder, runLogs } from '../runner/transcripts.ts'
-import { agentPath, boardHost, clonesOf, hostGit, isThisMachine, liesIn, objectsOf, onlyLeftOut, originsOf, removeHostile, reopen, sandboxPlan, secretIn, watchHostile, worktreesOf, type AgentPath, type SandboxPlan } from '../runner/sandbox.ts'
+import { agentPath, boardHost, clonesOf, hostGit, isThisMachine, liesIn, objectsOf, onlyLeftOut, originsOf, refuseEmptyPath, removeHostile, reopen, sandboxPlan, secretIn, watchHostile, worktreesOf, type AgentPath, type SandboxPlan } from '../runner/sandbox.ts'
 import { outsideAuthors } from '../runner/outside.ts'
 import { CHECK_NEEDS_TRUST, CHECK_UNAVAILABLE, NEEDS_UNVERIFIED, UNVERIFIED, UNVERIFIED_REPLY, verifyUntilDone } from '../runner/verify.ts'
 import { PROGRAM_SETTING, pathFolders, pathOf } from '../runner/program.ts'
@@ -2771,6 +2771,9 @@ async function runAgent(run: Run, parsed: Parsed, onKind?: (kind: string) => voi
   // (agentPath). Claude Code looks up the programs it runs outside its sandbox on it, and muster finds git, the agent's CLI and bwrap
   // on it too: one list. Made for a bypassed run as well, which outside text may sandbox; an unsandboxed agent keeps its PATH as given.
   const sandboxPath = agentPath(pairs(list(parsed.flags, 'env'), 'env').PATH ?? pathOf(run.io.env), agentFolders, inAgentFolder)
+  // Never an empty PATH, which would search the agent's own folder: --sandbox is refused, before the claim, and a bypassed run is
+  // held if outside text sandboxes it.
+  if (sandboxed) refuseEmptyPath(sandboxPath)
   // The git a sandbox's planning asks, found once by its absolute path, never in a folder the agent works in or writes: one the agent
   // left there on PATH (node_modules/.bin) would run outside the sandbox, on this round or the next. When that is the only git,
   // --sandbox is refused, before the claim; a bypassed run asks no git, and is held if outside text sandboxes it.
@@ -3015,6 +3018,8 @@ async function runClaimed(run: Run, parsed: Parsed, agent: Agent, me: Holder, cw
   if (holds !== undefined) return hold(`muster's config folder can't be judged against ${whose}: ${unjudged(holds)}. Run it with --trust-external, or name that path another way.`, configDir(), 'cwd_holds_config')
   const exposed = switched ? exposedRoot(planned, me, writable, how.folders) : undefined
   if (exposed) return hold(`the task worktrees would go ${exposed.why}. Run it with --trust-external, or put them elsewhere with --worktree-root <dir>.`, exposed.root)
+  // No PATH left for the agent, as --sandbox refuses it (`refuseEmptyPath`).
+  if (switched && how.path.path === '') return hold("every folder on this run's PATH, /usr/bin and /bin included, is one a confined agent may write, and muster won't start it with an empty PATH. Run it with --trust-external, or from a working folder that holds neither /usr/bin nor /bin.")
   // The only git on PATH is in a folder the agent works in or writes, which a sandbox's planning won't run: held as
   // `program_in_tree`, as --sandbox refuses it.
   if (switched && 'inside' in how.git) return hold("the only git on PATH is in a folder a confined agent may write, which muster won't run outside the agent's sandbox. Run it with --trust-external, or install git elsewhere on PATH.", how.git.inside, 'program_in_tree')

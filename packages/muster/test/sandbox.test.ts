@@ -5,7 +5,7 @@ import { delimiter, dirname, join, relative } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { boardHost, claude, claudeSettings, codex, generic, runLocal, sandboxPlan, sandboxSupport, secretIn, type Agent, type SandboxPlan } from '../src/index.ts'
 import { reason, tempDir, WINDOWS } from './helpers.ts'
-import { agentPath, clonesOf, hostGit, liesIn, objectsOf, originsOf, removeHostile, watchHostile, worktreesOf } from '../src/runner/sandbox.ts'
+import { agentPath, clonesOf, hostGit, liesIn, objectsOf, originsOf, refuseEmptyPath, removeHostile, watchHostile, worktreesOf } from '../src/runner/sandbox.ts'
 import { openTree } from '../src/runner/worktrees.ts'
 
 /** This machine's git, as a sandbox's planning finds it: the lookups below are given it. */
@@ -1060,6 +1060,22 @@ describe('sandboxSupport', () => {
     // Those folders too only when the agent can't write them. Where /usr is merged, as on Ubuntu, /bin links into /usr: left out too.
     const real = realpathSync('/bin')
     expect(agentPath(bin, [work, '/usr'], liesIn)).toEqual({ path: real === '/usr' || real.startsWith('/usr/') ? '' : '/bin', left: [bin] })
+  })
+  it.skipIf(WINDOWS)('refuses a sandboxed agent an empty PATH, as when every folder on it, /usr/bin and /bin included, is one the agent may write', () => {
+    const work = realpathSync(tempDir())
+    const bin = join(work, 'node_modules', '.bin')
+    // An empty PATH would search the folder a program runs in, the agent's own: never given, whichever folders leave it empty.
+    const none = agentPath(bin, [work, '/usr', '/bin'], liesIn)
+    expect(none).toEqual({ path: '', left: [bin] })
+    let refused: unknown
+    try {
+      refuseEmptyPath(none)
+    } catch (error) {
+      refused = error
+    }
+    expect(refused).toMatchObject({ reason: 'sandbox_unavailable', exit: 2, hint: 'Give it a working folder, and a board, that hold neither /usr/bin nor /bin. Or run it without --sandbox.' })
+    // The system's own folders, left on it, are enough.
+    expect(() => refuseEmptyPath(agentPath(bin, [work], liesIn))).not.toThrow()
   })
   it('has no sandbox elsewhere', () => {
     const r = sandboxSupport({ platform: 'win32' })
