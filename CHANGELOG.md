@@ -10,44 +10,50 @@ versions are affected.
 Affects 0.3.1-alpha.10 and 0.3.1-alpha.11, for an agent run by `mu run`
 without `--bypass-permissions`:
 
-- muster finds the agent's CLI and its own git on `PATH`. It passes over
-  the folder the agent works in, and the others muster gives it. It judged
-  each `PATH` entry, and a path that `MUSTER_CLAUDE` or `MUSTER_CODEX`
-  names, only by where its links ended. An agent could replace
-  `node_modules/.bin` in its working folder with a link to a folder of its
-  own, such as one in `$TMPDIR`. With that entry first on `PATH`, as `npx`,
-  direnv and mise put it, muster then started the agent's program as you.
-  It did so for the agent of any later run there, and for the git that
-  `mu run --task-worktree` and `mu worktrees` run. The same held for your
-  own entry that leads through the agent's folder. muster now judges each
-  path at every link on the way to where it ends, as the board-folder
-  check (`board_folder_unsafe`) does. A `PATH` entry that passes through
-  one of those folders is passed over, and so is one that can't be judged.
-  A path that `MUSTER_CLAUDE` or `MUSTER_CODEX` names is refused instead.
-  So is one with a `..` after a folder there, as the agent could make that
-  folder a link. The folders muster gives the agent don't include the
-  temporary folders Codex may also write, such as `$TMPDIR`. A `PATH`
-  entry in one of those is still searched.
+- muster finds the agent's CLI and its own git on `PATH`. It passes over the
+  folder the agent works in, and the others muster gives it. It judged each
+  `PATH` entry, and a path that `MUSTER_CLAUDE` or `MUSTER_CODEX` names, only
+  by where its links ended. An agent could replace `node_modules/.bin` in its
+  working folder with a link to a folder of its own, such as one in `$TMPDIR`.
+  With that entry first on `PATH`, as `npx`, direnv and mise put it, muster
+  then started the agent's program as you. It did so for the CLI of any later
+  run there. It did so for the git that `mu run --worktree`,
+  `mu run --task-worktree` and `mu worktrees` run, too. The same held for your
+  own entry that leads through the agent's folder. muster now judges each path
+  at every link on the way to where it ends, as the board-folder check
+  (`board_folder_unsafe`) does. muster passes over a program on `PATH` when
+  the path it would start passes through one of those folders at any link. A
+  path that `MUSTER_CLAUDE` or `MUSTER_CODEX` names is refused instead. So is
+  one with a `..` after a folder there, as the agent could make that folder a
+  link. That stops muster starting a program the agent left. What your CLI or
+  git starts by name is still found on your `PATH`, `node` included. A CLI
+  installed with npm, such as Codex, starts `node` that way, so a `node` the
+  agent left there still runs as you. The folders muster gives the agent don't
+  include the temporary folders Codex may also write, such as `$TMPDIR`. A
+  `PATH` entry in one of those is still searched.
 
 Affects 0.3.1-alpha.8 to 0.3.1-alpha.11, for `mu run --task-worktree` and
 `mu worktrees` in a linked worktree outside the repository's own folder:
 
-- The git muster runs for task worktrees passed over the repository's
-  folder and the task's clone. It didn't pass over the folder you ran `mu`
-  in, or the one `--cwd` named. A worktree beside the main checkout, or
-  beside a bare repository's folder, is in neither. A confined agent that
-  worked there before, such as Codex without `--bypass-permissions`, could
-  leave a `git` in its `node_modules/.bin`. With that folder first on
-  `PATH`, your next `mu run --task-worktree` or `mu worktrees` there ran
-  it as you. 0.3.1-alpha.8 and 0.3.1-alpha.9 started git by its bare
-  name, so they ran it too. muster now passes over both folders, for every
-  git it runs on task worktrees. That covers the worktree when you run
-  `mu` in its top folder, or name that folder with `--cwd`. Run from a
-  folder inside the worktree, `mu` doesn't pass over the top folder's
+- The git muster runs for task worktrees passed over the repository's folder
+  and the task's clone. It didn't pass over the folder you ran `mu` in, or the
+  one `--cwd` named. A worktree beside the main checkout, or beside a bare
+  repository's folder, is in neither. A confined agent that worked there
+  before, such as Codex without `--bypass-permissions`, could leave a `git` in
+  its `node_modules/.bin`. With that folder first on `PATH`, your next
+  `mu run --task-worktree` or `mu worktrees` there ran it as you.
+  0.3.1-alpha.8 and 0.3.1-alpha.9 started git by its bare name, so they ran it
+  too. muster now passes over both folders, for every git it runs on task
+  worktrees. For the git muster runs, that covers the worktree when you run
+  `mu` in its top folder, or name that folder with `--cwd`. It doesn't cover
+  `node`: `mu` starts through `#!/usr/bin/env node`, so a `node` left there
+  runs before muster looks anything up. Run from a subfolder of a worktree,
+  the main checkout included, `mu` may still run a `git` in the top folder's
   `node_modules/.bin`. With `--cwd` naming another folder, the one you ran
-  `mu` in is let go if it is or holds your home folder, such as `/`. That
-  folder may hold the git you installed, and by default `mu run` confines
-  no agent there (`cwd_holds_config`).
+  `mu` in is let go if it is or holds your home folder, such as `/`. An empty
+  or relative `HOME` lets nothing go. A folder let go may hold the git you
+  installed, and by default `mu run` confines no agent there
+  (`cwd_holds_config`).
 
 Affects 0.2.1 to 0.3.1-alpha.11, for `mu run --push`:
 
