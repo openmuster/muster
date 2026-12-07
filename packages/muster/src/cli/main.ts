@@ -55,9 +55,9 @@ import { noRunLog, readRunLog, runLogFolder, runLogs } from '../runner/transcrip
 import { agentPath, boardHost, clonesOf, hostGit, isThisMachine, liesIn, objectsOf, onlyLeftOut, originsOf, refuseEmptyPath, removeHostile, reopen, sandboxPlan, secretIn, watchHostile, worktreesOf, type AgentPath, type SandboxPlan } from '../runner/sandbox.ts'
 import { outsideAuthors } from '../runner/outside.ts'
 import { CHECK_NEEDS_TRUST, CHECK_UNAVAILABLE, NEEDS_UNVERIFIED, UNVERIFIED, UNVERIFIED_REPLY, verifyUntilDone } from '../runner/verify.ts'
-import { PROGRAM_SETTING, folded, judge, MAX_LINKS, pathFolders, pathOf, realish, runFolder } from '../runner/program.ts'
+import { PROGRAM_SETTING, folded, judge, MAX_LINKS, pathFolders, pathOf, realish, refusedProgram, runFolder, systemProgram } from '../runner/program.ts'
 import { failIdle, idleTimeout } from '../runner/idle.ts'
-import { COMMONDIR_UNSAFE, DEFAULT_ROOT, SIBLING_ROOT, boardMark, closeTree, closedFolder, commonByShape, gitFoldersByShape, howToDelete, howToLook, importBranch, importReason, listTrees, movedReason, movedRefs, openTreeOr, planTree, pruneTrees, refsOf, refuseHostileCommondir, refuseWritableRoot, repoOf, rootsWithoutGit, strayGit, treeFolder, type TreePlan, type TreeRow, workspaceRoot } from '../runner/worktrees.ts'
+import { COMMONDIR_UNSAFE, DEFAULT_ROOT, SIBLING_ROOT, boardMark, closeTree, closedFolder, commonByShape, gitFoldersByShape, gitIn, howToDelete, howToLook, importBranch, importReason, listTrees, movedReason, movedRefs, openTreeOr, planTree, pruneTrees, refsOf, refuseHostileCommondir, refuseWritableRoot, repoOf, rootsWithoutGit, strayGit, treeFolder, type TreePlan, type TreeRow, workspaceRoot } from '../runner/worktrees.ts'
 import { resolve as resolvePath } from 'node:path'
 import { http } from '../backend/http.ts'
 import { openBoard, whereOf } from './open.ts'
@@ -92,6 +92,22 @@ export type Io = {
 type Module = ModulePath & { error?: Failure }
 
 type Run = { team: Board; json: boolean; io: Io; now: () => number; paint: Paint; module?: Module }
+
+/**
+ * Opens the inspector's link in your browser, with `open` found as `launchctl` is (`systemProgram`): one an agent left in the
+ * folder `mu` runs in would be handed the link, and what after its `#` lets a page act as you. When there is no other, it is said,
+ * and the link is printed already.
+ */
+function openLink(run: Run, link: string) {
+  let open: string
+  try {
+    open = systemProgram('open')
+  } catch (error) {
+    run.io.err(`warning  not opened: ${error instanceof Error ? error.message : String(error)}`)
+    return
+  }
+  spawnProcess(open, [link], { stdio: 'ignore', detached: true }).unref()
+}
 
 /** A module that didn't load, said so nobody misses it: in a log, it is the line that explains the rest. */
 function sayModuleFailed(io: Io, module: Module) {
@@ -1135,7 +1151,7 @@ const commands: Record<string, Command> = {
       const serving = await inspect({ backend: demo.backend, ...(port ? { port: Number(port) } : {}), title: 'muster demo', log: (line) => run.io.err(line) })
       run.io.out(`inspector  ${serving.link}`)
       run.io.out(`board      ${join(dir, 'main.db')}`)
-      if (!on(parsed.flags, 'no-open') && process.platform === 'darwin') spawnProcess('open', [serving.link], { stdio: 'ignore', detached: true }).unref()
+      if (!on(parsed.flags, 'no-open') && process.platform === 'darwin') openLink(run, serving.link)
       const lead = demo.as('lead')
       const step = async (name: string, what: string, play: () => Promise<unknown>) => {
         if (run.io.stop.aborted) return
@@ -1198,7 +1214,7 @@ const commands: Record<string, Command> = {
       // The part after the # is what lets a page act as you: a browser keeps it, and nothing else on this machine is told it.
       run.io.out(`inspector  ${serving.link}`)
       run.io.out('reads and writes as you; stop it with ctrl-c')
-      if (!on(parsed.flags, 'no-open') && process.platform === 'darwin') spawnProcess('open', [serving.link], { stdio: 'ignore', detached: true }).unref()
+      if (!on(parsed.flags, 'no-open') && process.platform === 'darwin') openLink(run, serving.link)
       await new Promise<void>((resolve) => (run.io.stop.aborted ? resolve() : run.io.stop.addEventListener('abort', () => resolve())))
       await serving.close()
       return 0
@@ -1540,6 +1556,14 @@ const commands: Record<string, Command> = {
           if (run.io.env[key] === undefined) throw misuse('missing_env', `${key} isn't set, so there is nothing to give the daemon.`)
           secrets[key] = run.io.env[key]!
         }
+        // A launchctl or systemctl muster won't run is said before anything changes, the restart guard included. One that isn't
+        // there at all is said by the install, which knows what to say of it.
+        try {
+          if (manager === 'systemd') systemProgram('systemctl', 'MUSTER_SYSTEMCTL')
+          else systemProgram('launchctl', 'MUSTER_LAUNCHCTL')
+        } catch (error) {
+          if (refusedProgram(error)) throw error
+        }
         // Installing again is trying again: a daemon the restart guard stopped starts afresh.
         guard.reset(guardAt)
         const cwd = process.cwd()
@@ -1556,10 +1580,11 @@ const commands: Record<string, Command> = {
         return print(run, removed, () => (removed.wasLoaded ? `removed  ${removed.path}` : 'not installed'))
       }
       if (verb === 'reset') {
+        // Asked first: a launchctl or systemctl muster refuses stops the reset before it clears anything.
+        const installed = service?.loaded(name) ?? false
         // The starts counted before the module loaded, too: a module whose install was broken.
         const launched = run.module ? guard.reset(launchGuard(run.module.path)) : null
         const parked = guard.reset(guardAt) ?? launched
-        const installed = service?.loaded(name) ?? false
         if (installed) service!.start(name)
         return print(run, { reset: parked !== null, started: installed }, () =>
           [
@@ -3105,8 +3130,16 @@ async function runClaimed(run: Run, parsed: Parsed, agent: Agent, me: Holder, cw
   // The label is one anyone who may label can set: a value that isn't shaped like an ID is ignored, never passed on.
   const remembered = on(parsed.flags, 'fresh') || before.agent !== agent.name || !isSessionId(before.session) ? undefined : before.session
   const requested = worktree ? { repo: resolvePath(worktree), branch: str(parsed.flags, 'branch') ?? `task-${task}` } : undefined
-  // A plan asks git about the folder, so a first round's worktree is made before it.
-  if (requested && plan) ensureWorktree(at, requested, how.folders)
+  // Made here, sandboxed or not, with no git from a folder the agent works in or may write (`how.folders`): the board's folder,
+  // the claims folder, and the folder `mu` runs in among them. A plan asks git about the folder, so a first round's is made before it.
+  // One that can't be made (no git but an agent's, or a branch that is there already) gives the task back, as a plan that can't be.
+  if (requested) {
+    try {
+      ensureWorktree(at, requested, how.folders)
+    } catch (error) {
+      return giveBack(error)
+    }
+  }
   // A plan that can't be made (git can't expand an include in the folder's config) stops the run before the agent starts. One that
   // meets a hostile `commondir` holds the task: the next run would meet it too.
   let sandbox: SandboxPlan | undefined
@@ -3569,6 +3602,9 @@ function repoAndPush(parsed: Parsed, env: Run['io']['env']) {
   // The GitHub App mints each token here, for this repository alone, and none of it enters the sandbox.
   const app = gh ? githubApp(env) : undefined
   if (push && !app) throw new Failure('runner_not_configured', '--push needs a GitHub App installed on the repository: set GITHUB_APP_ID and GITHUB_APP_KEY_FILE.', { hint: 'The App needs Contents and Pull requests, read and write. Its tokens last an hour and reach one repository.' })
+  // The git that pushes, found now as `pushBundle` finds it: when the only one is where an agent could have put it,
+  // the run is refused before a sandbox starts, not once the agent's work is done and can't be pushed.
+  if (push) gitIn([])
   return { repo, gh, push, app }
 }
 

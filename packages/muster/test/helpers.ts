@@ -118,10 +118,11 @@ export function cli(dir: string, args: string[], options: { input?: string; env?
 }
 
 /** Starts the CLI and leaves it running, for commands that wait. */
-export function cliStart(dir: string, args: string[], extra: Record<string, string> = {}) {
+export function cliStart(dir: string, args: string[], extra: Record<string, string> = {}, options: { cwd?: string } = {}) {
   const child = spawn(process.execPath, [BIN, ...args], {
     env: { ...systemEnv(dir), PATH: ABSOLUTE_PATH, HOME: dir, MUSTER_DIR: join(dir, 'board'), MUSTER_CONFIG: join(dir, 'config'), USER: 'ada', LOGNAME: 'ada', ...extra },
     stdio: ['ignore', 'pipe', 'pipe'],
+    ...(options.cwd ? { cwd: options.cwd } : {}),
   })
   let stdout = ''
   let stderr = ''

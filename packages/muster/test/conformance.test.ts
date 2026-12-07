@@ -566,6 +566,36 @@ export const Sandbox = { async create(template, options) {
     expect(existsSync(join(dir, 'sdk.log'))).toBe(false)
   })
 
+  // The planted git is a #!/bin/sh script, which Windows can't run by its path.
+  it.skipIf(WINDOWS)("vercel: --push whose only git is where an agent could have put it is refused before a sandbox starts", async () => {
+    const dir = tempDir()
+    const sdk = fakeSdk(dir)
+    // mu runs in a folder an agent worked in, with its node_modules/.bin, holding a git, as all there is on PATH.
+    const worked = tempDir()
+    const bin = join(worked, 'node_modules', '.bin')
+    mkdirSync(bin, { recursive: true })
+    writeFileSync(join(bin, 'git'), `#!/bin/sh\ntouch '${join(worked, 'ran')}'\n`, { mode: 0o755 })
+    // GitHub's API, standing in: it notes every request, and answers none.
+    let asked = 0
+    const api = createServer((_, res) => ((asked += 1), res.writeHead(500).end()))
+    await new Promise<void>((resolve) => api.listen(0, '127.0.0.1', resolve))
+    const env = { ...board, ...sdk.env, ...appEnv(), PATH: bin, MUSTER_GITHUB_API: `http://127.0.0.1:${(api.address() as { port: number }).port}` }
+    const repo = ['--repo', 'https://github.com/acme/web.git', '--no-install', '--push', '--json']
+    try {
+      for (const args of [['run', '12', '--runner', 'vercel', '--agent', 'claude', '--as', 'fixer', ...repo], ['run', '--ready', 'swarm/web', '--loop', '--wait', '1s', '--runner', 'vercel', '--agent', 'claude', '--as', 'agent-1', ...repo]]) {
+        const ran = await cli(dir, args, { env, cwd: worked })
+        expect(ran.code).toBe(1)
+        expect(JSON.parse(ran.stderr.slice(ran.stderr.indexOf('{'))).error).toMatchObject({ reason: 'program_in_tree', message: expect.stringContaining(join(bin, 'git')) })
+      }
+    } finally {
+      api.close()
+    }
+    // Nothing was asked of GitHub, no sandbox was made, and the planted git never ran.
+    expect(asked).toBe(0)
+    expect(existsSync(join(dir, 'sdk.log'))).toBe(false)
+    expect(existsSync(join(worked, 'ran'))).toBe(false)
+  })
+
   it('vercel: --push reads the agent\'s changes out of a sandbox closed to every host, pushes them from here to mu/task-<id>, and opens the pull request', async () => {
     const { execFileSync } = await import('node:child_process')
     const { readFileSync } = await import('node:fs')

@@ -4,7 +4,7 @@ import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readF
 import { delimiter, dirname, join, sep } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { boardMark, closeTree, commonByShape, defaultRoot, gitFoldersByShape, howToDelete, howToLook, importBranch, listTrees, movedRefs, openTree, planTree, pruneTrees, refsOf, refuseWritableRoot, removeTree, repoOf, rootsWithoutGit, strayGit, treeFolder, unpushed, workspaceRoot } from '../src/runner/worktrees.ts'
-import { board, file } from '../src/index.ts'
+import { board, file, generic, runLocal } from '../src/index.ts'
 import { programFor } from '../src/runner/program.ts'
 import { fold, tables } from '../src/store/fold.ts'
 import { openDb } from '../src/store/sqlite.ts'
@@ -1599,6 +1599,65 @@ describe.skipIf(WINDOWS)("the git muster runs from a worktree outside the reposi
       expect(run.code, `${where}: ${run.stderr}`).toBe(0)
       expect(ran(installed).filter((line) => line.includes('worktree add')).length, where).toBe(1)
     }
+  })
+
+  it("mu run --worktree makes the worktree with no git from the board's folder, which the agent may write", async () => {
+    const dir = tempDir()
+    const at = repo(dir)
+    const installed = join(dir, 'installed.log')
+    logging(join(dir, 'git-bin'), installed)
+    // A git in the board's folder, which the run gives the agent to write, first on PATH, then the git you installed.
+    const planted = [join(dir, 'board', 'bin')]
+    for (const bin of planted) logging(bin, join(dir, 'planted.log'))
+    const env = { PATH: [...planted, join(dir, 'git-bin'), fakes(dir).PATH].join(delimiter) }
+    await cli(dir, ['tasks', 'create', 'work', 't'])
+    // Unconfined: a confined run refuses a PATH entry in the board's folder before it claims (board_folder_unsafe).
+    const run = await cli(dir, ['run', '1', '--json', '--bypass-permissions', '--cwd', join(tempDir(), 'wt'), '--worktree', at, '--branch', 'task-1', '--', 'sh', '-c', 'cat >/dev/null; mu tasks complete $MUSTER_TASK done >/dev/null'], { env })
+    expect(run.code, run.stderr).toBe(0)
+    expect(ran(join(dir, 'planted.log'))).toEqual([])
+    expect(ran(installed).filter((line) => line.includes('worktree add'))).toHaveLength(1)
+    // When the board's folder holds the only git, the run is refused, runs none, and gives the task back.
+    const id = String(json(await cli(dir, ['tasks', 'create', 'work', 'u', '--json'])).task.id)
+    const alone = await cli(dir, ['run', id, '--json', '--bypass-permissions', '--cwd', join(tempDir(), 'wt'), '--worktree', at, '--branch', 'task-3', '--', 'sh', '-c', 'cat >/dev/null'], { env: { PATH: planted.join(delimiter) } })
+    expect(alone.code, alone.stderr).toBe(1)
+    expect(JSON.parse(alone.stderr.slice(alone.stderr.indexOf('{'))).error).toMatchObject({ reason: 'program_in_tree' })
+    expect(ran(join(dir, 'planted.log'))).toEqual([])
+    expect((await tasks(dir)).find((task) => String(task.id) === id)).toMatchObject({ state: 'ready' })
+  })
+
+  it("runLocal, called as a library, makes its worktree with no git from the folders it lets the agent write", async () => {
+    const dir = tempDir()
+    const at = repo(dir)
+    const installed = join(dir, 'installed.log')
+    logging(join(dir, 'git-bin'), installed)
+    // A folder the caller lets the agent write, holding a git first on PATH.
+    const writable = join(tempDir(), 'shared')
+    logging(join(writable, 'bin'), join(dir, 'planted.log'))
+    const before = process.env.PATH
+    try {
+      process.env.PATH = [join(writable, 'bin'), join(dir, 'git-bin'), ABSOLUTE_PATH].join(delimiter)
+      const result = await runLocal({ agent: generic('true'), prompt: '', cwd: join(tempDir(), 'wt'), worktree: { repo: at, branch: 'task-1' }, writable: [writable], logDir: join(tempDir(), 'log') }).done
+      expect(result.kind).not.toBe('crash')
+    } finally {
+      process.env.PATH = before
+    }
+    expect(ran(join(dir, 'planted.log'))).toEqual([])
+    expect(ran(installed).filter((line) => line.includes('worktree add'))).toHaveLength(1)
+  })
+
+  it('mu run --worktree whose worktree git refuses to make gives the task back, ready for the next run', async () => {
+    const dir = tempDir()
+    const at = repo(dir)
+    // The branch the worktree would be made on is there already: `git worktree add -b` refuses it, after the claim.
+    execFileSync('git', ['-C', at, 'branch', 'task-1'])
+    await cli(dir, ['tasks', 'create', 'work', 't'])
+    const agent = ['--', 'sh', '-c', 'cat >/dev/null; mu tasks complete $MUSTER_TASK done >/dev/null']
+    const refused = await cli(dir, ['run', '1', '--json', '--cwd', join(tempDir(), 'wt'), '--worktree', at, '--branch', 'task-1', ...agent], { env: fakes(dir) })
+    expect(refused.code).toBe(1)
+    expect((await tasks(dir))[0]).toMatchObject({ state: 'ready' })
+    // Not held until its lease runs out: the next run takes it at once.
+    const next = await cli(dir, ['run', '1', '--json', '--cwd', join(tempDir(), 'wt'), '--worktree', at, '--branch', 'task-2', ...agent], { env: fakes(dir) })
+    expect(next.code, next.stderr).toBe(0)
   })
 
   /** HOMEs that say nothing of where your home folder is: none of them lets the folder mu runs in go. */
