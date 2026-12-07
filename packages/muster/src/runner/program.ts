@@ -154,6 +154,8 @@ function runnable(path: string, platform: string): boolean {
  * folder before PATH, and a PATH entry that isn't absolute (`.`, or empty) names that folder everywhere: an
  * agent, or a repository it cloned, could leave a program there for the next process muster starts by that
  * name. So entries that aren't absolute are skipped, and so is anything inside `within`, the agent's tree.
+ * A PATH folder's program is judged as it is started, `join(dir, name)`, tidied: a `..` in the entry is gone
+ * from what runs. An absolute `name` is started as given, so it is judged as given (see `judge`).
  *
  * On Windows the extensions are PATHEXT's, in its order, of those a program starts with no shell between it
  * and muster (`.exe`, `.com`): a `.cmd` or `.bat` needs one. `found` is the program; `inside` is the first
@@ -181,7 +183,7 @@ export function findProgram(name: string, within: string[], from: NodeJS.Process
     for (const each of names) {
       const path = paths.join(dir, each)
       if (!runnable(path, platform)) continue
-      if (insideAny(dir, within) || insideAny(path, within)) inside ??= path
+      if (insideAny(path, within)) inside ??= path
       else return { found: path }
     }
   }

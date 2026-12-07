@@ -140,6 +140,34 @@ describe('a program muster starts by name, with its cwd in the agent\'s tree', (
     const through = [project, 'src', '..', '..', 'tools', NAME].join(sep)
     expect(findProgram(through, [project], { PATH: '' })).toEqual({ inside: through })
   })
+
+  it("judges a PATH folder's program as it is started, tidied: a `..` after a part that isn't there is no reason to pass it over", () => {
+    const tree = tempDir()
+    const outside = tempDir()
+    const real = program(join(outside, 'bin'))
+    // The entry steps into a folder that isn't there and back out. The program starts as `<outside>/bin/<name>`, as it did before.
+    expect(findProgram(NAME, [tree], { PATH: [outside, 'missing', '..', 'bin'].join(sep) })).toEqual({ found: real })
+    // Spelled the same way inside the tree, it is still passed over.
+    program(join(tree, 'bin'))
+    expect(findProgram(NAME, [tree], { PATH: [tree, 'missing', '..', 'bin'].join(sep) })).toEqual({ inside: join(tree, 'bin', FILE) })
+  })
+
+  // Windows only: a junction needs no privilege, so the links above are checked there as junctions, as the board-folder check is.
+  it.runIf(WINDOWS)('on Windows, is never found through a junction the tree holds, though it leads out of the tree, nor through a chain of them', () => {
+    const tree = tempDir()
+    const real = program(join(tempDir(), 'bin'))
+    const via = join(tree, 'bin')
+    symlinkSync(dirname(real), via, 'junction')
+    expect(findProgram(NAME, [tree], { PATH: via })).toEqual({ inside: join(via, FILE) })
+    expect(findProgram(join(via, FILE), [tree], { PATH: '' })).toEqual({ inside: join(via, FILE) })
+    // The folder it leads to, on PATH as itself, is outside the tree.
+    expect(findProgram(NAME, [tree], { PATH: [via, dirname(real)].join(delimiter) })).toEqual({ found: real })
+    // Your own entry outside the tree, a junction to the one in the tree: the junction on the way is in the tree.
+    const yours = join(tempDir(), 'person-bin')
+    symlinkSync(via, yours, 'junction')
+    expect(findProgram(NAME, [tree], { PATH: yours })).toEqual({ inside: join(yours, FILE) })
+  })
+
   it.runIf(WINDOWS)('on Windows, takes PATHEXT\'s .exe and .com in its order, never a .cmd, and reads Path in any case', () => {
     const dir = join(tempDir(), 'bin')
     mkdirSync(dir)
