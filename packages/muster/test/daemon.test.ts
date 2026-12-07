@@ -703,6 +703,17 @@ describe('the restart guard', () => {
     expect(readFileSync(calls, 'utf8')).toMatch(/^kickstart gui\/\d+\/dev\.muster\.daemon\.main$/m)
   }, 60_000)
 
+  // The planted launchctl is a #!/bin/sh script, which Windows can't run by its path.
+  it.skipIf(WINDOWS)('an install refused for its launchctl or systemctl leaves a stopped daemon stopped', async () => {
+    for (const setting of ['MUSTER_LAUNCHCTL', 'MUSTER_SYSTEMCTL']) {
+      const { dir } = crashing()
+      stoppedAgo(recordOf(dir), 0)
+      const refused = await cli(dir, ['daemon', 'install', '--json'], { env: { [setting]: 'relative' } })
+      expect(JSON.parse(refused.stderr).error, setting).toMatchObject({ reason: 'program_setting_invalid' })
+      expect(readGuard(recordOf(dir)).parked, setting).toMatchObject({ at: expect.any(String) })
+    }
+  })
+
   it('stopped, it stays up doing nothing, without opening the board, and starts once it is reset', async () => {
     const { dir, env } = crashing()
     stoppedAgo(recordOf(dir), 0)

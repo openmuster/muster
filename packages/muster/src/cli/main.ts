@@ -54,7 +54,7 @@ import { noRunLog, readRunLog, runLogFolder, runLogs } from '../runner/transcrip
 import { agentPath, boardHost, clonesOf, hostGit, isThisMachine, liesIn, objectsOf, onlyLeftOut, originsOf, refuseEmptyPath, removeHostile, reopen, sandboxPlan, secretIn, watchHostile, worktreesOf, type AgentPath, type SandboxPlan } from '../runner/sandbox.ts'
 import { outsideAuthors } from '../runner/outside.ts'
 import { CHECK_NEEDS_TRUST, CHECK_UNAVAILABLE, NEEDS_UNVERIFIED, UNVERIFIED, UNVERIFIED_REPLY, verifyUntilDone } from '../runner/verify.ts'
-import { PROGRAM_SETTING, folded, judge, MAX_LINKS, pathFolders, pathOf, realish, runFolder, systemProgram } from '../runner/program.ts'
+import { PROGRAM_SETTING, folded, judge, MAX_LINKS, pathFolders, pathOf, realish, refusedProgram, runFolder, systemProgram } from '../runner/program.ts'
 import { failIdle, idleTimeout } from '../runner/idle.ts'
 import { COMMONDIR_UNSAFE, DEFAULT_ROOT, SIBLING_ROOT, boardMark, closeTree, closedFolder, commonByShape, gitFoldersByShape, gitIn, howToDelete, howToLook, importBranch, importReason, listTrees, movedReason, movedRefs, openTreeOr, planTree, pruneTrees, refsOf, refuseHostileCommondir, refuseWritableRoot, repoOf, rootsWithoutGit, strayGit, treeFolder, type TreePlan, type TreeRow, workspaceRoot } from '../runner/worktrees.ts'
 import { resolve as resolvePath } from 'node:path'
@@ -1529,6 +1529,14 @@ const commands: Record<string, Command> = {
         for (const key of list(parsed.flags, 'env')) {
           if (run.io.env[key] === undefined) throw misuse('missing_env', `${key} isn't set, so there is nothing to give the daemon.`)
           secrets[key] = run.io.env[key]!
+        }
+        // A launchctl or systemctl muster won't run is said before anything changes, the restart guard included. One that isn't
+        // there at all is said by the install, which knows what to say of it.
+        try {
+          if (manager === 'systemd') systemProgram('systemctl', 'MUSTER_SYSTEMCTL')
+          else systemProgram('launchctl', 'MUSTER_LAUNCHCTL')
+        } catch (error) {
+          if (refusedProgram(error)) throw error
         }
         // Installing again is trying again: a daemon the restart guard stopped starts afresh.
         guard.reset(guardAt)

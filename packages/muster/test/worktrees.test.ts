@@ -1616,6 +1616,13 @@ describe.skipIf(WINDOWS)("the git muster runs from a worktree outside the reposi
     expect(run.code, run.stderr).toBe(0)
     expect(ran(join(dir, 'planted.log'))).toEqual([])
     expect(ran(installed).filter((line) => line.includes('worktree add'))).toHaveLength(1)
+    // When the board's folder holds the only git, the run is refused, runs none, and gives the task back.
+    const id = String(json(await cli(dir, ['tasks', 'create', 'work', 'u', '--json'])).task.id)
+    const alone = await cli(dir, ['run', id, '--json', '--bypass-permissions', '--cwd', join(tempDir(), 'wt'), '--worktree', at, '--branch', 'task-3', '--', 'sh', '-c', 'cat >/dev/null'], { env: { PATH: planted.join(delimiter) } })
+    expect(alone.code, alone.stderr).toBe(1)
+    expect(JSON.parse(alone.stderr.slice(alone.stderr.indexOf('{'))).error).toMatchObject({ reason: 'program_in_tree' })
+    expect(ran(join(dir, 'planted.log'))).toEqual([])
+    expect((await tasks(dir)).find((task) => String(task.id) === id)).toMatchObject({ state: 'ready' })
   })
 
   it('mu run --worktree whose worktree git refuses to make gives the task back, ready for the next run', async () => {
