@@ -3710,8 +3710,11 @@ async function runToken(team: Board, request: Omit<MintRequest, 'run' | 'profile
   return team.backend.tokens.create({ ...mint, ...(mine ? { run: { task: task!, epoch: claim.epoch } } : {}) })
 }
 
-/** Whether this `mu run` says it is inside a cloud runner's sandbox, whose token is then one made for the run. */
-const inCloudRunner = (run: Run) => Boolean(run.io.env.MUSTER_RUNNER) || run.io.env.IS_SANDBOX === '1'
+/**
+ * Whether this `mu run` is inside a cloud runner's sandbox, whose token is then one made for the run. Only `MUSTER_RUNNER`, which
+ * the `mu run` that starts a sandbox sets, says so: `IS_SANDBOX=1` is set by devcontainers too, and isn't enough here.
+ */
+const inCloudRunner = (run: Run) => Boolean(run.io.env.MUSTER_RUNNER)
 
 /**
  * Whether a local run on a served board makes its agent a run's token from yours, and why not when it can't, for the warning:

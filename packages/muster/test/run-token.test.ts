@@ -207,6 +207,12 @@ describe.skipIf(WINDOWS)('a local mu run on a served board gives its agent a tok
     expect([inside.code, JSON.parse(inside.stdout).outcome]).toEqual([0, 'completed'])
     expect(/^MUSTER_TOKEN=(.+)$/m.exec(readFileSync(join(s.dir, 'agent.env'), 'utf8'))?.[1]).toBe(runners)
     expect(inside.stderr).not.toContain("aren't marked")
+    // IS_SANDBOX=1 alone, as a devcontainer sets it, isn't a runner: the same token is passed on with the warning.
+    const third = (await s.team.post({ channel: 'work', text: 'and the footer' })).id
+    await s.team.taskCreate({ thread: third })
+    const container = await cli(s.dir, ['run', String(third), '--as', 'claude', '--cwd', s.dir, '--json', ...agent(s.dir)], { env: { ...s.env, MUSTER_TOKEN: runners, IS_SANDBOX: '1' } })
+    expect(container.code).toBe(0)
+    expect(container.stderr).toContain(`warning  #${third}  this run's writes aren't marked`)
     // Saying it is a sandbox with your own token, which reaches everything, still gets the agent a token of its own.
     const second = (await s.team.post({ channel: 'work', text: 'and the header' })).id
     await s.team.taskCreate({ thread: second })

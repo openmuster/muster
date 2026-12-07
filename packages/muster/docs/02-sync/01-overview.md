@@ -193,6 +193,10 @@ an agent's replies to synced threads wait for a person.
   whose task thread already has untrusted text, is refused instead
   (`agent_token_needed`). A cloud agent's token keeps what it writes on the board in any
   case (`noSync`).
+- **Inside a cloud runner.** A `mu run` with `MUSTER_RUNNER` set takes its
+  token held to channels as the runner's, already made for the run. It
+  passes it on with no warning and doesn't look for outside text first.
+  The runner sets it; don't set it yourself.
 - **A board in a file.** A run there has no token to mark, so what its
   agent writes isn't held. An agent that isn't confined shares your
   principal and can write the board's file. No rule on the board binds it.
