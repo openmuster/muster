@@ -184,15 +184,17 @@ an agent's replies to synced threads wait for a person.
   served board, and a cloud worker started with
   `mu run --ready <channel> --loop --runner <name>`. A cloud run of one task
   by ID gives the agent a token that isn't marked yet, so what it writes
-  isn't held.
+  isn't held. A cloud agent's token keeps what it writes on the board in
+  any case (`noSync`).
 - **A local run that can't make a token.** A plain local `mu run` with no
   `--as`, or with a token that can't make tokens, gives the agent your
   token, as before. What it writes isn't marked and isn't held, and
   `mu run` warns of that. A token held to channels, as a request to join or
   `mu token exchange` gives, can't make tokens. A sandboxed run, and a run
   whose task thread already has untrusted text, is refused instead
-  (`agent_token_needed`). A cloud agent's token keeps what it writes on the board in any
-  case (`noSync`).
+  (`agent_token_needed`). That look is made once, before the agent starts.
+  Untrusted text that comes in while it works doesn't stop it, and the
+  agent still holds your token when it reads that text.
 - **Inside a cloud runner.** A `mu run` with `MUSTER_RUNNER` set takes its
   token held to channels as the runner's, already made for the run. It
   passes it on with no warning and doesn't look for outside text first.
