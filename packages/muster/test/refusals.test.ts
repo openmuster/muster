@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { traceRefusal, TRACE_WAIT, TRACE_WINDOW } from '../src/cli/refusals.ts'
 import { Failure } from '../src/failure.ts'
-import { ABSOLUTE_PATH, cli, cliStart, memoryBoard, tempDir, workFolder } from './helpers.ts'
+import { ABSOLUTE_PATH, cli, cliStart, memoryBoard, tempDir, WINDOWS, workFolder } from './helpers.ts'
 
 type Message = { text: string; labels: Record<string, string>; channel: string }
 
@@ -84,6 +84,8 @@ describe('a run refused before its claim', () => {
       expect([refused.code, JSON.parse(refused.stderr).error.reason]).toEqual([2, 'cwd_holds_config'])
       expect(Date.now() - started).toBeLessThan(TRACE_WAIT + 10_000)
       expect(asked).toBeGreaterThan(0)
+      // Windows: a stop from another process ends this one at once, so there is no refusal to say then.
+      if (WINDOWS) return
       // Told to stop while it waits on the board: it stops, with the refusal said.
       const waiting = cliStart(dir, args, env)
       const reached = asked
