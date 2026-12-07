@@ -830,12 +830,12 @@ describe('a check on a served board', () => {
       const team = board({ backend })
       await team.taskCreate({ channel: 'work', text: 't', check: { command: `touch ${q(dir)}/checked` } })
       const agent = 'cat >/dev/null; mu tasks complete $MUSTER_TASK done >/dev/null'
-      const confined = await cli(dir, ['run', '1', '--', 'sh', '-c', agent], { env: served })
+      const confined = await cli(dir, ['run', '1', '--as', 'claude', '--', 'sh', '-c', agent], { env: served })
       expect(confined.code).toBe(1)
       expect(confined.stderr).toContain('this run keeps its agent confined')
       expect(existsSync(join(dir, 'checked'))).toBe(false)
       await team.taskUnblock({ id: 1 })
-      const free = await cli(dir, ['run', '1', '--bypass-permissions', '--json', '--', 'sh', '-c', agent], { env: served })
+      const free = await cli(dir, ['run', '1', '--as', 'claude', '--bypass-permissions', '--json', '--', 'sh', '-c', agent], { env: served })
       expect(json(free)).toMatchObject({ outcome: 'completed' })
       expect(existsSync(join(dir, 'checked'))).toBe(true)
     } finally {

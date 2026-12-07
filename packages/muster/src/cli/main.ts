@@ -7,7 +7,7 @@ import type { Filter } from '../core/reads.ts'
 import type { CheckRequest, PlanTask, Proof, StagedPlan, Task, TaskState, VouchPreview } from '../core/tasks.ts'
 import { cursorAhead, Failure, misuse } from '../failure.ts'
 import { ROOT, board, type Board } from '../handle.ts'
-import type { MintRequest, TokenRecord } from '../serve/tokens.ts'
+import { REMOTE_TTL_MAX, type MintRequest, type TokenRecord } from '../serve/tokens.ts'
 import type { Host } from '../watch/host.ts'
 import { processStart } from '../process.ts'
 import { cursor, duration, GLOBAL, id, list, on, pairs, parse, str, type Flags, type Parsed, type Spec, distance } from './args.ts'
@@ -2918,6 +2918,9 @@ async function runClaimed(run: Run, parsed: Parsed, agent: Agent, me: Holder, cw
   const { planned, idleMs, roots } = how
   const worktree = str(parsed.flags, 'worktree')
   const verifier = newVerifier()
+  // On a served board the agent gets a token made for its run, never yours (`agentRunToken`): what stops that is refused before the claim.
+  const minting = run.team.backend.kind === 'http' && !inCloudRunner(run)
+  if (minting) refuseOwnToken(run, parsed, agent, me)
   // For a task workspace, the import is part of finishing: the agent's `complete` leaves the task verifying until it is in.
   const claimed = await claimWith(run, parsed, parsed.positionals[0], me, process.pid, verifier, planned !== null)
   const task = claimed.task.id
@@ -3124,7 +3127,7 @@ async function runClaimed(run: Run, parsed: Parsed, agent: Agent, me: Holder, cw
   for (const name of ['MUSTER_DIR', 'MUSTER_BOARD', 'MUSTER_URL', 'MUSTER_TOKEN', 'MUSTER_CONFIG', 'MUSTER_INSECURE_HTTP', 'MUSTER_CAUSE']) if (run.io.env[name]) env[name] = run.io.env[name]!
   const timeout = str(parsed.flags, 'timeout')
   // An agent that worked this task before picks its own session back up: it remembers what it read and tried.
-  const before = (await run.team.readThread({ id: task })).message.labels
+  const { labels: before, channel } = (await run.team.readThread({ id: task })).message
   const asked = str(parsed.flags, 'resume')
   if (asked !== undefined && !isSessionId(asked)) throw misuse('invalid_session', `"${asked}" isn't a session ID.`)
   // The label is one anyone who may label can set: a value that isn't shaped like an ID is ignored, never passed on.
@@ -3150,6 +3153,9 @@ async function runClaimed(run: Run, parsed: Parsed, agent: Agent, me: Holder, cw
     if (path !== undefined) return heldUnsafe(run, me, task, token, path, unjudgedIn(error))
     return giveBack(error)
   }
+  // Last before the agent starts, so nothing above returns with the token live; revoked in the `finally` below.
+  const runMade = minting ? await agentRunToken(run, me, { task, channel, sandboxed: sandbox !== undefined }).catch(giveBack) : undefined
+  if (runMade) env.MUSTER_TOKEN = runMade.token
   const launch = (resume: string | undefined, again?: string) => runLocal({
     agent,
     prompt: agentPrompt(task, me.profile, claimed.task.rounds) + (tree ? `\nYou are in a git clone of your own, on branch ${tree.branch}: commit your work there, as only what is committed is kept on the branch.` : '') + (again ? `\n${again}` : ''),
@@ -3346,6 +3352,8 @@ async function runClaimed(run: Run, parsed: Parsed, agent: Agent, me: Holder, cw
     // Nothing sandboxed outlives the agent to make one later: Claude Code's Linux sandbox runs each command under bwrap with
     // --new-session, --die-with-parent and --unshare-pid, so it goes with its command and with Claude Code.
     unwatch()
+    // The run's token has nothing left to do: it goes now, not when it would have expired.
+    if (runMade) await run.team.backend.tokens.revoke({ id: runMade.id }).catch(() => {})
   }
 }
 
@@ -3621,6 +3629,39 @@ async function runToken(team: Board, request: Omit<MintRequest, 'run' | 'profile
   const me = claim === null ? null : await team.whoami()
   const mine = claim !== null && me !== null && claim.by.principal === me.principal && claim.by.profile === profileName(request.profile)
   return team.backend.tokens.create({ ...mint, ...(mine ? { run: { task: task!, epoch: claim.epoch } } : {}) })
+}
+
+/** Whether this `mu run` is inside a cloud runner's sandbox, whose token is already one made for the run. */
+const inCloudRunner = (run: Run) => Boolean(run.io.env.MUSTER_RUNNER) || run.io.env.IS_SANDBOX === '1'
+
+/**
+ * Refuses, before the claim, a local run on a served board whose agent can't be given a token of its own instead of yours: the
+ * run has no profile to make one for, or `--env` or `MUSTER_AGENT_ENV` would hand the agent your token under some name.
+ */
+function refuseOwnToken(run: Run, parsed: Parsed, agent: Agent, me: Holder): void {
+  if (me.profile === null) throw misuse('agent_token_missing', "On a served board, mu run gives the agent a token made for its run, and that token is held to a profile: name one with --as <name>.", 'Your own token is never passed on to the agent.')
+  const yours = run.io.env.MUSTER_TOKEN
+  if (!yours) return
+  // As runLocal builds it, with MUSTER_TOKEN already the run's: only another name, or --env MUSTER_TOKEN, could still hold yours.
+  const given = agentEnv(agent, { env: { MUSTER_TOKEN: '', ...pairs(list(parsed.flags, 'env'), 'env') }, envAllow: (run.io.env.MUSTER_AGENT_ENV ?? '').split(',').filter((name) => /^[A-Z][A-Z0-9_]*$/.test(name)) })
+  const named = Object.keys(given).find((name) => given[name] === yours)
+  if (named) throw misuse('agent_token_yours', `The agent would be given your own board token as ${named}: mu run gives it a token made for its run instead.`, `Take ${named} out of --env and MUSTER_AGENT_ENV.`)
+}
+
+/**
+ * The token a local run's agent gets on a served board in place of yours: made by the board from yours, held to the run's profile
+ * and its task's channel, marked as the run's (`runToken`), for a sandbox's routes alone when the agent is sandboxed. It lives a
+ * day at most, as long as the board makes one this way, since the run renews its claim for as long as the agent works; the run
+ * revokes it when it ends. A token the board won't make refuses the run: your own is never passed on in its place.
+ */
+async function agentRunToken(run: Run, me: Holder, request: { task: number; channel: string; sandboxed: boolean }): Promise<{ token: string; id: string }> {
+  try {
+    const made = await runToken(run.team, { task: request.task, profile: me.profile!, can: { [request.channel]: ['read', 'post', 'react', 'label'] }, ttl: REMOTE_TTL_MAX, ...(request.sandboxed ? { sandbox: true } : {}) })
+    keepSecret(made.token)
+    return { token: made.token, id: made.record.id }
+  } catch (error) {
+    throw new Failure('agent_token_missing', `The board didn't make a token for this run's agent: ${redact(error instanceof Error ? error.message : String(error))}`, { hint: "Your own token is never passed on to the agent. Run with a token that reaches every channel and wasn't made from another, such as one from mu token create on the board's machine." })
+  }
 }
 
 async function cloudTask(run: Run, parsed: Parsed, where: string, agent: (typeof AGENTS)[string], held: { claimToken?: string } = {}): Promise<number> {
