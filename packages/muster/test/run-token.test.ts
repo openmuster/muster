@@ -65,10 +65,10 @@ const agent = (dir: string) => ['--', 'sh', '-c', `cat >/dev/null; env > '${dir}
 
 /**
  * The network between `mu run` and the board. `refuse` answers every request to make a token with a server error; `forbid` with the
- * board's refusal of a token that may not make one; `unmark` passes it on
+ * board's refusal of a token that may not make one; `keep` answers every request to revoke one with a server error; `unmark` passes it on
  * without the run it asks for, as a board older than the run's mark would read it.
  */
-async function between(target: string, mode: 'refuse' | 'forbid' | 'unmark') {
+async function between(target: string, mode: 'refuse' | 'forbid' | 'unmark' | 'keep') {
   let refused = 0
   const server = createServer(async (req, res) => {
     const chunks: Buffer[] = []
@@ -77,6 +77,10 @@ async function between(target: string, mode: 'refuse' | 'forbid' | 'unmark') {
     if (req.url?.endsWith('/tokenCreate') && mode === 'refuse') {
       refused += 1
       res.writeHead(503, { 'content-type': 'application/json' }).end(JSON.stringify({ error: { reason: 'unavailable', message: "The board couldn't make the token." } }))
+      return
+    }
+    if (req.url?.endsWith('/tokenRevoke') && mode === 'keep') {
+      res.writeHead(503, { 'content-type': 'application/json' }).end(JSON.stringify({ error: { reason: 'unavailable', message: "The board couldn't revoke the token." } }))
       return
     }
     if (req.url?.endsWith('/tokenCreate') && mode === 'forbid') {
@@ -243,6 +247,31 @@ describe.skipIf(WINDOWS)('a local mu run on a served board gives its agent a tok
     const { events } = await s.team.events({ after: 0, filter: { types: ['message.posted'] } })
     expect(events.filter((event) => event.data.text === 'on it').map((event) => event.data.run)).toEqual([undefined, undefined, undefined, undefined])
   }, 60_000)
+})
+
+describe.skipIf(WINDOWS)("the run's token lives no longer than it must", () => {
+  it('lives as long as --timeout allows, not a day', async () => {
+    const s = await served()
+    const root = (await s.team.post({ channel: 'work', text: 'fix the footer' })).id
+    await s.team.taskCreate({ thread: root })
+    const run = await cli(s.dir, ['run', String(root), '--as', 'claude', '--timeout', '1m', '--cwd', s.dir, '--json', ...agent(s.dir)], { env: s.env })
+    expect(run.code).toBe(0)
+    const record = (await s.team.backend.tokens.list()).tokens.find((each) => each.run?.task === root)!
+    // Two starts of the agent (the first, and one for a session it couldn't resume), each a minute and ten to spare.
+    expect(record.exp - record.at).toBe(2 * (60 + 600))
+  }, 30_000)
+
+  it("says, by its ID, a token the board didn't revoke when the run ended", async () => {
+    const s = await served()
+    const proxy = await between(s.serving.url, 'keep')
+    const root = (await s.team.post({ channel: 'work', text: 'fix the footer' })).id
+    await s.team.taskCreate({ thread: root })
+    const run = await cli(s.dir, ['run', String(root), '--as', 'claude', '--cwd', s.dir, '--json', ...agent(s.dir)], { env: { ...s.env, MUSTER_URL: proxy.url } })
+    expect(run.code).toBe(0)
+    const record = (await s.team.backend.tokens.list()).tokens.find((each) => each.run?.task === root)!
+    expect(record.revoked).toBe(false)
+    expect(run.stderr).toContain(`warning  #${root}  the run's token is still live until it expires (The board couldn't revoke the token.): mu token revoke ${record.id}`)
+  }, 30_000)
 })
 
 describe.skipIf(WINDOWS)("a run whose agent may be steered never gets your token", () => {

@@ -3223,7 +3223,7 @@ async function runClaimed(run: Run, parsed: Parsed, agent: Agent, me: Holder, cw
     return giveBack(error)
   }
   // Last before the agent starts, so nothing above returns with the token live; revoked in the `finally` below.
-  const minted = minting ? await agentRunToken(run, me, { task, epoch: claimed.task.claim!.epoch, channel, sandboxed: sandbox !== undefined }).catch(giveBack) : undefined
+  const minted = minting ? await agentRunToken(run, me, { task, epoch: claimed.task.claim!.epoch, channel, sandboxed: sandbox !== undefined, ttl: runTokenTtl(timeout, claimed.task.check) }).catch(giveBack) : undefined
   const runMade = minted && 'token' in minted ? minted : undefined
   if (runMade) env.MUSTER_TOKEN = runMade.token
   if (minted && 'why' in minted) unmarked = minted.why
@@ -3432,7 +3432,8 @@ async function runClaimed(run: Run, parsed: Parsed, agent: Agent, me: Holder, cw
     // --new-session, --die-with-parent and --unshare-pid, so it goes with its command and with Claude Code.
     unwatch()
     // The run's token has nothing left to do: it goes now, not when it would have expired.
-    if (runMade) await run.team.backend.tokens.revoke({ id: runMade.id }).catch(() => {})
+    // One the board didn't take back is said, by its ID, so you can revoke it yourself.
+    if (runMade) await run.team.backend.tokens.revoke({ id: runMade.id }).catch((error: unknown) => run.io.err(`warning  #${task}  the run's token is still live until it expires (${redact(error instanceof Error ? error.message : String(error))}): mu token revoke ${runMade.id}`))
   }
 }
 
@@ -3726,6 +3727,18 @@ async function runTokenPlan(run: Run, me: Holder): Promise<{ minting: boolean; w
 }
 
 /**
+ * How long a local run's token lives. With `--timeout`, each of the agent's starts is bounded: the first, one more for a session
+ * it couldn't resume, and one per further attempt its check allows, each with the check's own time and ten minutes to spare. With
+ * none, the run renews its claim for as long as the agent works, so the token lives a day, the most the board makes. Either way
+ * the run revokes it when it ends, and the board caps it at your own token's expiry.
+ */
+function runTokenTtl(timeout: string | undefined, check: { attempts: number; timeout: number } | null): number {
+  if (timeout === undefined) return REMOTE_TTL_MAX
+  const starts = (check?.attempts ?? 1) + 1
+  return Math.min(REMOTE_TTL_MAX, Math.max(60, starts * (duration(timeout, 'timeout') + (check?.timeout ?? 0) + 10 * 60)))
+}
+
+/**
  * Why a run is refused rather than give its agent your token: its thread has outside text, or it is sandboxed, so the agent may
  * be steered, and what it wrote with your token wouldn't be held. Exit 2 before the claim, 1 once it was given back.
  */
@@ -3758,16 +3771,15 @@ function refuseOwnToken(run: Run, parsed: Parsed, agent: Agent): void {
 
 /**
  * The token a local run's agent gets on a served board in place of yours: made by the board from yours, held to the run's profile
- * and its task's channel, marked as the run's at its claim's epoch, for a sandbox's routes alone when the agent is sandboxed. It lives a
- * day at most, as long as the board makes one this way, since the run renews its claim for as long as the agent works; the run
- * revokes it when it ends. When the board says yours may not make one, it says why, and the run passes yours on as before. Any
+ * and its task's channel, marked as the run's at its claim's epoch, for a sandbox's routes alone when the agent is sandboxed. It lives
+ * as `runTokenTtl` says; the run revokes it when it ends. When the board says yours may not make one, it says why, and the run passes yours on as before. Any
  * other failure, and a token made without the mark, refuses the run.
  */
-async function agentRunToken(run: Run, me: Holder, request: { task: number; epoch: number; channel: string; sandboxed: boolean }): Promise<{ token: string; id: string } | { why: string }> {
+async function agentRunToken(run: Run, me: Holder, request: { task: number; epoch: number; channel: string; sandboxed: boolean; ttl: number }): Promise<{ token: string; id: string } | { why: string }> {
   let made: { token: string; record: TokenRecord }
   try {
     // Asked for as this run, at the epoch of the claim it holds: the board refuses it (`run_not_held`) rather than make it unmarked.
-    made = await run.team.backend.tokens.create({ profile: me.profile!, can: { [request.channel]: ['read', 'post', 'react', 'label'] }, ttl: REMOTE_TTL_MAX, run: { task: request.task, epoch: request.epoch }, ...(request.sandboxed ? { sandbox: true } : {}) })
+    made = await run.team.backend.tokens.create({ profile: me.profile!, can: { [request.channel]: ['read', 'post', 'react', 'label'] }, ttl: request.ttl, run: { task: request.task, epoch: request.epoch }, ...(request.sandboxed ? { sandbox: true } : {}) })
   } catch (error) {
     if (error instanceof Failure && MINT_NOT_ALLOWED.has(error.reason)) return { why: `the board won't let your token make one (${redact(error.message)})` }
     throw new Failure('agent_token_missing', `The board didn't make a token for this run's agent: ${redact(error instanceof Error ? error.message : String(error))}`, { hint: 'Your own token is never passed on in its place. Run again once the board answers.' })
