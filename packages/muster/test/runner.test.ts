@@ -1,6 +1,7 @@
 import { createHmac } from 'node:crypto'
 import { appendFileSync, chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { delimiter, dirname, join, sep } from 'node:path'
+import { tmpdir } from 'node:os'
 import { execFileSync } from 'node:child_process'
 import { createServer, request as httpRequest, type Server } from 'node:http'
 import { connect, type AddressInfo, type Socket } from 'node:net'
@@ -15,6 +16,8 @@ import { ABSOLUTE_PATH, BIN, cli, cliStart, clock, tempDir, WINDOWS, workFolder 
  */
 /** The folder `fakes` puts its stand-ins in: beside the test's own, never in a folder an agent works in. */
 const binOf = (dir: string) => `${dir}-bin`
+/** Whether the disk the tests' folders are on ignores letter case: macOS's does by default, Linux's doesn't. */
+const IGNORES_CASE = tmpdir() !== tmpdir().toUpperCase() && existsSync(tmpdir().toUpperCase())
 /** The test's PATH without the folders that hold `name`: a stand-in for it is then the only one there is. */
 const without = (name: string) => ABSOLUTE_PATH.split(delimiter).filter((entry) => !existsSync(join(entry, name))).join(delimiter)
 
@@ -1150,6 +1153,27 @@ describe.skipIf(WINDOWS)('mu run --sandbox', () => {
     const run = await cli(dir, ['run', '1', '--agent', 'claude', '--cwd', at, '--sandbox'], { env: { PATH: bin, MUSTER_CLAUDE: join(agent, 'claude') } })
     expect(run.stderr).toContain(`note     the agent's PATH leaves out 1 entry, a folder it may write: ${bin}.`)
     expect(readFileSync(join(dir, 'version.path'), 'utf8')).toBe(['/usr/bin', '/bin'].join(delimiter))
+  }, 30_000)
+
+  // On a disk that ignores letter case, as macOS's does by default, one folder has many spellings: each is the folder.
+  it.skipIf(!IGNORES_CASE)("leaves out of the agent's PATH an entry that spells the working folder in another letter case", async () => {
+    const dir = realpathSync(tempDir())
+    const at = gitRepo(dir, 'Work')
+    const bin = join(dir, 'WORK', 'node_modules', '.bin')
+    mkdirSync(bin, { recursive: true })
+    const env = sandboxFakes(dir, [`printf '%s' "$PATH" > ${dir}/agent.path`, 'cat >/dev/null', complete, ...done])
+    await cli(dir, ['tasks', 'create', 'work', 't'])
+    const run = await cli(dir, ['run', '1', '--agent', 'claude', '--cwd', at, '--sandbox'], { env: { ...env, PATH: [bin, env.PATH].join(delimiter) } })
+    expect(run.code, run.stderr).toBe(0)
+    expect(readFileSync(join(dir, 'agent.path'), 'utf8')).toBe(env.PATH)
+    expect(run.stderr).toContain(`note     the agent's PATH leaves out 1 entry, a folder it may write: ${bin}.`)
+    // And the other way: the working folder named in another case than the disk's, the entry as the disk spells it.
+    const disk = join(at, 'node_modules', '.bin')
+    rmSync(join(dir, 'agent.path'))
+    const again = await cli(dir, ['run', String(await newTask(dir)), '--agent', 'claude', '--cwd', join(dir, 'WORK'), '--sandbox'], { env: { ...env, PATH: [disk, env.PATH].join(delimiter) } })
+    expect(again.code, again.stderr).toBe(0)
+    expect(readFileSync(join(dir, 'agent.path'), 'utf8')).toBe(env.PATH)
+    expect(again.stderr).toContain(`note     the agent's PATH leaves out 1 entry, a folder it may write: ${disk}.`)
   }, 30_000)
 
   it("leaves out of the agent's PATH an entry that reaches a folder it may write through a chain of links, or leaves one by a ..", async () => {
