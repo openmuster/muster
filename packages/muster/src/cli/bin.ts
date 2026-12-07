@@ -12,6 +12,9 @@ if (process.env.MUSTER_SANDBOXED === '1') {
 
 const stop = new AbortController()
 for (const signal of ['SIGINT', 'SIGTERM'] as const) process.on(signal, () => stop.abort(signal))
+// A closed terminal or a dropped SSH session is a stop too, as SIGTERM: a run then stops its agent, gives its task back and revokes
+// the token it made, rather than die with them unsettled.
+process.on('SIGHUP', () => stop.abort('SIGTERM'))
 // A stderr nobody reads any more (the terminal or the parent went away) loses what is said there, and nothing
 // else: a run still stops its agent and settles its task. stdout keeps failing, so `mu tail | head` ends.
 process.stderr.on('error', (error: NodeJS.ErrnoException) => {

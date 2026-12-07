@@ -8,7 +8,7 @@ import type { AddressInfo } from 'node:net'
 import { delimiter, join, sep } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { board, http, listen, slack } from '../src/index.ts'
-import { ABSOLUTE_PATH, BIN, cli, tempDir, WINDOWS } from './helpers.ts'
+import { ABSOLUTE_PATH, BIN, cli, cliStart, tempDir, WINDOWS } from './helpers.ts'
 
 const SECRET = 'whsec'
 
@@ -260,6 +260,20 @@ describe.skipIf(WINDOWS)("the run's token lives no longer than it must", () => {
     // Two starts of the agent (the first, and one for a session it couldn't resume), each a minute and ten to spare.
     expect(record.exp - record.at).toBe(2 * (60 + 600))
   }, 30_000)
+
+  it('revokes it when the terminal closes (SIGHUP), as on SIGTERM', async () => {
+    const s = await served()
+    const root = (await s.team.post({ channel: 'work', text: 'fix the footer' })).id
+    await s.team.taskCreate({ thread: root })
+    const started = cliStart(s.dir, ['run', String(root), '--as', 'claude', '--cwd', s.dir, '--', 'sh', '-c', `cat >/dev/null; touch '${s.dir}/started'; sleep 30`], s.env)
+    for (let i = 0; i < 200 && !existsSync(join(s.dir, 'started')); i++) await new Promise((resolve) => setTimeout(resolve, 50))
+    started.child.kill('SIGHUP')
+    const ended = await started.done
+    expect(ended.code).toBe(143)
+    const record = (await s.team.backend.tokens.list()).tokens.find((each) => each.run?.task === root)!
+    expect(record.revoked).toBe(true)
+    expect((await s.team.task(root))?.state).toBe('ready')
+  }, 60_000)
 
   it("says, by its ID, a token the board didn't revoke when the run ended", async () => {
     const s = await served()
