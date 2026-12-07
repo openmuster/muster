@@ -35,9 +35,10 @@ Affects 0.3.1-alpha.10 and 0.3.1-alpha.11, for `mu run --task-worktree` and
   in its `node_modules/.bin`. With that folder first on `PATH`, your next
   `mu run --task-worktree` or `mu worktrees` there ran it as you. muster
   now passes over both folders too, for every git it runs on task
-  worktrees. Your home folder, and a folder that holds it such as `/`,
-  still aren't passed over. They hold the git you installed, and by default
-  `mu run` confines no agent there (`cwd_holds_config`).
+  worktrees. When `--cwd` names another folder, the one you run `mu` in
+  isn't passed over if it is your home folder or holds it, as `/` does.
+  That folder holds the git you installed, and by default `mu run`
+  confines no agent there (`cwd_holds_config`).
 
 ## 0.3.1-alpha.11
 
