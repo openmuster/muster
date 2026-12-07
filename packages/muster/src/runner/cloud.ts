@@ -14,7 +14,8 @@ export type CloudRequest = {
   board: { url: string; token: string }
   /** The repository to work in, as a clone URL. Its credential is the platform's to add, not ours to pass. */
   repo?: string
-  permissionMode?: PermissionMode
+  /** A sandboxed run is a local one: a cloud sandbox is its own. */
+  permissionMode?: Exclude<PermissionMode, 'sandboxed'>
   /** The key for the agent's model provider. It is added to requests to that provider's host on the way out, and never enters the sandbox. */
   model?: { key: string }
   /** More for the sandbox's environment: settings, never secrets. */

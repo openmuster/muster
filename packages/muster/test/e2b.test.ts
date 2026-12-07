@@ -391,3 +391,12 @@ describe('the E2B runner', () => {
     }
   })
 })
+
+describe('an E2B run is never sandboxed by muster', () => {
+  it('its request does not accept the sandboxed permission mode', () => {
+    // A type test: `pnpm typecheck` fails if this stops being an error.
+    // @ts-expect-error E2B's sandbox is its own, and 'sandboxed' is a local mode
+    const request: Parameters<ReturnType<typeof e2b>['start']>[0]['permissionMode'] = 'sandboxed'
+    expect(request).toBe('sandboxed')
+  })
+})

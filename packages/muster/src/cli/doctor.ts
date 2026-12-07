@@ -11,6 +11,8 @@ import { ROOT, type Board } from '../handle.ts'
 import { hopsText, WAKE_REFUSED } from '../model.ts'
 import { AGENTS } from '../runner/agents.ts'
 import { bare } from '../runner/cloud.ts'
+import { findProgram } from '../runner/program.ts'
+import { sandboxSupport } from '../runner/sandbox.ts'
 import { MIN_SECRET } from '../serve/inbound.ts'
 import { loadOidc, oidcPath } from '../serve/oidc.ts'
 import { trustProxies } from '../serve/limits.ts'
@@ -232,6 +234,23 @@ const agents: Check = (context) => {
   return ok('agents', found.map((each) => (each.path ? `${each.bin} at ${each.path}` : `${each.bin} not on PATH`)).join(', '))
 }
 
+/**
+ * What `sandboxSupport` finds on a platform, as a check. Never a problem: the sandbox is optional, and scripts read doctor's exit code.
+ * A machine that can't sandbox says what is missing and what to install, and a platform with no sandbox at all says so.
+ */
+export function sandboxResult(platform: NodeJS.Platform, find: (bin: string) => string | undefined): Result {
+  if (platform !== 'darwin' && platform !== 'linux') return ok('sandbox', `no sandbox for ${platform}: mu run --sandbox runs on macOS, Linux or WSL`)
+  const found = sandboxSupport({ platform, find })
+  return ok('sandbox', found.ok ? found.detail : `${found.detail}, so mu run --sandbox can't run here. ${found.fix}`)
+}
+
+// bwrap is found as a run finds it, never in the folder doctor runs in, which an agent may work in: the probe runs what is found.
+const sandbox: Check = (context) =>
+  sandboxResult(process.platform, (bin) => {
+    const found = findProgram(bin, [process.cwd()], context.env)
+    return found && 'found' in found ? found.found : undefined
+  })
+
 const daemon: Check = async (context) => {
   const found = await context.found()
   const service = context.service('team' in found ? found.team : null)
@@ -447,7 +466,7 @@ const cursors: Check = async (context) => {
   )
 }
 
-export const CHECKS: Check[] = [node, board, keys, claims, profile, serve, agents, daemon, hops, sync, inbound, cloud, cursors]
+export const CHECKS: Check[] = [node, board, keys, claims, profile, serve, agents, sandbox, daemon, hops, sync, inbound, cloud, cursors]
 
 /** Runs every check. A check that throws is a problem it found, said as one. */
 export async function doctor(context: Context): Promise<{ checks: Result[] }> {

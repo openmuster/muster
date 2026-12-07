@@ -5,6 +5,7 @@ import { Failure } from '../failure.ts'
 import type { Board } from '../handle.ts'
 import { actorId, channelScope, hopsOf, hopsText, inScope, LIMITS, PROGRESS, WORKFLOWS_PROFILE, type BoardEvent, type By, type Message } from '../model.ts'
 import { addWorker, dropWorker, hasFolder } from './worker-lock.ts'
+import { fromSync } from '../runner/outside.ts'
 import { pushes, STEP_RESULT, type Workflow } from './workflows.ts'
 
 /**
@@ -158,11 +159,9 @@ export async function eventAt(team: Board, seq: number, type: string): Promise<B
  */
 async function syncedRef(team: Board, thread: number): Promise<string> {
   const made = await eventAt(team, thread, 'message.posted')
-  if (made === null) return ''
-  const data = made.data as { labels?: Record<string, unknown>; origin?: { key?: unknown } }
-  const key = data.origin?.key
-  if (typeof key !== 'string' || made.by.profile !== null || (made.by.principal !== key && !made.by.principal.startsWith(`${key}:user:`))) return ''
-  return typeof data.labels?.ref === 'string' ? data.labels.ref : ''
+  if (made === null || fromSync(made) === undefined) return ''
+  const labels = (made.data as { labels?: Record<string, unknown> }).labels
+  return typeof labels?.ref === 'string' ? labels.ref : ''
 }
 
 /** Where the daemon keeps its place among the board's workflow requests. */

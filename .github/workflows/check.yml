@@ -11,11 +11,11 @@ permissions:
 jobs:
   # The status a pull request needs. It passes only when every leg below did.
   check:
-    needs: [test, pack, image, browser]
+    needs: [test, pack, image, browser, sandbox]
     if: always()
     runs-on: ubuntu-latest
     steps:
-      - run: test "${{ needs.test.result }}" = success && test "${{ needs.pack.result }}" = success && test "${{ needs.image.result }}" = success && test "${{ needs.browser.result }}" = success
+      - run: test "${{ needs.test.result }}" = success && test "${{ needs.pack.result }}" = success && test "${{ needs.image.result }}" = success && test "${{ needs.browser.result }}" = success && test "${{ needs.sandbox.result }}" = success
 
   test:
     name: test (${{ matrix.os }}, node ${{ matrix.node }})
@@ -42,6 +42,48 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm check
+
+  # `mu run --sandbox` with the real Claude Code, against a scripted model on the runner: each case tries a way out of the sandbox.
+  # It needs no key: the model is the test's own.
+  sandbox:
+    name: sandbox (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    # A case takes seconds, and gives up after 120 s (its agent after 60): 25 that all hang take 50 minutes, and vitest still says which.
+    timeout-minutes: 55
+    strategy:
+      # A way out on one system shouldn't hide whether the other holds.
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Claude Code's sandbox on Linux needs bubblewrap and socat, and Ubuntu's AppArmor a profile for bwrap
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update && sudo apt-get install -y bubblewrap socat
+          sudo tee /etc/apparmor.d/bwrap >/dev/null <<'EOF'
+          abi <abi/4.0>,
+          include <tunables/global>
+
+          profile bwrap /usr/bin/bwrap flags=(unconfined) {
+            userns,
+
+            include if exists <local/bwrap>
+          }
+          EOF
+          sudo apparmor_parser -r /etc/apparmor.d/bwrap
+      - run: npm install -g @anthropic-ai/claude-code@2.1.336
+      - run: pnpm --filter @openmuster/muster exec vitest run test/sandbox-escape.test.ts
+        env:
+          SANDBOX_TEST_CLAUDE: '1'
 
   # The inspector and the templates, driven in a real browser.
   browser:
