@@ -74,10 +74,11 @@ const tryGit = (cwd: string, args: string[], also: string[] = []): string | null
  * names, which runs here, and it may include a file in the board's folder. A filter such as Git LFS's could also take where to
  * fetch from the branch checked out (`.lfsconfig`), which an agent may have written. So a filter set only there doesn't run.
  * git is found as `gitIn` finds it, never in the repository or this process's own folder, either of which can be an agent's:
- * `gitIn` adds that one, and lets it go as it does for every git, when it is your home folder or holds it.
+ * `gitIn` adds that one, and lets it go as it does for every git, when it is your home folder or holds it. Nor in `also`: the
+ * other folders the run gives the agent to write.
  */
-export function addWorktree(repo: string, branch: string, path: string, from?: string) {
-  run(['-C', repo, 'worktree', 'add', '-b', branch, path, ...(from ? [from] : [])], dirname(path), gitEnv(), [repo])
+export function addWorktree(repo: string, branch: string, path: string, from?: string, also: string[] = []) {
+  run(['-C', repo, 'worktree', 'add', '-b', branch, path, ...(from ? [from] : [])], dirname(path), gitEnv(), [repo, ...also])
 }
 
 /** The repository's git folder: `.git`, or a bare repository's own folder. */

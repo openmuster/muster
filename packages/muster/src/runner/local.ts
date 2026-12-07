@@ -83,11 +83,12 @@ export function agentEnv(agent: Agent, request: Pick<RunRequest, 'env' | 'envAll
   return { ...env, ...request.env }
 }
 
-export function ensureWorktree(cwd: string, worktree: NonNullable<RunRequest['worktree']>) {
+export function ensureWorktree(cwd: string, worktree: NonNullable<RunRequest['worktree']>, also: string[] = []) {
   if (existsSync(join(cwd, '.git'))) return
   mkdirSync(dirname(cwd), { recursive: true })
   // git by its absolute path, as worktrees.ts runs it: Windows would look for a bare `git` in this process's folder first, which can be the agent's.
-  addWorktree(worktree.repo, worktree.branch, cwd, worktree.from)
+  // Nor in `also`, the other folders the run gives the agent to write, such as the board's folder and the claims folder.
+  addWorktree(worktree.repo, worktree.branch, cwd, worktree.from, also)
 }
 
 /** A run whose agent is never started, as its program would come from where the agent could have put it: the log says why. */
@@ -101,7 +102,7 @@ function notStarted(refused: ProgramRefusal, stdoutPath: string, stderrPath: str
 
 /** Runs an agent to its end in its own process group, and says how it ended. */
 export function runLocal(request: RunRequest): { pid: number; done: Promise<RunResult>; stop(): void } {
-  if (request.worktree) ensureWorktree(request.cwd, request.worktree)
+  if (request.worktree) ensureWorktree(request.cwd, request.worktree, request.writable)
   if (request.keepLogsMs !== undefined) pruneLogs(dirname(request.logDir), request.keepLogsMs, (request.now ?? Date.now)())
   // A log is everything the agent printed, and so everything it read: its owner's alone, whatever the folder above allows.
   mkdirSync(request.logDir, { recursive: true, mode: 0o700 })

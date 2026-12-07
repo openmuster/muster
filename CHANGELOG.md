@@ -15,6 +15,15 @@ For `mu run --push` on a cloud runner:
   claims a task or starts a sandbox, and refuses then, with the same kind.
   A worker with `--ready --loop` refuses before it claims its first task.
 
+For `mu run --worktree --bypass-permissions` on a board in a file:
+
+- The git that makes the worktree passed over the repository and the folder
+  you run `mu` in. It didn't pass over the board's folder or muster's
+  claims folder, which `mu run` gives the agent to write. A `git` in one of
+  them, on your `PATH`, ran as you. muster now passes over both. A confined
+  run already refuses a `PATH` entry in the board's folder
+  (`board_folder_unsafe`).
+
 ## 0.3.1-alpha.12
 
 ### Security

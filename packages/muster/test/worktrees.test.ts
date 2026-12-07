@@ -1253,6 +1253,23 @@ describe.skipIf(WINDOWS)("the git muster runs from a worktree outside the reposi
     }
   })
 
+  it("mu run --worktree makes the worktree with no git from the board's folder or the claims folder, which the agent may write", async () => {
+    const dir = tempDir()
+    const at = repo(dir)
+    const installed = join(dir, 'installed.log')
+    logging(join(dir, 'git-bin'), installed)
+    // A git in each folder the run gives the agent to write, first on PATH, then the git you installed.
+    const planted = [join(dir, 'board', 'bin'), join(dir, 'config', 'claims', 'bin')]
+    for (const bin of planted) logging(bin, join(dir, 'planted.log'))
+    const env = { PATH: [...planted, join(dir, 'git-bin'), fakes(dir).PATH].join(delimiter) }
+    await cli(dir, ['tasks', 'create', 'work', 't'])
+    // Unconfined: a confined run refuses a PATH entry in the board's folder before it claims (board_folder_unsafe).
+    const run = await cli(dir, ['run', '1', '--json', '--bypass-permissions', '--cwd', join(tempDir(), 'wt'), '--worktree', at, '--branch', 'task-1', '--', 'sh', '-c', 'cat >/dev/null; mu tasks complete $MUSTER_TASK done >/dev/null'], { env })
+    expect(run.code, run.stderr).toBe(0)
+    expect(ran(join(dir, 'planted.log'))).toEqual([])
+    expect(ran(installed).filter((line) => line.includes('worktree add'))).toHaveLength(1)
+  })
+
   /** HOMEs that say nothing of where your home folder is: none of them lets the folder mu runs in go. */
   const unseen: Array<[string, (dir: string) => string]> = [
     // A `..` after a part that isn't there: no one can say where it leads, so it isn't taken to hold the worktree.
