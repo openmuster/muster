@@ -54,7 +54,7 @@ import { noRunLog, readRunLog, runLogFolder, runLogs } from '../runner/transcrip
 import { agentPath, boardHost, clonesOf, hostGit, isThisMachine, liesIn, objectsOf, onlyLeftOut, originsOf, refuseEmptyPath, removeHostile, reopen, sandboxPlan, secretIn, watchHostile, worktreesOf, type AgentPath, type SandboxPlan } from '../runner/sandbox.ts'
 import { outsideAuthors } from '../runner/outside.ts'
 import { CHECK_NEEDS_TRUST, CHECK_UNAVAILABLE, NEEDS_UNVERIFIED, UNVERIFIED, UNVERIFIED_REPLY, verifyUntilDone } from '../runner/verify.ts'
-import { PROGRAM_SETTING, folded, judge, MAX_LINKS, pathFolders, pathOf, realish } from '../runner/program.ts'
+import { PROGRAM_SETTING, folded, judge, MAX_LINKS, pathFolders, pathOf, realish, runFolder } from '../runner/program.ts'
 import { failIdle, idleTimeout } from '../runner/idle.ts'
 import { COMMONDIR_UNSAFE, DEFAULT_ROOT, SIBLING_ROOT, boardMark, closeTree, closedFolder, commonByShape, gitFoldersByShape, howToDelete, howToLook, importBranch, importReason, listTrees, movedReason, movedRefs, openTreeOr, planTree, pruneTrees, refsOf, refuseHostileCommondir, refuseWritableRoot, repoOf, rootsWithoutGit, strayGit, treeFolder, type TreePlan, type TreeRow, workspaceRoot } from '../runner/worktrees.ts'
 import { resolve as resolvePath } from 'node:path'
@@ -2653,7 +2653,10 @@ async function runAgent(run: Run, parsed: Parsed, onKind?: (kind: string) => voi
   // folder this board's clones go in stands for it. The git that finds it, as every git muster asks for the run's plan, is never in a
   // folder the agent works in or may write: a linked worktree's lies outside the repository's.
   const clones = planned ? dirname(treeFolder(planned.repo, boardMark(me.where), 1, planned.root, [cwd, ...writable])) : undefined
-  const agentFolders = [cwd, ...writable, ...(clones ? [clones] : [])]
+  // And the folder `mu` runs in, as `gitIn` passes over it, unless it is the home folder or holds it (`runFolder`): an agent may have
+  // worked there before. A git, Claude Code or bwrap it left on PATH there would run outside the sandbox, so the agent's PATH leaves
+  // it out, and the plan's gits skip it. A sandboxed agent loses that folder's node_modules/.bin when `mu` runs outside --cwd.
+  const agentFolders = [...new Set([cwd, ...writable, ...(clones ? [clones] : []), ...runFolder()])]
   if (clones && named !== undefined && !on(parsed.flags, 'bypass-permissions')) refuseConfigIn(clones, { name: "The task worktrees' folder", fix: 'Put task worktrees elsewhere, --worktree-root <dir> or MUSTER_WORKTREE_ROOT' })
   for (const folder of writable) mkdirSync(folder, { recursive: true, mode: 0o700 })
   if (sandboxed) {

@@ -24,8 +24,10 @@ run by `mu run` without `--bypass-permissions`.
   nothing else there. It writes only to the working folder, the board's
   folder, its claims and git. It reaches only the board's host and the
   hosts you name with `--allow-host`. Its `PATH` leaves out each entry in a
-  folder muster lets it write, such as `node_modules/.bin`. It can't write
-  git's hooks and config files, the hooks folder `core.hooksPath` names, or
+  folder muster lets it write, such as `node_modules/.bin`. Entries in the
+  folder you run `mu` in are left out too, unless that folder is or holds
+  your home folder. It can't write git's hooks and config files, the hooks
+  folder `core.hooksPath` names, or
   a config file git includes from a folder it writes. Git config that names
   a program in the working folder still runs what the agent wrote. So does a
   `core.hooksPath` git doesn't read now. On Linux, the agent can create

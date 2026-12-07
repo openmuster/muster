@@ -572,7 +572,9 @@ Expect these:
   When the agent may write those too, muster won't start it with an empty
   `PATH`. It refuses `--sandbox`, and holds a run that outside text
   sandboxes. muster names the entries it left out on stderr. The agent
-  runs their tools by path, or through `npx`.
+  runs their tools by path, or through `npx`. An entry in the folder you
+  run `mu` in is left out too, unless that folder is or holds your home
+  folder.
 - **An entry in the temporary folder stays on the agent's `PATH`.** Codex
   may write there. Keep the temporary folder off `PATH` when you run
   Codex.
@@ -584,9 +586,10 @@ Expect these:
 - **muster runs no git, Claude Code or bwrap from the agent's folders.**
   Claude Code finds the programs it starts outside its sandbox on the
   agent's `PATH`. For a sandboxed run, muster finds the git, Claude Code
-  and bwrap it runs outside the folders muster gives the agent. The one
-  exception is the git that finds the task worktrees' folder, which may come
-  from that folder. Codex may also write the temporary folder, as above.
+  and bwrap it runs outside the folders muster gives the agent, and the
+  folder you run `mu` in. The one exception is the git that finds the task
+  worktrees' folder, which may come from that folder. Codex may also write
+  the temporary folder, as above.
   What the agent leaves on your own `PATH` still runs in your shell: see
   [What the agent starts with](#what-the-agent-starts-with).
 - **Each run gets a fresh npm cache.** It is removed when the run ends, so

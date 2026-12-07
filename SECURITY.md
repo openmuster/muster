@@ -297,8 +297,9 @@ Replace it anyway. Where everything muster keeps lives is on
   this machine, confined or not, keep folders an agent may write off your
   `PATH`. With `--sandbox`, muster leaves them off the agent's own `PATH` for
   you, but not off yours. muster looks up its own git and `ps` past the folder
-  you run `mu` in, unless that folder is or holds your home folder. For task
-  worktrees, it also looks git up past the folder `--cwd` names. It looks the
+  you run `mu` in, unless that folder is or holds your home folder. A
+  sandboxed agent's `PATH` leaves that folder out too. For task worktrees,
+  it also looks git up past the folder `--cwd` names. It looks the
   agent's CLI up past the folders it gives the agent. For a sandboxed run, it
   looks the git and bwrap it runs up past them too. The one exception is the
   git that finds the task worktrees' folder, which may come from that folder.

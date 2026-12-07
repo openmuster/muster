@@ -1,7 +1,7 @@
 import { execFile, spawn } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { delimiter, isAbsolute, join } from 'node:path'
+import { delimiter, isAbsolute, join, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { randomBytes } from 'node:crypto'
 import { afterAll } from 'vitest'
@@ -43,12 +43,15 @@ export const STOPPED = WINDOWS ? null : 0
 /**
  * This machine's PATH, its absolute entries only: a confined agent's `mu run` refuses a relative or empty one (`path_relative`), so
  * one on a developer's PATH (`./node_modules/.bin`, a stray `:`) would fail tests that are about something else. Nor one with a
- * `..` after a part that isn't there, which `board_folder_unsafe` can't judge.
+ * `..` after a part that isn't there, which `board_folder_unsafe` can't judge. Nor one in the folder the tests run in, where `cli`
+ * runs `mu` unless told otherwise, such as the node_modules/.bin the test runner puts on PATH: a sandboxed agent's PATH leaves
+ * those out (`runFolder`).
  */
 const judged = (entry: string) => entry.split(WINDOWS ? /[\\/]/ : '/').every((part, i, parts) => part !== '..' || existsSync(parts.slice(0, i).join('/') || '/'))
+const inRunFolder = (entry: string) => entry === process.cwd() || entry.startsWith(`${process.cwd()}${sep}`)
 export const ABSOLUTE_PATH = (process.env.PATH ?? '')
   .split(delimiter)
-  .filter((entry) => isAbsolute(entry) && judged(entry))
+  .filter((entry) => isAbsolute(entry) && judged(entry) && !inRunFolder(entry))
   .join(delimiter)
 
 /** Which backend the suite runs on: the file in this process, or the same board behind `mu serve`. */

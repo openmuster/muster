@@ -1298,6 +1298,22 @@ describe.skipIf(WINDOWS)('mu run --sandbox', () => {
     expect(askedBare(dir)).toBeGreaterThan(0)
   }, 30_000)
 
+  // An agent may have worked in the folder `mu` runs in before: --cwd names another, and that one's node_modules/.bin, first on
+  // PATH, still holds what it left. The plan's gits pass over it, and so does the agent's PATH.
+  it("never runs a git planted in the node_modules/.bin of the folder mu runs in, when --cwd names another", async () => {
+    const dir = tempDir()
+    const at = gitRepo(dir)
+    const { tree, bin } = linkedTree(dir, at)
+    const env = notesArgs(dir)
+    await cli(dir, ['tasks', 'create', 'work', 't'])
+    const run = await cli(dir, ['run', '1', '--agent', 'claude', '--cwd', at, '--sandbox'], { env: { ...env, PATH: [bin, passGit(dir), env.PATH].join(delimiter) }, cwd: tree })
+    // Asked first: what ran says which program the run found there.
+    expect(plantedRan(dir)).toEqual([])
+    expect(run.code, run.stderr).toBe(0)
+    expect(askedBare(dir)).toBeGreaterThan(0)
+    expect(run.stderr).toContain(`note     the agent's PATH leaves out 1 entry that leads into a folder it may write, or can't be judged against one: ${bin}.`)
+  }, 30_000)
+
   it("never runs on the next round of --ready --loop --sandbox a git the last round's agent left in a linked worktree's node_modules/.bin", async () => {
     const dir = tempDir()
     const at = gitRepo(dir)
