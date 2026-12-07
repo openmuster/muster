@@ -49,6 +49,18 @@ Affects 0.3.1-alpha.8 to 0.3.1-alpha.11, for `mu run --task-worktree` and
   folder may hold the git you installed, and by default `mu run` confines
   no agent there (`cwd_holds_config`).
 
+Affects 0.2.1 to 0.3.1-alpha.11, for `mu run --push`:
+
+- `mu run --push` pushes the agent's change from this machine. git gets
+  the GitHub App's installation token through its environment. muster
+  started that git by its bare name, found on `PATH`. A confined agent that
+  worked in the folder you run `mu` in could leave a `git` in its
+  `node_modules/.bin`. With that folder first on `PATH`, as `npx`, direnv
+  and mise put it, that git got the token. muster now finds git as it does
+  for task worktrees, and passes over the folder you run `mu` in. It lets
+  that folder go if it is or holds your home folder. When the only git is
+  in that folder, nothing is pushed (`program_in_tree`).
+
 ## 0.3.1-alpha.11
 
 ### Security

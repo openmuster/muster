@@ -48,9 +48,10 @@ const gitEnv = (extra: Record<string, string> = {}) => ({
  * the git you installed, or every git, and `mu run` confines no agent there while it holds muster's config folder
  * (`cwd_holds_config`). Only when it is seen to hold it: a home folder that can't be judged lets nothing go. A `HOME` inside a
  * folder a confined agent may write, such as `/tmp` in a container, lets that folder go too: the agent could write your
- * shell's startup files there already. See program.ts.
+ * shell's startup files there already. `pushBundle` finds its git here too: it runs with the GitHub token in its environment.
+ * See program.ts.
  */
-const gitIn = (within: string[]) => {
+export const gitIn = (within: string[]) => {
   const worked = [process.cwd()].filter((folder) => judge(folder, homedir()) !== 'held')
   const found = programFor('git', [...within, ...worked])
   if ('refused' in found) throw new Failure(found.refused.kind, `muster won't run git from where an agent can write: ${found.refused.message}`)
