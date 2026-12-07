@@ -151,6 +151,35 @@ describe('traceRefusal', () => {
     expect((await team.readChannel({ channel: 'work' })).threads).toHaveLength(1)
   })
 
+  it('keeps a window per task: a note on one task stands for no other', async () => {
+    const { team } = memoryBoard()
+    const first = await team.taskCreate({ channel: 'work', text: 'a' })
+    const second = await team.taskCreate({ channel: 'work', text: 'b' })
+    await traceRefusal(team, Date.now(), { task: String(first.task.id) }, refusal)
+    await traceRefusal(team, Date.now(), { task: String(second.task.id) }, refusal)
+    for (const id of [first.task.id, second.task.id]) expect(traces((await team.readThread({ id })).replies)).toHaveLength(1)
+  })
+
+  it('notes nothing on a task that is over or on a plain message, and makes no channel --ready names', async () => {
+    const { team } = memoryBoard()
+    const done = await team.taskCreate({ channel: 'work', text: 'a' })
+    await team.taskCancel({ id: done.task.id })
+    const plain = await team.post({ channel: 'work', text: 'hello' })
+    await traceRefusal(team, Date.now(), { task: String(done.task.id) }, refusal)
+    await traceRefusal(team, Date.now(), { task: String(plain.id) }, refusal)
+    expect((await team.readThread({ id: done.task.id })).replies).toEqual([])
+    expect((await team.readThread({ id: plain.id })).replies).toEqual([])
+    await traceRefusal(team, Date.now(), { ready: 'wrok' }, refusal)
+    expect((await team.channels()).channels.map((channel) => channel.path)).toEqual(['work'])
+  })
+
+  it("takes a reason the table doesn't hold as none, even one every object has", async () => {
+    const { team } = memoryBoard()
+    const created = await team.taskCreate({ channel: 'work', text: 't' })
+    for (const reason of ['constructor', 'toString', '__proto__']) await traceRefusal(team, Date.now(), { task: String(created.task.id) }, new Failure(reason, 'from a board'))
+    expect((await team.readThread({ id: created.task.id })).replies).toEqual([])
+  })
+
   it("throws nothing when the board can't take the note", async () => {
     const { team } = memoryBoard()
     // No such task, and no such channel: the read fails, and so nothing is posted, and nothing is thrown.

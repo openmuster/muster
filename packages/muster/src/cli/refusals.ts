@@ -22,6 +22,9 @@ const NOTES: Record<string, string> = {
 /** How long a note stands for its reason, on its task or channel: a watcher that wakes the run again meanwhile adds none. */
 export const TRACE_WINDOW = 24 * 60 * 60 * 1000
 
+/** The states a task waits for a run in: one that is completed, failed or canceled takes no note. */
+const OPEN = new Set(['waiting', 'ready', 'claimed', 'blocked'])
+
 /** The label a note carries, by which the next one finds it. */
 const LABEL = 'refused'
 
@@ -55,12 +58,16 @@ async function note(team: Board, now: number, target: TraceTarget, reason: strin
   if (target.task !== undefined) {
     if (!/^#?[0-9]+$/.test(target.task)) return
     const task = Number(target.task.replace(/^#/, ''))
+    // A task that is over, or a message that is no task, takes no note: no run is waiting on it.
+    if (!OPEN.has((await team.task(task))?.state ?? '')) return
     if ((await team.readThread({ id: task, labels })).replies.some((reply) => recent(reply.at))) return
     await team.reply({ to: task, text: `mu run didn't start on this task (${reason}): ${NOTES[reason]}`, labels: { [LABEL]: reason } })
     return
   }
   if (target.ready === undefined) return
   const channel = channelScope(target.ready).path
+  // A channel that isn't there is most likely a mistyped --ready: a note would make it.
+  if (!(await team.channels()).channels.some((each) => each.path === channel)) return
   if ((await team.readChannel({ channel, labels })).threads.some((thread) => thread.message.channel === channel && recent(thread.message.at))) return
   await team.post({ channel, text: `mu run --ready didn't take a task from this channel (${reason}): ${NOTES[reason]}`, labels: { [LABEL]: reason } })
 }
