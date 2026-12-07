@@ -2796,6 +2796,7 @@ async function runAgent(run: Run, parsed: Parsed, onKind?: (kind: string) => voi
     } catch (error) {
       if (hostileIn(error) !== undefined) throw error
       if (sandboxed && error instanceof Failure && error.reason === 'program_in_tree') throw new Failure('program_in_tree', error.message, { hint: 'Install git elsewhere on PATH, or take that folder off PATH.', exit: 2 })
+      if (sandboxed && error instanceof Failure && error.reason === 'program_not_found') throw new Failure('program_not_found', "A sandbox can't lock this repository's task worktrees: there's no git on PATH to ask where they go.", { hint: 'Install git on PATH, or run without --sandbox.', exit: 2 })
       if (sandboxed) throw error
       unrooted = error
     }
@@ -2934,18 +2935,19 @@ function sandboxFor(run: Run, agent: Agent, cwd: string, writable: string[] | un
   // Without this the plan drops the working folder from what the agent may read, and the run fails in a way that is hard to read.
   const secret = secretIn(cwd, homedir(), configDir())
   if (secret) return { secret }
-  // The agent's PATH, never the run's own. None left is none at all: an empty PATH would name the folder a program runs from.
+  // The agent's PATH, never the run's own. None left never gets here (`refuseEmptyPath`): an empty PATH would search the folder a
+  // program runs from.
   const { PATH: _, ...rest } = agentEnv(agent, { env: {}, envAllow: [] }, run.io.env)
   const env: Record<string, string> = ask.path.path ? { ...rest, PATH: ask.path.path } : rest
   const cant = agent.cantSandbox?.(env, ask.within)
   if (cant) return cant
   if (announce) run.io.err(announce)
-  // Two notes: the entries in a folder the agent may write, and those that aren't absolute, which --env PATH can give. An empty one is
-  // named as `(empty)`, not left blank.
+  // Two notes: the entries that lead into a folder the agent may write, through a link or `..`, or can't be judged against one; and
+  // those that aren't absolute, which --env PATH can give. An empty one is named as `(empty)`, not left blank.
   const folders = ask.path.left.filter((entry) => isAbsolute(entry))
   const loose = ask.path.left.filter((entry) => !isAbsolute(entry)).map((entry) => entry || '(empty)')
   const one = folders.length === 1
-  if (folders.length) run.io.err(`note     the agent's PATH leaves out ${folders.length} ${one ? 'entry, a folder' : 'entries, folders'} it may write: ${folders.join(', ')}. It runs tools from ${one ? 'it' : 'them'} by path or through npx`)
+  if (folders.length) run.io.err(`note     the agent's PATH leaves out ${folders.length} ${one ? 'entry that leads' : 'entries that lead'} into a folder it may write, or can't be judged against one: ${folders.join(', ')}. It runs tools from ${one ? 'it' : 'them'} by path or through npx`)
   if (loose.length) run.io.err(`note     the agent's PATH leaves out ${loose.length} ${loose.length === 1 ? "entry that isn't" : "entries that aren't"} absolute: ${loose.join(', ')}`)
   const loopback = boardHost(run.io.env.MUSTER_URL).find(isThisMachine)
   if (loopback) run.io.err(`network  the agent can reach every port on ${loopback}, not only the board's`)

@@ -1134,7 +1134,7 @@ describe.skipIf(WINDOWS)('mu run --sandbox', () => {
     const run = await cli(dir, ['run', '1', '--agent', 'claude', '--cwd', at, '--sandbox', '--env', `PATH=${given}`], { env: { ...env, PATH: [shell, without('claude')].join(delimiter) } })
     expect(run.code, run.stderr).toBe(0)
     expect(readFileSync(join(dir, 'agent.path'), 'utf8')).toBe([outside, env.PATH].join(delimiter))
-    expect(run.stderr).toContain(`note     the agent's PATH leaves out 2 entries, folders it may write: ${bin}, ${link}. It runs tools from them by path or through npx\n`)
+    expect(run.stderr).toContain(`note     the agent's PATH leaves out 2 entries that lead into a folder it may write, or can't be judged against one: ${bin}, ${link}. It runs tools from them by path or through npx\n`)
     expect(run.stderr).toContain(`note     the agent's PATH leaves out 2 entries that aren't absolute: relative, (empty)\n`)
     expect(await states(dir)).toEqual(['completed'])
   }, 30_000)
@@ -1154,7 +1154,7 @@ describe.skipIf(WINDOWS)('mu run --sandbox', () => {
     // The agent's PATH starts from --env PATH, all of it in the working folder. The run's own keeps a git, which muster asks where
     // task worktrees go: a sandbox is refused without them.
     const run = await cli(dir, ['run', '1', '--agent', 'claude', '--cwd', at, '--sandbox', '--env', `PATH=${bin}`], { env: { MUSTER_CLAUDE: join(agent, 'claude') } })
-    expect(run.stderr).toContain(`note     the agent's PATH leaves out 1 entry, a folder it may write: ${bin}.`)
+    expect(run.stderr).toContain(`note     the agent's PATH leaves out 1 entry that leads into a folder it may write, or can't be judged against one: ${bin}.`)
     expect(readFileSync(join(dir, 'version.path'), 'utf8')).toBe(['/usr/bin', '/bin'].join(delimiter))
   }, 30_000)
 
@@ -1169,14 +1169,14 @@ describe.skipIf(WINDOWS)('mu run --sandbox', () => {
     const run = await cli(dir, ['run', '1', '--agent', 'claude', '--cwd', at, '--sandbox'], { env: { ...env, PATH: [bin, env.PATH].join(delimiter) } })
     expect(run.code, run.stderr).toBe(0)
     expect(readFileSync(join(dir, 'agent.path'), 'utf8')).toBe(env.PATH)
-    expect(run.stderr).toContain(`note     the agent's PATH leaves out 1 entry, a folder it may write: ${bin}.`)
+    expect(run.stderr).toContain(`note     the agent's PATH leaves out 1 entry that leads into a folder it may write, or can't be judged against one: ${bin}.`)
     // And the other way: the working folder named in another case than the disk's, the entry as the disk spells it.
     const disk = join(at, 'node_modules', '.bin')
     rmSync(join(dir, 'agent.path'))
     const again = await cli(dir, ['run', String(await newTask(dir)), '--agent', 'claude', '--cwd', join(dir, 'WORK'), '--sandbox'], { env: { ...env, PATH: [disk, env.PATH].join(delimiter) } })
     expect(again.code, again.stderr).toBe(0)
     expect(readFileSync(join(dir, 'agent.path'), 'utf8')).toBe(env.PATH)
-    expect(again.stderr).toContain(`note     the agent's PATH leaves out 1 entry, a folder it may write: ${disk}.`)
+    expect(again.stderr).toContain(`note     the agent's PATH leaves out 1 entry that leads into a folder it may write, or can't be judged against one: ${disk}.`)
   }, 30_000)
 
   it("leaves out of the agent's PATH an entry that reaches a folder it may write through a chain of links, or leaves one by a ..", async () => {
@@ -1199,7 +1199,7 @@ describe.skipIf(WINDOWS)('mu run --sandbox', () => {
     const run = await cli(dir, ['run', '1', '--agent', 'claude', '--cwd', at, '--sandbox'], { env: { ...env, PATH: [chain, back, env.PATH].join(delimiter) } })
     expect(run.code, run.stderr).toBe(0)
     expect(readFileSync(join(dir, 'agent.path'), 'utf8')).toBe(env.PATH)
-    expect(run.stderr).toContain(`note     the agent's PATH leaves out 2 entries, folders it may write: ${chain}, ${back}.`)
+    expect(run.stderr).toContain(`note     the agent's PATH leaves out 2 entries that lead into a folder it may write, or can't be judged against one: ${chain}, ${back}.`)
   }, 30_000)
 
   it("never runs a git or claude through a PATH entry in the working folder that links outside it: muster finds them on the agent's PATH", async () => {
@@ -1217,7 +1217,7 @@ describe.skipIf(WINDOWS)('mu run --sandbox', () => {
     expect(run.code, run.stderr).toBe(0)
     expect(plantedRan(dir)).toEqual([])
     expect(deniedWrite(dir)).toContain(`/${join(at, '.husky')}`)
-    expect(run.stderr).toContain(`note     the agent's PATH leaves out 1 entry, a folder it may write: ${bin}. It runs tools from it by path or through npx\n`)
+    expect(run.stderr).toContain(`note     the agent's PATH leaves out 1 entry that leads into a folder it may write, or can't be judged against one: ${bin}. It runs tools from it by path or through npx\n`)
   }, 30_000)
 
   // A linked worktree lies outside its repository's folder: every git muster asks to plan the sandbox skips the folders the agent
@@ -3220,7 +3220,7 @@ describe.skipIf(WINDOWS)('mu run with outside text', () => {
       const run = await cli(dir, ['run', String(made.id), '--agent', 'claude', '--cwd', at, '--bypass-permissions'], { env: { ...env, PATH: [bin, outside, env.PATH].join(delimiter) } })
       expect(run.code, run.stderr).toBe(0)
       expect(run.stderr).toContain(`sandboxed #${made.id}`)
-      expect(run.stderr).toContain(`note     the agent's PATH leaves out 1 entry, a folder it may write: ${bin}. It runs tools from it by path or through npx\n`)
+      expect(run.stderr).toContain(`note     the agent's PATH leaves out 1 entry that leads into a folder it may write, or can't be judged against one: ${bin}. It runs tools from it by path or through npx\n`)
       expect(readFileSync(join(dir, 'agent.path'), 'utf8')).toBe([outside, env.PATH].join(delimiter))
     } finally {
       board.close()
@@ -3361,6 +3361,11 @@ describe.skipIf(WINDOWS)('mu run with outside text', () => {
       expect(JSON.parse(refused.stderr).error.message).toContain(join(bin, 'git'))
       expect(await one(dir, asked.id)).toEqual(before)
       expect(plantedRan(dir)).toEqual([])
+      // With no git on the run's PATH at all, it is refused as that, in its own words, and says what to do.
+      const none = await cli(dir, ['run', String(asked.id), '--agent', 'claude', '--cwd', at, '--sandbox', '--env', `PATH=${given}`, '--json'], { env: { ...env, PATH: [binOf(dir), dirname(process.execPath)].join(delimiter) } })
+      const error = JSON.parse(none.stderr).error
+      expect([none.code, error.reason, error.message, error.hint]).toEqual([2, 'program_not_found', "A sandbox can't lock this repository's task worktrees: there's no git on PATH to ask where they go.", 'Install git on PATH, or run without --sandbox.'])
+      expect(await one(dir, asked.id)).toEqual(before)
     } finally {
       board.close()
     }
