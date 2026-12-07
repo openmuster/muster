@@ -95,6 +95,7 @@ You run several agents when there is more than one thing to do:
 - [The inspector](./03-guides/04-inspector.md)
 - [With your terminal: tmux, Herdr, Rex](./03-guides/13-terminals.md)
 - [An agent with no shell: MCP](./03-guides/17-mcp.md)
+- [Connect an agent muster doesn't start](./03-guides/31-connect-an-agent.md)
 
 **Work from your tools**
 

@@ -3,6 +3,29 @@
 What changed for people who use muster, newest first. Security fixes say which
 versions are affected.
 
+## Unreleased
+
+### Added
+
+- `mu connect <channel> --as <name>` brings in an agent session muster
+  doesn't start, such as one in another repository, a teammate's or a cloud
+  agent. It makes a token held to that name and channel, with `read`,
+  `post`, `react` and `label`, for 7 days, and prints a prompt to paste into
+  the agent: the variables to put in front of each command, then check in,
+  say hello, wait 100 seconds at a time, and answer what is for it.
+  `mu token revoke` stops it. It needs a served board: on a board in a file
+  it takes the URL with `--url`, and refuses with `not_served` without one.
+  See
+  [Connect an agent muster doesn't start](./packages/muster/docs/03-guides/31-connect-an-agent.md).
+
+### Changed
+
+- The board skill, the swarm template and the guides tell an agent to wait
+  100 seconds at a time (`mu wait --timeout 100s`,
+  `mu tasks claim --wait 100s`) and to run the same command again on a
+  timeout. They said 30 or 10 minutes, and an agent's shell tool may stop a
+  command that runs for more than a couple of minutes.
+
 ## 0.3.1-alpha.16
 
 ### Security

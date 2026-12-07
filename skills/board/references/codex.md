@@ -22,11 +22,13 @@ between versions: go by what each tool does.
 | `close_agent` | `mu tasks cancel <id>`, which ends the task for good |
 
 ```bash
-mu wait <channel> --label 'board.task=completed|blocked|failed' --after <cursor>
+mu wait <channel> --label 'board.task=completed|blocked|failed' --after <cursor> --timeout 100s
 ```
 
 That returns when a task under the channel is settled or held. `--after` is
 the cursor a read or an earlier wait printed, so nothing in between is missed.
+On a timeout (exit 1, `reason: "timeout"`), run the same wait again: a shell
+tool may stop a command that runs for more than a couple of minutes.
 
 ## The distinction worth keeping
 

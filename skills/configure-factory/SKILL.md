@@ -102,7 +102,7 @@ mu channels create factory/security --private
 ```bash
 mu serve
 mu post factory/intake "test: is anyone there?" --as you
-mu wait factory/ --by fixer --timeout 2m
+mu wait factory/ --by fixer --timeout 100s
 ```
 
 With the daemon or `mu serve` running the module, `mu daemon check <watcher>`

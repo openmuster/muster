@@ -62,6 +62,7 @@ import { COMMONDIR_UNSAFE, DEFAULT_ROOT, SIBLING_ROOT, boardMark, closeTree, clo
 import { resolve as resolvePath } from 'node:path'
 import { http } from '../backend/http.ts'
 import { openBoard, whereOf } from './open.ts'
+import { connect, until } from './connect.ts'
 import { isLoopback, listen, type Authenticate } from '../serve/server.ts'
 import { boardKey, dropRetiredKeys, retiredKeys, rotateKey } from '../serve/token.ts'
 import { loadOidc } from '../serve/oidc.ts'
@@ -1329,6 +1330,30 @@ const commands: Record<string, Command> = {
         if (Date.now() >= deadline) throw new Failure('timeout', `Nobody answered the request ${asked.code} within ${span(timeout)}.`, { hint: 'A request lasts 15 minutes: ask again.' })
         await sleep(Math.min(2000, Math.max(0, deadline - Date.now())), run.io.stop)
       }
+    },
+  },
+
+  connect: {
+    spec: { value: ['ttl'], many: ['can'] },
+    async run(run, parsed) {
+      const channel = parsed.positionals[0]
+      if (!channel) throw misuse('invalid_channel', 'Say which channel the agent joins: mu connect <channel> --as <name>.')
+      // The name is asked for here, never taken from MUSTER_PROFILE: that is who you are, not who the agent is.
+      if (str(parsed.flags, 'as') === undefined) throw misuse('missing_profile', 'Say the name the agent writes as: --as <name>.', `mu connect ${channel} --as helper`)
+      // Elsewhere --url with MUSTER_TOKEN opens the board at that URL. Here it is only the agent's address, so that
+      // form would make a token on a board in a file here, which the board at the URL refuses.
+      if (str(parsed.flags, 'url') !== undefined && run.io.env.MUSTER_TOKEN && !run.io.env.MUSTER_URL) {
+        throw misuse('ambiguous_url', "mu connect --url is where the agent reaches the board, not the board this command opens, and MUSTER_TOKEN is set with no MUSTER_URL to say which board that is.", `Set MUSTER_URL to the board your token is for: MUSTER_URL=<board url> mu connect ${channel} --as <name>`)
+      }
+      const can: Record<string, string[]> = {}
+      for (const [pattern, permissions] of Object.entries(pairs(list(parsed.flags, 'can'), 'can'))) can[pattern] = permissions.split(',').filter(Boolean)
+      const me = await run.team.whoami()
+      // A token made over HTTP lives a day at most; on the board's own machine, a week unless --ttl says.
+      const ttl = duration(str(parsed.flags, 'ttl') ?? (me.mode === 'file' ? '7d' : '1d'), 'ttl')
+      const made = await connect(run.team, { channel, url: str(parsed.flags, 'url'), ttl, ...(Object.keys(can).length ? { can } : {}), insecure: run.io.env.MUSTER_INSECURE_HTTP === '1' })
+      // The prompt alone goes to stdout, so it can be piped to the clipboard; what to revoke goes beside it, on stderr.
+      if (!run.json) run.io.err(`connected  ${made.profile}  #${made.channel}  until ${until(made.exp)}\nrevoke     mu token revoke ${made.id}`)
+      print(run, made, () => made.prompt.trimEnd())
     },
   },
 
@@ -4440,7 +4465,10 @@ async function dispatch(name: string, command: (typeof commands)[string], parsed
       // It carries the job's own token, which is for this board and nowhere else: never over plain http, whatever is set.
       team = board({ backend: http({ url, token: '', insecure: false }), as: null })
     } else {
-      team = openBoard(whereOf(parsed.flags, io.env))
+      // `mu connect --url` is where the agent reaches the board, not the board this command opens: on the board's
+      // own machine that is the file, served by a mu serve the agent reaches at that URL.
+      const { url: _given, ...opening } = parsed.flags
+      team = openBoard(whereOf(name === 'connect' ? opening : parsed.flags, io.env))
     }
     const go = async () => {
       const code = await command.run({ team: team!, json: on(parsed.flags, 'json'), io, now: () => Date.now(), paint: io.paint ?? PLAIN, ...(module ? { module } : {}) }, parsed)

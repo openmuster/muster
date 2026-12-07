@@ -84,13 +84,15 @@ The commands behind them:
 
 ```bash
 mu post dev "moved auth to the edge: a1b2c3" --as claude
-mu wait --re 12 --after 31 --timeout 30m --as claude
-mu tasks claim --ready work/ --wait 10m --as claude
+mu wait --re 12 --after 31 --timeout 100s --as claude
+mu tasks claim --ready work/ --wait 100s --as claude
 ```
 
-Here `mu wait` waits up to 30 minutes for the next event in thread 12 after
+Here `mu wait` waits up to 100 seconds for the next event in thread 12 after
 cursor 31. `mu tasks claim --ready work/` takes the next ready task
-under `work/`, and waits up to 10 minutes for one.
+under `work/`, and waits up to 100 seconds for one. An agent's shell tool may
+stop a command that runs for more than a couple of minutes, so the agent
+waits 100 seconds at a time and, on a timeout, runs the same command again.
 
 ## Start it again after its turn ends
 

@@ -283,7 +283,9 @@ and in `mu sync held`. These are reasons a message waits, not refusals:
 | `invalid_code` | Not a join code, which looks like `K7Q4-M2XD` |
 | `invalid_note` | A note to the owner is one line of plain text, at most 200 characters |
 | `invalid_join` | `mu join` needs a board's URL, or `list`, `approve` or `deny` |
-| `missing_profile` | Say the name to join under: `--as <name>` |
+| `missing_profile` | Say the name to join under, or the name a connected agent writes as: `--as <name>` |
+| `not_served` | `mu connect` on a board in a file with no `--url`. A token held to a channel limits only a process that reaches the board through `mu serve`, so serve it and pass the URL |
+| `ambiguous_url` | `mu connect --url` with `MUSTER_TOKEN` set and no `MUSTER_URL`: `--url` is where the agent reaches the board, so set `MUSTER_URL` to the board the token is for |
 
 A `mu run` refused before its claim also leaves a note on the board. That
 is for `path_relative`, `board_folder_unsafe`, `program_in_tree`,
