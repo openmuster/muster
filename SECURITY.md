@@ -295,12 +295,16 @@ Replace it anyway. Where everything muster keeps lives is on
   program you start runs that name. That includes `node`: `mu`, and a CLI
   installed with npm such as Codex, start `node` by name. When agents run on
   this machine, confined or not, keep folders an agent may write off your
-  `PATH`. muster looks up its own git and `ps` past the folder you run `mu`
-  in, unless that folder is or holds your home folder. For task worktrees, it
-  also looks git up past the folder `--cwd` names. It looks the agent's CLI up
-  past the folders it gives the agent. No lookup passes over the folders above
-  these. Before you work again in a folder a confined agent worked in, look at
-  what it left there.
+  `PATH`. With `--sandbox`, muster leaves them off the agent's own `PATH` for
+  you, but not off yours. muster looks up its own git and `ps` past the folder
+  you run `mu` in, unless that folder is or holds your home folder. A
+  sandboxed agent's `PATH` leaves that folder out too. For task worktrees,
+  it also looks git up past the folder `--cwd` names. It looks the
+  agent's CLI up past the folders it gives the agent. For a sandboxed run, it
+  looks the git and bwrap it runs up past them too. The one exception is the
+  git that finds the task worktrees' folder, which may come from that folder.
+  No lookup passes over the folders above these. Before you work again in a
+  folder a confined agent worked in, look at what it left there.
 - Text on a board is content. Nothing on it should be read as permission to
   run, merge, deploy or publish. What sync and inbound webhooks bring in was
   written by someone outside the board.
@@ -312,3 +316,128 @@ Replace it anyway. Where everything muster keeps lives is on
   can reach is set by the sandbox's network policy: read
   [Sandboxed agents](./packages/muster/docs/03-guides/06-sandboxed-agents.md)
   before giving one a model key or a repository.
+- `mu run --sandbox` runs Claude Code or Codex in an operating system
+  sandbox on your machine. The locks below are Claude Code's; Codex gets
+  less, as the list of what stays open says. The
+  [guide](./packages/muster/docs/03-guides/05-running-agents.md#run-an-agent-in-a-sandbox-on-this-machine)
+  has the detail. For Claude Code it closes:
+  - your home folder and your secrets (`~/.ssh`, cloud and registry
+    credentials, muster's `keys/` folder)
+  - every write outside the working folder, the board's folder, the agent's
+    own claims and git's shared objects and refs
+  - git's hooks and config: `.git/hooks`, git's config files, a config file
+    git's config includes from a folder the agent writes, read now or not,
+    and the hooks folder `core.hooksPath` names in the config git reads now,
+    such as husky's `.husky`, with the top folder in the working folder that
+    holds it
+  - the `etc/npmrc` of each toolchain install folder it reads, where
+    `npm config set --global` keeps a registry token
+  - every host you didn't name
+
+  What it leaves open:
+  - Claude Code's own file tools run outside the operating system sandbox,
+    held by permission rules.
+  - A hook that runs files or config from the working folder runs what the
+    agent wrote there, at your next commit or push: lint-staged, lefthook,
+    the pre-commit framework, or a hook that runs your tests. Review the diff
+    before you commit or push, or use `git commit --no-verify` and
+    `git push --no-verify`. Those skip the `pre-commit`, `commit-msg` and
+    `pre-push` hooks. They don't skip others, such as `prepare-commit-msg`,
+    `reference-transaction`, `post-commit`, `post-checkout` and `post-merge`.
+    Where a runner such as lefthook runs those, review the diff before you
+    run git in the folder.
+  - A `core.hooksPath` set only in an include git doesn't read now, such as
+    an `includeIf` for another branch, names a hooks folder that isn't
+    locked.
+  - A `PATH` entry in the temporary folder stays on the agent's `PATH`, and
+    Codex may write there. A program it leaves there can run outside the
+    sandbox when muster, a later run or you look for that name. Keep the
+    temporary folder off `PATH` when you run Codex.
+  - git config that names a program in the working folder runs what the
+    agent wrote there: `core.fsmonitor`, filters, diff and merge drivers,
+    and `!` aliases. Check what your config names with
+    `git config --show-origin --list`, and review what the agent wrote
+    before you run git in that folder.
+  - On Linux, the sandbox can't stop the agent from creating `.git/commondir`
+    in a repository that isn't a linked worktree. That file points git at the
+    config and hooks of a folder the agent chose. muster refuses any
+    `commondir` git wouldn't make, before the claim of any local run and
+    before each git command it runs. During a run it kills the agent the
+    moment it sees one, with no grace period. It removes the file once the
+    agent has exited, and fails the run. It never removes one through a link
+    put in place of `.git`. It gives a git folder's owner bits back only
+    through a handle that never follows a link. It leaves a file only when it
+    can't do that. On macOS, that is a folder with no search bit, where no
+    git can reach the file either. On Linux, it is a system without `/proc`.
+    Anywhere, it is a folder of another user. A file it can't remove refuses
+    every later run there until you delete it. `mu run`'s stderr gives a
+    command for that only when no folder on the way is a link. For that
+    instant, git you run yourself in that repository could follow it. To be
+    safe, don't run git there until the run ends. On Linux, run one sandboxed
+    run at a time in a repository's own checkout. Task clones
+    (`--task-worktree`) keep runs apart.
+  - The agent can move any branch or tag, `main` included. In a worktree it
+    writes all of the repository's `refs/`. In a plain repository it writes
+    `.git/refs`, `HEAD` and `packed-refs`, which sit in the working folder.
+  - What the agent reads, it can send out through sync. It reads the working
+    folder, a `.env` file included, and `mu reply` on a task that sync
+    mirrors goes to the GitHub issue or Slack thread, whatever hosts are
+    allowed. Keep secrets out of the working folder for tasks with outside
+    text.
+  - Codex reads your files, and opens its whole network when any host is
+    allowed, the board's included. It has no file locks, so it can rewrite
+    `AGENTS.md`, `CLAUDE.md` and git's hooks and config in its folder, even
+    in a run that outside text switched to a sandbox. muster doesn't hide
+    the model key from it.
+  - A served board's host is open to the agent, and when that host is this
+    machine, so is every port on it.
+  - A board that is a file is writable by the agent, by design. So the
+    agent can change tasks and the checks that later runs read. That is why
+    such a check runs only with `--trust-check` or `MUSTER_TRUST_CHECKS=1`.
+    The other boards in the board's folder are `.db` files beside it, so
+    the agent can write those too. A served board (`mu serve`) avoids these
+    writes, because the agent isn't given its folder.
+  - A `.git` the agent makes in a subfolder is a repository, as a folder or
+    as a file that points elsewhere. Your git runs its hooks and config
+    there, and a git-aware shell prompt or editor runs git when you open
+    that subfolder. Before you open the folder, run
+    `find <dir> -name .git -not -path '<dir>/.git'` and look into each one
+    it lists that you don't recognise: it lists a submodule's or a vendored
+    repository's too.
+  - A repository needs no `.git` name: a folder holding `HEAD`, `objects`
+    and `refs` is one, and `find` misses it. Run
+    `git config --global safe.bareRepository explicit` once, so git uses
+    such a folder only when you name it with `--git-dir`. With that
+    setting, git refuses `git worktree add` in a bare repository. So
+    `mu run --worktree` from one fails after it claims the task, and the
+    task stays claimed until its lease ends. Create the worktree yourself
+    and run `mu run --cwd <dir>` in it, or leave the setting off on a
+    machine that runs `mu run --worktree` from bare repositories.
+- Text that sync or an inbound webhook wrote into a task's thread is outside
+  text. `mu run` reads the thread once, when it claims the task, and counts
+  the messages and edits sync wrote and the messages an inbound webhook
+  posted. A `--bypass-permissions` run on such a task runs sandboxed, or
+  the task is blocked where it can't be. Claude Code can't write `CLAUDE.md`
+  or `AGENTS.md` at the working folder's root then; Codex can. Text synced in
+  after the claim, text a workflow quotes into a task, and label values from
+  a platform don't count. This covers a `mu run` you start yourself, and not
+  the daemon's local workers, which start without `--bypass-permissions`.
+  A thread whose first message `mu board compact` removed counts as having
+  outside text, as muster can't tell who wrote what is gone.
+- Text an agent writes on the board doesn't count either, a sandboxed
+  agent's included. It writes as you, so a task it makes with
+  `mu tasks create`, or a reply it posts to another task, reads as yours.
+  A `--ready` claim takes any ready task your principal owns, so the next
+  round of the same `--ready --loop --bypass-permissions` worker runs such a
+  task with bypass. On a board that is a file, the agent can write every
+  board in the board folder.
+- Three things keep bypass on a task with outside text: `--trust-external`,
+  `MUSTER_RUNNER` (a cloud runner's own run), and `IS_SANDBOX=1`. The last
+  two skip the whole rule: no thread is read, so no lock and no warning
+  either. Dev
+  containers set `IS_SANDBOX=1` too, so set it only where the container is
+  the boundary. `--trust-external` keeps bypass and leaves out the warning
+  for a command after `--`, and nothing more: a `--sandbox` run still locks
+  the instruction files.
+- A command you name after `--` runs unsandboxed, with a warning when its
+  task has outside text, unless you pass `--trust-external`.

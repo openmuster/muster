@@ -17,6 +17,8 @@ export type Holder = { where: string; principal: string; profile: string | null 
 
 const hash = (text: string) => createHash('sha256').update(text).digest('hex').slice(0, 16)
 const folder = (holder: Holder) => join(configDir(), 'claims', hash(`${holder.where}\n${holder.principal}`))
+/** The folder a holder's claims are kept in: all a sandboxed agent of theirs needs of the config folder, and none of the claims kept for other boards or principals. */
+export const claimFolder = (holder: Holder) => folder(holder)
 const fileOf = (holder: Holder, task: number) => join(folder(holder), `${task}-${holder.profile ?? '_'}.json`)
 /** Where muster before 0.2.0 kept a claim, by board alone: read for a board on a file, so an upgrade mid-task keeps it. */
 const legacyFileOf = (holder: Holder, task: number) => join(configDir(), 'claims', hash(holder.where), `${task}-${holder.profile ?? '_'}.json`)
