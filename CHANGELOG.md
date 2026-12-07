@@ -3,7 +3,7 @@
 What changed for people who use muster, newest first. Security fixes say which
 versions are affected.
 
-## 0.3.1-alpha.15
+## Unreleased
 
 ### Security
 
@@ -32,6 +32,8 @@ board:
   value, or in the command after `--`, is refused before the claim when
   the agent gets a token of its own (`agent_token_yours`). A board in a
   file is unchanged.
+
+## 0.3.1-alpha.15
 
 ### Added
 
