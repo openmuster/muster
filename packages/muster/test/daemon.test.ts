@@ -473,6 +473,71 @@ describe('the daemon', () => {
     const seen = readFileSync(calls, 'utf8').trim().split('\n').map((line) => line.split(' ')[0])
     expect(seen).toEqual(['bootout', 'bootstrap', 'bootout', 'bootout'])
   })
+
+  // The planted and stand-in programs are #!/bin/sh scripts, which Windows can't run by its path; nor has it launchd or systemd.
+  it.skipIf(WINDOWS || !['darwin', 'linux'].includes(process.platform))("install starts no launchctl or systemctl from the folder mu runs in, where an agent may have left one", async () => {
+    const dir = tempDir()
+    const name = process.platform === 'darwin' ? 'launchctl' : 'systemctl'
+    // A confined agent worked in the folder mu runs in, and left one in its node_modules/.bin, first on PATH as npx, direnv or mise put it.
+    const worked = tempDir()
+    const planted = join(worked, 'node_modules', '.bin')
+    mkdirSync(planted, { recursive: true })
+    writeFileSync(join(planted, name), `#!/bin/sh\ntouch '${join(worked, 'ran')}'\n`, { mode: 0o755 })
+    // Yours, after it and before the system's, standing in: it notes each call, and the system's never runs here.
+    const yours = join(tempDir(), 'bin')
+    mkdirSync(yours)
+    const calls = join(dirname(yours), 'calls')
+    writeFileSync(join(yours, name), `#!/bin/sh\necho "$@" >> '${calls}'\n`, { mode: 0o755 })
+    const installed = await cli(dir, ['daemon', 'install', '--json'], { env: { PATH: [planted, yours, '/usr/bin', '/bin'].join(':') }, cwd: worked })
+    expect(installed.code, installed.stderr).toBe(0)
+    expect(existsSync(join(worked, 'ran'))).toBe(false)
+    expect(readFileSync(calls, 'utf8')).toContain(name === 'launchctl' ? 'bootstrap' : 'enable --now')
+    // When the agent's is the only one, none runs, and the install says why.
+    const alone = await cli(dir, ['daemon', 'install', '--json'], { env: { PATH: planted }, cwd: worked })
+    expect(alone.code).toBe(1)
+    expect(JSON.parse(alone.stderr).error).toMatchObject({ reason: 'program_in_tree', message: expect.stringMatching(new RegExp(`${join(planted, name)}, in the folder mu runs in`)), hint: expect.stringContaining('another folder') })
+    expect(existsSync(join(worked, 'ran'))).toBe(false)
+  })
+
+  // The stand-ins are #!/bin/sh scripts, which Windows can't run by its path.
+  it.skipIf(WINDOWS)("uninstall, status and reset with a launchctl or systemctl muster won't run say why, and remove nothing", async () => {
+    for (const [setting, name] of [['MUSTER_LAUNCHCTL', 'launchctl'], ['MUSTER_SYSTEMCTL', 'systemctl']] as const) {
+      const dir = tempDir()
+      const calls = join(dir, 'calls')
+      const fake = join(dir, name)
+      writeFileSync(fake, `#!/bin/sh\necho "$@" >> '${calls}'\nexit 0\n`, { mode: 0o755 })
+      const installed = await cli(dir, ['daemon', 'install', '--json'], { env: { [setting]: fake } })
+      expect(installed.code, installed.stderr).toBe(0)
+      const at = (JSON.parse(installed.stdout) as { installed: string }).installed
+      const before = readFileSync(calls, 'utf8')
+      // Named by a path that isn't absolute, as this release refuses: the service is still there, so nothing says it isn't.
+      const env = { [setting]: name }
+      for (const verb of ['uninstall', 'status', 'reset']) {
+        const ran = await cli(dir, ['daemon', verb, '--json'], { env })
+        expect(ran.code, `${name} ${verb}: ${ran.stdout}`).toBe(1)
+        expect(JSON.parse(ran.stderr).error, `${name} ${verb}`).toMatchObject({ reason: 'program_setting_invalid', message: `${setting} must name ${name} by its absolute path, not "${name}".`, hint: expect.stringContaining(setting) })
+      }
+      expect(existsSync(at), name).toBe(true)
+      expect(readFileSync(calls, 'utf8'), name).toBe(before)
+    }
+  })
+
+  // The planted programs are #!/bin/sh scripts, which Windows can't run by its path.
+  it.skipIf(WINDOWS)('MUSTER_LAUNCHCTL or MUSTER_SYSTEMCTL naming one in the folder mu runs in is refused, and nothing is written', async () => {
+    for (const [setting, name] of [['MUSTER_LAUNCHCTL', 'launchctl'], ['MUSTER_SYSTEMCTL', 'systemctl']] as const) {
+      const dir = tempDir()
+      const worked = tempDir()
+      writeFileSync(join(worked, name), `#!/bin/sh\ntouch '${join(worked, 'ran')}'\n`, { mode: 0o755 })
+      const env = { [setting]: join(worked, name) }
+      const refused = await cli(dir, ['daemon', 'install', '--json'], { env, cwd: worked })
+      expect(refused.code, name).toBe(1)
+      expect(JSON.parse(refused.stderr).error, name).toMatchObject({ reason: 'program_in_tree', message: expect.stringContaining(setting) })
+      expect(existsSync(join(dir, 'Library')) || existsSync(join(dir, '.config', 'systemd')), name).toBe(false)
+      // What only asks says why too, and runs nothing either.
+      expect(JSON.parse((await cli(dir, ['daemon', 'status', '--json'], { env, cwd: worked })).stderr).error, name).toMatchObject({ reason: 'program_in_tree' })
+      expect(existsSync(join(worked, 'ran')), name).toBe(false)
+    }
+  })
 })
 
 describe('the restart guard', () => {
@@ -638,6 +703,17 @@ describe('the restart guard', () => {
     expect(readFileSync(calls, 'utf8')).toMatch(/^kickstart gui\/\d+\/dev\.muster\.daemon\.main$/m)
   }, 60_000)
 
+  // The planted launchctl is a #!/bin/sh script, which Windows can't run by its path.
+  it.skipIf(WINDOWS)('an install refused for its launchctl or systemctl leaves a stopped daemon stopped', async () => {
+    for (const setting of ['MUSTER_LAUNCHCTL', 'MUSTER_SYSTEMCTL']) {
+      const { dir } = crashing()
+      stoppedAgo(recordOf(dir), 0)
+      const refused = await cli(dir, ['daemon', 'install', '--json'], { env: { [setting]: 'relative' } })
+      expect(JSON.parse(refused.stderr).error, setting).toMatchObject({ reason: 'program_setting_invalid' })
+      expect(readGuard(recordOf(dir)).parked, setting).toMatchObject({ at: expect.any(String) })
+    }
+  })
+
   it('stopped, it stays up doing nothing, without opening the board, and starts once it is reset', async () => {
     const { dir, env } = crashing()
     stoppedAgo(recordOf(dir), 0)
@@ -647,7 +723,8 @@ describe('the restart guard', () => {
     await until(() => /It tries again at \S+\. Fix it, then, to try now: mu daemon reset/.test(stderr))
     await new Promise((resolve) => setTimeout(resolve, 2500))
     expect([daemon.child.exitCode, stderr]).toEqual([null, expect.not.stringMatching(/EEXIST|ENOTDIR|trying again/)])
-    await cli(dir, ['daemon', 'reset'], { env })
+    // Windows can't run the fake launchctl, a shell script, and a reset asks it first: there, no service manager is named.
+    await cli(dir, ['daemon', 'reset'], { env: WINDOWS ? {} : env })
     // Reset, it tries: this board still can't be opened, so this start crashes, and counts.
     const ended = await daemon.done
     expect(ended.code).toBe(1)

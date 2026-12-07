@@ -313,6 +313,12 @@ export default board({
     expect(named((await checksOf(dir, { MUSTER_SYSTEMCTL: fake })).checks, 'daemon')).toMatchObject({ ok: true, detail: 'muster-daemon-main.service enabled' })
     // A systemctl that can't be run: not installed, and still ok, since mu daemon run works without one.
     expect(named((await checksOf(dir, { MUSTER_SYSTEMCTL: join(dir, 'missing') })).checks, 'daemon')).toMatchObject({ ok: true, detail: expect.stringContaining('not installed') })
+    // One muster won't run is a problem that says why, never "not installed".
+    for (const [setting, value] of [['MUSTER_SYSTEMCTL', 'systemctl'], ['MUSTER_LAUNCHCTL', 'launchctl']] as const) {
+      const refused = await checksOf(dir, { MUSTER_LAUNCHCTL: '', [setting]: value })
+      expect(refused.code, setting).toBe(1)
+      expect(named(refused.checks, 'daemon'), setting).toMatchObject({ ok: false, detail: expect.stringContaining(`${setting} must name`) })
+    }
   })
 
   // The stand-in systemctl is a #!/bin/sh script, which Windows can't run by its path; nor is there systemd or launchd.

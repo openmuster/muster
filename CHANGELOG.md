@@ -25,6 +25,59 @@ versions are affected.
 - `team.watchers` gives each watcher's `runs`: the words its
   `command([...])` starts when given as a list, or `null`.
 
+## 0.3.1-alpha.14
+
+### Security
+
+Affects every release up to 0.3.1-alpha.13. Up to 0.3.1-alpha.7, `mu daemon`
+started `launchctl` on every system, Linux included. From 0.3.1-alpha.8 it
+starts `launchctl` on macOS and `systemctl` on Linux. That is for
+`mu daemon install`, `uninstall` and `status`, for `mu daemon reset` from
+0.2.1, and for `mu doctor` from 0.3.1-alpha.8:
+
+- These commands ask launchd or systemd about the daemon. muster started
+  `launchctl` and `systemctl` by their bare names, found on `PATH`, with
+  your whole environment. A confined agent that worked in the folder you run
+  `mu` in could leave one in its `node_modules/.bin`. With that folder first
+  on `PATH`, as `npx`, direnv and mise put it, muster ran it as you. muster
+  now finds both as it finds `ps`, and passes over that folder, unless it is
+  or holds your home folder. When the only one is there, each command
+  refuses with `program_in_tree`, and names the folder. `mu daemon install`
+  refuses before it writes or removes anything, the restart guard's record
+  included. `uninstall` removes nothing. `mu doctor` shows the refusal as a
+  problem with its `daemon` check. `MUSTER_LAUNCHCTL` and `MUSTER_SYSTEMCTL`
+  still name the program outright, by an absolute path outside that folder.
+  A path that isn't absolute is now refused (`program_setting_invalid`).
+
+Affects every release up to 0.3.1-alpha.13 on macOS, for `mu inspect` and
+`mu demo` without `--no-open`:
+
+- Both open the inspector's link in your browser. muster started `open` by
+  its bare name, found on `PATH`, and handed it the link. The part after
+  `#` lets a page act as you. A confined agent that worked in the folder you
+  run `mu` in could leave an `open` in its `node_modules/.bin`. With that
+  folder first on `PATH`, muster ran it as you, with the link. muster now
+  finds `open` as it finds `launchctl`. When the only one is in that folder,
+  nothing is opened, and a warning says why. The link is printed as before.
+
+Affects every release up to 0.3.1-alpha.13, for `mu run --worktree` without
+`--sandbox`:
+
+- The git that makes the worktree didn't pass over the board's folder or the
+  claim folder, which `mu run` gives the agent to write. Up to
+  0.3.1-alpha.9 it was started by its bare name. From 0.3.1-alpha.10 it
+  passed over only the repository and the folder you run `mu` in. A `git`
+  in one of those folders, on your `PATH`, ran as you. muster now passes
+  over every folder the agent works in or may write, as `--sandbox` already
+  did. A run without `--bypass-permissions` on a board in a file already
+  refused a `PATH` entry in the board's folder (`board_folder_unsafe`).
+  With `--bypass-permissions`, such a run is now refused with
+  `program_in_tree` when the only git on `PATH` is in the board's folder.
+  That can happen when the board's folder is your home folder, or holds it.
+  The task is given back, ready for the next run.
+
+### Added
+
 - Sync holds what a run's agent writes once its task's thread held text
   from another platform or an inbound webhook, until a person releases it:
   posts, replies, edits and deletes of a copy, progress replies, and what a
@@ -54,6 +107,23 @@ versions are affected.
   18. A workflow run's summary carries the label `workflow.summary`.
 
 ### Fixed
+
+For `mu run --push` on a cloud runner:
+
+- 0.3.1-alpha.12 and 0.3.1-alpha.13 refuse to push with a `git` found only
+  in the folder you run `mu` in (`program_in_tree`). They found that out
+  after the sandbox ran, so the agent's work was lost. `mu run --push` now
+  finds git before it claims a task or starts a sandbox, and refuses then,
+  with the same kind. A worker with `--ready --loop` refuses before it
+  claims its first task.
+
+For `mu run --worktree`:
+
+- A worktree that can't be made, such as one whose branch is there
+  already, left the task claimed until its lease ran out. The task is now
+  given back at once, ready for the next run.
+
+For `mu daemon`:
 
 - The daemon's worker lock no longer clears the record of a worker that is
   still running when it can't read that worker's start time. That happens
