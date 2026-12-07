@@ -270,13 +270,15 @@ claimed answers `task_ready`, with the claim to run first.
 | `invalid_join` | `mu join` needs a board's URL, or `list`, `approve` or `deny` |
 | `missing_profile` | Say the name to join under: `--as <name>` |
 
-A `mu run` refused before its claim with `path_relative`,
-`board_folder_unsafe`, `program_in_tree`, `cwd_holds_config` or
-`sandbox_unavailable` also leaves a note on the board. It replies on the
-task the run names, or posts in the channel `--ready` names. The note gives
-the reason and a fixed hint, never a path, and has the label
-`refused=<reason>`. It is posted once in 24 hours per reason and task or
-channel. When it can't be posted, the error is the same. See
+A `mu run` refused before its claim also leaves a note on the board. That
+is for `path_relative`, `board_folder_unsafe`, `program_in_tree`,
+`cwd_holds_config`, `sandbox_unavailable`, `worktree_root_writable`,
+`commondir_unsafe`, `program_not_found` and `sandbox_cwd_has_secrets`. It
+replies on the open task the run names, or posts in the channel `--ready`
+names when the board has it. The note gives the reason and a fixed hint,
+never a path, and has the label `refused=<reason>`. It is posted once in
+24 hours per reason and task or channel. When it can't be posted within 5
+seconds, the error and exit code are the same. See
 [Running agents](../03-guides/05-running-agents.md#when-a-watcher-starts-a-run-that-is-refused).
 
 ## The command line

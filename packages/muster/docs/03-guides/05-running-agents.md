@@ -117,31 +117,52 @@ Each agent `mu run` starts gets:
 
 ## When a watcher starts a run that is refused
 
-A refusal before the claim stops `mu run` with exit code 2, and no task is
-claimed. When you run it yourself, you read the error. When a watcher or a
-workflow under `mu daemon` starts it, the error goes to the daemon's log
+A refusal before the claim stops `mu run` before any task is claimed. When
+you run it yourself, you read the error. When a
+[watcher](../01-concepts/09-watchers.md) or a
+[workflow](../01-concepts/16-workflows.md) under
+[`mu daemon`](./09-daemon.md) starts it, the error goes to the daemon's log
 only. So `mu run` also leaves a note on the board:
 
-- With a task's ID, it replies on that task's thread.
-- With `--ready <channel>`, it posts in that channel.
+- With a task's ID, it replies on that task's thread, while the task is
+  waiting, ready, claimed or blocked.
+- With `--ready <channel>`, it posts in that channel, when the board has it.
 
-It does this for `path_relative`, `board_folder_unsafe`, `program_in_tree`,
-`cwd_holds_config` and `sandbox_unavailable`. The note gives the reason and
-a fixed hint, never a path: the error names this machine's folders, and a
-thread may be synced elsewhere. Run the same `mu run` yourself to see them.
+It does this for the confinement's refusals, `path_relative`,
+`board_folder_unsafe`, `program_in_tree`, `cwd_holds_config` and
+`sandbox_unavailable`. It does it for the setup's too:
+`worktree_root_writable`, `commondir_unsafe`, `program_not_found` and
+`sandbox_cwd_has_secrets`. The note gives the reason and a fixed hint, never
+a path: the error names this machine's folders, and a thread may be synced
+elsewhere. Run the same `mu run` yourself to see them.
 
-The note has the label `refused=<reason>`. `mu run` posts one per
-reason and task or channel in 24 hours, so a watcher that wakes the run
-again adds no more. It writes as the run's board does, without a claim: on
-a board in a file as you, and over HTTP with the run's token. When the note
-can't be posted, the run is refused with the same error.
+The note has the label `refused=<reason>`. `mu run` posts one per reason
+and task or channel in 24 hours, so a watcher that wakes the run again adds
+no more. It writes as the run's board does, without a claim: on a board in
+a file as you, and over HTTP with the run's token. On a board in a file,
+that writes the board and its proof record. A note that can't be posted
+within 5 seconds is given up, and the run is refused with the same error
+and exit code. Anyone who can write the thread or channel can post a
+message with that label, and no note follows for 24 hours. The refusal
+itself always reaches the run's own output.
 
-The daemon starts its watchers' commands in the folder you ran
-`mu daemon install` from. Your home folder holds muster's config folder by
-default, so from there every confined `mu run` they start without `--cwd`
-is refused with `cwd_holds_config`. `mu doctor` reports this in its
-`watchers` check. Install the daemon again from the project's own folder,
-or give each `mu run` the watchers start `--cwd <project>`.
+Installed with a [board module](../01-concepts/17-board-module.md), the
+daemon starts its watchers' commands in the folder you ran
+`mu daemon install` from. Installed without one, launchd starts it in `/`
+and systemd in your home folder. Your home folder holds muster's config
+folder by default, so a confined `mu run` started there without `--cwd` is
+refused with `cwd_holds_config`. `mu doctor` reports this in its `watchers`
+check, for each watcher whose `command([...])` is such a run. It can't read
+what a function or a shell runs, so it only says so. Give that `mu run`
+`--cwd <project>`, or install the daemon again from the project's own
+folder.
+
+The check flags only what a confined run refuses for its working folder.
+With `MUSTER_CONFIG` elsewhere, your home folder alone isn't refused, so it
+isn't flagged. With `--sandbox`, a run there is refused as
+`sandbox_cwd_has_secrets`, which the check doesn't judge. A folder that
+holds the board's folder isn't refused either, as for a board kept in the
+repository.
 
 ## How it ends
 
