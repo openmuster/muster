@@ -1151,7 +1151,9 @@ describe.skipIf(WINDOWS)('mu run --sandbox', () => {
     mkdirSync(agent)
     writeFileSync(join(agent, 'claude'), `#!/bin/sh\ncase "$1" in --version) printf '%s' "\${PATH-unset}" > ${dir}/version.path; echo "2.1.336 (Claude Code)"; exit 0;; esac\nexit 1\n`, { mode: 0o755 })
     await cli(dir, ['tasks', 'create', 'work', 't'])
-    const run = await cli(dir, ['run', '1', '--agent', 'claude', '--cwd', at, '--sandbox'], { env: { PATH: bin, MUSTER_CLAUDE: join(agent, 'claude') } })
+    // The agent's PATH starts from --env PATH, all of it in the working folder. The run's own keeps a git, which muster asks where
+    // task worktrees go: a sandbox is refused without them.
+    const run = await cli(dir, ['run', '1', '--agent', 'claude', '--cwd', at, '--sandbox', '--env', `PATH=${bin}`], { env: { MUSTER_CLAUDE: join(agent, 'claude') } })
     expect(run.stderr).toContain(`note     the agent's PATH leaves out 1 entry, a folder it may write: ${bin}.`)
     expect(readFileSync(join(dir, 'version.path'), 'utf8')).toBe(['/usr/bin', '/bin'].join(delimiter))
   }, 30_000)
@@ -3268,6 +3270,40 @@ describe.skipIf(WINDOWS)('mu run with outside text', () => {
       const asked = await board.task('and the logout')
       const refused = await cli(dir, ['run', String(asked.id), '--agent', 'claude', '--cwd', at, '--sandbox', '--json'], { env: { ...env, PATH: path } })
       expect([refused.code, JSON.parse(refused.stderr).error.reason]).toEqual([2, 'program_in_tree'])
+      expect(plantedRan(dir)).toEqual([])
+    } finally {
+      board.close()
+    }
+  }, 30_000)
+
+  it("is held as program_in_tree, and --sandbox refused, when --env PATH has a git but the run's own PATH has only one the agent may write", async () => {
+    const dir = tempDir()
+    const at = gitRepo(dir)
+    const bin = join(at, 'node_modules', '.bin')
+    plant(dir, bin)
+    const board = await synced(dir)
+    try {
+      const env = notesArgs(dir)
+      // The agent's PATH has a git outside every folder it may write. The run's own has none but the planted one, and muster asks
+      // git on that where task worktrees go, which a sandbox locks: without them, one task's agent could change another's worktree.
+      const path = [bin, binOf(dir), dirname(process.execPath)].join(delimiter)
+      const given = [passGit(dir), binOf(dir), dirname(process.execPath)].join(delimiter)
+      const made = await board.task('fix the login redirect')
+      await board.comment(made.issue, 'nico', 'please')
+      const run = await cli(dir, ['run', String(made.id), '--agent', 'claude', '--cwd', at, '--bypass-permissions', '--env', `PATH=${given}`], { env: { ...env, PATH: path } })
+      expect(run.code, run.stderr).toBe(1)
+      const reason = "its thread has text from gh:user:nico, and the only git on this run's PATH is in a folder a confined agent may write, which muster won't run outside the agent's sandbox. Run it with --trust-external, or install git elsewhere on PATH."
+      expect(run.stderr).toContain(`blocked  #${made.id}  ${reason}\n         muster won't run git from where an agent can write: the only git on PATH is ${join(bin, 'git')}`)
+      expect(await one(dir, made.id)).toMatchObject({ state: 'blocked', hold: { kind: 'program_in_tree', reason } })
+      expect(existsSync(join(dir, 'claude.args'))).toBe(false)
+      expect(plantedRan(dir)).toEqual([])
+      // --sandbox there is refused as that, before the claim.
+      const asked = await board.task('and the logout')
+      const before = await one(dir, asked.id)
+      const refused = await cli(dir, ['run', String(asked.id), '--agent', 'claude', '--cwd', at, '--sandbox', '--env', `PATH=${given}`, '--json'], { env: { ...env, PATH: path } })
+      expect([refused.code, JSON.parse(refused.stderr).error.reason]).toEqual([2, 'program_in_tree'])
+      expect(JSON.parse(refused.stderr).error.message).toContain(join(bin, 'git'))
+      expect(await one(dir, asked.id)).toEqual(before)
       expect(plantedRan(dir)).toEqual([])
     } finally {
       board.close()

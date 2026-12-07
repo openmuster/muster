@@ -2781,8 +2781,21 @@ async function runAgent(run: Run, parsed: Parsed, onKind?: (kind: string) => voi
   if (leftOut?.bin === 'mu') throw new Failure('program_in_tree', `muster won't start an agent that can't run mu: the only mu on PATH is ${leftOut.at}, inside a folder the agent works in or may write, which its PATH leaves out.`, { hint: "Install muster where the agent can't write: npm install -g @openmuster/muster.", exit: 2 })
   if (leftOut) throw new Failure('program_in_tree', `muster won't run ${leftOut.bin} from where an agent can write: the only ${leftOut.bin} on PATH is ${leftOut.at}, inside a folder the agent works in or may write.`, { hint: `Install it elsewhere on PATH${leftOut.setting ? `, or set ${leftOut.setting} to it by its absolute path` : ''}.`, exit: 2 })
   // Where task worktrees go in this repository, which a sandbox locks where its agent may write: the default folders, this run's,
-  // and every task clone made from it. Only a sandbox needs them: --sandbox, or a bypassed run outside text sandboxes.
-  const roots = 'git' in planGit && (sandboxed || on(parsed.flags, 'bypass-permissions')) ? treeRoots(cwd, treeRootFlag, writable, planGit.git, agentFolders, str(parsed.flags, 'worktree')) : []
+  // and every task clone made from it. Only a sandbox needs them: --sandbox, or a bypassed run outside text sandboxes. When muster
+  // can't find them (the only git on PATH is where the agent may write), a sandbox couldn't lock them: --sandbox is refused, before
+  // the claim, and a bypassed run keeps why, to be held for it if outside text sandboxes it. A hostile `commondir` refuses either.
+  let roots: string[] = []
+  let unrooted: unknown
+  if ('git' in planGit && (sandboxed || on(parsed.flags, 'bypass-permissions'))) {
+    try {
+      roots = treeRoots(cwd, treeRootFlag, writable, planGit.git, agentFolders, str(parsed.flags, 'worktree'))
+    } catch (error) {
+      if (hostileIn(error) !== undefined) throw error
+      if (sandboxed && error instanceof Failure && error.reason === 'program_in_tree') throw new Failure('program_in_tree', error.message, { hint: 'Install git elsewhere on PATH, or take that folder off PATH.', exit: 2 })
+      if (sandboxed) throw error
+      unrooted = error
+    }
+  }
   // The cache folders a sandboxed run makes: before the claim for --sandbox, or after it when outside text sandboxes a bypassed run. Removed however the run ends.
   const caches: string[] = []
   try {
@@ -2791,7 +2804,7 @@ async function runAgent(run: Run, parsed: Parsed, onKind?: (kind: string) => voi
     const ready = sandboxed ? sandboxFor(run, agent, cwd, writable, roots, [...boardHost(run.io.env.MUSTER_URL), ...allowHost], caches, { git: 'git' in planGit ? planGit.git : null, within: [clones ?? cwd, ...writable], path: sandboxPath }) : undefined
     if (ready && 'secret' in ready) throw misuse('sandbox_cwd_has_secrets', `--sandbox can't open a working folder that holds your secrets (${ready.secret}).`, "Run it in the repository's folder: --cwd <repo>.")
     if (ready && 'detail' in ready) throw new Failure('sandbox_unavailable', ready.message, { hint: ready.hint, next: ready.next })
-    return await runClaimed(run, parsed, agent, me, cwd, writable, ready?.plan, caches, { planned, idleMs, roots, git: planGit, path: sandboxPath, folders: agentFolders }, onKind, onCost)
+    return await runClaimed(run, parsed, agent, me, cwd, writable, ready?.plan, caches, { planned, idleMs, roots, unrooted, git: planGit, path: sandboxPath, folders: agentFolders }, onKind, onCost)
   } finally {
     for (const cache of caches) rmSync(cache, { recursive: true, force: true })
   }
@@ -2816,19 +2829,22 @@ function exposedRoot(planned: TreePlan | null, me: Holder, writable: string[] | 
  * one a run takes depends on where its board is, and `root` when it is named; each task clone made from the repository, wherever it went, as an earlier run may have named
  * another root; and the repository's linked worktrees, which a run in a clone doesn't see from there. In a task's clone, a
  * repository of its own, those of the repository it was made from too, when that one confirms it
- * (`originsOf`): they only ever add locks. Each repository is asked on its own, so one that fails
- * costs only its own folders. None outside a repository but an absolute `root`.
+ * (`originsOf`): they only ever add locks. Each repository is asked on its own, and one that isn't there (`not_a_repo`) costs only
+ * its own folders. None outside a repository but an absolute `root`. Anything else throws: a git muster won't run, a hostile
+ * `commondir`, or an error it didn't expect, as a sandbox without those locks would let one task's agent change another's worktree.
  */
 function treeRoots(cwd: string, root: string | undefined, writable: string[], git: string | null, also: string[], worktree?: string): string[] {
   // Each looked up on its own: a `cwd` not made yet, or a folder in no repository, costs only its own. The git each asks is never in
   // `also`, the folders the agent works in or may write, wherever the repository is: a linked worktree's lie outside it.
+  const none = (error: unknown): string[] => {
+    if (error instanceof Failure && error.reason === 'not_a_repo') return []
+    throw error
+  }
   const here = [...new Set([cwd, ...(worktree !== undefined ? [resolvePath(worktree)] : [])].flatMap((from) => {
     try {
       return [repoOf(from, also)]
     } catch (error) {
-      // A hostile `commondir` refuses the run, before the claim: never a folder left out of the locks.
-      if (hostileIn(error) !== undefined) throw error
-      return []
+      return none(error)
     }
   }))]
   if (!here.length) return root && isAbsolute(root) ? [root] : []
@@ -2836,25 +2852,22 @@ function treeRoots(cwd: string, root: string | undefined, writable: string[], gi
     try {
       return [...[DEFAULT_ROOT, SIBLING_ROOT, ...(root ? [root] : [])].map((one) => workspaceRoot({ repo, boardDir: null, root: one, also })), ...clonesOf(repo, git), ...worktreesOf(repo, git)]
     } catch (error) {
-      if (hostileIn(error) !== undefined) throw error
-      return []
+      return none(error)
     }
   }
   const origin = (common: string): string[] => {
     try {
       return of(repoOf(common, also))
     } catch (error) {
-      if (hostileIn(error) !== undefined) throw error
-      return []
+      // A hint that is no repository is no origin: the repository here keeps its own folders.
+      return none(error)
     }
   }
   const found = here.flatMap((repo) => {
     try {
       return originsOf(repo, cwd, writable, git)
     } catch (error) {
-      if (hostileIn(error) !== undefined) throw error
-      // A hint that can't be read is no origin: the repository here keeps its own folders.
-      return []
+      return none(error)
     }
   })
   return [...new Set([...here.flatMap(of), ...found.flatMap(origin)])]
@@ -2919,7 +2932,7 @@ function sandboxFor(run: Run, agent: Agent, cwd: string, writable: string[] | un
  * Claims the task and runs the agent on it to the end, in the plan's sandbox when there is one. `caches` takes the cache folder of a
  * run that outside text sandboxes here, for the caller to remove.
  */
-async function runClaimed(run: Run, parsed: Parsed, agent: Agent, me: Holder, cwd: string, writable: string[] | undefined, makePlan: MakePlan | undefined, caches: string[], how: { planned: TreePlan | null; idleMs: number; roots: string[]; git: ReturnType<typeof hostGit>; path: AgentPath; folders: string[] }, onKind?: (kind: string) => void, onCost?: (cost: number) => void): Promise<number> {
+async function runClaimed(run: Run, parsed: Parsed, agent: Agent, me: Holder, cwd: string, writable: string[] | undefined, makePlan: MakePlan | undefined, caches: string[], how: { planned: TreePlan | null; idleMs: number; roots: string[]; unrooted?: unknown; git: ReturnType<typeof hostGit>; path: AgentPath; folders: string[] }, onKind?: (kind: string) => void, onCost?: (cost: number) => void): Promise<number> {
   const { planned, idleMs, roots } = how
   const worktree = str(parsed.flags, 'worktree')
   const verifier = newVerifier()
@@ -2996,6 +3009,12 @@ async function runClaimed(run: Run, parsed: Parsed, agent: Agent, me: Holder, cw
   // The only git on PATH is in a folder the agent works in or writes, which a sandbox's planning won't run: held as
   // `program_in_tree`, as --sandbox refuses it.
   if (switched && 'inside' in how.git) return hold("the only git on PATH is in a folder a confined agent may write, which muster won't run outside the agent's sandbox. Run it with --trust-external, or install git elsewhere on PATH.", how.git.inside, 'program_in_tree')
+  // So is a run whose task worktrees' folders muster couldn't find, as a sandbox couldn't lock them: what git said goes to stderr only.
+  if (switched && how.unrooted !== undefined) {
+    const said = how.unrooted instanceof Error ? how.unrooted.message : String(how.unrooted)
+    if (how.unrooted instanceof Failure && how.unrooted.reason === 'program_in_tree') return hold("the only git on this run's PATH is in a folder a confined agent may write, which muster won't run outside the agent's sandbox. Run it with --trust-external, or install git elsewhere on PATH.", said, 'program_in_tree')
+    return hold("muster couldn't find the folders its task worktrees go in, which the agent's sandbox locks. Run it with --trust-external.", said)
+  }
   // And the agent's CLI and `mu`, when the only one is in an entry the agent's PATH leaves out: held as --sandbox refuses them.
   const leftOut = switched ? leftOutProgram(agent, [future ?? cwd, ...(writable ?? [])], how.path) : undefined
   if (leftOut?.bin === 'mu') return hold("the only mu on PATH is in a folder a confined agent may write, which the agent's PATH leaves out. Run it with --trust-external, or install muster where the agent can't write: npm install -g @openmuster/muster.", leftOut.at, 'program_in_tree')
