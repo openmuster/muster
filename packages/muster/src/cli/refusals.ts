@@ -5,7 +5,7 @@ import { existsSync } from 'node:fs'
 import { bounded } from '../backend/http.ts'
 import type { Board } from '../handle.ts'
 import { Failure } from '../failure.ts'
-import { channelScope } from '../model.ts'
+import { channelScope, type Message } from '../model.ts'
 
 /**
  * The refusals a run makes before it claims anything, and what each note says. `check_needs_trust` isn't one: a run asks it only
@@ -53,21 +53,31 @@ export async function traceRefusal(team: Board, now: number, target: TraceTarget
 }
 
 async function note(team: Board, now: number, target: TraceTarget, reason: string): Promise<void> {
-  const labels = [`${LABEL}=${reason}`]
-  const recent = (at: string) => now - Date.parse(at) < TRACE_WINDOW
   if (target.task !== undefined) {
     if (!/^#?[0-9]+$/.test(target.task)) return
-    const task = Number(target.task.replace(/^#/, ''))
+    const task = await team.task(Number(target.task.replace(/^#/, '')))
     // A task that is over, or a message that is no task, takes no note: no run is waiting on it.
-    if (!OPEN.has((await team.task(task))?.state ?? '')) return
-    if ((await team.readThread({ id: task, labels })).replies.some((reply) => recent(reply.at))) return
-    await team.reply({ to: task, text: `mu run didn't start on this task (${reason}): ${NOTES[reason]}`, labels: { [LABEL]: reason } })
+    if (!task || !OPEN.has(task.state)) return
+    if (await noted(team, now, reason, task.channel, (message) => message.thread === task.id && message.re !== null)) return
+    await team.reply({ to: task.id, text: `mu run refused to start on this task (${reason}): ${NOTES[reason]}`, labels: { [LABEL]: reason } })
     return
   }
   if (target.ready === undefined) return
   const channel = channelScope(target.ready).path
   // A channel that isn't there is most likely a mistyped --ready: a note would make it.
   if (!(await team.channels()).channels.some((each) => each.path === channel)) return
-  if ((await team.readChannel({ channel, labels })).threads.some((thread) => thread.message.channel === channel && recent(thread.message.at))) return
-  await team.post({ channel, text: `mu run --ready didn't take a task from this channel (${reason}): ${NOTES[reason]}`, labels: { [LABEL]: reason } })
+  if (await noted(team, now, reason, channel, (message) => message.channel === channel && message.re === null)) return
+  await team.post({ channel, text: `mu run --ready refused to take a task from this channel (${reason}): ${NOTES[reason]}`, labels: { [LABEL]: reason } })
+}
+
+/** How many of the newest messages with a note's words the window is looked for in. */
+const LOOKED = 20
+
+/**
+ * Whether a note for `reason` stands in `channel` where `here` says, posted within the window. Found by the note's own words
+ * through the board's text index, newest first, so a refusal reads a few messages, never the whole thread or channel.
+ */
+async function noted(team: Board, now: number, reason: string, channel: string, here: (message: Message) => boolean): Promise<boolean> {
+  const { messages } = await team.search({ text: `refused ${reason.replaceAll('_', ' ')}`, channel, limit: LOOKED })
+  return messages.some((message) => message.labels[LABEL] === reason && here(message) && now - Date.parse(message.at) < TRACE_WINDOW)
 }
