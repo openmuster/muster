@@ -1,9 +1,11 @@
 import { existsSync } from 'node:fs'
+import { createServer } from 'node:http'
+import type { AddressInfo } from 'node:net'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { traceRefusal, TRACE_WINDOW } from '../src/cli/refusals.ts'
+import { traceRefusal, TRACE_WAIT, TRACE_WINDOW } from '../src/cli/refusals.ts'
 import { Failure } from '../src/failure.ts'
-import { ABSOLUTE_PATH, cli, memoryBoard, tempDir, workFolder } from './helpers.ts'
+import { ABSOLUTE_PATH, cli, cliStart, memoryBoard, tempDir, workFolder } from './helpers.ts'
 
 type Message = { text: string; labels: Record<string, string>; channel: string }
 
@@ -61,6 +63,50 @@ describe('a run refused before its claim', () => {
     expect(noted[0]).toMatchObject({ channel: 'work', labels: { refused: 'cwd_holds_config' } })
     pathless(noted[0]!.text, dir)
     expect(traces(await replies(dir, 1))).toHaveLength(0)
+  })
+
+  it('against a board that takes the request and never answers, still exits with its refusal within the bound, and SIGTERM ends it', async () => {
+    const dir = tempDir()
+    let asked = 0
+    let heard: () => void = () => {}
+    // A board that never answers: the request is taken and held.
+    const stalled = createServer(() => {
+      asked++
+      heard()
+    })
+    await new Promise<void>((resolve) => stalled.listen(0, '127.0.0.1', resolve))
+    const url = `http://127.0.0.1:${(stalled.address() as AddressInfo).port}`
+    const env = { ...WATCHER, MUSTER_URL: url, MUSTER_TOKEN: 'mt_x' }
+    const args = ['run', '1', '--agent', 'codex', '--cwd', dir, '--json']
+    try {
+      const started = Date.now()
+      const refused = await cli(dir, args, { env, timeout: TRACE_WAIT + 20_000 })
+      expect([refused.code, JSON.parse(refused.stderr).error.reason]).toEqual([2, 'cwd_holds_config'])
+      expect(Date.now() - started).toBeLessThan(TRACE_WAIT + 10_000)
+      expect(asked).toBeGreaterThan(0)
+      // Told to stop while it waits on the board: it stops, with the refusal said.
+      const waiting = cliStart(dir, args, env)
+      const reached = asked
+      await new Promise<void>((resolve) => (heard = () => asked > reached && resolve()))
+      const told = Date.now()
+      waiting.child.kill('SIGTERM')
+      const ended = await waiting.done
+      expect(Date.now() - told).toBeLessThan(3000)
+      expect(JSON.parse(ended.stderr).error.reason).toBe('cwd_holds_config')
+    } finally {
+      stalled.closeAllConnections()
+      stalled.close()
+    }
+  }, 60_000)
+
+  it('prints the refusal as before without --json', async () => {
+    const dir = tempDir()
+    await cli(dir, ['tasks', 'create', 'work', 't'])
+    const refused = await cli(dir, ['run', '1', '--agent', 'codex', '--cwd', dir], { env: WATCHER })
+    expect(refused.code).toBe(2)
+    expect(refused.stdout).toBe('')
+    expect(refused.stderr.split('\n')[0]).toBe(`error: The working folder ${dir} holds muster's config folder ${join(dir, 'config')}, which a confined agent may then write, and muster runs or trusts what it holds outside the agent's sandbox.`)
+    expect(traces(await replies(dir, 1))).toHaveLength(1)
   })
 
   it("makes no board that isn't there", async () => {

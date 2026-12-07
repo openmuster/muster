@@ -2625,7 +2625,7 @@ async function runAgent(run: Run, parsed: Parsed, onKind?: (kind: string) => voi
   try {
     return await startAgent(run, parsed, at, onKind, onCost)
   } catch (error) {
-    if (!at.claiming) await traceRefusal(run.team, run.now(), { task: parsed.positionals[0], ready: str(parsed.flags, 'ready') }, error)
+    if (!at.claiming) await traceRefusal(run.team, run.now(), { task: parsed.positionals[0], ready: str(parsed.flags, 'ready') }, error, run.io.stop)
     throw error
   }
 }

@@ -2,6 +2,7 @@
 // the daemon's log when a watcher or workflow started it. The note is for the task's people, who see neither: it says which
 // refusal and what to do about it, in fixed words, never a path, as the refusals' own messages name this machine's folders.
 import { existsSync } from 'node:fs'
+import { bounded } from '../backend/http.ts'
 import type { Board } from '../handle.ts'
 import { Failure } from '../failure.ts'
 import { channelScope } from '../model.ts'
@@ -24,8 +25,8 @@ export const TRACE_WINDOW = 24 * 60 * 60 * 1000
 /** The label a note carries, by which the next one finds it. */
 const LABEL = 'refused'
 
-/** How long a note may take: past this, the refusal goes on without it. A board over HTTP has no timeout of its own. */
-const WAIT = 5000
+/** How long a note may take: past this, its requests are ended and the refusal goes on without it. */
+export const TRACE_WAIT = 5000
 
 /** Where a run's note goes: the task it names, or the channel `--ready` names. */
 export type TraceTarget = { task?: string | undefined; ready?: string | undefined }
@@ -36,17 +37,15 @@ export type TraceTarget = { task?: string | undefined; ready?: string | undefine
  * reaches whoever started the run as it would have. A board in a file that isn't there yet isn't made for it; a window that can't
  * be read posts nothing, as a note the run can't see would let a watcher it wakes add one each time.
  */
-export async function traceRefusal(team: Board, now: number, target: TraceTarget, error: unknown): Promise<void> {
+export async function traceRefusal(team: Board, now: number, target: TraceTarget, error: unknown, stop?: AbortSignal): Promise<void> {
   if (!(error instanceof Failure) || !(error.reason in NOTES)) return
   if (team.backend.kind === 'file' && team.backend.where !== ':memory:' && !existsSync(team.backend.where)) return
-  let timer: NodeJS.Timeout | undefined
-  const late = new Promise<void>((resolve) => (timer = setTimeout(resolve, WAIT).unref()))
+  // Ended at the bound, or when the run is told to stop: the request itself, so a board that never answers keeps nothing open.
+  const signal = stop ? AbortSignal.any([stop, AbortSignal.timeout(TRACE_WAIT)]) : AbortSignal.timeout(TRACE_WAIT)
   try {
-    await Promise.race([note(team, now, target, error.reason), late])
+    await bounded(signal, () => note(team, now, target, error.reason))
   } catch {
     // The refusal is what the run reports; a note that couldn't be posted changes nothing of it.
-  } finally {
-    clearTimeout(timer)
   }
 }
 
