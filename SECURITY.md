@@ -433,11 +433,13 @@ Replace it anyway. Where everything muster keeps lives is on
   board in the board folder.
 - Three things keep bypass on a task with outside text: `--trust-external`,
   `MUSTER_RUNNER` (a cloud runner's own run), and `IS_SANDBOX=1`. The last
-  two skip the whole rule: no thread is read, so no lock and no warning
-  either. Dev
-  containers set `IS_SANDBOX=1` too, so set it only where the container is
-  the boundary. `--trust-external` keeps bypass and leaves out the warning
-  for a command after `--`, and nothing more: a `--sandbox` run still locks
-  the instruction files.
+  two skip the whole rule: no lock and no warning either. Dev containers
+  set `IS_SANDBOX=1` too, so set it only where the container is the
+  boundary. Only `MUSTER_RUNNER` skips the run's own token on a served
+  board. With `IS_SANDBOX=1` alone, a run that would give the agent your
+  token still reads the thread, and is refused (`agent_token_needed`) when
+  it holds outside text. `--trust-external` keeps bypass and leaves out the
+  warning for a command after `--`, and nothing more: a `--sandbox` run
+  still locks the instruction files.
 - A command you name after `--` runs unsandboxed, with a warning when its
   task has outside text, unless you pass `--trust-external`.

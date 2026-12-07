@@ -56,6 +56,33 @@ Each agent `mu run` starts gets:
 - **A clean environment:** `PATH`, `HOME`, what that agent's own sign-in
   needs, the board's variables, and what you pass with `--env K=V`. Secrets in
   your shell don't reach it by accident.
+- **On a served board, a token of its own:** `mu run` has the board make a
+  token for the run from yours, and sets the agent's `MUSTER_TOKEN` to it
+  rather than to yours. The token is held to the run's
+  [profile](../01-concepts/06-actors.md) and the task's channel, and is
+  marked as the run's. Sync holds what it writes once the task's thread held
+  untrusted text (see
+  [Writes a run makes after reading outside text](../02-sync/01-overview.md#writes-a-run-makes-after-reading-outside-text)).
+  It lives a day at most, or as long as `--timeout` lets the run go on,
+  never longer than your own token. `mu run` revokes it when the run ends,
+  and says so if the board didn't. A schedule the agent set then stops. A
+  `--sandbox` run's token also reaches only the routes a sandbox may call.
+  Only `--sandbox` can keep the agent from your token. Without it the agent
+  runs as you, and can still read your token from `mu run`'s own
+  environment, or from any file of yours that holds it. On Linux the
+  sandbox's own process namespace hides `mu run` from the agent. On macOS
+  that hasn't been verified.
+  This needs a profile, `--as <name>` or `MUSTER_PROFILE`, and a token of
+  yours that can make tokens.
+  Without them a plain run gives the agent your token, as before, and
+  `mu run` warns that the run's writes aren't marked or held. A token held
+  to channels, as a request to join or `mu token exchange` gives, can't
+  make tokens. `--json` has the same line as `unmarked`. A sandboxed run,
+  and a run whose task thread has outside text, is refused instead
+  (`agent_token_needed`), the claim given back. A run is refused, the claim
+  given back, when the board fails to make the token for another reason,
+  or makes it without the run's mark (`agent_token_missing`). On a board in
+  a file there is no token, and nothing changes.
 - **Permissions on:** `--bypass-permissions` turns on the agent's own
   skip-permissions flag, and only when you pass it by name. `--sandbox`
   instead lets the agent work without prompts inside a sandbox on this
@@ -330,6 +357,7 @@ With Claude Code, the sandbox holds the agent to this:
 | Never reads | `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.netrc`, `~/.npmrc`, `~/.docker/config.json`, `~/.config/gh`, `~/.kube`, `~/.claude/.credentials.json`, git and cargo credentials, muster's `keys/` folder, and the `etc/npmrc` of each install folder it reads |
 | Reaches | The board's host, if the board is served, and the hosts you name with `--allow-host` |
 | Sees | An empty model key in the commands it runs |
+| Holds | On a served board, with `--as`, a token made for the run in place of yours, for a sandbox's routes alone |
 
 On a board that is a file, the agent can write the board itself. So it can
 change tasks and the
@@ -597,11 +625,14 @@ outside text still locks the instruction files.
 
 **Cloud runners are outside this rule.** A cloud runner's own run keeps
 bypass, because the cloud sandbox is the boundary there. `MUSTER_RUNNER`
-marks it, and `IS_SANDBOX=1` keeps bypass too. Either one skips the whole
-rule: muster reads no thread, so there is no bypass switch, no lock on the
-instruction files and no warning for a command after `--`. Dev containers
-set `IS_SANDBOX=1` as well, so set it only where the container is the
-boundary.
+marks it, and `IS_SANDBOX=1` keeps bypass too. Either one skips this
+rule: there is no bypass switch, no lock on the instruction files and no
+warning for a command after `--`. Dev containers set `IS_SANDBOX=1` as
+well, so set it only where the container is the boundary. Only
+`MUSTER_RUNNER` skips the run's own token on a served board. With
+`IS_SANDBOX=1` alone, a run that would give the agent your token still
+reads the thread, and is refused (`agent_token_needed`) when it holds
+outside text.
 
 ### What is different in a sandboxed run
 

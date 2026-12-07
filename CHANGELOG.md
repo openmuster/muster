@@ -3,6 +3,45 @@
 What changed for people who use muster, newest first. Security fixes say which
 versions are affected.
 
+## Unreleased
+
+### Security
+
+Affects every release up to 0.3.1-alpha.15, for a local `mu run` on a served
+board:
+
+- The agent was given your own `MUSTER_TOKEN`, and what it wrote wasn't
+  marked as the run's. So sync didn't hold it once the task's thread held
+  untrusted text. `mu run --as <name>`, or with `MUSTER_PROFILE` set, now
+  has the board make a token for the run, held to that profile and the
+  task's channel and marked as the run's. The agent's environment has that
+  token, not yours. What it writes is marked as the run's, so sync holds
+  it once the task's thread holds outside text. `mu run` revokes the token
+  when the run ends, and a schedule the agent set stops then. With
+  `--timeout`, the token lives only as long as the run can. Closing the
+  terminal now stops a `mu run` as `SIGTERM` does, so the token is revoked
+  then too.
+- Only `--sandbox` can keep the agent from your token. Without it the
+  agent runs as you, so it can still read your token from `mu run`'s own
+  environment, or from any file of yours that holds it. On Linux the
+  sandbox's own process namespace hides `mu run` from the agent. On macOS
+  that hasn't been verified.
+- When your token can't make one, the agent gets your token as before, and
+  what it writes isn't marked or held. That is a run with no profile, or a
+  token held to channels, as a request to join or `mu token exchange`
+  gives, or one the board won't let make tokens. `mu run` warns of it on
+  stderr, and `--json` has the line as `unmarked`.
+- That fallback is only for a plain run. A run that is sandboxed, by
+  `--sandbox` or because outside text sandboxed a `--bypass-permissions`
+  run, is refused with `agent_token_needed`. So is a run whose task thread
+  has outside text. The claim is given back, and no agent starts.
+- A run is refused, the claim given back, when the board fails to make the
+  token for another reason, or makes it without the run's mark
+  (`agent_token_missing`). Your token in an `--env` or `MUSTER_AGENT_ENV`
+  value, or in the command after `--`, is refused before the claim when
+  the agent gets a token of its own (`agent_token_yours`). A board in a
+  file is unchanged.
+
 ## 0.3.1-alpha.15
 
 ### Added

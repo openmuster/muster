@@ -774,8 +774,11 @@ Specified as they are built: see `docs/`. Their rules in brief:
     `CLAUDE.md` and `AGENTS.md` locked), or the task is blocked with the kind
     `sandbox_unavailable` where it can't be. `--trust-external` keeps bypass.
     `MUSTER_RUNNER` (a cloud runner's own run) and `IS_SANDBOX=1` skip the
-    rule: no thread is read, and bypass stays. Dev containers set
-    `IS_SANDBOX=1` too, so set it only where the container is the boundary.
+    rule, and bypass stays. Dev containers set `IS_SANDBOX=1` too, so set
+    it only where the container is the boundary. Only `MUSTER_RUNNER` skips
+    the run's own token on a served board: with `IS_SANDBOX=1` alone, a run
+    that would give the agent your token still reads the thread, and is
+    refused (`agent_token_needed`) when it holds outside text.
     Text synced in after the claim, text a workflow quotes into a task, and
     label values from a platform don't count.
 - **Known secrets**: a process remembers each secret it reads, 8 characters
