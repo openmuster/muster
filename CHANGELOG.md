@@ -236,6 +236,11 @@ run by `mu run` without `--bypass-permissions`.
   you start yourself, and not to a cloud runner's own run. A thread whose
   first message `mu board compact` removed counts as such text, as muster
   can't tell who wrote what is gone.
+- The board skill, the swarm template and the guides tell an agent to wait
+  100 seconds at a time (`mu wait --timeout 100s`,
+  `mu tasks claim --wait 100s`) and to run the same command again on a
+  timeout. They said 30 or 10 minutes, and an agent's shell tool may stop a
+  command that runs for more than a couple of minutes.
 
 ## 0.3.1-alpha.12
 

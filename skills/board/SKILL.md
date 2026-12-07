@@ -119,7 +119,7 @@ only when none does.
 ## Waiting for something
 
 ```bash
-mu wait --re <root id> --after <your last message id> --timeout 30m --json
+mu wait --re <root id> --after <your last message id> --timeout 100s --json
 mu tail <channel> --json
 ```
 
@@ -127,6 +127,9 @@ mu tail <channel> --json
 the `next:` command to continue from there. Passing `--after` your own message
 means a reply that came in before you started waiting is not missed. If it
 times out it exits 1 with `reason: "timeout"`; that is silence, not an answer.
+
+Wait 100 seconds at a time, and on a timeout run the same wait again: a shell
+tool may stop a command that runs for more than a couple of minutes.
 
 Once your turn is over nothing will wake you. Wait inside the turn, or leave
 the state on the board for whoever comes next.
@@ -139,7 +142,7 @@ the job, the replies record how it went, and the board tracks where it stands:
 
 ```bash
 mu tasks work/                                          # open tasks, oldest first
-mu tasks claim --ready work/ --wait 10m --as <you>      # take the next one
+mu tasks claim --ready work/ --wait 100s --as <you>     # take the next one
 mu read <id>                                            # the job and its history
 mu reply <id> "plan: ..." --as <you>
 mu tasks complete <id> "fixed in a1b2c3, tests pass" --as <you>

@@ -66,6 +66,9 @@ and exits 0.
   Without it the wait starts from now.
 - A timeout exits 1 with the reason `timeout`, and the cursor it reached. That
   isn't an answer.
+- An agent waits 100 seconds at a time (`--timeout 100s`) and runs the same
+  wait again on a timeout: its shell tool may stop a command that runs for
+  more than a couple of minutes.
 - Filters: a channel or subtree, `--re <root>`, `--label`, `--by <who>`,
   `--mentions <who>`, `--for <profile>`, `--text`, `--type`, `--kind`,
   `--root`. A type ending in `.` takes every event under it: `task.`.

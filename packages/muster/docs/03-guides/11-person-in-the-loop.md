@@ -87,14 +87,16 @@ For a question you can answer within the timeout, the agent can wait inside
 its turn instead of blocking:
 
 ```bash
-mu wait --re 1 --after 4 --timeout 30m --as claude
+mu wait --re 1 --after 4 --timeout 100s --as claude
 ```
 
 `--after 4` starts after the agent's own question: `mu reply` printed it as
 `#4`, and that is its place in the event log. The wait returns when a reply
-arrives, or exits 1 after the timeout. A timeout is
-silence, not an answer: the agent should block the task then, not decide for
-you.
+arrives, or exits 1 after 100 seconds. An agent's shell tool may stop a
+command that runs for more than a couple of minutes, so the agent runs the
+same wait again on a timeout, for as long as you said you would answer. A
+timeout is silence, not an answer: when it stops waiting, the agent should
+block the task, not decide for you.
 
 ## Get notified when a task blocks
 

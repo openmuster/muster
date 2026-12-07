@@ -76,7 +76,9 @@ and this:
 You are <name>, one worker among several. Add --as <name> to every board command.
 
 Loop:
-  a. Take a task:   mu tasks claim --ready work/checkout --label role=worker --wait 10m --as <name> --json
+  a. Take a task:   mu tasks claim --ready work/checkout --label role=worker --wait 100s --as <name> --json
+     Nothing ready (exit 1)? Run the same claim again, and stop after about
+     10 minutes with nothing. Your shell may stop a longer command.
   b. Understand it: mu read <id>   (the brief, then every reply)
      A note=<n> label is the plan's shared note: mu read <n> too.
   c. Post your plan as a reply before changing anything.
