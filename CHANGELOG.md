@@ -13,6 +13,7 @@ versions are affected.
   The lock cleared such a record, and a second worker could start beside
   the first. It now keeps the record as held, and clears it only when the
   process has ended or its start time is read and differs.
+
 ## 0.3.1-alpha.13
 
 ### Security
