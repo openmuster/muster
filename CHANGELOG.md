@@ -60,18 +60,18 @@ board:
 - The agent was given your own `MUSTER_TOKEN`. Anything that steered it
   could use your token for whatever it allows, and what it wrote wasn't
   marked as the run's, so sync didn't hold it once the task's thread held
-  untrusted text. `mu run` now has the board make a token for the run, held
-  to its profile and the task's channel and marked as the run's. It gives
-  the agent that token, and revokes it when the run ends. A schedule the
-  agent set stops then. Your own token is never passed on.
-- A run with no profile is now refused before it claims
-  (`agent_token_missing`): pass `--as <name>`. A token held to channels, or
-  made from another, such as one a request to join or `mu token exchange`
-  gave you, can't make the agent's token. That run is refused with
-  `agent_token_missing` too, the claim given back. So is a token the board
-  made without the run's mark, as a board older than this `mu` would: it
-  is revoked first. Your token in an `--env` or `MUSTER_AGENT_ENV` value,
-  or in the command after `--`, is refused before the claim
+  untrusted text. `mu run --as <name>` now has the board make a token for
+  the run, held to that profile and the task's channel and marked as the
+  run's. It gives the agent that token, and revokes it when the run ends.
+  A schedule the agent set stops then.
+- A run with no `--as`, or whose token can't make tokens, gives the agent
+  your token as before, and warns that its writes aren't marked or held
+  (`unmarked` in `--json`). A token held to channels, as a request to join
+  or `mu token exchange` gives, can't make tokens. A run is refused, the
+  claim given back, when the board fails to make the token otherwise, or
+  makes it without the run's mark (`agent_token_missing`). Your token in an
+  `--env` or `MUSTER_AGENT_ENV` value, or in the command after `--`, is
+  refused before the claim when the agent gets a token of its own
   (`agent_token_yours`). A board in a file is unchanged.
 
 ### Added

@@ -58,7 +58,7 @@ Each agent `mu run` starts gets:
   your shell don't reach it by accident.
 - **On a served board, a token of its own:** `mu run` has the board make a
   token for the run from yours, and gives the agent that token as
-  `MUSTER_TOKEN`. Yours is never passed on. The token is held to the run's
+  `MUSTER_TOKEN` in place of yours. The token is held to the run's
   [profile](../01-concepts/06-actors.md) and the task's channel, and is
   marked as the run's. Sync holds what it writes once the task's thread held
   untrusted text (see
@@ -66,12 +66,14 @@ Each agent `mu run` starts gets:
   It lives a day at most, never longer than your own token, and `mu run`
   revokes it when the run ends. A schedule the agent set then stops. A
   `--sandbox` run's token also reaches only the routes a sandbox may call.
-  Name the profile with `--as <name>`: without one the run is refused
-  before it claims (`agent_token_missing`). It is refused the same way,
-  after the claim is given back, when the board won't make the token, as
-  for a token held to channels or made from another, or makes it without
-  the run's mark. On a board in a file
-  there is no token, and nothing changes.
+  This needs `--as <name>` and a token of yours that can make tokens.
+  Without them the agent gets your token, as before, and `mu run` warns
+  that the run's writes aren't marked or held. A token held to channels,
+  as a request to join or `mu token exchange` gives, can't make tokens.
+  `--json` has the same line as `unmarked`. A run is refused, the claim
+  given back, when the board fails to make the token for another reason,
+  or makes it without the run's mark (`agent_token_missing`). On a board in
+  a file there is no token, and nothing changes.
 - **Permissions on:** `--bypass-permissions` turns on the agent's own
   skip-permissions flag, and only when you pass it by name. `--sandbox`
   instead lets the agent work without prompts inside a sandbox on this
@@ -293,7 +295,7 @@ With Claude Code, the sandbox holds the agent to this:
 | Never reads | `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.netrc`, `~/.npmrc`, `~/.docker/config.json`, `~/.config/gh`, `~/.kube`, `~/.claude/.credentials.json`, git and cargo credentials, muster's `keys/` folder, and the `etc/npmrc` of each install folder it reads |
 | Reaches | The board's host, if the board is served, and the hosts you name with `--allow-host` |
 | Sees | An empty model key in the commands it runs |
-| Holds | On a served board, a token made for the run, never yours, for a sandbox's routes alone |
+| Holds | On a served board, with `--as`, a token made for the run in place of yours, for a sandbox's routes alone |
 
 On a board that is a file, the agent can write the board itself. So it can
 change tasks and the

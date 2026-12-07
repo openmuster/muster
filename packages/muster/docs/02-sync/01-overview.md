@@ -184,7 +184,12 @@ an agent's replies to synced threads wait for a person.
   served board, and a cloud worker started with
   `mu run --ready <channel> --loop --runner <name>`. A cloud run of one task
   by ID gives the agent a token that isn't marked yet, so what it writes
-  isn't held. A cloud agent's token keeps what it writes on the board in any
+  isn't held.
+- **A local run that can't make a token.** A local `mu run` with no
+  `--as`, or with a token that can't make tokens, gives the agent your
+  token, as before. What it writes isn't marked or held, and `mu run` warns
+  of that. A token held to channels, as a request to join or
+  `mu token exchange` gives, can't make tokens. A cloud agent's token keeps what it writes on the board in any
   case (`noSync`).
 - **A board in a file.** A run there has no token to mark, so what its
   agent writes isn't held. An agent that isn't confined shares your
