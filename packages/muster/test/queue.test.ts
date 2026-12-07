@@ -163,7 +163,7 @@ describe.skipIf(WINDOWS)('the queue template: what it rests on', () => {
     expect(card.message.labels).toMatchObject({ 'tag.agent': 'agent', started: 'yes' })
   }, 30_000)
 
-  it("sends the run's tasks nowhere, and its start and summary to Linear as comments on the card's issue", async () => {
+  it("sends the run's tasks nowhere, its start to Linear as a comment on the card's issue, and its summary once a person releases it", async () => {
     const { team, lin, tick, sent, requests } = setup()
     await tick()
     await lin({ type: 'Issue', action: 'create', data: issue({ labels: [{ name: 'Agent' }] }) })
@@ -177,8 +177,14 @@ describe.skipIf(WINDOWS)('the queue template: what it rests on', () => {
       await team.as('agent-1').taskComplete({ id: task.id, token: claimed.token, result: `${task.labels.role} done` })
     }
     await tick() // the summary is written
-    await tick() // and delivered
-    const comments = sent.filter((each) => each.query.includes('commentCreate')).map((each) => each.variables.input.body as string)
+    await tick() // and held: it quotes what the run's agents said about an issue from outside the board
+    const bodies = () => sent.filter((each) => each.query.includes('commentCreate')).map((each) => each.variables.input.body as string)
+    expect(bodies()).toEqual([`started card: 3 tasks in ${run}`])
+    const [held] = (await team.syncHeld()).held
+    expect(held).toMatchObject({ reason: 'untrusted_run', kind: 'posted' })
+    await team.syncRelease({ id: held!.id, revision: held!.revision })
+    await tick()
+    const comments = bodies()
     expect(sent.filter((each) => each.query.includes('issueCreate'))).toEqual([])
     expect(comments).toEqual([`started card: 3 tasks in ${run}`, expect.stringMatching(/^card finished: 3 completed, 0 failed, 0 canceled\n/)])
     expect(sent.filter((each) => each.query.includes('commentCreate')).map((each) => each.variables.input.issueId)).toEqual(['iss-1', 'iss-1'])
