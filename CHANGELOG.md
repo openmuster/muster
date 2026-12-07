@@ -13,11 +13,12 @@ versions are affected.
   `cwd_holds_config`, `sandbox_unavailable`, `worktree_root_writable`,
   `commondir_unsafe`, `program_not_found` or `sandbox_cwd_has_secrets`. The
   note replies on the open task the run names, or posts in the `--ready`
-  channel. It gives the reason and a fixed hint,
-  never a path, and is posted once in 24 hours per reason and task or
-  channel. On a board in a file, a refused run now writes the board, and
-  its proof record, to post it. A note that can't be posted within 5
-  seconds is given up: the error and exit code are the same.
+  channel. It gives the reason and a fixed hint, never a path, and is
+  posted once in 24 hours per reason and task or channel. On a board in a
+  file, a refused run now writes the board, and its proof record, to post
+  it, and may wait on the board's lock. On a board at a URL, a note that
+  can't be posted within 5 seconds is given up. Either way, the error and
+  exit code are the same.
 - `mu doctor` has a `watchers` check. It reports a watcher whose
   `command([...])` is a confined `mu run` that the installed daemon starts
   in a folder the run refuses, as your home folder is by default.

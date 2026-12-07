@@ -141,9 +141,10 @@ The note has the label `refused=<reason>`. `mu run` posts one per reason
 and task or channel in 24 hours, so a watcher that wakes the run again adds
 no more. It writes as the run's board does, without a claim: on a board in
 a file as you, and over HTTP with the run's token. On a board in a file,
-that writes the board and its proof record. A note that can't be posted
-within 5 seconds is given up, and the run is refused with the same error
-and exit code. Anyone who can write the thread or channel can post a
+that writes the board and its proof record, and may wait on the board's
+lock. On a board at a URL, a note that can't be posted within 5 seconds is
+given up. Either way, the run is refused with the same error and exit
+code. Anyone who can write the thread or channel can post a
 message with that label, and no note follows for 24 hours. The refusal
 itself always reaches the run's own output.
 
