@@ -13,9 +13,9 @@ import { channelScope, type Message } from '../model.ts'
  */
 const NOTES: Record<string, string> = {
   path_relative: "PATH has a relative or empty entry, which names a folder a confined agent may write. Take those entries out of the PATH the run starts with, or run it with --bypass-permissions, which runs the agent unconfined.",
-  board_folder_unsafe: "the board's folder holds what muster runs or trusts outside a confined agent's sandbox. Keep the board in a folder of its own: --dir <dir> or MUSTER_DIR.",
+  board_folder_unsafe: "the board's folder holds what muster runs or trusts outside a confined agent's sandbox, or a path the run names can't be judged against it. Keep the board in a folder of its own: --dir <dir> or MUSTER_DIR.",
   program_in_tree: 'the only copy of a program muster runs is in a folder a confined agent may write. Install it elsewhere on PATH.',
-  cwd_holds_config: "the folder it works in holds muster's config folder, as a home folder does by default. Start it from the project's own folder, or give it --cwd <project>.",
+  cwd_holds_config: "the folder its agent would work in is, holds or lies inside muster's config folder, as a home folder holds it by default, or can't be judged against it. Start it from the project's own folder, or give it --cwd <project>. With --task-worktree, give its clones another folder: --worktree-root <dir>.",
   sandbox_unavailable: "this machine can't sandbox the agent as asked. Run the same mu run by hand there to see why, or run it without --sandbox.",
 }
 
