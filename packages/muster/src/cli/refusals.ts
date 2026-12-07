@@ -8,7 +8,7 @@ import { Failure } from '../failure.ts'
 import { channelScope, type Message } from '../model.ts'
 
 /**
- * The refusals a run makes before it claims anything, and what each note says. `check_needs_trust` isn't one: a run asks it only
+ * The refusals a run makes before it claims anything, the confinement's and the setup's, and what each note says. `check_needs_trust` isn't one: a run asks it only
  * after the claim, and holds the task, so the task says why already.
  */
 const NOTES: Record<string, string> = {
@@ -17,6 +17,10 @@ const NOTES: Record<string, string> = {
   program_in_tree: 'the only copy of a program muster runs is in a folder a confined agent may write. Install it elsewhere on PATH.',
   cwd_holds_config: "the folder its agent would work in is, holds or lies inside muster's config folder, as a home folder holds it by default, or can't be judged against it. Start it from the project's own folder, or give it --cwd <project>. With --task-worktree, give its clones another folder: --worktree-root <dir>.",
   sandbox_unavailable: "this machine can't sandbox the agent as asked. Run the same mu run by hand there to see why, or run it without --sandbox.",
+  worktree_root_writable: "its task worktrees would go in a folder a confined agent may write, such as the board's. Give them a folder elsewhere: --worktree-root <dir> or MUSTER_WORKTREE_ROOT.",
+  commondir_unsafe: "a git folder of the repository it works in has a commondir file git would never make, or one muster can't read, so muster runs no git there. Run the same mu run by hand there to see which.",
+  program_not_found: "a program the run needs, such as git, isn't on PATH. Install it on the PATH the run starts with.",
+  sandbox_cwd_has_secrets: "the folder its agent would work in is the home folder, or holds a folder of secrets, which a sandbox can't open. Give it the repository's folder: --cwd <repo>.",
 }
 
 /** How long a note stands for its reason, on its task or channel: a watcher that wakes the run again meanwhile adds none. */

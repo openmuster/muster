@@ -176,6 +176,19 @@ describe('traceRefusal', () => {
     expect((await team.channels()).channels.map((channel) => channel.path)).toEqual(['work'])
   })
 
+  it('notes each refusal a run makes before its claim, with no path', async () => {
+    const { team, time } = memoryBoard()
+    const reasons = ['path_relative', 'board_folder_unsafe', 'program_in_tree', 'cwd_holds_config', 'sandbox_unavailable', 'worktree_root_writable', 'commondir_unsafe', 'program_not_found', 'sandbox_cwd_has_secrets']
+    for (const reason of reasons) {
+      const created = await team.taskCreate({ channel: 'work', text: reason })
+      await traceRefusal(team, time.now().getTime(), { task: String(created.task.id) }, new Failure(reason, 'The folder /home/ada is refused.'))
+      const [noted, ...more] = traces((await team.readThread({ id: created.task.id })).replies)
+      expect([noted?.labels.refused, more.length]).toEqual([reason, 0])
+      expect(noted!.text).toContain(`(${reason})`)
+      expect(noted!.text).not.toMatch(/[\\/]/)
+    }
+  })
+
   it("takes a reason the table doesn't hold as none, even one every object has", async () => {
     const { team } = memoryBoard()
     const created = await team.taskCreate({ channel: 'work', text: 't' })
