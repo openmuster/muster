@@ -68,8 +68,6 @@ async function note(team: Board, now: number, target: TraceTarget, reason: strin
   }
   if (target.ready === undefined) return
   const channel = channelScope(target.ready).path
-  // A channel that isn't there is most likely a mistyped --ready: a note would make it.
-  if (!(await team.channels()).channels.some((each) => each.path === channel)) return
   if (await noted(team, now, reason, channel, (message) => message.channel === channel && message.re === null)) return
   await team.post({ channel, text: `mu run --ready refused to take a task from this channel (${reason}): ${NOTES[reason]}`, labels: { [LABEL]: reason } })
 }

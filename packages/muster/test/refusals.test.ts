@@ -163,7 +163,16 @@ describe('traceRefusal', () => {
     for (const id of [first.task.id, second.task.id]) expect(traces((await team.readThread({ id })).replies)).toHaveLength(1)
   })
 
-  it('notes nothing on a task that is over or on a plain message, and makes no channel --ready names', async () => {
+  it('with --ready <channel>/ notes in that channel when its tasks are all in channels under it', async () => {
+    const { team, time } = memoryBoard()
+    await team.taskCreate({ channel: 'work/api', text: 't' })
+    await traceRefusal(team, time.now().getTime(), { ready: 'work/' }, refusal)
+    await traceRefusal(team, time.now().getTime(), { ready: 'work/' }, refusal)
+    const noted = traces((await team.readChannel({ channel: 'work' })).threads.map((thread) => thread.message))
+    expect(noted.map((message) => message.channel)).toEqual(['work'])
+  })
+
+  it('notes nothing on a task that is over or on a plain message', async () => {
     const { team } = memoryBoard()
     const done = await team.taskCreate({ channel: 'work', text: 'a' })
     await team.taskCancel({ id: done.task.id })
@@ -172,8 +181,6 @@ describe('traceRefusal', () => {
     await traceRefusal(team, Date.now(), { task: String(plain.id) }, refusal)
     expect((await team.readThread({ id: done.task.id })).replies).toEqual([])
     expect((await team.readThread({ id: plain.id })).replies).toEqual([])
-    await traceRefusal(team, Date.now(), { ready: 'wrok' }, refusal)
-    expect((await team.channels()).channels.map((channel) => channel.path)).toEqual(['work'])
   })
 
   it('notes each refusal a run makes before its claim, with no path', async () => {
