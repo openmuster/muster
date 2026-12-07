@@ -16,7 +16,7 @@ import { programFor, runFolder } from './runner/program.ts'
  * ends with its lease (`kept` in core/tasks.ts), and a claim made with `--pid` is recorded without a start, which
  * keeps nothing past its lease. The worker lock refuses a holder it can't read (`invalid_pid`), and clears a record
  * it can't confirm (`workersOf`), unless the process is still running: a start that can't be read from a process that
- * runs (no usable `ps`) keeps its record as held (`holds` in worker-lock.ts), so a second worker doesn't start beside it.
+ * runs (no usable `ps`) keeps its record as held (`alive` in worker-lock.ts), so a second worker doesn't start beside it.
  */
 export function processStart(pid: number, platform: string = process.platform): string | null {
   if (!Number.isInteger(pid) || pid <= 0) return null
