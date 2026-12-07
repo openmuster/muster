@@ -56,6 +56,21 @@ Each agent `mu run` starts gets:
 - **A clean environment:** `PATH`, `HOME`, what that agent's own sign-in
   needs, the board's variables, and what you pass with `--env K=V`. Secrets in
   your shell don't reach it by accident.
+- **On a served board, a token of its own:** `mu run` has the board make a
+  token for the run from yours, and gives the agent that token as
+  `MUSTER_TOKEN`. Yours is never passed on. The token is held to the run's
+  [profile](../01-concepts/06-actors.md) and the task's channel, and is
+  marked as the run's. Sync holds what it writes once the task's thread held
+  untrusted text (see
+  [Writes a run makes after reading outside text](../02-sync/01-overview.md#writes-a-run-makes-after-reading-outside-text)).
+  It lives a day at most, never longer than your own token, and `mu run`
+  revokes it when the run ends. A schedule the agent set then stops. A
+  `--sandbox` run's token also reaches only the routes a sandbox may call.
+  Name the profile with `--as <name>`: without one the run is refused
+  before it claims (`agent_token_missing`). It is refused the same way,
+  after the claim is given back, when the board won't make the token, as
+  for a token held to channels or made from another. On a board in a file
+  there is no token, and nothing changes.
 - **Permissions on:** `--bypass-permissions` turns on the agent's own
   skip-permissions flag, and only when you pass it by name. `--sandbox`
   instead lets the agent work without prompts inside a sandbox on this
@@ -277,6 +292,7 @@ With Claude Code, the sandbox holds the agent to this:
 | Never reads | `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.netrc`, `~/.npmrc`, `~/.docker/config.json`, `~/.config/gh`, `~/.kube`, `~/.claude/.credentials.json`, git and cargo credentials, muster's `keys/` folder, and the `etc/npmrc` of each install folder it reads |
 | Reaches | The board's host, if the board is served, and the hosts you name with `--allow-host` |
 | Sees | An empty model key in the commands it runs |
+| Holds | On a served board, a token made for the run, never yours, for a sandbox's routes alone |
 
 On a board that is a file, the agent can write the board itself. So it can
 change tasks and the

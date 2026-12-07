@@ -180,14 +180,16 @@ an agent's replies to synced threads wait for a person.
 **Limits:**
 
 - **Which runs are marked.** A run's token is marked when the runner holds
-  the task's claim as it makes the token: a cloud worker started with
-  `mu run --ready <channel> --loop --runner <name>` does. A cloud run of one
-  task by ID, and a local `mu run`, give the agent a token that isn't marked
-  yet, so what it writes isn't held. A cloud agent's token keeps what it
-  writes on the board in any case (`noSync`).
-- **A board in a file.** An agent that isn't confined shares your principal
-  and can write the board's file. No rule on the board binds it. A served
-  board is the strong form.
+  the task's claim as it makes the token. Two runs do: a local `mu run` on a
+  served board, and a cloud worker started with
+  `mu run --ready <channel> --loop --runner <name>`. A cloud run of one task
+  by ID gives the agent a token that isn't marked yet, so what it writes
+  isn't held. A cloud agent's token keeps what it writes on the board in any
+  case (`noSync`).
+- **A board in a file.** A run there has no token to mark, so what its
+  agent writes isn't held. An agent that isn't confined shares your
+  principal and can write the board's file. No rule on the board binds it.
+  A served board is the strong form.
 - **Outside sync.** A runner that opens a pull request sends text outside
   sync. That isn't held.
 - **Replies to a held thread.** A thread a run started on the board has no

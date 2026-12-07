@@ -54,6 +54,24 @@ Affects every release up to 0.3.1-alpha.13, for `mu run --worktree` without
   That can happen when the board's folder is your home folder, or holds it.
   The task is given back, ready for the next run.
 
+Affects every release up to 0.3.1-alpha.13, for a local `mu run` on a served
+board:
+
+- The agent was given your own `MUSTER_TOKEN`. Anything that steered it
+  could use your token for whatever it allows, and what it wrote wasn't
+  marked as the run's, so sync didn't hold it once the task's thread held
+  untrusted text. `mu run` now has the board make a token for the run, held
+  to its profile and the task's channel and marked as the run's. It gives
+  the agent that token, and revokes it when the run ends. A schedule the
+  agent set stops then. Your own token is never passed on.
+- A run with no profile is now refused before it claims
+  (`agent_token_missing`): pass `--as <name>`. A token held to channels, or
+  made from another, such as one a request to join gave you, can't make the
+  agent's token. That run is refused with `agent_token_missing` too, the
+  claim given back. An `--env` or `MUSTER_AGENT_ENV` value that is your
+  token is refused before the claim (`agent_token_yours`). A board in a
+  file is unchanged.
+
 ### Added
 
 - Sync holds what a run's agent writes once its task's thread held text
