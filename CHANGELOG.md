@@ -50,8 +50,32 @@ run by `mu run` without `--bypass-permissions`.
   for a command after `--`. See
   [Run an agent in a sandbox on this machine](./packages/muster/docs/03-guides/05-running-agents.md#run-an-agent-in-a-sandbox-on-this-machine).
 
+- Sync holds what a run's agent writes once its task's thread held text
+  from another platform or an inbound webhook, until a person releases it:
+  posts, replies, edits and deletes of a copy, progress replies, and what a
+  schedule the run set sends later. A workflow run's summary is held the
+  same way when the thread it answers, or one of its tasks' threads, held
+  such text. `mu sync held` lists what is held, with its words, and
+  `mu sync release <id> --revision <n>` lets it go once, at the revision you
+  read. A run, a profile, a token held to channels, or anyone whose
+  principal holds a live claim can't release it (`release_refused`). An
+  `ntfy()` or `macos()` notifier tells you when something is held. See
+  [Writes a run makes after reading outside text](./packages/muster/docs/02-sync/01-overview.md#writes-a-run-makes-after-reading-outside-text).
+- A token can be made for a run: `run: { task, epoch }`, by whoever holds
+  that task's claim, as the profile that claimed it. The board records it
+  with the token and stamps it on what the token writes (`data.run`). A
+  cloud worker (`mu run --ready <channel> --loop --runner <name>`) makes
+  each task's token this way. A cloud run of one task by ID, and a local
+  `mu run`, don't yet, so what their agents write isn't held.
+
 ### Changed
 
+- The hold is on by default, for new boards and for boards upgraded to
+  this release, since a board can't tell which replies its owner meant to
+  go out unread. Replies an agent writes to synced threads now wait for a
+  person. Turn it off in the board module with
+  `board({ sync, holdUntrustedSync: false })`. The store moves to version
+  18. A workflow run's summary carries the label `workflow.summary`.
 - `--bypass-permissions` on a task whose thread holds text that sync wrote,
   or a message an inbound webhook posted, runs sandboxed, with `--full`
   dropped. Where `--sandbox` would be refused, it blocks the task instead.

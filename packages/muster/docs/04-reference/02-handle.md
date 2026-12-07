@@ -486,6 +486,14 @@ goes on serving the board, logs what is missing, and answers webhooks with 503
 and `health` with 503 `unhealthy`. On its own it only takes webhooks: catching
 up and sending back need a `start()` somewhere.
 
+`board({ sync, holdUntrustedSync })`, or `file({ sync, holdUntrustedSync })`,
+says whether sync holds what a run's agent writes once its task's thread held
+untrusted text. It is `true` unless you say `false`: see
+[Writes a run makes after reading outside text](../02-sync/01-overview.md#writes-a-run-makes-after-reading-outside-text).
+`team.backend.tokens.create({ ..., run: { task, epoch } })` makes a run's
+token: only the holder of that task's live claim makes one, as the profile
+that claimed it, at the claim's epoch (`run_not_held` otherwise).
+
 ### Running a module with mu
 
 `mu serve` and `mu daemon run` run a board module: a `.ts` file whose default
@@ -513,6 +521,8 @@ serves the board without it. Both say why, loudly.
 | `schemaAdd`, `schemaList` | Typed blocks |
 | `budgetSet`, `budgets` | [Budgets](../01-concepts/13-budgets.md) |
 | `taskReport` | [How work went](../01-concepts/13-budgets.md#see-how-work-went): `{ channel?, since }`, `since` an ISO time |
+| `syncHeld` | What sync holds back from its platforms that you may read: `{ held: [{ id, key, kind, reason, channel, thread, at, released, revision, text, deleted }] }` |
+| `syncRelease` | `{ id, revision }`: let what sync holds of message `id` go out once, at the `revision` you read. Refused as `release_refused` to a token held to channels, a profile, or while your principal holds a live claim, and as `release_stale` when the message is no longer at that revision |
 
 ## Other exports
 
