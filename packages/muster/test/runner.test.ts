@@ -1170,6 +1170,88 @@ describe.skipIf(WINDOWS)('mu run --sandbox', () => {
     expect(run.stderr).toContain(`note     the agent's PATH leaves out 1 entry, a folder it may write: ${bin}. It runs tools from it by path or through npx\n`)
   }, 30_000)
 
+  // A linked worktree lies outside its repository's folder: every git muster asks to plan the sandbox skips the folders the agent
+  // works in or may write, not only the repository. Each git planted in the worktree's node_modules/.bin, first on PATH, notes its
+  // call and fails; the real one notes its calls too.
+  it("never runs a git planted in a sibling linked worktree's node_modules/.bin to plan the sandbox, nor to place task worktrees there", async () => {
+    const dir = tempDir()
+    const at = gitRepo(dir)
+    const { tree, bin } = linkedTree(dir, at)
+    const env = notesArgs(dir)
+    const path = [bin, passGit(dir), env.PATH].join(delimiter)
+    await cli(dir, ['tasks', 'create', 'work', 't'])
+    const run = await cli(dir, ['run', '1', '--agent', 'claude', '--cwd', tree, '--sandbox'], { env: { ...env, PATH: path } })
+    expect(run.code, run.stderr).toBe(0)
+    expect(plantedRan(dir)).toEqual([])
+    expect(askedBare(dir)).toBeGreaterThan(0)
+    // With --task-worktree, the gits that find the repository and where its clones go, before the claim. Refused there, as they
+    // would go in the board's folder: no clone is made, nor any git run for one after the claim.
+    const refused = await cli(dir, ['run', String(await newTask(dir)), '--agent', 'claude', '--cwd', tree, '--sandbox', '--task-worktree', '--worktree-root', '../board/trees', '--json'], { env: { ...env, PATH: path } })
+    expect([refused.code, JSON.parse(refused.stderr).error.reason]).toEqual([2, 'worktree_root_writable'])
+    expect(plantedRan(dir)).toEqual([])
+  }, 30_000)
+
+  it("never runs a git planted in a worktree's node_modules/.bin to plan the sandbox, in a bare repository with worktrees beside it", async () => {
+    const dir = tempDir()
+    const project = join(realpathSync(dir), 'project')
+    mkdirSync(project)
+    execFileSync('git', ['clone', '-q', '--bare', gitRepo(dir), join(project, '.bare')], { stdio: 'pipe' })
+    const { tree, bin } = linkedTree(dir, join(project, '.bare'))
+    const env = notesArgs(dir)
+    await cli(dir, ['tasks', 'create', 'work', 't'])
+    const run = await cli(dir, ['run', '1', '--agent', 'claude', '--cwd', tree, '--sandbox'], { env: { ...env, PATH: [bin, passGit(dir), env.PATH].join(delimiter) } })
+    expect(run.code, run.stderr).toBe(0)
+    expect(plantedRan(dir)).toEqual([])
+    expect(askedBare(dir)).toBeGreaterThan(0)
+  }, 30_000)
+
+  it("never runs a git planted in the working folder's node_modules/.bin to plan the sandbox, when --worktree names its repository", async () => {
+    const dir = tempDir()
+    const at = gitRepo(dir)
+    const { tree, bin } = linkedTree(dir, at)
+    const env = notesArgs(dir)
+    await cli(dir, ['tasks', 'create', 'work', 't'])
+    const run = await cli(dir, ['run', '1', '--agent', 'claude', '--cwd', tree, '--worktree', at, '--branch', 'wt', '--sandbox'], { env: { ...env, PATH: [bin, passGit(dir), env.PATH].join(delimiter) } })
+    expect(run.code, run.stderr).toBe(0)
+    expect(plantedRan(dir)).toEqual([])
+    expect(askedBare(dir)).toBeGreaterThan(0)
+  }, 30_000)
+
+  it("never runs on the next round of --ready --loop --sandbox a git the last round's agent left in a linked worktree's node_modules/.bin", async () => {
+    const dir = tempDir()
+    const at = gitRepo(dir)
+    const tree = join(dirname(at), 'wt')
+    execFileSync('git', ['-C', at, 'worktree', 'add', '-q', '-b', 'wt', tree], { stdio: 'pipe' })
+    const bin = join(tree, 'node_modules', '.bin')
+    // Made outside, for the first round's agent to copy in, as one could write them.
+    plant(dir, join(dir, 'stand-ins'))
+    const env = sandboxFakes(dir, [`[ -e ${bin}/git ] || { mkdir -p ${bin} && cp -p ${dir}/stand-ins/* ${bin}/; }`, 'cat >/dev/null', complete, ...done])
+    await cli(dir, ['tasks', 'create', 'work', 'one'])
+    await cli(dir, ['tasks', 'create', 'work', 'two'])
+    const run = await cli(dir, ['run', '--ready', 'work', '--loop', '--agent', 'claude', '--cwd', tree, '--sandbox'], { env: { ...env, PATH: [bin, passGit(dir), env.PATH].join(delimiter) } })
+    expect(run.code, run.stderr).toBe(0)
+    expect(await states(dir)).toEqual(['completed', 'completed'])
+    expect(existsSync(join(bin, 'git'))).toBe(true)
+    expect(plantedRan(dir)).toEqual([])
+  }, 40_000)
+
+  it("never runs a git planted in a task clone's node_modules/.bin to plan the sandbox of a run started there, nor in its repository's", async () => {
+    const dir = tempDir()
+    const at = gitRepo(dir)
+    const { mark } = await markOf(dir)
+    const first = await newTask(dir)
+    expect((await cli(dir, ['run', String(first), '--agent', 'claude', '--bypass-permissions', '--task-worktree', '--cwd', at], { env: leavesWork(dir) })).code).toBe(0)
+    const clone = treeFolder(at, mark, first)
+    expect(existsSync(clone)).toBe(true)
+    const bin = join(clone, 'node_modules', '.bin')
+    plant(dir, bin)
+    const env = notesArgs(dir)
+    const run = await cli(dir, ['run', String(await newTask(dir)), '--agent', 'claude', '--sandbox', '--cwd', clone], { env: { ...env, PATH: [bin, passGit(dir), env.PATH].join(delimiter) } })
+    expect(run.code, run.stderr).toBe(0)
+    expect(plantedRan(dir)).toEqual([])
+    expect(askedBare(dir)).toBeGreaterThan(0)
+  }, 40_000)
+
   it('refuses a working folder that holds your secrets', async () => {
     const dir = tempDir()
     // A home folder beside the config folder: the test's dir holds that, and a working folder that holds it is refused first (`cwd_holds_config`).
@@ -1492,6 +1574,26 @@ const plant = (dir: string, folder: string) => {
 }
 /** What the stand-ins `plant` left ran: one line each time, its name first. */
 const plantedRan = (dir: string) => (existsSync(join(dir, 'planted.log')) ? readFileSync(join(dir, 'planted.log'), 'utf8').split('\n').filter(Boolean) : [])
+/**
+ * A git on PATH outside every folder an agent may write, that notes each call in `<dir>/real.log` and then runs the real one: where
+ * a planted git must not run, the plan's calls show the real one did. `core.bare` is asked only to place task worktrees.
+ */
+const passGit = (dir: string) => {
+  const folder = `${dir}-git`
+  mkdirSync(folder, { recursive: true })
+  const real = execFileSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim()
+  writeFileSync(join(folder, 'git'), `#!/bin/sh\nprintf '%s\\n' "$*" >> ${join(dir, 'real.log')}\nexec ${real} "$@"\n`, { mode: 0o755 })
+  return folder
+}
+const askedBare = (dir: string) => (existsSync(join(dir, 'real.log')) ? readFileSync(join(dir, 'real.log'), 'utf8').split('\n').filter((call) => call.endsWith('config --bool core.bare')).length : 0)
+/** A linked worktree of `at`, beside it, with git, claude and bwrap planted in its node_modules/.bin: what to put first on PATH. */
+const linkedTree = (dir: string, at: string, name = 'wt') => {
+  const tree = join(dirname(at), name)
+  execFileSync('git', ['-C', at, 'worktree', 'add', '-q', '-b', name, tree], { stdio: 'pipe' })
+  const bin = join(tree, 'node_modules', '.bin')
+  plant(dir, bin)
+  return { tree, bin }
+}
 /** A repository whose hooks are in `.husky`, which only git's answer names: a plan that locks it was made with a git that ran. */
 const huskyRepo = (dir: string) => {
   const at = gitRepo(dir)
@@ -3178,6 +3280,33 @@ describe.skipIf(WINDOWS)('mu run with outside text', () => {
       board.close()
     }
   }, 40_000)
+
+  it("a run that synced text sandboxes never runs a git planted in a sibling linked worktree's node_modules/.bin to plan the sandbox, nor to place task worktrees", async () => {
+    const dir = tempDir()
+    const at = gitRepo(dir)
+    const { tree, bin } = linkedTree(dir, at)
+    const board = await synced(dir)
+    try {
+      const env = notesArgs(dir)
+      const path = [bin, passGit(dir), env.PATH].join(delimiter)
+      const made = await board.task('fix the login redirect')
+      await board.comment(made.issue, 'nico', 'please')
+      const run = await cli(dir, ['run', String(made.id), '--agent', 'claude', '--cwd', tree, '--bypass-permissions'], { env: { ...env, PATH: path } })
+      expect(run.code, run.stderr).toBe(0)
+      expect(run.stderr).toContain(`sandboxed #${made.id}`)
+      expect(plantedRan(dir)).toEqual([])
+      expect(askedBare(dir)).toBeGreaterThan(0)
+      // With --task-worktree, where its clone would go is found after the claim, before it is held: that is in the board's folder.
+      const cloned = await board.task('and the logout')
+      await board.comment(cloned.issue, 'nico', 'please')
+      const held = await cli(dir, ['run', String(cloned.id), '--agent', 'claude', '--cwd', tree, '--bypass-permissions', '--task-worktree', '--worktree-root', '../board/trees'], { env: { ...env, PATH: path } })
+      expect(held.code, held.stderr).toBe(1)
+      expect(held.stderr).toContain(`blocked  #${cloned.id}  its thread has text from gh:user:nico, and the task worktrees would go inside the board's folder`)
+      expect(plantedRan(dir)).toEqual([])
+    } finally {
+      board.close()
+    }
+  }, 30_000)
 
   it('a synced task whose working folder holds your secrets is blocked, naming the secret on this machine alone', async () => {
     const dir = tempDir()

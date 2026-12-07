@@ -42,7 +42,8 @@ const gitEnv = (extra: Record<string, string> = {}) => ({
 /**
  * git by its absolute path, found on this process's own PATH and never in the folder it runs in: that folder is
  * the repository or a task's clone, which an agent writes, and Windows would look for a bare `git` there first.
- * `also` names more such folders: the repository, for a call in a clone. See program.ts.
+ * `also` names more such folders: the repository, for a call in a clone, and for a sandboxed or switched run's plan, every
+ * folder its agent may write (`repoOf`, `workspaceRoot`, `treeFolder`). See program.ts.
  */
 const gitIn = (within: string[]) => {
   const found = programFor('git', within)
@@ -374,30 +375,31 @@ const tryRepoGit = (repo: string, args: string[], also: string[] = []): string |
 /**
  * The repository a folder is in, whichever of its worktrees the folder is in: its main checkout's top
  * folder, or for a bare repository (a bare clone with worktrees of it), the repository's own folder.
- * Refused when the folder is in no repository.
+ * Refused when the folder is in no repository. The git it asks is never in `also` either: the folders
+ * a sandboxed run's agent may write, as for every git muster asks for its plan (see `gitIn`).
  */
-export function repoOf(cwd: string): string {
-  return found(cwd).repo
+export function repoOf(cwd: string, also: string[] = []): string {
+  return found(cwd, also).repo
 }
 
 /** The repository a folder is in (see `repoOf`), and that repository's git folder, read from the filesystem (see `gitFoldersByShape`). */
-function found(cwd: string): { repo: string; common: string } {
+function found(cwd: string, also: string[] = []): { repo: string; common: string } {
   const folders = gitFoldersByShape(cwd)
   if (folders === undefined) throw new Failure('not_a_repo', `${cwd} isn't in a git repository.`, { hint: 'Give --cwd a folder in the repository.' })
   const common = real(folders.common)
   // git runs here from the git folder, so the folder named is ruled out too: a git an agent left there isn't run.
-  return { repo: bare(common, [cwd]) ? common : dirname(common), common }
+  return { repo: bare(common, [cwd, ...also]) ? common : dirname(common), common }
 }
 
 /** Whether a repository is bare, as its config says: through a view, git takes any repository for a worktree of one. */
 const bare = (repo: string, also: string[] = []) => tryRepoGit(repo, ['config', '--bool', 'core.bare'], also) === 'true'
 
-/** Where a relative root is taken from: the main checkout, or beside a bare repository's folder, as it has none. */
-const home = (repo: string) => (bare(repo) ? dirname(repo) : repo)
+/** Where a relative root is taken from: the main checkout, or beside a bare repository's folder, as it has none. git never from `also`. */
+const home = (repo: string, also: string[] = []) => (bare(repo, also) ? dirname(repo) : repo)
 
-/** The folder a task works in: `<root>/<board>/<task>`, the root relative to the repository unless absolute. */
-export function treeFolder(repo: string, board: string, task: number, root = DEFAULT_ROOT): string {
-  return join(workspaceRoot({ repo, boardDir: null, root }), short(board), String(task))
+/** The folder a task works in: `<root>/<board>/<task>`, the root relative to the repository unless absolute. git never from `also`. */
+export function treeFolder(repo: string, board: string, task: number, root = DEFAULT_ROOT, also: string[] = []): string {
+  return join(workspaceRoot({ repo, boardDir: null, root, also }), short(board), String(task))
 }
 
 /** Keeps the task folders out of the repository's status, in its own exclude file: no tracked file changes. */
@@ -902,9 +904,9 @@ const statOf = (path: string) => {
  * it when the board's own folder (`boardDir`, for a board in a file) would hold that one. An agent may write
  * its board's folder, and one task's agent must not reach another task's clone.
  */
-export function defaultRoot(repo: string, boardDir: string | null): string {
+export function defaultRoot(repo: string, boardDir: string | null, also: string[] = []): string {
   // Where they go must not change once the board's folder is made: one not made yet is compared by name.
-  return boardDir !== null && within(resolve(home(repo), DEFAULT_ROOT), boardDir, false) ? SIBLING_ROOT : DEFAULT_ROOT
+  return boardDir !== null && within(resolve(home(repo, also), DEFAULT_ROOT), boardDir, false) ? SIBLING_ROOT : DEFAULT_ROOT
 }
 
 /**
@@ -912,9 +914,9 @@ export function defaultRoot(repo: string, boardDir: string | null): string {
  * `MUSTER_WORKTREE_ROOT`) relative to the repository unless absolute, else `defaultRoot`. What `mu run` and
  * `mu worktrees` use, for a sandbox that has to know it too.
  */
-export function workspaceRoot(options: { repo: string; boardDir: string | null; root?: string | undefined }): string {
-  const root = options.root ?? defaultRoot(options.repo, options.boardDir)
-  return isAbsolute(root) ? root : resolve(home(options.repo), root)
+export function workspaceRoot(options: { repo: string; boardDir: string | null; root?: string | undefined; also?: string[] }): string {
+  const root = options.root ?? defaultRoot(options.repo, options.boardDir, options.also)
+  return isAbsolute(root) ? root : resolve(home(options.repo, options.also), root)
 }
 
 /**
@@ -922,10 +924,10 @@ export function workspaceRoot(options: { repo: string; boardDir: string | null; 
  * the folders it is granted (the board's, the claims') holds it. There, one task's agent could put
  * instructions, settings or a link in another task's clone.
  */
-export function refuseWritableRoot(plan: { repo: string; root: string }, granted: readonly string[]): void {
+export function refuseWritableRoot(plan: { repo: string; root: string }, granted: readonly string[], also: string[] = []): void {
   // Made first, as muster would make them, so each has an inode to compare.
   for (const folder of granted) mkdirSync(folder, { recursive: true, mode: 0o700 })
-  const root = workspaceRoot({ repo: plan.repo, boardDir: null, root: plan.root })
+  const root = workspaceRoot({ repo: plan.repo, boardDir: null, root: plan.root, also })
   const holder = granted.find((folder) => within(root, folder))
   if (holder === undefined) return
   throw new Failure('worktree_root_writable', `Task worktrees would go in ${root}, inside ${holder}, which the agent may write: one task's agent could change another task's worktree.`, { hint: "Pass --worktree-root <dir> (or set MUSTER_WORKTREE_ROOT) outside the board's folder.", exit: 2 })
@@ -949,8 +951,9 @@ export function planTree(options: { on: boolean; cwd: string; where: string; wor
   // Read from the filesystem, before muster runs any git there: a hostile `commondir` refuses the run before the claim.
   const { repo } = found(options.cwd)
   const base = options.base ?? tryGit(options.cwd, ['rev-parse', '--short', 'HEAD']) ?? 'HEAD'
-  if (tryRepoGit(repo, ['rev-parse', '--verify', '--quiet', `${base}^{commit}`]) === null) throw new Failure('unknown_base', `There is no "${base}" in ${repo} to start a task's branch from.`, { hint: 'Name a branch, tag or commit: --base main.', exit: 2 })
-  return { repo, base, explicit: options.base !== undefined, root: options.root ?? defaultRoot(repo, options.boardDir ?? null) }
+  // Never a git in the folder the run names, which a linked worktree's lies outside the repository's: its agent may write it.
+  if (tryRepoGit(repo, ['rev-parse', '--verify', '--quiet', `${base}^{commit}`], [options.cwd]) === null) throw new Failure('unknown_base', `There is no "${base}" in ${repo} to start a task's branch from.`, { hint: 'Name a branch, tag or commit: --base main.', exit: 2 })
+  return { repo, base, explicit: options.base !== undefined, root: options.root ?? defaultRoot(repo, options.boardDir ?? null, [options.cwd]) }
 }
 
 /**
