@@ -1130,11 +1130,12 @@ describe.skipIf(WINDOWS)('mu run --sandbox', () => {
     // muster finds what it runs for the run on the same list as the agent.
     const shell = join(dir, 'shell')
     mkdirSync(shell)
-    const given = [bin, outside, link, env.PATH].join(delimiter)
+    const given = [bin, outside, link, 'relative', '', env.PATH].join(delimiter)
     const run = await cli(dir, ['run', '1', '--agent', 'claude', '--cwd', at, '--sandbox', '--env', `PATH=${given}`], { env: { ...env, PATH: [shell, without('claude')].join(delimiter) } })
     expect(run.code, run.stderr).toBe(0)
     expect(readFileSync(join(dir, 'agent.path'), 'utf8')).toBe([outside, env.PATH].join(delimiter))
     expect(run.stderr).toContain(`note     the agent's PATH leaves out 2 entries, folders it may write: ${bin}, ${link}. It runs tools from them by path or through npx\n`)
+    expect(run.stderr).toContain(`note     the agent's PATH leaves out 2 entries that aren't absolute: relative, (empty)\n`)
     expect(await states(dir)).toEqual(['completed'])
   }, 30_000)
 

@@ -24,10 +24,10 @@ run by `mu run` without `--bypass-permissions`.
   nothing else there. It writes only to the working folder, the board's
   folder, its claims and git. It reaches only the board's host and the
   hosts you name with `--allow-host`. Its `PATH` leaves out each entry in a
-  folder it may write, such as `node_modules/.bin`. It can't write git's
-  hooks and config files, the hooks folder `core.hooksPath` names, or a
-  config file git includes from a folder it writes. Git config that names a
-  program in the working folder still runs what the agent wrote. So does a
+  folder muster lets it write, such as `node_modules/.bin`. It can't write
+  git's hooks and config files, the hooks folder `core.hooksPath` names, or
+  a config file git includes from a folder it writes. Git config that names
+  a program in the working folder still runs what the agent wrote. So does a
   `core.hooksPath` git doesn't read now. On Linux, the agent can create
   `.git/commondir` in a repository that isn't a linked worktree. muster
   refuses any `commondir` git wouldn't make: before the claim of any local
@@ -60,9 +60,9 @@ run by `mu run` without `--bypass-permissions`.
   `sandbox_unavailable`. A relative or empty `PATH` entry blocks it as
   `path_relative`. A working folder or task worktrees' folder that holds
   muster's config folder, or lies inside it, blocks it as
-  `cwd_holds_config`. The only git on `PATH` in a folder the agent may
-  write blocks it as `program_in_tree`, and so does the only `mu` or agent
-  CLI there, which `--sandbox` refuses too. An untrusted check blocks it as
+  `cwd_holds_config`. The only git, `mu` or agent CLI on `PATH` in a
+  folder the agent may write blocks it as `program_in_tree`. `--sandbox`
+  refuses each of those three there. An untrusted check blocks it as
   `check_needs_trust`. It applies to a `mu run` you start yourself, and
   not to a cloud runner's own run. A thread whose first message
   `mu board compact` removed counts as such text, as muster can't tell who

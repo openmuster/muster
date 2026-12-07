@@ -2899,9 +2899,13 @@ function sandboxFor(run: Run, agent: Agent, cwd: string, writable: string[] | un
   const cant = agent.cantSandbox?.(env, ask.within)
   if (cant) return cant
   if (announce) run.io.err(announce)
-  const left = ask.path.left
-  const one = left.length === 1
-  if (left.length) run.io.err(`note     the agent's PATH leaves out ${left.length} ${one ? 'entry, a folder' : 'entries, folders'} it may write: ${left.join(', ')}. It runs tools from ${one ? 'it' : 'them'} by path or through npx`)
+  // Two notes: the entries in a folder the agent may write, and those that aren't absolute, which --env PATH can give. An empty one is
+  // named as `(empty)`, not left blank.
+  const folders = ask.path.left.filter((entry) => isAbsolute(entry))
+  const loose = ask.path.left.filter((entry) => !isAbsolute(entry)).map((entry) => entry || '(empty)')
+  const one = folders.length === 1
+  if (folders.length) run.io.err(`note     the agent's PATH leaves out ${folders.length} ${one ? 'entry, a folder' : 'entries, folders'} it may write: ${folders.join(', ')}. It runs tools from ${one ? 'it' : 'them'} by path or through npx`)
+  if (loose.length) run.io.err(`note     the agent's PATH leaves out ${loose.length} ${loose.length === 1 ? "entry that isn't" : "entries that aren't"} absolute: ${loose.join(', ')}`)
   const loopback = boardHost(run.io.env.MUSTER_URL).find(isThisMachine)
   if (loopback) run.io.err(`network  the agent can reach every port on ${loopback}, not only the board's`)
   for (const line of agent.sandboxNotes?.({ hosts, path: pathOf(env) ?? '', home: homedir() }) ?? []) run.io.err(line)
