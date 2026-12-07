@@ -92,7 +92,7 @@ describe('a run refused before its claim', () => {
       waiting.child.kill('SIGTERM')
       const ended = await waiting.done
       expect(Date.now() - told).toBeLessThan(3000)
-      expect(JSON.parse(ended.stderr).error.reason).toBe('cwd_holds_config')
+      expect([ended.code, JSON.parse(ended.stderr).error.reason]).toEqual([2, 'cwd_holds_config'])
     } finally {
       stalled.closeAllConnections()
       stalled.close()
