@@ -67,9 +67,11 @@ Each agent `mu run` starts gets:
   never longer than your own token. `mu run` revokes it when the run ends,
   and says so if the board didn't. A schedule the agent set then stops. A
   `--sandbox` run's token also reaches only the routes a sandbox may call.
-  Only `--sandbox` keeps the agent from your token. Without it the agent
+  Only `--sandbox` can keep the agent from your token. Without it the agent
   runs as you, and can still read your token from `mu run`'s own
-  environment, or from any file of yours that holds it.
+  environment, or from any file of yours that holds it. On Linux the
+  sandbox's own process namespace hides `mu run` from the agent. On macOS
+  that hasn't been verified.
   This needs a profile, `--as <name>` or `MUSTER_PROFILE`, and a token of
   yours that can make tokens.
   Without them a plain run gives the agent your token, as before, and

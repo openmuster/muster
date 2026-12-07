@@ -15,14 +15,17 @@ board:
   untrusted text. `mu run --as <name>`, or with `MUSTER_PROFILE` set, now
   has the board make a token for the run, held to that profile and the
   task's channel and marked as the run's. The agent's environment has that
-  token, not yours, and what it writes is held. `mu run` revokes the
-  token when the run ends, and a schedule the agent set stops then. With
+  token, not yours. What it writes is marked as the run's, so sync holds
+  it once the task's thread holds outside text. `mu run` revokes the token
+  when the run ends, and a schedule the agent set stops then. With
   `--timeout`, the token lives only as long as the run can. Closing the
-  terminal now stops a run as `SIGTERM` does, so the token is revoked then
-  too.
-- Only `--sandbox` keeps the agent from your token. Without it the agent
-  runs as you, so it can still read your token from `mu run`'s own
-  environment, or from any file of yours that holds it.
+  terminal now stops a `mu run` as `SIGTERM` does, so the token is revoked
+  then too.
+- Only `--sandbox` can keep the agent from your token. Without it the
+  agent runs as you, so it can still read your token from `mu run`'s own
+  environment, or from any file of yours that holds it. On Linux the
+  sandbox's own process namespace hides `mu run` from the agent. On macOS
+  that hasn't been verified.
 - When your token can't make one, the agent gets your token as before, and
   what it writes isn't marked or held. That is a run with no profile, or a
   token held to channels, as a request to join or `mu token exchange`
