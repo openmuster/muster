@@ -58,6 +58,12 @@ For `mu run --worktree` without `--sandbox`:
   `--bypass-permissions`, a board in a file already refused a `PATH` entry
   in the board's folder (`board_folder_unsafe`).
 
+For `mu run --worktree`:
+
+- A worktree that can't be made, such as one whose branch is there
+  already, left the task claimed until its lease ran out. The task is now
+  given back at once, ready for the next run.
+
 ## 0.3.1-alpha.13
 
 ### Security

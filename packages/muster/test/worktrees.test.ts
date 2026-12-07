@@ -1618,6 +1618,21 @@ describe.skipIf(WINDOWS)("the git muster runs from a worktree outside the reposi
     expect(ran(installed).filter((line) => line.includes('worktree add'))).toHaveLength(1)
   })
 
+  it('mu run --worktree whose worktree git refuses to make gives the task back, ready for the next run', async () => {
+    const dir = tempDir()
+    const at = repo(dir)
+    // The branch the worktree would be made on is there already: `git worktree add -b` refuses it, after the claim.
+    execFileSync('git', ['-C', at, 'branch', 'task-1'])
+    await cli(dir, ['tasks', 'create', 'work', 't'])
+    const agent = ['--', 'sh', '-c', 'cat >/dev/null; mu tasks complete $MUSTER_TASK done >/dev/null']
+    const refused = await cli(dir, ['run', '1', '--json', '--cwd', join(tempDir(), 'wt'), '--worktree', at, '--branch', 'task-1', ...agent], { env: fakes(dir) })
+    expect(refused.code).toBe(1)
+    expect((await tasks(dir))[0]).toMatchObject({ state: 'ready' })
+    // Not held until its lease runs out: the next run takes it at once.
+    const next = await cli(dir, ['run', '1', '--json', '--cwd', join(tempDir(), 'wt'), '--worktree', at, '--branch', 'task-2', ...agent], { env: fakes(dir) })
+    expect(next.code, next.stderr).toBe(0)
+  })
+
   /** HOMEs that say nothing of where your home folder is: none of them lets the folder mu runs in go. */
   const unseen: Array<[string, (dir: string) => string]> = [
     // A `..` after a part that isn't there: no one can say where it leads, so it isn't taken to hold the worktree.

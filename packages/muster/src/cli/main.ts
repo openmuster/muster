@@ -3097,7 +3097,14 @@ async function runClaimed(run: Run, parsed: Parsed, agent: Agent, me: Holder, cw
   const requested = worktree ? { repo: resolvePath(worktree), branch: str(parsed.flags, 'branch') ?? `task-${task}` } : undefined
   // Made here, sandboxed or not, with no git from a folder the agent works in or may write (`how.folders`): the board's folder,
   // the claims folder, and the folder `mu` runs in among them. A plan asks git about the folder, so a first round's is made before it.
-  if (requested) ensureWorktree(at, requested, how.folders)
+  // One that can't be made (no git but an agent's, or a branch that is there already) gives the task back, as a plan that can't be.
+  if (requested) {
+    try {
+      ensureWorktree(at, requested, how.folders)
+    } catch (error) {
+      return giveBack(error)
+    }
+  }
   // A plan that can't be made (git can't expand an include in the folder's config) stops the run before the agent starts. One that
   // meets a hostile `commondir` holds the task: the next run would meet it too.
   let sandbox: SandboxPlan | undefined
