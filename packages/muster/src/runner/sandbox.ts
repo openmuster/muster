@@ -160,6 +160,16 @@ export function hostGit(within: string[], path?: AgentPath): { git: string | nul
 }
 
 /**
+ * Where the run's PATH finds `bin` only in an entry `path`, the agent's PATH, left out: a folder the agent may write, where it could
+ * have put it, and which a sandboxed agent can't run it from by name. Null when the agent's PATH finds one, or neither finds any.
+ */
+export function onlyLeftOut(bin: string, within: string[], path: AgentPath): string | null {
+  if (findProgram(bin, within, { PATH: path.path }) !== null) return null
+  const left = findProgram(bin, [], { PATH: path.left.join(delimiter) })
+  return left && 'found' in left ? left.found : null
+}
+
+/**
  * The repository's linked worktrees, as `git` (see `hostGit`) lists them from `cwd`, each as it really is: not the main checkout (or
  * bare repository), which git lists first. None when git can't say. `-z` needs git 2.36; an older one is asked for lines.
  */

@@ -15,6 +15,8 @@ import { ABSOLUTE_PATH, BIN, cli, cliStart, clock, tempDir, WINDOWS, workFolder 
  */
 /** The folder `fakes` puts its stand-ins in: beside the test's own, never in a folder an agent works in. */
 const binOf = (dir: string) => `${dir}-bin`
+/** The test's PATH without the folders that hold `name`: a stand-in for it is then the only one there is. */
+const without = (name: string) => ABSOLUTE_PATH.split(delimiter).filter((entry) => !existsSync(join(entry, name))).join(delimiter)
 
 function fakes(dir: string, scripts: Record<string, string>) {
   const bin = binOf(dir)
@@ -3086,6 +3088,92 @@ describe.skipIf(WINDOWS)('mu run with outside text', () => {
       board.close()
     }
   }, 30_000)
+
+  // `npm i @openmuster/muster` puts mu in node_modules/.bin, and npx puts that on PATH. The agent's PATH leaves it out, so the agent
+  // couldn't settle its task; and only a mu outside every folder it may write is one it can't have put there.
+  it('refuses --sandbox before the claim, and holds a run that synced text sandboxes, when the only mu on PATH is in its working folder; one outside lets both go ahead', async () => {
+    const dir = tempDir()
+    const at = gitRepo(dir)
+    const bin = join(at, 'node_modules', '.bin')
+    mkdirSync(bin, { recursive: true })
+    const board = await synced(dir)
+    try {
+      const env = notesArgs(dir)
+      renameSync(join(binOf(dir), 'mu'), join(bin, 'mu'))
+      const path = [bin, binOf(dir), without('mu')].join(delimiter)
+      const asked = await board.task('fix the login redirect')
+      const refused = await cli(dir, ['run', String(asked.id), '--agent', 'claude', '--cwd', at, '--sandbox', '--json'], { env: { ...env, PATH: path } })
+      const error = JSON.parse(refused.stderr).error
+      expect([refused.code, error.reason, error.hint]).toEqual([2, 'program_in_tree', "Install muster where the agent can't write: npm install -g @openmuster/muster."])
+      expect(error.message).toContain(join(bin, 'mu'))
+      expect(await one(dir, asked.id)).toMatchObject({ state: 'ready', claim: null })
+      const made = await board.task('and the logout')
+      await board.comment(made.issue, 'nico', 'please')
+      const run = await cli(dir, ['run', String(made.id), '--agent', 'claude', '--cwd', at, '--bypass-permissions'], { env: { ...env, PATH: path } })
+      expect(run.code, run.stderr).toBe(1)
+      // The thread is read by everyone on it: it gets why, and only this machine's stderr gets where.
+      const reason = "its thread has text from gh:user:nico, and the only mu on PATH is in a folder a confined agent may write, which the agent's PATH leaves out. Run it with --trust-external, or install muster where the agent can't write: npm install -g @openmuster/muster."
+      expect(run.stderr).toContain(`blocked  #${made.id}  ${reason}\n         ${join(bin, 'mu')}`)
+      expect(await one(dir, made.id)).toMatchObject({ state: 'blocked', hold: { kind: 'program_in_tree', reason } })
+      expect(existsSync(join(dir, 'claude.args'))).toBe(false)
+      // A second mu, outside every folder the agent may write: the agent's PATH finds it, and both go ahead.
+      const outside = join(dir, 'outside')
+      mkdirSync(outside)
+      writeFileSync(join(outside, 'mu'), readFileSync(join(bin, 'mu')), { mode: 0o755 })
+      const both = [bin, outside, binOf(dir), without('mu')].join(delimiter)
+      const sandboxed = await cli(dir, ['run', String(asked.id), '--agent', 'claude', '--cwd', at, '--sandbox'], { env: { ...env, PATH: both } })
+      expect(sandboxed.code, sandboxed.stderr).toBe(0)
+      const next = await board.task('and the signup')
+      await board.comment(next.issue, 'nico', 'please')
+      const switched = await cli(dir, ['run', String(next.id), '--agent', 'claude', '--cwd', at, '--bypass-permissions'], { env: { ...env, PATH: both } })
+      expect(switched.code, switched.stderr).toBe(0)
+      expect(switched.stderr).toContain(`sandboxed #${next.id}`)
+      expect([(await one(dir, asked.id)).state, (await one(dir, next.id)).state]).toEqual(['completed', 'completed'])
+    } finally {
+      board.close()
+    }
+  }, 40_000)
+
+  it('refuses --sandbox before the claim, and holds a run that synced text sandboxes, when the only claude on PATH is in its working folder; one outside lets both go ahead', async () => {
+    const dir = tempDir()
+    const at = gitRepo(dir)
+    const bin = join(at, 'node_modules', '.bin')
+    mkdirSync(bin, { recursive: true })
+    const board = await synced(dir)
+    try {
+      const env = notesArgs(dir)
+      renameSync(join(binOf(dir), 'claude'), join(bin, 'claude'))
+      const path = [bin, binOf(dir), without('claude')].join(delimiter)
+      const asked = await board.task('fix the login redirect')
+      const refused = await cli(dir, ['run', String(asked.id), '--agent', 'claude', '--cwd', at, '--sandbox', '--json'], { env: { ...env, PATH: path } })
+      const error = JSON.parse(refused.stderr).error
+      expect([refused.code, error.reason, error.hint]).toEqual([2, 'program_in_tree', 'Install it elsewhere on PATH, or set MUSTER_CLAUDE to it by its absolute path.'])
+      expect(error.message).toContain(join(bin, 'claude'))
+      expect(await one(dir, asked.id)).toMatchObject({ state: 'ready', claim: null })
+      const made = await board.task('and the logout')
+      await board.comment(made.issue, 'nico', 'please')
+      const run = await cli(dir, ['run', String(made.id), '--agent', 'claude', '--cwd', at, '--bypass-permissions'], { env: { ...env, PATH: path } })
+      expect(run.code, run.stderr).toBe(1)
+      const reason = "its thread has text from gh:user:nico, and the only claude on PATH is in a folder a confined agent may write, which muster won't run outside the agent's sandbox. Run it with --trust-external, install claude elsewhere on PATH, or set MUSTER_CLAUDE to it by its absolute path."
+      expect(run.stderr).toContain(`blocked  #${made.id}  ${reason}\n         ${join(bin, 'claude')}`)
+      expect(await one(dir, made.id)).toMatchObject({ state: 'blocked', hold: { kind: 'program_in_tree', reason } })
+      expect(existsSync(join(dir, 'claude.args'))).toBe(false)
+      // A second claude, outside every folder the agent may write, on PATH or named by MUSTER_CLAUDE: both go ahead with it.
+      const outside = join(dir, 'outside')
+      mkdirSync(outside)
+      writeFileSync(join(outside, 'claude'), readFileSync(join(bin, 'claude')), { mode: 0o755 })
+      const sandboxed = await cli(dir, ['run', String(asked.id), '--agent', 'claude', '--cwd', at, '--sandbox'], { env: { ...env, PATH: [bin, outside, binOf(dir), without('claude')].join(delimiter) } })
+      expect(sandboxed.code, sandboxed.stderr).toBe(0)
+      const next = await board.task('and the signup')
+      await board.comment(next.issue, 'nico', 'please')
+      const switched = await cli(dir, ['run', String(next.id), '--agent', 'claude', '--cwd', at, '--bypass-permissions'], { env: { ...env, PATH: path, MUSTER_CLAUDE: join(outside, 'claude') } })
+      expect(switched.code, switched.stderr).toBe(0)
+      expect(switched.stderr).toContain(`sandboxed #${next.id}`)
+      expect([(await one(dir, asked.id)).state, (await one(dir, next.id)).state]).toEqual(['completed', 'completed'])
+    } finally {
+      board.close()
+    }
+  }, 40_000)
 
   it('a synced task whose working folder holds your secrets is blocked, naming the secret on this machine alone', async () => {
     const dir = tempDir()

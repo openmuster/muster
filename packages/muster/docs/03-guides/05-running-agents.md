@@ -552,6 +552,10 @@ Expect these:
   `--env PATH=...` doesn't change it. With nothing left, it is `/usr/bin`
   and `/bin`. muster names the entries it left out on stderr. The agent
   runs their tools by path, or through `npx`.
+- **A `mu` or agent CLI found only in such a folder refuses the run.** The
+  agent could have put it there. Install muster where the agent can't
+  write, with `npm install -g @openmuster/muster`. Put Claude Code or Codex
+  elsewhere on `PATH`, or name it with `MUSTER_CLAUDE` or `MUSTER_CODEX`.
 - **A program the agent writes on your `PATH` runs in your shell.** Claude
   Code finds the programs it starts outside its sandbox on the agent's
   `PATH`, and muster finds its git, Claude Code and bwrap the same way, so

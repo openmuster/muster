@@ -51,10 +51,10 @@ import { spawn as spawnProcess } from 'node:child_process'
 import { AGENTS, generic, isSessionId, type Agent, type Unsandboxed } from '../runner/agents.ts'
 import { KEEP_LOGS_MS, agentEnv, ensureWorktree, runLocal } from '../runner/local.ts'
 import { noRunLog, readRunLog, runLogFolder, runLogs } from '../runner/transcripts.ts'
-import { agentPath, boardHost, clonesOf, hostGit, isThisMachine, liesIn, objectsOf, originsOf, removeHostile, reopen, sandboxPlan, secretIn, watchHostile, worktreesOf, type AgentPath, type SandboxPlan } from '../runner/sandbox.ts'
+import { agentPath, boardHost, clonesOf, hostGit, isThisMachine, liesIn, objectsOf, onlyLeftOut, originsOf, removeHostile, reopen, sandboxPlan, secretIn, watchHostile, worktreesOf, type AgentPath, type SandboxPlan } from '../runner/sandbox.ts'
 import { outsideAuthors } from '../runner/outside.ts'
 import { CHECK_NEEDS_TRUST, CHECK_UNAVAILABLE, NEEDS_UNVERIFIED, UNVERIFIED, UNVERIFIED_REPLY, verifyUntilDone } from '../runner/verify.ts'
-import { pathFolders, pathOf } from '../runner/program.ts'
+import { PROGRAM_SETTING, pathFolders, pathOf } from '../runner/program.ts'
 import { failIdle, idleTimeout } from '../runner/idle.ts'
 import { COMMONDIR_UNSAFE, DEFAULT_ROOT, SIBLING_ROOT, boardMark, closeTree, closedFolder, commonByShape, gitFoldersByShape, howToDelete, howToLook, importBranch, importReason, listTrees, movedReason, movedRefs, openTreeOr, planTree, pruneTrees, refsOf, refuseHostileCommondir, refuseWritableRoot, repoOf, treeFolder, type TreePlan, type TreeRow, workspaceRoot } from '../runner/worktrees.ts'
 import { resolve as resolvePath } from 'node:path'
@@ -2764,6 +2764,10 @@ async function runAgent(run: Run, parsed: Parsed, onKind?: (kind: string) => voi
   // --sandbox is refused, before the claim; a bypassed run asks no git, and is held if outside text sandboxes it.
   const planGit = sandboxed || on(parsed.flags, 'bypass-permissions') ? hostGit(agentFolders, sandboxPath) : { git: null }
   if (sandboxed && 'inside' in planGit) throw new Failure('program_in_tree', `muster won't run git from where an agent can write: the only git on PATH is ${planGit.inside}, inside a folder the agent works in or may write.`, { hint: 'Install git elsewhere on PATH, or take that folder off PATH.', exit: 2 })
+  // So are the agent's CLI and `mu`, when the only one is there: the agent could have put it there, and its PATH leaves it out.
+  const leftOut = sandboxed ? leftOutProgram(agent, [clones ?? cwd, ...writable], sandboxPath) : undefined
+  if (leftOut?.bin === 'mu') throw new Failure('program_in_tree', `muster won't start an agent that can't run mu: the only mu on PATH is ${leftOut.at}, inside a folder the agent works in or may write, which its PATH leaves out.`, { hint: "Install muster where the agent can't write: npm install -g @openmuster/muster.", exit: 2 })
+  if (leftOut) throw new Failure('program_in_tree', `muster won't run ${leftOut.bin} from where an agent can write: the only ${leftOut.bin} on PATH is ${leftOut.at}, inside a folder the agent works in or may write.`, { hint: `Install it elsewhere on PATH${leftOut.setting ? `, or set ${leftOut.setting} to it by its absolute path` : ''}.`, exit: 2 })
   // Where task worktrees go in this repository, which a sandbox locks where its agent may write: the default folders, this run's,
   // and every task clone made from it. Only a sandbox needs them: --sandbox, or a bypassed run outside text sandboxes.
   const roots = 'git' in planGit && (sandboxed || on(parsed.flags, 'bypass-permissions')) ? treeRoots(cwd, treeRootFlag, writable, planGit.git, str(parsed.flags, 'worktree')) : []
@@ -2852,6 +2856,19 @@ type Unsandboxable = { secret: string } | Unsandboxed
  * it reads and doesn't write (the objects a task's clone borrows from the repository).
  */
 type MakePlan = (outside: boolean, at: string, granted: string[], borrowed: string[]) => SandboxPlan
+
+/**
+ * The agent's CLI, found as runLocal finds it, or the `mu` it settles its task with, when the run's PATH finds the only one in an
+ * entry the agent's PATH leaves out (`onlyLeftOut`). Named by its setting (MUSTER_CLAUDE), the CLI isn't looked for on PATH.
+ */
+function leftOutProgram(agent: Agent, within: string[], path: AgentPath): { bin: string; at: string; setting?: string } | undefined {
+  const setting = PROGRAM_SETTING[agent.name]
+  const bin = agent.command({ permissionMode: 'safe' }).bin
+  const cli = setting && process.env[setting] ? null : onlyLeftOut(bin, within, path)
+  if (cli) return { bin, at: cli, setting }
+  const mu = onlyLeftOut('mu', within, path)
+  return mu ? { bin: 'mu', at: mu } : undefined
+}
 
 /**
  * Makes a sandboxed run ready on this machine: for --sandbox before the claim, or after it for a bypassed run outside text sandboxes.
@@ -2962,6 +2979,10 @@ async function runClaimed(run: Run, parsed: Parsed, agent: Agent, me: Holder, cw
   // The only git on PATH is in a folder the agent works in or writes, which a sandbox's planning won't run: held as
   // `program_in_tree`, as --sandbox refuses it.
   if (switched && 'inside' in how.git) return hold("the only git on PATH is in a folder a confined agent may write, which muster won't run outside the agent's sandbox. Run it with --trust-external, or install git elsewhere on PATH.", how.git.inside, 'program_in_tree')
+  // And the agent's CLI and `mu`, when the only one is in an entry the agent's PATH leaves out: held as --sandbox refuses them.
+  const leftOut = switched ? leftOutProgram(agent, [future ?? cwd, ...(writable ?? [])], how.path) : undefined
+  if (leftOut?.bin === 'mu') return hold("the only mu on PATH is in a folder a confined agent may write, which the agent's PATH leaves out. Run it with --trust-external, or install muster where the agent can't write: npm install -g @openmuster/muster.", leftOut.at, 'program_in_tree')
+  if (leftOut) return hold(`the only ${leftOut.bin} on PATH is in a folder a confined agent may write, which muster won't run outside the agent's sandbox. Run it with --trust-external, ${leftOut.setting ? `install ${leftOut.bin} elsewhere on PATH, or set ${leftOut.setting} to it by its absolute path` : `or install ${leftOut.bin} elsewhere on PATH`}.`, leftOut.at, 'program_in_tree')
   // A clone made in a secret folder would be the one every later run of the task picks up.
   const secret = future ? secretIn(future, homedir(), configDir()) : undefined
   if (secret && makePlan) return giveBack(misuse('sandbox_cwd_has_secrets', `--sandbox can't open a working folder that holds your secrets (${secret}).`, 'Give the task worktrees another folder: --worktree-root <dir>.'))

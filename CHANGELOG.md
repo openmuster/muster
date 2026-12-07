@@ -61,7 +61,8 @@ run by `mu run` without `--bypass-permissions`.
   `path_relative`. A working folder or task worktrees' folder that holds
   muster's config folder, or lies inside it, blocks it as
   `cwd_holds_config`. The only git on `PATH` in a folder the agent may
-  write blocks it as `program_in_tree`, and an untrusted check as
+  write blocks it as `program_in_tree`, and so does the only `mu` or agent
+  CLI there, which `--sandbox` refuses too. An untrusted check blocks it as
   `check_needs_trust`. It applies to a `mu run` you start yourself, and
   not to a cloud runner's own run. A thread whose first message
   `mu board compact` removed counts as such text, as muster can't tell who
