@@ -16,7 +16,11 @@ const B = boardMark(BOARD)
 const M = B.slice(0, 8)
 const OTHER = boardMark('/boards/other.db')
 
-const git = (cwd: string, ...args: string[]) => execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim()
+/**
+ * git in the test's own steps. Auto maintenance and gc are off: a commit can start them detached, and one still writing in a clone's
+ * git folder after a test removed it puts the folder back.
+ */
+const git = (cwd: string, ...args: string[]) => execFileSync('git', ['-c', 'maintenance.auto=false', '-c', 'gc.auto=0', '-C', cwd, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim()
 
 /** A real repository with one commit on main, and who commits in it, so nothing reads the machine's git config. */
 function repo(dir = tempDir()) {
