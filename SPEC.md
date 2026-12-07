@@ -848,7 +848,7 @@ shipped docs offline with a BM25 search, also on the MCP tool;
 `mu inbox` and the `for` filter;
 the daemon and board modules (schedules, watchers, sync, and outgoing and inbound webhooks declared in code, registered workflows and a
 suggest-only mode for them, a sleep grace for leases, the LaunchAgent and the systemd user unit, a restart-storm guard and a slower
-pace for a watcher whose runs keep failing); serve mode with tokens, `mu join`,
+pace for a watcher whose runs keep failing); serve mode with tokens, `mu join`, `mu connect`,
 `mu token exchange` for a CI job's OIDC token, MCP over HTTP, a live feed,
 and the `http()` backend, which passes the same suite as `file()`; `mu mcp`,
 with MCP revision 2026-07-28 and its events and tasks extensions;

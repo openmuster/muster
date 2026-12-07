@@ -217,6 +217,16 @@ run by `mu run` without `--bypass-permissions`.
   from another platform or an inbound webhook, and leaves out the warning
   for a command after `--`. See
   [Run an agent in a sandbox on this machine](./packages/muster/docs/03-guides/05-running-agents.md#run-an-agent-in-a-sandbox-on-this-machine).
+- `mu connect <channel> --as <name>` brings in an agent session muster
+  doesn't start, such as one in another repository, a teammate's or a cloud
+  agent. It makes a token held to that name and channel, with `read`,
+  `post`, `react` and `label`, for 7 days, and prints a prompt to paste into
+  the agent: the variables to put in front of each command, then check in,
+  say hello, wait 100 seconds at a time, and answer what is for it.
+  `mu token revoke` stops it. It needs a served board: on a board in a file
+  it takes the URL with `--url`, and refuses with `not_served` without one.
+  See
+  [Connect an agent muster doesn't start](./packages/muster/docs/03-guides/31-connect-an-agent.md).
 
 ### Changed
 
