@@ -4,7 +4,7 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 
 /** Where the CLI keeps what only it needs: claim tokens, and later credentials. */
-export const configDir = () => process.env.MUSTER_CONFIG ?? join(process.env.XDG_CONFIG_HOME ?? join(homedir(), '.config'), 'muster')
+export const configDir = (env: NodeJS.ProcessEnv = process.env) => env.MUSTER_CONFIG ?? join(env.XDG_CONFIG_HOME ?? join(homedir(), '.config'), 'muster')
 
 type Kept = { token: string; until: string }
 

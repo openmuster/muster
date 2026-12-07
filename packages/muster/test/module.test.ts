@@ -5,7 +5,7 @@ import { cpSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, syml
 import { basename, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { afterEach, describe, expect, it } from 'vitest'
-import { board, file } from '../src/index.ts'
+import { board, command, file } from '../src/index.ts'
 import { COPY } from '../src/handle.ts'
 import { RESTART_LIMIT, begin, guardPath } from '../src/daemon/guard.ts'
 import { BIN, cli as anyCli, cliStart as anyStart, STOPPED, systemEnv, tempDir, type Ran, WINDOWS } from './helpers.ts'
@@ -127,10 +127,11 @@ const post = async (dir: string, channel: string, text: string) => (JSON.parse((
 describe('a board module', () => {
   it('a handle lists the watchers it declares, and carries the copy of muster that made it', () => {
     const run = async () => {}
-    const team = board({ memory: true, watch: { lead: { tail: { channel: 'work/' }, as: 'lead', run }, intake: { tail: { channel: 'features', root: true }, run } } })
+    const team = board({ memory: true, watch: { lead: { tail: { channel: 'work/' }, as: 'lead', run }, intake: { tail: { channel: 'features', root: true }, run: command(['mu', 'run', '--ready', 'features', '--agent', 'codex']) } } })
+    // A command's words are read only when given as a list: a function's are its own.
     expect(team.watchers).toEqual([
-      { name: 'lead', tail: { channel: 'work/' }, as: 'lead' },
-      { name: 'intake', tail: { channel: 'features', root: true }, as: null },
+      { name: 'lead', tail: { channel: 'work/' }, as: 'lead', runs: null },
+      { name: 'intake', tail: { channel: 'features', root: true }, as: null, runs: ['mu', 'run', '--ready', 'features', '--agent', 'codex'] },
     ])
     expect(Object.isFrozen(team.watchers)).toBe(true)
     expect((team as unknown as Record<symbol, unknown>)[Symbol.for('muster.copy')]).toBe(COPY)
