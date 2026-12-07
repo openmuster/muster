@@ -3,7 +3,7 @@ import { chmodSync, existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { Failure } from '../failure.ts'
-import { systemProgram } from '../runner/program.ts'
+import { refusedProgram, systemProgram } from '../runner/program.ts'
 
 /** The systemd user unit that runs a board's daemon. */
 export const unitName = (board: string) => `muster-daemon-${board}.service`
@@ -100,7 +100,9 @@ export function uninstall(options: { board: string; home?: string; xdg?: string 
   if (!existsSync(at)) return { path: at, wasLoaded: false }
   try {
     systemctl(['disable', '--now', unitName(options.board)])
-  } catch {
+  } catch (error) {
+    // Refused before the files go: removed while still running, the daemon would run on, and nothing would say so.
+    if (refusedProgram(error)) throw error
     // Not loaded: the files go all the same.
   }
   rmSync(at, { force: true })
@@ -123,7 +125,9 @@ export function loaded(board: string): boolean {
   try {
     systemctl(['is-enabled', '--quiet', unitName(board)])
     return true
-  } catch {
+  } catch (error) {
+    // A systemctl muster won't run says nothing of the unit: that is said, not taken for "not enabled".
+    if (refusedProgram(error)) throw error
     return false
   }
 }

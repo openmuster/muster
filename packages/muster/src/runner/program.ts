@@ -250,3 +250,9 @@ export function systemProgram(bin: string, setting: string): string {
   if ('refused' in found) throw new Failure(found.refused.kind, found.refused.kind === 'program_not_found' ? found.refused.message : `muster won't run ${bin} from where an agent can write: ${found.refused.message}`)
   return found.path
 }
+
+/**
+ * Whether `error` is `systemProgram` refusing a program that is there: one only where an agent may have left it, or a setting that
+ * isn't an absolute path. Said as itself, never read as the service not being there; a program that isn't there at all is.
+ */
+export const refusedProgram = (error: unknown): error is Failure => error instanceof Failure && (error.reason === 'program_in_tree' || error.reason === 'program_setting_invalid')

@@ -19,10 +19,12 @@ the daemon:
   ran it as you. muster now finds both as it finds `ps`, and passes over
   that folder, unless it is or holds your home folder. When the only one is
   there, `mu daemon install` refuses before it writes anything
-  (`program_in_tree`). The commands that only ask say the daemon isn't
-  installed. `MUSTER_LAUNCHCTL` and `MUSTER_SYSTEMCTL` still name the
-  program outright, by an absolute path outside that folder. A path that
-  isn't absolute is now refused (`program_setting_invalid`).
+  (`program_in_tree`). `uninstall`, `status` and `reset` refuse with the
+  same kind, and `uninstall` removes nothing. `mu doctor` shows it as a
+  problem with the `daemon` check. `MUSTER_LAUNCHCTL` and
+  `MUSTER_SYSTEMCTL` still name the program outright, by an absolute path
+  outside that folder. A path that isn't absolute is now refused
+  (`program_setting_invalid`).
 
 ### Fixed
 

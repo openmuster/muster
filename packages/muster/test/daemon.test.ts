@@ -499,6 +499,29 @@ describe('the daemon', () => {
     expect(existsSync(join(worked, 'ran'))).toBe(false)
   })
 
+  // The stand-ins are #!/bin/sh scripts, which Windows can't run by its path.
+  it.skipIf(WINDOWS)("uninstall, status and reset with a launchctl or systemctl muster won't run say why, and remove nothing", async () => {
+    for (const [setting, name] of [['MUSTER_LAUNCHCTL', 'launchctl'], ['MUSTER_SYSTEMCTL', 'systemctl']] as const) {
+      const dir = tempDir()
+      const calls = join(dir, 'calls')
+      const fake = join(dir, name)
+      writeFileSync(fake, `#!/bin/sh\necho "$@" >> '${calls}'\nexit 0\n`, { mode: 0o755 })
+      const installed = await cli(dir, ['daemon', 'install', '--json'], { env: { [setting]: fake } })
+      expect(installed.code, installed.stderr).toBe(0)
+      const at = (JSON.parse(installed.stdout) as { installed: string }).installed
+      const before = readFileSync(calls, 'utf8')
+      // Named by a path that isn't absolute, as this release refuses: the service is still there, so nothing says it isn't.
+      const env = { [setting]: name }
+      for (const verb of ['uninstall', 'status', 'reset']) {
+        const ran = await cli(dir, ['daemon', verb, '--json'], { env })
+        expect(ran.code, `${name} ${verb}: ${ran.stdout}`).toBe(1)
+        expect(JSON.parse(ran.stderr).error, `${name} ${verb}`).toMatchObject({ reason: 'program_setting_invalid' })
+      }
+      expect(existsSync(at), name).toBe(true)
+      expect(readFileSync(calls, 'utf8'), name).toBe(before)
+    }
+  })
+
   // The planted programs are #!/bin/sh scripts, which Windows can't run by its path.
   it.skipIf(WINDOWS)('MUSTER_LAUNCHCTL or MUSTER_SYSTEMCTL naming one in the folder mu runs in is refused, and nothing is written', async () => {
     for (const [setting, name] of [['MUSTER_LAUNCHCTL', 'launchctl'], ['MUSTER_SYSTEMCTL', 'systemctl']] as const) {
@@ -510,8 +533,8 @@ describe('the daemon', () => {
       expect(refused.code, name).toBe(1)
       expect(JSON.parse(refused.stderr).error, name).toMatchObject({ reason: 'program_in_tree', message: expect.stringContaining(setting) })
       expect(existsSync(join(dir, 'Library')) || existsSync(join(dir, '.config', 'systemd')), name).toBe(false)
-      // What only asks says it isn't installed, and runs nothing either.
-      expect(JSON.parse((await cli(dir, ['daemon', 'status', '--json'], { env, cwd: worked })).stdout).installed, name).toBe(false)
+      // What only asks says why too, and runs nothing either.
+      expect(JSON.parse((await cli(dir, ['daemon', 'status', '--json'], { env, cwd: worked })).stderr).error, name).toMatchObject({ reason: 'program_in_tree' })
       expect(existsSync(join(worked, 'ran')), name).toBe(false)
     }
   })
