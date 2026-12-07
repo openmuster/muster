@@ -7,6 +7,7 @@ import type { Filter } from '../core/reads.ts'
 import type { CheckRequest, PlanTask, Proof, StagedPlan, Task, TaskState, VouchPreview } from '../core/tasks.ts'
 import { cursorAhead, Failure, misuse } from '../failure.ts'
 import { ROOT, board, type Board } from '../handle.ts'
+import type { MintRequest, TokenRecord } from '../serve/tokens.ts'
 import type { Host } from '../watch/host.ts'
 import { processStart } from '../process.ts'
 import { cursor, duration, GLOBAL, id, list, on, pairs, parse, str, type Flags, type Parsed, type Spec, distance } from './args.ts'
@@ -1044,6 +1045,31 @@ const commands: Record<string, Command> = {
         ...(on(parsed.flags, 'no-sync') ? { noSync: true } : {}),
       })
       print(run, { schedule }, () => `scheduled  ${schedule.id}  next ${schedule.next}`)
+    },
+  },
+
+  sync: {
+    spec: { value: ['revision'], bool: [] },
+    async run(run, parsed) {
+      const verb = parsed.positionals[0]
+      if (verb === 'held' || verb === undefined) {
+        const found = await run.team.syncHeld()
+        return print(run, found, () =>
+          found.held.length === 0
+            ? 'nothing held'
+            : found.held
+                .map((each) => `#${String(each.id).padEnd(6)} ${each.key.padEnd(10)} ${each.kind.padEnd(8)} ${each.reason}  #${each.channel}  revision ${each.revision}${each.released ? '  released, sending' : ''}\n    ${each.deleted ? '(deleted)' : JSON.stringify(each.text)}`)
+                .join('\n'),
+        )
+      }
+      if (verb === 'release') {
+        const message = id(parsed.positionals[1], 'a message')
+        const revision = str(parsed.flags, 'revision')
+        if (revision === undefined || !/^[0-9]+$/.test(revision)) throw misuse('invalid_revision', 'Name the revision you read: mu sync held shows it.', `mu sync release ${message} --revision <n>`)
+        const done = await run.team.syncRelease({ id: message, revision: Number(revision) })
+        return print(run, done, () => done.released.map((each) => `released  #${message}  ${each.key}  ${each.kind}`).join('\n'))
+      }
+      throw misuse('unknown_command', `Unknown sync command "${verb}".`, 'One of: held, release.')
     },
   },
 
@@ -3582,6 +3608,21 @@ function repoAndPush(parsed: Parsed, env: Run['io']['env']) {
   return { repo, gh, push, app }
 }
 
+/**
+ * A token for an agent's run, made by the board from yours. With a `task` whose live claim you hold, as `profile`,
+ * it is that run's token: the board records the run (`run: { task, epoch }`) with it and stamps it on everything
+ * the token writes, and sync holds those writes once the task's thread held untrusted text (`holdUntrustedSync`).
+ * With no task, or a claim that isn't yours as that profile, it is an ordinary token: what it writes isn't marked.
+ * A local `mu run` on a served board makes its agent's token here too, once it gives the agent a token of its own.
+ */
+async function runToken(team: Board, request: Omit<MintRequest, 'run' | 'profile'> & { task: number | null; profile: string }): Promise<{ token: string; record: TokenRecord }> {
+  const { task, ...mint } = request
+  const claim = task === null ? null : ((await team.task(task))?.claim ?? null)
+  const me = claim === null ? null : await team.whoami()
+  const mine = claim !== null && me !== null && claim.by.principal === me.principal && claim.by.profile === profileName(request.profile)
+  return team.backend.tokens.create({ ...mint, ...(mine ? { run: { task: task!, epoch: claim.epoch } } : {}) })
+}
+
 async function cloudTask(run: Run, parsed: Parsed, where: string, agent: (typeof AGENTS)[string], held: { claimToken?: string } = {}): Promise<number> {
   const env = run.io.env
   // Where the sandbox reaches the board. MUSTER_SANDBOX_URL is for a machine that has the board itself and
@@ -3671,7 +3712,9 @@ async function cloudTask(run: Run, parsed: Parsed, where: string, agent: (typeof
     const minted = await starting(
       (async () => {
         const channel = ready ?? (await run.team.readThread({ id: task })).message.channel
-        return run.team.backend.tokens.create({
+        return runToken(run.team, {
+          // A worker's task is claimed here before its sandbox starts: the token is that run's, and marked as it.
+          task: claimed || null,
           profile: named!,
           can: { [channel]: ['read', 'post', 'react', 'label'] },
           ttl: (lifetime ?? 30 * 60) + 10 * 60,

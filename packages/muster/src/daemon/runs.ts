@@ -3,7 +3,7 @@ import { duration } from '../cli/args.ts'
 import { OPEN_STATES, type PlanTask } from '../core/tasks.ts'
 import { Failure } from '../failure.ts'
 import type { Board } from '../handle.ts'
-import { actorId, channelScope, hopsOf, hopsText, inScope, LIMITS, PROGRESS, untrustedOf, WORKFLOWS_PROFILE, type BoardEvent, type By, type Message } from '../model.ts'
+import { actorId, channelScope, hopsOf, hopsText, inScope, LIMITS, PROGRESS, SUMMARY_LABEL, untrustedOf, WORKFLOWS_PROFILE, type BoardEvent, type By, type Message } from '../model.ts'
 import { addWorker, dropWorker, hasFolder } from './worker-lock.ts'
 import { pushes, STEP_RESULT, type Workflow } from './workflows.ts'
 
@@ -588,7 +588,7 @@ async function reportOne(team: Board, daemon: Board, workflows: Workflow[], owne
   }
   let mark = upTo
   try {
-    const posted = await writer.reply({ to: run.thread, text: summary(name, tasks), idempotencyKey: `workflow-${seq}-report` })
+    const posted = await writer.reply({ to: run.thread, text: summary(name, tasks), labels: { [SUMMARY_LABEL]: String(seq) }, idempotencyKey: `workflow-${seq}-report` })
     // Written on an earlier try (a daemon that stopped before marking it, or an answer lost on the way): it
     // took in the run as it was then, so only what came before it is known to be in it.
     if (posted.id <= upTo) mark = posted.id
@@ -759,7 +759,7 @@ async function updateOne(team: Board, daemon: Board, workflows: Workflow[], owne
   }
   try {
     // Keyed by the reopen it answers: one update for it, and a new one for a later reopen.
-    await writer.reply({ to: run.thread, text: summary(run.name, run.tasks, true), idempotencyKey: `workflow-${seq}-report-${reopen.latest}` })
+    await writer.reply({ to: run.thread, text: summary(run.name, run.tasks, true), labels: { [SUMMARY_LABEL]: String(seq) }, idempotencyKey: `workflow-${seq}-report-${reopen.latest}` })
   } catch (error) {
     // As for the first summary: said before the daemon stopped, or a thread that has gone.
     if (!(error instanceof Failure) || (error.reason !== 'idempotency_mismatch' && error.reason !== 'not_found')) throw error

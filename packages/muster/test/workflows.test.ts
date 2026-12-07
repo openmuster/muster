@@ -1155,6 +1155,8 @@ describe('the daemon says how a run went on the thread it was asked on', () => {
     expect((await replies()).slice(1)).toEqual([text])
     const summary = (await team.readThread({ id: root.id })).replies.at(-1)!
     expect(summary.by).toEqual({ principal: OWNER, profile: 'workflows' })
+    // Labelled as a summary: it quotes what the run's agents said, so sync holds it when the thread held untrusted text.
+    expect(summary.labels['workflow.summary']).toBe(String(seq))
     // It syncs, like the reply that said the run started: whoever asked may be on a platform.
     const posted = (await team.events({ after: 0, filter: { types: ['message.posted'] } })).events
     expect(posted.find((event) => event.seq === summary.id)!.data).toMatchObject({ noSync: false })

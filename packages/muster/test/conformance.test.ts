@@ -1129,6 +1129,9 @@ export const Sandbox = { async create(template, options) {
     expect(lines.filter((e) => e.deleted)).toHaveLength(2)
     // The claims are the agent's, so mu run in each sandbox, as that agent, holds them.
     for (const id of ids) expect(JSON.parse((await cli(dir, ['read', String(id), '--json'])).stdout).task.claim.by.profile).toBe('agent-1')
+    // Each sandbox's token is that run's: the board recorded the task and the claim's epoch with it.
+    const made = JSON.parse((await cli(dir, ['token', 'list', '--json'])).stdout) as { tokens: { run?: { task: number } }[] }
+    expect(made.tokens.map((token) => token.run?.task ?? 0).sort((a, b) => a - b)).toEqual(ids)
     // --push with --ready needs the worker: a sandbox per task.
     const refused = await cli(dir, ['run', '--ready', 'swarm/web', '--runner', 'vercel', '--agent', 'claude', '--as', 'agent-1', '--repo', 'https://github.com/acme/web.git', '--push', '--json'], { env: local })
     expect(JSON.parse(refused.stderr).error.reason).toBe('push_unsupported')

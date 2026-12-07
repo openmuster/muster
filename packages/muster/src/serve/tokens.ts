@@ -1,11 +1,11 @@
 import { randomBytes } from 'node:crypto'
 import { Failure, misuse } from '../failure.ts'
-import { profileName, WORKFLOWS_PROFILE, type Permission } from '../model.ts'
+import { profileName, runMarkOf, WORKFLOWS_PROFILE, type Permission, type RunMark } from '../model.ts'
 import type { Db } from '../store/sqlite.ts'
 import { mint, type Claims } from './token.ts'
 
 /** What the board remembers of a token it made: enough to list it and to stop it, never the token itself. */
-export type TokenRecord = { id: string; profile: string | null; can: Record<string, Permission[]> | null; exp: number; at: number; revoked: boolean }
+export type TokenRecord = { id: string; profile: string | null; can: Record<string, Permission[]> | null; exp: number; at: number; revoked: boolean; run?: RunMark }
 
 /** The tokens a board has made. */
 export type Registry = {
@@ -16,6 +16,11 @@ export type Registry = {
   /** Whether the board's owner stopped this token. One that only ran out wasn't stopped. */
   stopped(id: string): boolean
   list(now: number): TokenRecord[]
+  /**
+   * The run a token was made for, as the board recorded it when it made the token: what the server stamps on
+   * everything the token writes. Null for any other token. A registry without it records no runs.
+   */
+  run?(id: string): RunMark | null
 }
 
 /** A registry that lives as long as the process, for tests and for a board in memory. */
@@ -31,6 +36,7 @@ export function memoryRegistry(): Registry {
     revoked: (id) => tokens.get(id)?.revoked !== false,
     stopped: (id) => tokens.get(id)?.revoked === true,
     list: (now) => [...tokens.values()].filter((token) => token.exp * 1000 > now),
+    run: (id) => tokens.get(id)?.run ?? null,
   }
 }
 
@@ -40,8 +46,12 @@ export function memoryRegistry(): Registry {
  * a crash, and there is no file of ours to lock, mend or tidy.
  */
 export function dbRegistry(db: Db, clock: () => number = () => Date.now()): Registry {
-  type Row = { id: string; profile: string | null; can: string | null; exp: number; at: number; revoked: number }
-  const view = (row: Row): TokenRecord => ({ id: row.id, profile: row.profile, can: row.can ? (JSON.parse(row.can) as Record<string, Permission[]>) : null, exp: row.exp, at: row.at, revoked: row.revoked === 1 })
+  type Row = { id: string; profile: string | null; can: string | null; exp: number; at: number; revoked: number; run: string | null }
+  const runOf = (text: string | null) => (text === null ? null : runMarkOf(JSON.parse(text)))
+  const view = (row: Row): TokenRecord => {
+    const run = runOf(row.run)
+    return { id: row.id, profile: row.profile, can: row.can ? (JSON.parse(row.can) as Record<string, Permission[]>) : null, exp: row.exp, at: row.at, revoked: row.revoked === 1, ...(run ? { run } : {}) }
+  }
   return {
     record(token) {
       db.write(() => {
@@ -52,7 +62,7 @@ export function dbRegistry(db: Db, clock: () => number = () => Date.now()): Regi
         db.raw.prepare('delete from tokens where exp <= ? and revoked = 0').run(now)
         const live = (db.raw.prepare('select count(*) as n from tokens where revoked = 0').get() as { n: number }).n
         if (live >= TOKENS_MAX) throw new Failure('too_many_tokens', `This board has ${TOKENS_MAX} live tokens, which is the most it keeps.`, { hint: 'Revoke some with mu token revoke, or wait for them to run out.' })
-        db.raw.prepare('insert into tokens (id, profile, can, exp, at, revoked) values (?, ?, ?, ?, ?, 0)').run(token.id, token.profile, token.can ? JSON.stringify(token.can) : null, token.exp, token.at)
+        db.raw.prepare('insert into tokens (id, profile, can, exp, at, revoked, run) values (?, ?, ?, ?, ?, 0, ?)').run(token.id, token.profile, token.can ? JSON.stringify(token.can) : null, token.exp, token.at, token.run ? JSON.stringify(token.run) : null)
       })
     },
     revoke(id) {
@@ -63,6 +73,7 @@ export function dbRegistry(db: Db, clock: () => number = () => Date.now()): Regi
     revoked: (id) => (db.raw.prepare('select revoked from tokens where id = ?').get(id) as { revoked: number } | undefined)?.revoked !== 0,
     stopped: (id) => (db.raw.prepare('select revoked from tokens where id = ?').get(id) as { revoked: number } | undefined)?.revoked === 1,
     list: (now) => (db.raw.prepare('select * from tokens where exp > ? order by at, id').all(Math.floor(now / 1000)) as Row[]).map(view),
+    run: (id) => runOf((db.raw.prepare('select run from tokens where id = ?').get(id) as { run: string | null } | undefined)?.run ?? null),
   }
 }
 
@@ -73,7 +84,21 @@ export const PERMISSIONS: Permission[] = ['read', 'post', 'react', 'label', 'man
 /** The longest a token made over HTTP lives. One for a person, made on the board's machine, has no such cap. */
 export const REMOTE_TTL_MAX = 24 * 3600
 
-export type MintRequest = { profile?: string | null; can?: Record<string, string[]>; ttl: number; noSync?: boolean; sandbox?: boolean }
+export type MintRequest = {
+  profile?: string | null
+  can?: Record<string, string[]>
+  ttl: number
+  noSync?: boolean
+  sandbox?: boolean
+  /**
+   * The run the token is for: a task, and the epoch of the claim its maker holds on it, under the token's profile.
+   * The board records it with the token and stamps it on what the token writes, so sync can hold that.
+   */
+  run?: RunMark
+}
+
+/** Who holds a task's live claim, and at what epoch: what a run's token is checked against. */
+export type LiveClaim = { principal: string; profile: string | null; epoch: number }
 
 /**
  * Makes a token. `maker` is who asks: null on the board's own machine, where the owner may make any
@@ -83,7 +108,7 @@ export type MintRequest = { profile?: string | null; can?: Record<string, string
  * signed in with its platform's token: what it gets is the owner's own configuration, checked when it was
  * loaded, and is marked as made from another, so it makes no tokens and answers no requests to join.
  */
-export function mintToken(key: Buffer, registry: Registry, maker: { principal: string; claims: Claims | null; workload?: true }, request: MintRequest, now: number): { token: string; record: TokenRecord } {
+export function mintToken(key: Buffer, registry: Registry, maker: { principal: string; claims: Claims | null; workload?: true; run?: RunMark | null; claimOf?: (task: number) => LiveClaim | null }, request: MintRequest, now: number): { token: string; record: TokenRecord } {
   const remote = maker.claims !== null
   const can: Record<string, Permission[]> = {}
   for (const [pattern, permissions] of Object.entries(request.can ?? {})) {
@@ -101,6 +126,8 @@ export function mintToken(key: Buffer, registry: Registry, maker: { principal: s
       throw new Failure('forbidden', "A workload's token is held to a profile and to named channels, can't manage one, and lives an hour at most.")
     }
   }
+  // A token a run's token made wouldn't carry the run's mark, so what the run wrote through it would go out unheld.
+  if (maker.run) throw new Failure('forbidden', "A run's token can't make tokens.", { hint: 'Ask whoever runs the board.' })
   if (remote) {
     const held = maker.claims!
     if (held.can || held.minted) throw new Failure('forbidden', "A token that is held to channels, or was made from another, can't make tokens.", { hint: 'Ask whoever runs the board.' })
@@ -113,9 +140,20 @@ export function mintToken(key: Buffer, registry: Registry, maker: { principal: s
     if (request.ttl > REMOTE_TTL_MAX) throw misuse('invalid_ttl', 'A token made this way lives a day at most.')
     exp = Math.min(exp, held.exp)
   }
+  // A run's token is made only by whoever holds that run's claim, as the profile it is held to, at that epoch: a
+  // mark can't be put on a run that isn't going, and one run's mark can't be put on another's token.
+  let run: RunMark | null = null
+  if (request.run !== undefined && request.run !== null) {
+    run = runMarkOf(request.run)
+    if (run === null) throw misuse('invalid_run', 'A run is { "task": <id>, "epoch": <n> }: the task and the epoch of your claim on it.')
+    const held = maker.workload ? null : (maker.claimOf?.(run.task) ?? null)
+    if (held === null || held.principal !== maker.principal || held.profile !== profile || held.epoch !== run.epoch) {
+      throw new Failure('run_not_held', `A token for a run on task ${run.task} is made only by whoever holds its claim now, as ${profile ?? 'the profile it is held to'}, at epoch ${run.epoch}.`, { hint: 'Claim the task first, and make the token for the profile that claimed it.' })
+    }
+  }
   const id = randomBytes(9).toString('base64url')
   const claims: Claims = { sub: maker.principal, profile, ...(Object.keys(can).length ? { can } : {}), exp, jti: id, ...(remote || maker.workload ? { minted: true } : {}), ...(request.noSync || maker.claims?.noSync ? { noSync: true } : {}), ...(request.sandbox === true ? { sandbox: true } : {}) }
-  const record: TokenRecord = { id, profile, can: Object.keys(can).length ? can : null, exp, at: Math.floor(now / 1000), revoked: false }
+  const record: TokenRecord = { id, profile, can: Object.keys(can).length ? can : null, exp, at: Math.floor(now / 1000), revoked: false, ...(run ? { run } : {}) }
   registry.record(record)
   return { token: mint(key, claims), record }
 }

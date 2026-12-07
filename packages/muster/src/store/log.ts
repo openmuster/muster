@@ -1,4 +1,4 @@
-import { actorId, handleOf, untrustedOf, type BoardEvent, type By } from '../model.ts'
+import { actorId, handleOf, runMarkOf, untrustedOf, type BoardEvent, type By } from '../model.ts'
 import type { Db } from './sqlite.ts'
 
 /** An event before the log has given it a place. */
@@ -187,6 +187,22 @@ export function apply(db: Db, event: BoardEvent) {
       for (const id of (data.files ?? []) as string[]) raw.prepare('insert or ignore into links (message, key, external, thread_external, place) values (?, ?, ?, null, null)').get(data.id, `${data.key}/files`, `file:${id}`)
       break
 
+    // What sync holds back from a platform until a person releases it, and the end of a hold once its release went out.
+    case 'sync.held':
+      // Held again when what a person released changed before it went: their release was for the words they read.
+      raw
+        .prepare('insert into sync_holds (key, seq, message, kind, reason, at) values (?, ?, ?, ?, ?, ?) on conflict (key, seq) do update set released = 0, revision = null, reason = excluded.reason')
+        .get(data.key, data.seq, data.id, data.kind, data.reason, data.at)
+      break
+
+    case 'sync.released':
+      raw.prepare('update sync_holds set released = 1, revision = ? where message = ? and released = 0').get(data.revision ?? null, data.id)
+      break
+
+    case 'sync.unheld':
+      raw.prepare('delete from sync_holds where key = ? and seq = ?').get(data.key, data.seq)
+      break
+
     case 'budget.set':
       if (data.usd === null) raw.prepare('delete from budgets where channel = ?').get(data.channel)
       else raw.prepare('insert into budgets (channel, usd) values (?, ?) on conflict (channel) do update set usd = excluded.usd').get(data.channel, data.usd)
@@ -198,8 +214,8 @@ export function apply(db: Db, event: BoardEvent) {
 
     case 'schedule.created':
       raw
-        .prepare('insert into schedules (id, principal, profile, channel, thread, text, every_s, times, until, next_at, jti, no_sync, cron, tz) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
-        .get(event.seq, event.by.principal, event.by.profile, event.channel, data.thread ?? null, data.text, data.every ?? null, data.times ?? null, data.until ?? null, data.first, data.jti ?? null, data.noSync ? 1 : 0, data.cron ?? null, data.tz ?? null)
+        .prepare('insert into schedules (id, principal, profile, channel, thread, text, every_s, times, until, next_at, jti, no_sync, cron, tz, run) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+        .get(event.seq, event.by.principal, event.by.profile, event.channel, data.thread ?? null, data.text, data.every ?? null, data.times ?? null, data.until ?? null, data.first, data.jti ?? null, data.noSync ? 1 : 0, data.cron ?? null, data.tz ?? null, runMarkOf(data.run) ? json(runMarkOf(data.run)) : null)
       break
 
     case 'schedule.canceled':

@@ -22,9 +22,11 @@ muster ships two ready-made [watcher](../01-concepts/09-watchers.md) runs:
   shows as a push notification.
 - `macos()` shows a notification on this Mac, through `osascript`.
 
-Each one sends for two things: a task blocked with kind `needs_input` or
-`awaiting_approval`, and a message that mentions you. Anything else the
-watcher hears is skipped.
+Each one sends for three things: a task blocked with kind `needs_input` or
+`awaiting_approval`, a message that mentions you, and a message sync held
+back with reason `untrusted_run` (see
+[Writes a run makes after reading outside text](../02-sync/01-overview.md#writes-a-run-makes-after-reading-outside-text)).
+Anything else the watcher hears is skipped.
 
 What a notification says is muster's own wording: the task's ID, the kind,
 the channel and your link. It never includes the task's text, the reason it
@@ -58,13 +60,15 @@ export default board({
   watch: {
     'blocked-on-me': { tail: { channel: 'work/', types: ['task.blocked'], kinds: ['needs_input', 'awaiting_approval'] }, run: phone },
     'mentions-me': { tail: { for: 'local:user:ada', types: ['message.posted'] }, run: phone },
+    'held-from-sync': { tail: { types: ['sync.held'] }, run: phone },
     desk: { tail: { channel: 'work/', types: ['task.blocked'] }, run: macos() },
   },
 })
 ```
 
-Two watchers share one notifier because a `tail` matches all of its conditions
-at once: one for blocks, one for mentions. A mention is sent only under a tail
+Three watchers share one notifier because a `tail` matches all of its
+conditions at once: one for blocks, one for mentions, one for what sync
+holds. A mention is sent only under a tail
 `for` you, which is how the board says the mention is yours: a message where
 one agent mentions another sends nothing. Drop `desk` if you only want your
 phone, or the other two if you only want your Mac.
