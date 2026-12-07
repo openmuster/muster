@@ -5,7 +5,7 @@ import { delimiter, dirname, join, relative } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { boardHost, claude, claudeSettings, codex, generic, runLocal, sandboxPlan, sandboxSupport, secretIn, type Agent, type SandboxPlan } from '../src/index.ts'
 import { reason, tempDir, WINDOWS } from './helpers.ts'
-import { agentPath, clonesOf, hostGit, objectsOf, originsOf, removeHostile, watchHostile, worktreesOf } from '../src/runner/sandbox.ts'
+import { agentPath, clonesOf, hostGit, liesIn, objectsOf, originsOf, removeHostile, watchHostile, worktreesOf } from '../src/runner/sandbox.ts'
 import { openTree } from '../src/runner/worktrees.ts'
 
 /** This machine's git, as a sandbox's planning finds it: the lookups below are given it. */
@@ -1051,15 +1051,15 @@ describe('sandboxSupport', () => {
     const later = join(work, 'later', 'bin')
     const path = [bin, outside, into, 'relative', '', out, later, `${outside}/`].join(delimiter)
     // Relative and empty entries are left out too: `path_relative` refuses them first.
-    expect(agentPath(path, [work, join(dir, 'board')])).toEqual({ path: [outside, `${outside}/`].join(delimiter), left: [bin, into, 'relative', '', out, later] })
-    expect(agentPath(path, [])).toEqual({ path: [bin, outside, into, out, later, `${outside}/`].join(delimiter), left: ['relative', ''] })
+    expect(agentPath(path, [work, join(dir, 'board')], liesIn)).toEqual({ path: [outside, `${outside}/`].join(delimiter), left: [bin, into, 'relative', '', out, later] })
+    expect(agentPath(path, [], liesIn)).toEqual({ path: [bin, outside, into, out, later, `${outside}/`].join(delimiter), left: ['relative', ''] })
     // None left, or none at all, is the system's own folders, never an empty PATH or none: an empty PATH is one empty entry.
-    expect(agentPath(bin, [work])).toEqual({ path: ['/usr/bin', '/bin'].join(delimiter), left: [bin] })
-    expect(agentPath('', [work])).toEqual({ path: ['/usr/bin', '/bin'].join(delimiter), left: [''] })
-    expect(agentPath(undefined, [work])).toEqual({ path: ['/usr/bin', '/bin'].join(delimiter), left: [] })
+    expect(agentPath(bin, [work], liesIn)).toEqual({ path: ['/usr/bin', '/bin'].join(delimiter), left: [bin] })
+    expect(agentPath('', [work], liesIn)).toEqual({ path: ['/usr/bin', '/bin'].join(delimiter), left: [''] })
+    expect(agentPath(undefined, [work], liesIn)).toEqual({ path: ['/usr/bin', '/bin'].join(delimiter), left: [] })
     // Those folders too only when the agent can't write them. Where /usr is merged, as on Ubuntu, /bin links into /usr: left out too.
     const real = realpathSync('/bin')
-    expect(agentPath(bin, [work, '/usr'])).toEqual({ path: real === '/usr' || real.startsWith('/usr/') ? '' : '/bin', left: [bin] })
+    expect(agentPath(bin, [work, '/usr'], liesIn)).toEqual({ path: real === '/usr' || real.startsWith('/usr/') ? '' : '/bin', left: [bin] })
   })
   it('has no sandbox elsewhere', () => {
     const r = sandboxSupport({ platform: 'win32' })

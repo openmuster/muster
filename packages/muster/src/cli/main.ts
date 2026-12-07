@@ -2537,6 +2537,14 @@ function hostHeld(boardDir: string, also: readonly (string | undefined)[]): stri
   return [configDir(), homedir(), ...also.filter((path): path is string => Boolean(path))].find((path) => judge(boardDir, path) !== undefined)
 }
 
+/**
+ * Whether a sandboxed agent's PATH leaves out `entry` (`agentPath`): one of `folders`, the folders the agent works in or may write,
+ * holds it as `judge` finds the board's folder holds a path. That is as given, at every link on the way and every folder stepped
+ * into (a `..` after one that the agent could make a link), in the case the disk keeps, and where it ends. One that can't be judged
+ * is left out too.
+ */
+const inAgentFolder = (entry: string, folders: string[]) => folders.some((folder) => judge(folder, entry) !== undefined)
+
 /** Why `hostHeld` holds `path`: `held` when the board's folder holds it, or `walk`'s `loop` or `gap` when it can't be judged. */
 function judge(boardDir: string, path: string): 'held' | 'loop' | 'gap' | undefined {
   const given = plain(resolvePath(boardDir))
@@ -2759,7 +2767,7 @@ async function runAgent(run: Run, parsed: Parsed, onKind?: (kind: string) => voi
   // A sandboxed agent's PATH: the one --env PATH gives, or the run's, without each entry in a folder the agent works in or may write
   // (agentPath). Claude Code looks up the programs it runs outside its sandbox on it, and muster finds git, the agent's CLI and bwrap
   // on it too: one list. Made for a bypassed run as well, which outside text may sandbox; an unsandboxed agent keeps its PATH as given.
-  const sandboxPath = agentPath(pairs(list(parsed.flags, 'env'), 'env').PATH ?? pathOf(run.io.env), agentFolders)
+  const sandboxPath = agentPath(pairs(list(parsed.flags, 'env'), 'env').PATH ?? pathOf(run.io.env), agentFolders, inAgentFolder)
   // The git a sandbox's planning asks, found once by its absolute path, never in a folder the agent works in or writes: one the agent
   // left there on PATH (node_modules/.bin) would run outside the sandbox, on this round or the next. When that is the only git,
   // --sandbox is refused, before the claim; a bypassed run asks no git, and is held if outside text sandboxes it.

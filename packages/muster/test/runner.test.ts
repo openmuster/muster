@@ -1152,6 +1152,29 @@ describe.skipIf(WINDOWS)('mu run --sandbox', () => {
     expect(readFileSync(join(dir, 'version.path'), 'utf8')).toBe(['/usr/bin', '/bin'].join(delimiter))
   }, 30_000)
 
+  it("leaves out of the agent's PATH an entry that reaches a folder it may write through a chain of links, or leaves one by a ..", async () => {
+    const dir = realpathSync(tempDir())
+    const at = gitRepo(dir)
+    // Your own folder links into the project, and the agent made that folder a link to one of its own outside: both forms of the
+    // entry lie outside, and only a link on the way is the agent's.
+    const tmp = join(dir, 'agent-tmp')
+    mkdirSync(tmp)
+    symlinkSync(tmp, join(at, 'scripts'))
+    const chain = join(dir, 'person-bin')
+    symlinkSync(join(at, 'scripts'), chain)
+    // And an entry that steps into a folder of the project and leaves it by a `..`: tidied, it lies outside, but the agent could
+    // make that folder a link, and the `..` would then lead where it chose.
+    mkdirSync(join(at, 'sub'))
+    mkdirSync(join(dir, 'tools'))
+    const back = `${at}/sub/../../tools`
+    const env = sandboxFakes(dir, [`printf '%s' "$PATH" > ${dir}/agent.path`, 'cat >/dev/null', complete, ...done])
+    await cli(dir, ['tasks', 'create', 'work', 't'])
+    const run = await cli(dir, ['run', '1', '--agent', 'claude', '--cwd', at, '--sandbox'], { env: { ...env, PATH: [chain, back, env.PATH].join(delimiter) } })
+    expect(run.code, run.stderr).toBe(0)
+    expect(readFileSync(join(dir, 'agent.path'), 'utf8')).toBe(env.PATH)
+    expect(run.stderr).toContain(`note     the agent's PATH leaves out 2 entries, folders it may write: ${chain}, ${back}.`)
+  }, 30_000)
+
   it("never runs a git or claude through a PATH entry in the working folder that links outside it: muster finds them on the agent's PATH", async () => {
     const dir = tempDir()
     const at = huskyRepo(dir)
