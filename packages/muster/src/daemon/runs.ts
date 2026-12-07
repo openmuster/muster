@@ -3,9 +3,8 @@ import { duration } from '../cli/args.ts'
 import { OPEN_STATES, type PlanTask } from '../core/tasks.ts'
 import { Failure } from '../failure.ts'
 import type { Board } from '../handle.ts'
-import { actorId, channelScope, hopsOf, hopsText, inScope, LIMITS, PROGRESS, WORKFLOWS_PROFILE, type BoardEvent, type By, type Message } from '../model.ts'
+import { actorId, channelScope, hopsOf, hopsText, inScope, LIMITS, PROGRESS, untrustedOf, WORKFLOWS_PROFILE, type BoardEvent, type By, type Message } from '../model.ts'
 import { addWorker, dropWorker, hasFolder } from './worker-lock.ts'
-import { fromSync } from '../runner/outside.ts'
 import { pushes, STEP_RESULT, type Workflow } from './workflows.ts'
 
 /**
@@ -159,7 +158,7 @@ export async function eventAt(team: Board, seq: number, type: string): Promise<B
  */
 async function syncedRef(team: Board, thread: number): Promise<string> {
   const made = await eventAt(team, thread, 'message.posted')
-  if (made === null || fromSync(made) === undefined) return ''
+  if (made === null || untrustedOf(made)?.via !== 'sync') return ''
   const labels = (made.data as { labels?: Record<string, unknown> }).labels
   return typeof labels?.ref === 'string' ? labels.ref : ''
 }

@@ -1,41 +1,46 @@
 import { createHmac } from 'node:crypto'
 import { describe, expect, it } from 'vitest'
 import { board, file, github, type BoardEvent } from '../src/index.ts'
-import { COMPACTED, fromInbound, fromSync, outsideAuthors } from '../src/runner/outside.ts'
+import { COMPACTED, outsideAuthor, outsideAuthors } from '../src/runner/outside.ts'
 import { clock, tempDir } from './helpers.ts'
 
 /** An event as the board's log keeps it, by whoever and with whatever data the case needs. */
 const event = (type: string, principal: string, data: Record<string, unknown>, profile: string | null = null): BoardEvent => ({ seq: 3, at: '2026-12-04T00:00:00.000Z', type, by: { principal, profile }, channel: 'web/issues', thread: 1, data })
 const fromGithub = { origin: { key: 'gh', external: 'acme/web#7', thread: 'acme/web#7', place: 'acme/web|issues' } }
 
-describe('fromSync', () => {
-  it('takes only what sync wrote: the author of a message or an edit it brought in, and no one else', () => {
-    expect(fromSync(event('message.posted', 'gh:user:nico', fromGithub))).toBe('gh:user:nico')
+describe('outsideAuthor', () => {
+  it('reads the mark the board wrote: the author of a message or an edit from sync or an inbound webhook, and no one else', () => {
+    const marked = (type: string, principal: string, untrusted: unknown, data: Record<string, unknown> = {}) => event(type, principal, { untrusted, ...data })
+    expect(outsideAuthor(marked('message.posted', 'gh:user:nico', { via: 'sync', source: 'gh', author: 'nico' }))).toBe('gh:user:nico')
     // A platform that doesn't say who wrote it: the sync itself is the author.
-    expect(fromSync(event('message.posted', 'gh', fromGithub))).toBe('gh')
-    // Sync applies a platform's edit to a message the board wrote: the edit is outside text.
-    expect(fromSync(event('message.edited', 'gh:user:nico', { origin: { key: 'gh' } }))).toBe('gh:user:nico')
-    // An origin on what someone on the board wrote names no author of the platform's.
-    expect(fromSync(event('message.posted', 'local:user:ada', fromGithub))).toBeUndefined()
-    expect(fromSync(event('message.posted', 'gh:user:nico', {}))).toBeUndefined()
-    expect(fromSync(event('message.posted', 'gh:user:nico', fromGithub, 'x'))).toBeUndefined()
-    // Another sync's principal is not this one's: `ghx` is not `gh`.
-    expect(fromSync(event('message.posted', 'ghx:user:nico', fromGithub))).toBeUndefined()
-    expect(fromSync(event('message.deleted', 'gh:user:nico', { id: 2, origin: { key: 'gh' } }))).toBeUndefined()
-    expect(fromSync(event('labels.changed', 'gh:user:nico', { id: 1, set: { state: 'closed' }, origin: { key: 'gh' } }))).toBeUndefined()
+    expect(outsideAuthor(marked('message.posted', 'gh', { via: 'sync', source: 'gh' }))).toBe('gh')
+    expect(outsideAuthor(marked('message.posted', 'inbound:alerts', { via: 'inbound', source: 'alerts' }))).toBe('inbound:alerts')
+    // An edit sync applied to a message the board wrote, and one an inbound webhook made.
+    expect(outsideAuthor(marked('message.edited', 'gh:user:nico', { via: 'sync', source: 'gh', author: 'nico' }))).toBe('gh:user:nico')
+    expect(outsideAuthor(marked('message.edited', 'inbound:alerts', { via: 'inbound', source: 'alerts' }))).toBe('inbound:alerts')
+    // Words written on the board carry no mark, whatever their principal looks like.
+    expect(outsideAuthor(marked('message.posted', 'local:user:ada', null))).toBeUndefined()
+    expect(outsideAuthor(marked('message.posted', 'inbound:alerts', null))).toBeUndefined()
+    expect(outsideAuthor(marked('message.deleted', 'gh:user:nico', { via: 'sync', source: 'gh' }, { id: 2 }))).toBeUndefined()
+    expect(outsideAuthor(marked('labels.changed', 'gh:user:nico', { via: 'sync', source: 'gh' }, { id: 1 }))).toBeUndefined()
   })
-})
 
-describe('fromInbound', () => {
-  it('takes what an inbound webhook wrote: the author of a message it posted or edited, and no one else', () => {
-    // As the server writes a delivery: its webhook's principal, no profile, and a source label.
-    expect(fromInbound(event('message.posted', 'inbound:alerts', { labels: { source: 'alerts' } }))).toBe('inbound:alerts')
-    expect(fromInbound(event('message.edited', 'inbound:alerts', {}))).toBe('inbound:alerts')
+  it('names the sync itself for an edit that came with no author, not the principal sync wrote it under', () => {
+    // Sync writes such an edit under `gh:user:` plus whatever the author was (nothing, or empty): the mark is the accurate record.
+    expect(outsideAuthor(event('message.edited', 'gh:user:', { untrusted: { via: 'sync', source: 'gh' }, origin: { key: 'gh' } }))).toBe('gh')
+  })
+
+  it('reads an event from before the board marked words, by its origin and its principal', () => {
+    expect(outsideAuthor(event('message.posted', 'gh:user:nico', fromGithub))).toBe('gh:user:nico')
+    expect(outsideAuthor(event('message.posted', 'gh', fromGithub))).toBe('gh')
+    expect(outsideAuthor(event('message.edited', 'gh:user:nico', { origin: { key: 'gh' } }))).toBe('gh:user:nico')
+    expect(outsideAuthor(event('message.posted', 'inbound:alerts', { labels: { source: 'alerts' } }))).toBe('inbound:alerts')
     // A principal that only starts so, with a profile, is someone on the board.
-    expect(fromInbound(event('message.posted', 'inbound:alerts', { labels: { source: 'alerts' } }, 'x'))).toBeUndefined()
-    expect(fromInbound(event('message.posted', 'local:user:ada', { labels: { source: 'alerts' } }))).toBeUndefined()
-    expect(fromInbound(event('message.posted', 'inboundx', {}))).toBeUndefined()
-    expect(fromInbound(event('task.created', 'inbound:alerts', { id: 1 }))).toBeUndefined()
+    expect(outsideAuthor(event('message.posted', 'inbound:alerts', {}, 'x'))).toBeUndefined()
+    expect(outsideAuthor(event('message.posted', 'gh:user:nico', {}))).toBeUndefined()
+    expect(outsideAuthor(event('message.posted', 'local:user:ada', {}))).toBeUndefined()
+    expect(outsideAuthor(event('message.posted', 'inboundx', {}))).toBeUndefined()
+    expect(outsideAuthor(event('task.created', 'inbound:alerts', { id: 1 }))).toBeUndefined()
   })
 })
 
