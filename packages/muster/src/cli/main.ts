@@ -56,7 +56,7 @@ import { outsideAuthors } from '../runner/outside.ts'
 import { CHECK_NEEDS_TRUST, CHECK_UNAVAILABLE, NEEDS_UNVERIFIED, UNVERIFIED, UNVERIFIED_REPLY, verifyUntilDone } from '../runner/verify.ts'
 import { PROGRAM_SETTING, pathFolders, pathOf } from '../runner/program.ts'
 import { failIdle, idleTimeout } from '../runner/idle.ts'
-import { COMMONDIR_UNSAFE, DEFAULT_ROOT, SIBLING_ROOT, boardMark, brokenGit, closeTree, closedFolder, commonByShape, gitFoldersByShape, howToDelete, howToLook, importBranch, importReason, listTrees, movedReason, movedRefs, openTreeOr, planTree, pruneTrees, refsOf, refuseHostileCommondir, refuseWritableRoot, repoOf, treeFolder, type TreePlan, type TreeRow, workspaceRoot } from '../runner/worktrees.ts'
+import { COMMONDIR_UNSAFE, DEFAULT_ROOT, SIBLING_ROOT, boardMark, closeTree, closedFolder, commonByShape, gitFoldersByShape, howToDelete, howToLook, importBranch, importReason, listTrees, movedReason, movedRefs, openTreeOr, planTree, pruneTrees, refsOf, refuseHostileCommondir, refuseWritableRoot, repoOf, rootsWithoutGit, strayGit, treeFolder, type TreePlan, type TreeRow, workspaceRoot } from '../runner/worktrees.ts'
 import { resolve as resolvePath } from 'node:path'
 import { http } from '../backend/http.ts'
 import { openBoard, whereOf } from './open.ts'
@@ -2833,33 +2833,49 @@ function exposedRoot(planned: TreePlan | null, me: Holder, writable: string[] | 
  * one a run takes depends on where its board is, and `root` when it is named; each task clone made from the repository, wherever it went, as an earlier run may have named
  * another root; and the repository's linked worktrees, which a run in a clone doesn't see from there. In a task's clone, a
  * repository of its own, those of the repository it was made from too, when that one confirms it
- * (`originsOf`): they only ever add locks. Each repository is asked on its own, and one that isn't there (`not_a_repo`, with no
- * `.git` on the way up: see `brokenGit`) costs only its own folders. None outside a repository but an absolute `root`. Anything else
- * throws: a `.git` git wouldn't take (`sandbox_unavailable`), a git muster won't run, a hostile `commondir`, or an error it didn't
- * expect, as a sandbox without those locks would let one task's agent change another's worktree.
+ * (`originsOf`): they only ever add locks. Each repository is asked on its own, and one that isn't there (`not_a_repo`) costs only
+ * its own folders. A folder in no repository has only an absolute `root`, and the default ones that are there by path
+ * (`rootsWithoutGit`). Anything else throws: a `.git` nearer than the repository git takes (`strayGit`, as `sandbox_unavailable`),
+ * a git muster won't run, a hostile `commondir`, or an error it didn't expect, as a sandbox without those locks would let one
+ * task's agent change another's worktree.
  */
 function treeRoots(cwd: string, root: string | undefined, writable: string[], git: string | null, also: string[], worktree?: string): string[] {
   // Each looked up on its own: a `cwd` not made yet, or a folder in no repository, costs only its own. The git each asks is never in
   // `also`, the folders the agent works in or may write, wherever the repository is: a linked worktree's lie outside it.
-  const none = (from: string, error: unknown): string[] => {
-    if (!(error instanceof Failure) || error.reason !== 'not_a_repo') throw error
-    // No repository, unless a `.git` on the way up is one git wouldn't take: an agent that renamed its HEAD would lift the locks.
-    const broken = brokenGit(from)
-    if (broken === undefined) return []
-    throw new Failure('sandbox_unavailable', `A sandbox can't lock this repository's task worktrees: ${broken} is a .git that git doesn't read as a repository, as when its HEAD was renamed or removed.`, {
+  // A `.git` nearer than the repository git takes refuses: an agent that renamed its HEAD would otherwise lift the locks, or move
+  // them to a repository enclosing its own.
+  const stray = (from: string): void => {
+    const dotGit = strayGit(from)
+    if (dotGit === undefined) return
+    throw new Failure('sandbox_unavailable', `A sandbox can't lock this repository's task worktrees: ${dotGit} is a .git that git doesn't read as a repository, as when its HEAD was renamed or removed.`, {
       hint: 'Put its HEAD back if that is your repository, or move that .git away if no repository is meant there. Then run again.',
       exit: 2,
-      data: { dotGit: broken },
+      data: { dotGit },
     })
   }
+  const repoAt = (from: string): string => {
+    stray(from)
+    return repoOf(from, also)
+  }
+  const none = (from: string, error: unknown): string[] => {
+    if (!(error instanceof Failure) || error.reason !== 'not_a_repo') throw error
+    stray(from)
+    return []
+  }
+  // In no repository, as when the agent removed `.git` after an earlier run made task worktrees here: the default folders that are
+  // there are locked by path. Follow-ups, not done here: the repository's folders as the claim found them, and a sandbox that
+  // denies renaming `.git` itself.
+  const without: string[] = []
   const here = [...new Set([cwd, ...(worktree !== undefined ? [resolvePath(worktree)] : [])].flatMap((from) => {
     try {
-      return [repoOf(from, also)]
+      return [repoAt(from)]
     } catch (error) {
-      return none(from, error)
+      none(from, error)
+      without.push(...rootsWithoutGit(from, root))
+      return []
     }
   }))]
-  if (!here.length) return root && isAbsolute(root) ? [root] : []
+  if (!here.length) return [...new Set([...(root && isAbsolute(root) ? [root] : []), ...without])]
   const of = (repo: string): string[] => {
     try {
       return [...[DEFAULT_ROOT, SIBLING_ROOT, ...(root ? [root] : [])].map((one) => workspaceRoot({ repo, boardDir: null, root: one, also })), ...clonesOf(repo, git), ...worktreesOf(repo, git)]
@@ -2869,7 +2885,7 @@ function treeRoots(cwd: string, root: string | undefined, writable: string[], gi
   }
   const origin = (common: string): string[] => {
     try {
-      return of(repoOf(common, also))
+      return of(repoAt(common))
     } catch (error) {
       // A hint that is no repository is no origin: the repository here keeps its own folders.
       return none(common, error)
@@ -2882,7 +2898,7 @@ function treeRoots(cwd: string, root: string | undefined, writable: string[], gi
       return none(repo, error)
     }
   })
-  return [...new Set([...here.flatMap(of), ...found.flatMap(origin)])]
+  return [...new Set([...here.flatMap(of), ...found.flatMap(origin), ...without])]
 }
 
 /** Why a sandboxed run can't start here: its working folder holds a secret, or this machine (or the agent installed on it) can't be sandboxed. */

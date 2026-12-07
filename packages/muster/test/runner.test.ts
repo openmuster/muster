@@ -3276,9 +3276,10 @@ describe.skipIf(WINDOWS)('mu run with outside text', () => {
     }
   }, 30_000)
 
-  it("is held, and --sandbox refused, when the working folder's .git is one git wouldn't take, as after its agent renamed HEAD", async () => {
+  // Enclosed, git walks past that .git to the repository above it, whose task worktrees aren't this one's.
+  it.each([{ where: 'on its own' }, { where: 'inside another repository' }])("is held, and --sandbox refused, when the working folder's .git is one git wouldn't take, as after its agent renamed HEAD, $where", async ({ where }) => {
     const dir = tempDir()
-    const at = gitRepo(dir)
+    const at = where === 'on its own' ? gitRepo(dir) : gitRepo(gitRepo(dir, 'home'))
     const { mark } = await markOf(dir)
     const board = await synced(dir)
     try {
@@ -3306,6 +3307,26 @@ describe.skipIf(WINDOWS)('mu run with outside text', () => {
       expect(error.message).toContain(join(at, '.git'))
       expect(await one(dir, asked.id)).toEqual(before)
       expect(existsSync(join(dir, 'claude.args'))).toBe(false)
+    } finally {
+      board.close()
+    }
+  }, 40_000)
+
+  it("still locks the folder task worktrees went in when the working folder's .git is gone, as after its agent removed it", async () => {
+    const dir = tempDir()
+    const at = gitRepo(dir)
+    const { mark } = await markOf(dir)
+    const board = await synced(dir)
+    try {
+      const first = await board.task('fix the login redirect')
+      expect((await cli(dir, ['run', String(first.id), '--agent', 'claude', '--cwd', at, '--sandbox', '--task-worktree'], { env: leavesWork(dir) })).code).toBe(0)
+      expect(existsSync(treeFolder(at, mark, first.id))).toBe(true)
+      // Its agent, which may write the repository's .git, removes it: no repository is there, but the folder its clones are in is.
+      rmSync(join(at, '.git'), { recursive: true, force: true })
+      const next = await board.task('and the logout')
+      const run = await cli(dir, ['run', String(next.id), '--agent', 'claude', '--cwd', at, '--sandbox'], { env: notesArgs(dir) })
+      expect(run.code, run.stderr).toBe(0)
+      expect(settingsOf(dir).sandbox.filesystem.denyWrite).toContain(`/${join(at, '.muster', 'worktrees')}`)
     } finally {
       board.close()
     }
