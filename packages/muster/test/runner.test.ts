@@ -1214,6 +1214,37 @@ describe.skipIf(WINDOWS)('mu run --sandbox', () => {
     expect(plantedRan(dir)).toEqual([])
   }, 30_000)
 
+  it("never runs a git planted in a sibling linked worktree's node_modules/.bin, or in the claims folder, to make, bring in or close a task worktree", async () => {
+    const dir = tempDir()
+    const at = gitRepo(dir)
+    const { tree, bin } = linkedTree(dir, at)
+    const { m } = await markOf(dir)
+    // The agent commits its work: muster brings the branch into the repository, then removes the clone.
+    const commits = sandboxFakes(dir, ['cat >/dev/null', 'echo 1 > on.txt', 'git add on.txt', 'git commit -q -m on', complete, ...done])
+    const brought = (task: number) => execFileSync('git', ['-C', at, 'log', '-1', '--format=%s', `muster/${m}/${task}`], { encoding: 'utf8' }).trim()
+    const first = await newTask(dir)
+    const run = await cli(dir, ['run', String(first), '--agent', 'claude', '--cwd', tree, '--sandbox', '--task-worktree'], { env: { ...commits, PATH: [bin, passGit(dir), commits.PATH].join(delimiter) } })
+    expect(run.code, run.stderr).toBe(0)
+    expect(plantedRan(dir)).toEqual([])
+    expect(brought(first)).toBe('on')
+    // This board's claims folder, which its agents may write. One in the board's folder is refused before any git runs (`board_folder_unsafe`).
+    const claims = join(dir, 'config', 'claims')
+    const inClaims = join(claims, readdirSync(claims)[0]!, 'bin')
+    plant(dir, inClaims)
+    const second = await newTask(dir)
+    const again = await cli(dir, ['run', String(second), '--agent', 'claude', '--cwd', at, '--sandbox', '--task-worktree'], { env: { ...commits, PATH: [inClaims, passGit(dir), commits.PATH].join(delimiter) } })
+    expect(again.code, again.stderr).toBe(0)
+    expect(plantedRan(dir)).toEqual([])
+    expect(brought(second)).toBe('on')
+    // And to add the worktree --worktree names, in a folder not made yet. git runs from the folder that will hold it, which here
+    // is outside the test's folder, as the claims folder isn't.
+    const made = join(tempDir(), 'made')
+    const added = await cli(dir, ['run', String(await newTask(dir)), '--agent', 'claude', '--cwd', made, '--worktree', at, '--branch', 'made', '--sandbox'], { env: { ...commits, PATH: [inClaims, passGit(dir), commits.PATH].join(delimiter) } })
+    expect(added.code, added.stderr).toBe(0)
+    expect(plantedRan(dir)).toEqual([])
+    expect(execFileSync('git', ['-C', at, 'log', '-1', '--format=%s', 'made'], { encoding: 'utf8' }).trim()).toBe('on')
+  }, 40_000)
+
   it("never runs a git planted in a worktree's node_modules/.bin to plan the sandbox, in a bare repository with worktrees beside it", async () => {
     const dir = tempDir()
     const project = join(realpathSync(dir), 'project')

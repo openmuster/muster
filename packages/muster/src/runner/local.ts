@@ -96,11 +96,12 @@ const sandboxEnv = (env: Record<string, string>, plan: SandboxPlan) => {
   return { ...all, ...signingOff(all) }
 }
 
-export function ensureWorktree(cwd: string, worktree: NonNullable<RunRequest['worktree']>) {
+export function ensureWorktree(cwd: string, worktree: NonNullable<RunRequest['worktree']>, also: string[] = []) {
   if (existsSync(join(cwd, '.git'))) return
   mkdirSync(dirname(cwd), { recursive: true })
-  // git by its absolute path, as worktrees.ts runs it: Windows would look for a bare `git` in this process's folder first, which can be the agent's.
-  addWorktree(worktree.repo, worktree.branch, cwd, worktree.from)
+  // git by its absolute path, as worktrees.ts runs it: Windows would look for a bare `git` in this process's folder first, which can be
+  // the agent's, as can `also`.
+  addWorktree(worktree.repo, worktree.branch, cwd, worktree.from, also)
 }
 
 /** A run whose agent is never started, as its program would come from where the agent could have put it: the log says why. */

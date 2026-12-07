@@ -3022,7 +3022,7 @@ async function runClaimed(run: Run, parsed: Parsed, agent: Agent, me: Holder, cw
   // From the claim until the agent starts, a hostile `commondir` muster's git refuses holds the task, and no agent starts (heldUnsafe).
   let tree: Awaited<ReturnType<typeof openTreeOr>> | null
   try {
-    tree = planned ? await openTreeOr(planned, task, me.where, { hold: (reason, detail) => heldTree(run, me, task, token, reason, detail), release: () => run.team.taskRelease({ id: task, token }).then(() => dropClaim(me, task)) }) : null
+    tree = planned ? await openTreeOr(planned, task, me.where, { hold: (reason, detail) => heldTree(run, me, task, token, reason, detail), release: () => run.team.taskRelease({ id: task, token }).then(() => dropClaim(me, task)) }, how.folders) : null
   } catch (error) {
     const path = hostileIn(error)
     if (path === undefined) throw error
@@ -3036,7 +3036,7 @@ async function runClaimed(run: Run, parsed: Parsed, agent: Agent, me: Holder, cw
   // Once either fails, the task is held, and nothing more is answered.
   let refsBefore: Map<string, string> | null
   try {
-    refsBefore = tree && planned ? refsOf(planned.repo) : null
+    refsBefore = tree && planned ? refsOf(planned.repo, how.folders) : null
   } catch (error) {
     const path = hostileIn(error)
     if (path === undefined) throw error
@@ -3055,7 +3055,7 @@ async function runClaimed(run: Run, parsed: Parsed, agent: Agent, me: Holder, cw
   let planted = false
   const seen = new Map<string, string | undefined>()
   const spots = (): string[] => sandbox?.commondirs ?? []
-  const refsOrImport = async () => (refsBefore && tree && planned ? (await heldRefs(run, me, task, token, movedRefs(planned.repo, refsBefore))) || (!(await pastUs()) && (await heldImport(run, me, task, token, () => importBranch(planned.repo, tree)))) : false)
+  const refsOrImport = async () => (refsBefore && tree && planned ? (await heldRefs(run, me, task, token, movedRefs(planned.repo, refsBefore, how.folders))) || (!(await pastUs()) && (await heldImport(run, me, task, token, () => importBranch(planned.repo, tree, how.folders)))) : false)
   // A `commondir` muster couldn't look for once the agent has run (`unjudged`, its error's code: see `unjudgedIn`). In a folder this
   // run's agent could write (its working folder and the plan's writable folders, or any for an unsandboxed agent), the agent may have
   // closed it over one it planted: muster opens it itself (`reopen`, never through a link) and judges it again. One judged hostile is
@@ -3122,7 +3122,7 @@ async function runClaimed(run: Run, parsed: Parsed, agent: Agent, me: Holder, cw
   const remembered = on(parsed.flags, 'fresh') || before.agent !== agent.name || !isSessionId(before.session) ? undefined : before.session
   const requested = worktree ? { repo: resolvePath(worktree), branch: str(parsed.flags, 'branch') ?? `task-${task}` } : undefined
   // A plan asks git about the folder, so a first round's worktree is made before it.
-  if (requested && plan) ensureWorktree(at, requested)
+  if (requested && plan) ensureWorktree(at, requested, how.folders)
   // A plan that can't be made (git can't expand an include in the folder's config) stops the run before the agent starts. One that
   // meets a hostile `commondir` holds the task: the next run would meet it too.
   let sandbox: SandboxPlan | undefined
@@ -3281,7 +3281,7 @@ async function runClaimed(run: Run, parsed: Parsed, agent: Agent, me: Holder, cw
     }
     if (tree && planned && !lost) {
       try {
-        const closed = closeTree(planned.repo, tree, outcome === 'completed' && !moved)
+        const closed = closeTree(planned.repo, tree, outcome === 'completed' && !moved, how.folders)
         if (closed.detail) run.io.err(`warning  #${task}  ${redact(closed.detail)}`)
         await run.team.reply({ to: task, text: closed.text }).catch(() => {})
       } catch (error) {
