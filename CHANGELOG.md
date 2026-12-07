@@ -83,6 +83,7 @@ Affects every release up to 0.3.1-alpha.13, for `mu run --worktree` without
   person. Turn it off in the board module with
   `board({ sync, holdUntrustedSync: false })`. The store moves to version
   18. A workflow run's summary carries the label `workflow.summary`.
+
 ### Fixed
 
 For `mu run --push` on a cloud runner:
