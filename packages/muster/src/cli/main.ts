@@ -2919,7 +2919,8 @@ async function runClaimed(run: Run, parsed: Parsed, agent: Agent, me: Holder, cw
   const worktree = str(parsed.flags, 'worktree')
   const verifier = newVerifier()
   // On a served board the agent gets a token made for its run, never yours (`agentRunToken`): what stops that is refused before the claim.
-  const minting = run.team.backend.kind === 'http' && !inCloudRunner(run)
+  // Inside a cloud runner the token is already one made for the run, held to its channel: only that one is passed on as it is.
+  const minting = run.team.backend.kind === 'http' && !(inCloudRunner(run) && (await run.team.backend.self(me.profile)).can)
   if (minting) refuseOwnToken(run, parsed, agent, me)
   // For a task workspace, the import is part of finishing: the agent's `complete` leaves the task verifying until it is in.
   const claimed = await claimWith(run, parsed, parsed.positionals[0], me, process.pid, verifier, planned !== null)
@@ -3154,7 +3155,7 @@ async function runClaimed(run: Run, parsed: Parsed, agent: Agent, me: Holder, cw
     return giveBack(error)
   }
   // Last before the agent starts, so nothing above returns with the token live; revoked in the `finally` below.
-  const runMade = minting ? await agentRunToken(run, me, { task, channel, sandboxed: sandbox !== undefined }).catch(giveBack) : undefined
+  const runMade = minting ? await agentRunToken(run, me, { task, epoch: claimed.task.claim!.epoch, channel, sandboxed: sandbox !== undefined }).catch(giveBack) : undefined
   if (runMade) env.MUSTER_TOKEN = runMade.token
   const launch = (resume: string | undefined, again?: string) => runLocal({
     agent,
@@ -3621,7 +3622,6 @@ function repoAndPush(parsed: Parsed, env: Run['io']['env']) {
  * it is that run's token: the board records the run (`run: { task, epoch }`) with it and stamps it on everything
  * the token writes, and sync holds those writes once the task's thread held untrusted text (`holdUntrustedSync`).
  * With no task, or a claim that isn't yours as that profile, it is an ordinary token: what it writes isn't marked.
- * A local `mu run` on a served board makes its agent's token here too, once it gives the agent a token of its own.
  */
 async function runToken(team: Board, request: Omit<MintRequest, 'run' | 'profile'> & { task: number | null; profile: string }): Promise<{ token: string; record: TokenRecord }> {
   const { task, ...mint } = request
@@ -3631,7 +3631,7 @@ async function runToken(team: Board, request: Omit<MintRequest, 'run' | 'profile
   return team.backend.tokens.create({ ...mint, ...(mine ? { run: { task: task!, epoch: claim.epoch } } : {}) })
 }
 
-/** Whether this `mu run` is inside a cloud runner's sandbox, whose token is already one made for the run. */
+/** Whether this `mu run` says it is inside a cloud runner's sandbox, whose token is then one made for the run. */
 const inCloudRunner = (run: Run) => Boolean(run.io.env.MUSTER_RUNNER) || run.io.env.IS_SANDBOX === '1'
 
 /**
@@ -3642,26 +3642,36 @@ function refuseOwnToken(run: Run, parsed: Parsed, agent: Agent, me: Holder): voi
   if (me.profile === null) throw misuse('agent_token_missing', "On a served board, mu run gives the agent a token made for its run, and that token is held to a profile: name one with --as <name>.", 'Your own token is never passed on to the agent.')
   const yours = run.io.env.MUSTER_TOKEN
   if (!yours) return
-  // As runLocal builds it, with MUSTER_TOKEN already the run's: only another name, or --env MUSTER_TOKEN, could still hold yours.
+  // As runLocal builds it, with MUSTER_TOKEN already the run's: only another name, or --env MUSTER_TOKEN, could still hold yours,
+  // whole or as part of a value. So could the command after `--`.
   const given = agentEnv(agent, { env: { MUSTER_TOKEN: '', ...pairs(list(parsed.flags, 'env'), 'env') }, envAllow: (run.io.env.MUSTER_AGENT_ENV ?? '').split(',').filter((name) => /^[A-Z][A-Z0-9_]*$/.test(name)) })
-  const named = Object.keys(given).find((name) => given[name] === yours)
-  if (named) throw misuse('agent_token_yours', `The agent would be given your own board token as ${named}: mu run gives it a token made for its run instead.`, `Take ${named} out of --env and MUSTER_AGENT_ENV.`)
+  const named = Object.keys(given).find((name) => given[name]!.includes(yours))
+  if (named) throw misuse('agent_token_yours', `The agent would be given your own board token in ${named}: mu run gives it a token made for its run instead.`, `Take it out of ${named}, in --env or MUSTER_AGENT_ENV.`)
+  if (parsed.rest.some((arg) => arg.includes(yours))) throw misuse('agent_token_yours', 'The command after -- holds your own board token: mu run gives the agent a token made for its run instead.', 'Take your token out of the command.')
 }
 
 /**
  * The token a local run's agent gets on a served board in place of yours: made by the board from yours, held to the run's profile
- * and its task's channel, marked as the run's (`runToken`), for a sandbox's routes alone when the agent is sandboxed. It lives a
+ * and its task's channel, marked as the run's at its claim's epoch, for a sandbox's routes alone when the agent is sandboxed. It lives a
  * day at most, as long as the board makes one this way, since the run renews its claim for as long as the agent works; the run
- * revokes it when it ends. A token the board won't make refuses the run: your own is never passed on in its place.
+ * revokes it when it ends. A token the board won't make, or makes without the mark, refuses the run: yours is never passed on.
  */
-async function agentRunToken(run: Run, me: Holder, request: { task: number; channel: string; sandboxed: boolean }): Promise<{ token: string; id: string }> {
+async function agentRunToken(run: Run, me: Holder, request: { task: number; epoch: number; channel: string; sandboxed: boolean }): Promise<{ token: string; id: string }> {
+  const hint = "Your own token is never passed on to the agent. Run with a token that reaches every channel and wasn't made from another, such as one from mu token create on the board's machine."
+  let made: { token: string; record: TokenRecord }
   try {
-    const made = await runToken(run.team, { task: request.task, profile: me.profile!, can: { [request.channel]: ['read', 'post', 'react', 'label'] }, ttl: REMOTE_TTL_MAX, ...(request.sandboxed ? { sandbox: true } : {}) })
-    keepSecret(made.token)
-    return { token: made.token, id: made.record.id }
+    // Asked for as this run, at the epoch of the claim it holds: the board refuses it (`run_not_held`) rather than make it unmarked.
+    made = await run.team.backend.tokens.create({ profile: me.profile!, can: { [request.channel]: ['read', 'post', 'react', 'label'] }, ttl: REMOTE_TTL_MAX, run: { task: request.task, epoch: request.epoch }, ...(request.sandboxed ? { sandbox: true } : {}) })
   } catch (error) {
-    throw new Failure('agent_token_missing', `The board didn't make a token for this run's agent: ${redact(error instanceof Error ? error.message : String(error))}`, { hint: "Your own token is never passed on to the agent. Run with a token that reaches every channel and wasn't made from another, such as one from mu token create on the board's machine." })
+    throw new Failure('agent_token_missing', `The board didn't make a token for this run's agent: ${redact(error instanceof Error ? error.message : String(error))}`, { hint })
   }
+  keepSecret(made.token)
+  // A board that made it without the run's mark, as one older than this `mu` would, gets it back: what the agent wrote wouldn't be held.
+  if (made.record.run?.task !== request.task || made.record.run.epoch !== request.epoch) {
+    await run.team.backend.tokens.revoke({ id: made.record.id }).catch(() => {})
+    throw new Failure('agent_token_missing', "The board made this run's token without the run's mark, so sync wouldn't hold what the agent writes: it was revoked.", { hint: `${hint} The board may be older than this mu: upgrade it.` })
+  }
+  return { token: made.token, id: made.record.id }
 }
 
 async function cloudTask(run: Run, parsed: Parsed, where: string, agent: (typeof AGENTS)[string], held: { claimToken?: string } = {}): Promise<number> {
