@@ -21,6 +21,7 @@ versions are affected.
 - `mu doctor` has a `watchers` check. It reports a watcher whose
   `command([...])` is a confined `mu run` that the installed daemon starts
   in a folder the run refuses, as your home folder is by default.
+
 ### Fixed
 
 - The daemon's worker lock no longer clears the record of a worker that is
