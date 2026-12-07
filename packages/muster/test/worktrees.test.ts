@@ -4,7 +4,7 @@ import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readF
 import { delimiter, dirname, join, sep } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { boardMark, closeTree, commonByShape, defaultRoot, gitFoldersByShape, howToDelete, howToLook, importBranch, listTrees, movedRefs, openTree, planTree, pruneTrees, refsOf, refuseWritableRoot, removeTree, repoOf, rootsWithoutGit, strayGit, treeFolder, unpushed, workspaceRoot } from '../src/runner/worktrees.ts'
-import { board, file } from '../src/index.ts'
+import { board, file, generic, runLocal } from '../src/index.ts'
 import { programFor } from '../src/runner/program.ts'
 import { fold, tables } from '../src/store/fold.ts'
 import { openDb } from '../src/store/sqlite.ts'
@@ -1623,6 +1623,26 @@ describe.skipIf(WINDOWS)("the git muster runs from a worktree outside the reposi
     expect(JSON.parse(alone.stderr.slice(alone.stderr.indexOf('{'))).error).toMatchObject({ reason: 'program_in_tree' })
     expect(ran(join(dir, 'planted.log'))).toEqual([])
     expect((await tasks(dir)).find((task) => String(task.id) === id)).toMatchObject({ state: 'ready' })
+  })
+
+  it("runLocal, called as a library, makes its worktree with no git from the folders it lets the agent write", async () => {
+    const dir = tempDir()
+    const at = repo(dir)
+    const installed = join(dir, 'installed.log')
+    logging(join(dir, 'git-bin'), installed)
+    // A folder the caller lets the agent write, holding a git first on PATH.
+    const writable = join(tempDir(), 'shared')
+    logging(join(writable, 'bin'), join(dir, 'planted.log'))
+    const before = process.env.PATH
+    try {
+      process.env.PATH = [join(writable, 'bin'), join(dir, 'git-bin'), ABSOLUTE_PATH].join(delimiter)
+      const result = await runLocal({ agent: generic('true'), prompt: '', cwd: join(tempDir(), 'wt'), worktree: { repo: at, branch: 'task-1' }, writable: [writable], logDir: join(tempDir(), 'log') }).done
+      expect(result.kind).not.toBe('crash')
+    } finally {
+      process.env.PATH = before
+    }
+    expect(ran(join(dir, 'planted.log'))).toEqual([])
+    expect(ran(installed).filter((line) => line.includes('worktree add'))).toHaveLength(1)
   })
 
   it('mu run --worktree whose worktree git refuses to make gives the task back, ready for the next run', async () => {
