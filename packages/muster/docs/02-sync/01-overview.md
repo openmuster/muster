@@ -191,11 +191,11 @@ an agent's replies to synced threads wait for a person.
   make tokens, gives the agent your token, as before. What it writes isn't
   marked and isn't held, and `mu run` warns of that. A token held to
   channels, as a request to join or `mu token exchange` gives, can't make
-  tokens. A sandboxed run, and a run
-  whose task thread already has untrusted text, is refused instead
-  (`agent_token_needed`). That look is made once, before the agent starts.
-  Untrusted text that comes in while it works doesn't stop it, and the
-  agent still holds your token when it reads that text.
+  tokens. A sandboxed run, and a run whose task thread already has
+  untrusted text, is refused instead (`agent_token_needed`). That look is
+  made once, before the agent starts. Untrusted text that comes in while
+  it works doesn't stop it, and the agent still holds your token when it
+  reads that text.
 - **Inside a cloud runner.** A `mu run` with `MUSTER_RUNNER` set takes its
   token held to channels as the runner's, already made for the run. It
   passes it on with no warning and doesn't look for outside text first.

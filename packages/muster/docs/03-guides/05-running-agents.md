@@ -625,11 +625,14 @@ outside text still locks the instruction files.
 
 **Cloud runners are outside this rule.** A cloud runner's own run keeps
 bypass, because the cloud sandbox is the boundary there. `MUSTER_RUNNER`
-marks it, and `IS_SANDBOX=1` keeps bypass too. Either one skips the whole
-rule: muster reads no thread, so there is no bypass switch, no lock on the
-instruction files and no warning for a command after `--`. Dev containers
-set `IS_SANDBOX=1` as well, so set it only where the container is the
-boundary.
+marks it, and `IS_SANDBOX=1` keeps bypass too. Either one skips this
+rule: there is no bypass switch, no lock on the instruction files and no
+warning for a command after `--`. Dev containers set `IS_SANDBOX=1` as
+well, so set it only where the container is the boundary. Only
+`MUSTER_RUNNER` skips the run's own token on a served board. With
+`IS_SANDBOX=1` alone, a run that would give the agent your token still
+reads the thread, and is refused (`agent_token_needed`) when it holds
+outside text.
 
 ### What is different in a sandboxed run
 
