@@ -67,10 +67,12 @@ Each agent `mu run` starts gets:
   revokes it when the run ends. A schedule the agent set then stops. A
   `--sandbox` run's token also reaches only the routes a sandbox may call.
   This needs `--as <name>` and a token of yours that can make tokens.
-  Without them the agent gets your token, as before, and `mu run` warns
-  that the run's writes aren't marked or held. A token held to channels,
-  as a request to join or `mu token exchange` gives, can't make tokens.
-  `--json` has the same line as `unmarked`. A run is refused, the claim
+  Without them a plain run gives the agent your token, as before, and
+  `mu run` warns that the run's writes aren't marked or held. A token held
+  to channels, as a request to join or `mu token exchange` gives, can't
+  make tokens. `--json` has the same line as `unmarked`. A sandboxed run,
+  and a run whose task thread has outside text, is refused instead
+  (`agent_token_needed`), the claim given back. A run is refused, the claim
   given back, when the board fails to make the token for another reason,
   or makes it without the run's mark (`agent_token_missing`). On a board in
   a file there is no token, and nothing changes.

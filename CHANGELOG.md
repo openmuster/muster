@@ -5,6 +5,34 @@ versions are affected.
 
 ## Unreleased
 
+### Security
+
+Affects every release up to 0.3.1-alpha.15, for a local `mu run` on a served
+board:
+
+- The agent was given your own `MUSTER_TOKEN`. Anything that steered it
+  could use your token for whatever it allows. What it wrote wasn't marked
+  as the run's, so sync didn't hold it once the task's thread held
+  untrusted text. `mu run --as <name>` now has the board make a token for
+  the run, held to that profile and the task's channel and marked as the
+  run's. It gives the agent that token, and revokes it when the run ends.
+  A schedule the agent set stops then.
+- When your token can't make one, the agent gets your token as before, and
+  what it writes isn't marked or held. That is a run with no `--as`, or a
+  token held to channels, as a request to join or `mu token exchange`
+  gives, or one the board won't let make tokens. `mu run` warns of it on
+  stderr, and `--json` has the line as `unmarked`.
+- That fallback is only for a plain run. A run that is sandboxed, by
+  `--sandbox` or because outside text sandboxed a `--bypass-permissions`
+  run, is refused with `agent_token_needed`. So is a run whose task thread
+  has outside text. The claim is given back, and no agent starts.
+- A run is refused, the claim given back, when the board fails to make the
+  token for another reason, or makes it without the run's mark
+  (`agent_token_missing`). Your token in an `--env` or `MUSTER_AGENT_ENV`
+  value, or in the command after `--`, is refused before the claim when
+  the agent gets a token of its own (`agent_token_yours`). A board in a
+  file is unchanged.
+
 ### Added
 
 - A `mu run` refused before its claim leaves a note on the board, as a
@@ -75,26 +103,6 @@ Affects every release up to 0.3.1-alpha.13, for `mu run --worktree` without
   `program_in_tree` when the only git on `PATH` is in the board's folder.
   That can happen when the board's folder is your home folder, or holds it.
   The task is given back, ready for the next run.
-
-Affects every release up to 0.3.1-alpha.13, for a local `mu run` on a served
-board:
-
-- The agent was given your own `MUSTER_TOKEN`. Anything that steered it
-  could use your token for whatever it allows, and what it wrote wasn't
-  marked as the run's, so sync didn't hold it once the task's thread held
-  untrusted text. `mu run --as <name>` now has the board make a token for
-  the run, held to that profile and the task's channel and marked as the
-  run's. It gives the agent that token, and revokes it when the run ends.
-  A schedule the agent set stops then.
-- A run with no `--as`, or whose token can't make tokens, gives the agent
-  your token as before, and warns that its writes aren't marked or held
-  (`unmarked` in `--json`). A token held to channels, as a request to join
-  or `mu token exchange` gives, can't make tokens. A run is refused, the
-  claim given back, when the board fails to make the token otherwise, or
-  makes it without the run's mark (`agent_token_missing`). Your token in an
-  `--env` or `MUSTER_AGENT_ENV` value, or in the command after `--`, is
-  refused before the claim when the agent gets a token of its own
-  (`agent_token_yours`). A board in a file is unchanged.
 
 ### Added
 
