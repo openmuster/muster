@@ -42,8 +42,10 @@ export type Context = {
   env: NodeJS.ProcessEnv
   /** The daemon's service for a board: its name and its restart guard, as `mu daemon` works them out. */
   service: (module: Board | null) => { name: string; path: string }
-  /** Why a confined agent's `mu run` started in `folder` is refused before its claim, as the run judges it; undefined when it isn't. */
-  refuses: (folder: string) => Failure | undefined
+  /** Why a confined agent's `mu run` started in `folder` is refused before its claim, as the run judges it with `env`'s config folder. */
+  refuses: (folder: string, env?: NodeJS.ProcessEnv) => Failure | undefined
+  /** Whether a watcher's words, started in `folder`, are a `mu run` the run refuses there, as the run judges it; or can't be judged. */
+  judgeWatcher: (words: readonly string[] | null, folder: string, env: NodeJS.ProcessEnv) => { judged: false } | { judged: true; refused?: Failure }
 }
 
 type Shared = Context & { open: () => Board; who: () => Promise<Awaited<ReturnType<Board['whoami']>>>; found: () => Promise<Found> }
@@ -274,9 +276,10 @@ const daemon: Check = async (context) => {
 }
 
 /**
- * Where the installed daemon starts its watchers' commands, judged as a confined `mu run` judges its working folder: one that holds
- * muster's config folder, as the home folder does by default, refuses every such run before its claim, and only the daemon's log
- * says so. A daemon that isn't installed starts them wherever `mu daemon run` runs, which isn't judged.
+ * Where the installed daemon starts its watchers' commands, judged as a confined `mu run` judges its working folder, with the config
+ * folder the daemon's own service gives it. A watcher whose `command([...])` is such a run, with no `--cwd` elsewhere, is refused
+ * there before its claim on every wake, and only the daemon's log says so: a problem. What a function or a shell runs can't be
+ * read, so it is said, and is no problem. A daemon that isn't installed starts them wherever `mu daemon run` runs: not judged.
  */
 const watchers: Check = async (context) => {
   const found = await context.found()
@@ -285,15 +288,34 @@ const watchers: Check = async (context) => {
   if ('elsewhere' in found) return ok('watchers', `${found.module.path} runs with its project's own muster: run that install's mu doctor`)
   if (!found.team.watchers.length) return ok('watchers', `${found.module.path} declares no watchers`)
   const manager = managerFor(context.env)
-  const folder = manager ? services[manager].startsIn(context.service(found.team).name, context.env.HOME ?? homedir(), context.env.XDG_CONFIG_HOME) : undefined
-  if (folder === undefined) return ok('watchers', 'the daemon is not installed: mu daemon run starts them in the folder it runs in')
-  const refused = context.refuses(folder)
-  if (!refused) return ok('watchers', `the daemon starts them in ${folder}, where a confined mu run isn't refused`)
-  return problem(
-    'watchers',
-    `the daemon starts them in ${folder}, where a confined mu run is refused (${refused.reason}): ${refused.message}`,
-    "run mu daemon install again from the project's own folder, which the daemon then starts its watchers in, or give each mu run they start --cwd <project>",
-  )
+  const name = context.service(found.team).name
+  let loaded = false
+  try {
+    loaded = manager !== null && typeof process.getuid === 'function' && services[manager].loaded(name)
+  } catch {
+    // No service manager to ask.
+  }
+  // As the daemon check says: a service file that isn't loaded starts nothing.
+  const starts = loaded ? services[manager!].startsIn(name, context.env.HOME ?? homedir(), context.env.XDG_CONFIG_HOME) : undefined
+  if (starts === undefined) return ok('watchers', 'the daemon is not installed: mu daemon run starts them in the folder it runs in')
+  // Judged with the daemon's config folder: the one its service names, or else the default, whatever this shell's says.
+  const env = { ...context.env }
+  delete env.MUSTER_CONFIG
+  if (starts.config !== undefined) env.MUSTER_CONFIG = starts.config
+  const judged = found.team.watchers.map((watcher) => ({ name: watcher.name, ...context.judgeWatcher(watcher.runs, starts.folder, env) }))
+  const refused = judged.filter((each) => each.judged && each.refused)
+  const first = refused[0] && 'refused' in refused[0] ? refused[0].refused : undefined
+  if (first) {
+    return problem(
+      'watchers',
+      `the daemon starts them in ${starts.folder}, and ${refused.map((each) => each.name).join(', ')} start${refused.length === 1 ? 's' : ''} a confined mu run there, which is refused (${first.reason}): ${first.message}`,
+      "give that mu run --cwd <project>, or run mu daemon install again from the project's own folder, which the daemon then starts its watchers in",
+    )
+  }
+  const unread = judged.filter((each) => !each.judged).map((each) => each.name)
+  const bare = context.refuses(starts.folder, env)
+  if (unread.length && bare) return ok('watchers', `the daemon starts them in ${starts.folder}, where a confined mu run without --cwd is refused (${bare.reason}); what ${unread.join(', ')} run${unread.length === 1 ? 's' : ''} can't be read here`)
+  return ok('watchers', `the daemon starts them in ${starts.folder}, and no mu run they start is refused there`)
 }
 
 /** How far back the hops check looks, in events and in time: a loop stopped long ago is not one to fix now. */

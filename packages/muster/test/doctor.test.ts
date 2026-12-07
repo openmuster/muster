@@ -316,40 +316,64 @@ export default board({
   })
 
   // The stand-in systemctl is a #!/bin/sh script, which Windows can't run by its path; nor is there systemd or launchd.
-  it.skipIf(WINDOWS)('warns when the daemon starts its watchers in the home folder, where a confined mu run is refused, and not otherwise', async () => {
+  it.skipIf(WINDOWS)("warns when the daemon starts a watcher's confined mu run in the home folder, where it is refused, and not once it has --cwd or starts elsewhere", async () => {
     const dir = tempDir()
     await cli(dir, ['post', 'dev', 'hello'])
     const module = join(dir, 'board.ts')
-    writeFileSync(module, `import { board } from '@openmuster/muster'\nexport default board({ watch: { runner: { tail: { channel: 'work' }, run: async () => {} } } })\n`)
+    const watching = (run: string) => writeFileSync(module, `import { board, command } from '@openmuster/muster'\nexport default board({ watch: { runner: { tail: { channel: 'work' }, run: ${run} } } })\n`)
     const systemctl = join(dir, 'systemctl')
     writeFileSync(systemctl, '#!/bin/sh\nexit 0\n', { mode: 0o755 })
     const project = join(dir, 'web')
     mkdirSync(project)
-    // The config folder where it is by default, in the home folder: `cli` makes the test's folder the home folder.
     // The folder mu daemon install records is the one it runs in, as the system gives it: links resolved.
     const home = realpathSync(dir)
-    const managers = [{ MUSTER_SYSTEMCTL: systemctl }, { MUSTER_LAUNCHCTL: '/usr/bin/true' }]
-    for (const manager of managers) {
+    const refusal = `The working folder ${home} holds muster's config folder ${join(dir, '.config', 'muster')}, which a confined agent may then write, and muster runs or trusts what it holds outside the agent's sandbox.`
+    // The config folder where it is by default, in the home folder: `cli` makes the test's folder the home folder.
+    for (const manager of [{ MUSTER_SYSTEMCTL: systemctl }, { MUSTER_LAUNCHCTL: '/usr/bin/true' }]) {
       const env = { ...manager, MUSTER_MODULE: module, MUSTER_CONFIG: undefined }
-      const watchers = async () => {
-        const ran = await cli(dir, ['doctor', '--json'], { env })
+      const watchers = async (extra: Record<string, string | undefined> = {}) => {
+        const ran = await cli(dir, ['doctor', '--json'], { env: { ...env, ...extra } })
         return named((JSON.parse(ran.stdout) as { checks: Check[] }).checks, 'watchers')
       }
+      watching(`command(['mu', 'run', '--ready', 'work', '--agent', 'codex'])`)
       // Not installed: mu daemon run starts them wherever it is run, which isn't judged.
       expect(await watchers()).toMatchObject({ ok: true, detail: expect.stringContaining('not installed') })
-      // Installed from the home folder, the daemon starts its watchers there, and a confined mu run there is refused.
+      // Installed from the home folder, the daemon starts its watcher's mu run there, and a confined mu run there is refused.
       expect((await cli(dir, ['daemon', 'install'], { env, cwd: dir })).code).toBe(0)
       expect(await watchers()).toEqual({
         name: 'watchers',
         ok: false,
-        detail: `the daemon starts them in ${home}, where a confined mu run is refused (cwd_holds_config): The working folder ${home} holds muster's config folder ${join(dir, '.config', 'muster')}, which a confined agent may then write, and muster runs or trusts what it holds outside the agent's sandbox.`,
-        fix: "run mu daemon install again from the project's own folder, which the daemon then starts its watchers in, or give each mu run they start --cwd <project>",
+        detail: `the daemon starts them in ${home}, and runner starts a confined mu run there, which is refused (cwd_holds_config): ${refusal}`,
+        fix: "give that mu run --cwd <project>, or run mu daemon install again from the project's own folder, which the daemon then starts its watchers in",
       })
+      // The fix it gives: --cwd <project> clears it, from the same folder.
+      watching(`command(['mu', 'run', '--ready', 'work', '--agent', 'codex', '--cwd', ${JSON.stringify(project)}])`)
+      expect(await watchers()).toEqual({ name: 'watchers', ok: true, detail: `the daemon starts them in ${home}, and no mu run they start is refused there` })
+      // So does a run that isn't confined, and a mu that isn't mu run.
+      watching(`command(['mu', 'run', '--ready', 'work', '--agent', 'codex', '--bypass-permissions'])`)
+      expect(await watchers()).toMatchObject({ ok: true })
+      watching(`command(['mu', 'post', 'work', 'woken'])`)
+      expect(await watchers()).toMatchObject({ ok: true })
+      // What a function runs can't be read: said, and no problem.
+      watching('async () => {}')
+      expect(await watchers()).toEqual({ name: 'watchers', ok: true, detail: `the daemon starts them in ${home}, where a confined mu run without --cwd is refused (cwd_holds_config); what runner runs can't be read here` })
       // Installed from the project's folder, it starts them there, which is fine.
+      watching(`command(['mu', 'run', '--ready', 'work', '--agent', 'codex'])`)
       expect((await cli(dir, ['daemon', 'install'], { env, cwd: project })).code).toBe(0)
-      expect(await watchers()).toEqual({ name: 'watchers', ok: true, detail: `the daemon starts them in ${realpathSync(project)}, where a confined mu run isn't refused` })
+      expect(await watchers()).toEqual({ name: 'watchers', ok: true, detail: `the daemon starts them in ${realpathSync(project)}, and no mu run they start is refused there` })
+      // Judged with the config folder the daemon's service gives it, not this shell's: one outside home, recorded at install.
+      const elsewhere = join(tempDir(), 'config')
+      expect((await cli(dir, ['daemon', 'install'], { env: { ...env, MUSTER_CONFIG: elsewhere }, cwd: dir })).code).toBe(0)
+      expect(await watchers()).toMatchObject({ ok: true, detail: `the daemon starts them in ${home}, and no mu run they start is refused there` })
       expect((await cli(dir, ['daemon', 'uninstall'], { env })).code).toBe(0)
     }
+    // A service file that isn't loaded starts nothing, as the daemon check says.
+    const off = join(dir, 'systemctl-off')
+    writeFileSync(off, '#!/bin/sh\ncase "$2" in is-enabled) exit 1;; esac\nexit 0\n', { mode: 0o755 })
+    const unloaded = { MUSTER_SYSTEMCTL: off, MUSTER_MODULE: module, MUSTER_CONFIG: undefined }
+    expect((await cli(dir, ['daemon', 'install'], { env: unloaded, cwd: dir })).code).toBe(0)
+    const quiet = await cli(dir, ['doctor', '--json'], { env: unloaded })
+    expect(named((JSON.parse(quiet.stdout) as { checks: Check[] }).checks, 'watchers')).toMatchObject({ ok: true, detail: expect.stringContaining('not installed') })
     // A module with no watchers has nothing to warn of, wherever the daemon starts.
     writeFileSync(module, `import { board } from '@openmuster/muster'\nexport default board()\n`)
     const env = { MUSTER_SYSTEMCTL: systemctl, MUSTER_MODULE: module, MUSTER_CONFIG: undefined }

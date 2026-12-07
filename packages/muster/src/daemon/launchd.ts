@@ -51,18 +51,20 @@ ${options.cwd ? `  <key>WorkingDirectory</key>\n  <string>${xml(options.cwd)}</s
 }
 
 /**
- * The folder the installed LaunchAgent starts the daemon in, and so its watchers' commands: its `WorkingDirectory`, or `/`, where
- * launchd starts a job that names none. Undefined when none is installed.
+ * Where the installed LaunchAgent starts the daemon, and so its watchers' commands: its `WorkingDirectory`, or `/`, where launchd
+ * starts a job that names none. With the `MUSTER_CONFIG` it gives the daemon, when it gives one. Undefined when none is installed.
  */
-export function startsIn(board: string, home = homedir()): string | undefined {
+export function startsIn(board: string, home = homedir()): { folder: string; config?: string } | undefined {
   let text: string
   try {
     text = readFileSync(plistPath(board, home), 'utf8')
   } catch {
     return undefined
   }
+  const unxml = (value: string) => value.replaceAll('&lt;', '<').replaceAll('&gt;', '>').replaceAll('&amp;', '&')
   const named = /<key>WorkingDirectory<\/key>\s*<string>([^<]*)<\/string>/.exec(text)?.[1]
-  return named === undefined ? '/' : named.replaceAll('&lt;', '<').replaceAll('&gt;', '>').replaceAll('&amp;', '&')
+  const config = /<key>MUSTER_CONFIG<\/key>\s*<string>([^<]*)<\/string>/.exec(text)?.[1]
+  return { folder: named === undefined ? '/' : unxml(named), ...(config === undefined ? {} : { config: unxml(config) }) }
 }
 
 const launchctl = (args: string[]) => execFileSync(process.env.MUSTER_LAUNCHCTL ?? 'launchctl', args, { stdio: ['ignore', 'pipe', 'pipe'], encoding: 'utf8' })

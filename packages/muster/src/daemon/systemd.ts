@@ -110,10 +110,11 @@ export function uninstall(options: { board: string; home?: string; xdg?: string 
 }
 
 /**
- * The folder the installed unit starts the daemon in, and so its watchers' commands: its `WorkingDirectory=`, or the home folder,
- * where a user's systemd starts a unit that names none. Undefined when none is installed.
+ * Where the installed unit starts the daemon, and so its watchers' commands: its `WorkingDirectory=`, or the home folder, where a
+ * user's systemd starts a unit that names none. With the `MUSTER_CONFIG` it gives the daemon, when it gives one. Undefined when
+ * none is installed.
  */
-export function startsIn(board: string, home = homedir(), xdg?: string): string | undefined {
+export function startsIn(board: string, home = homedir(), xdg?: string): { folder: string; config?: string } | undefined {
   let text: string
   try {
     text = readFileSync(unitPath(board, home, xdg), 'utf8')
@@ -121,7 +122,10 @@ export function startsIn(board: string, home = homedir(), xdg?: string): string 
     return undefined
   }
   const named = /^WorkingDirectory=(.*)$/m.exec(text)?.[1]
-  return named === undefined ? home : named.replaceAll('%%', '%')
+  // As `quoted` wrote it: C-style escapes inside the quotes, and `%` doubled.
+  const config = /^Environment="MUSTER_CONFIG=((?:[^"\\]|\\.)*)"$/m.exec(text)?.[1]
+  const unquoted = config?.replace(/\\(.)/g, (_, char: string) => (char === 'n' ? '\n' : char)).replaceAll('%%', '%')
+  return { folder: named === undefined ? home : named.replaceAll('%%', '%'), ...(unquoted === undefined ? {} : { config: unquoted }) }
 }
 
 /** Starts the unit now: a clean exit leaves it stopped, so this is how it is tried again. */
