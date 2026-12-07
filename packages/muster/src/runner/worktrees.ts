@@ -45,10 +45,10 @@ const gitEnv = (extra: Record<string, string> = {}) => ({
  * of a bare repository, isn't the repository's own folder, and tools such as npx, direnv and mise put its `node_modules/.bin`
  * first on PATH. The folder `mu` runs in is let go when it is your home folder, or one that holds it, such as `/`: it may hold
  * the git you installed, or every git, and `mu run` confines no agent there while it holds muster's config folder
- * (`cwd_holds_config`). Only when it is seen to hold it: a home folder that can't be judged lets nothing go. A `HOME` inside a
- * folder a confined agent may write, such as `/tmp` in a container, lets that folder go too: the agent could write your
- * shell's startup files there already. `pushBundle` finds its git here too: it runs with the GitHub token in its environment.
- * See program.ts.
+ * (`cwd_holds_config`). Only when it is seen to hold it: a home folder that can't be judged lets nothing go, nor does an empty or
+ * relative `HOME` (`runFolder`). A `HOME` inside a folder a confined agent may write, such as `/tmp` in a container, lets
+ * that folder go too: the agent could write your shell's startup files there already. `pushBundle` finds its git here too: it
+ * runs with the GitHub token in its environment. See program.ts.
  */
 export const gitIn = (within: string[]) => {
   const found = programFor('git', [...within, ...runFolder()])

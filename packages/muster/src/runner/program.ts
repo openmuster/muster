@@ -222,6 +222,9 @@ export function programFor(bin: string, within: string[], options: { setting?: s
  * The folder this process runs in, as one to pass over when muster looks a program up: a confined agent may have worked
  * there, and tools such as npx, direnv and mise put its `node_modules/.bin` first on PATH. None when it is your home folder,
  * or one that holds it, such as `/`: it may hold the programs you installed. Only when it is seen to hold it: a home folder
- * that can't be judged lets nothing go.
+ * that can't be judged lets nothing go, nor does a `HOME` that is empty or relative, which would be read against this folder.
  */
-export const runFolder = (): string[] => [process.cwd()].filter((folder) => judge(folder, homedir()) !== 'held')
+export const runFolder = (): string[] => {
+  const home = homedir()
+  return [process.cwd()].filter((folder) => !(isAbsolute(home) && judge(folder, home) === 'held'))
+}

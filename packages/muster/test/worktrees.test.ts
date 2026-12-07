@@ -1253,7 +1253,16 @@ describe.skipIf(WINDOWS)("the git muster runs from a worktree outside the reposi
     }
   })
 
-  it("lets no folder go when your home folder can't be judged: mu worktrees --cwd <repo> started in the worktree passes over its git", async () => {
+  /** HOMEs that say nothing of where your home folder is: none of them lets the folder mu runs in go. */
+  const unseen: Array<[string, (dir: string) => string]> = [
+    // A `..` after a part that isn't there: no one can say where it leads, so it isn't taken to hold the worktree.
+    ["your home folder can't be judged", (dir) => [dir, 'gone', '..'].join(sep)],
+    // Each would be read against the folder mu runs in, and so be inside it.
+    ['HOME is empty', () => ''],
+    ['HOME is `.`', () => '.'],
+    ['HOME is relative', () => join('node_modules', 'home')],
+  ]
+  it.each(unseen)('lets no folder go when %s: mu worktrees --cwd <repo> started in the worktree passes over its git', async (_, home) => {
     const dir = tempDir()
     const own = repo(dir)
     const worktree = join(dir, 'web-feature')
@@ -1262,8 +1271,7 @@ describe.skipIf(WINDOWS)("the git muster runs from a worktree outside the reposi
     const installed = join(dir, 'installed.log')
     logging(join(worktree, 'node_modules', '.bin'), planted)
     logging(join(dir, 'git-bin'), installed)
-    // A `..` after a part that isn't there: no one can say where it leads, so it isn't taken to hold the worktree.
-    const env = { HOME: [dir, 'gone', '..'].join(sep), PATH: [join(worktree, 'node_modules', '.bin'), join(dir, 'git-bin'), fakes(dir).PATH].join(delimiter) }
+    const env = { HOME: home(dir), PATH: [join(worktree, 'node_modules', '.bin'), join(dir, 'git-bin'), fakes(dir).PATH].join(delimiter) }
     // --cwd names the repository, so only the home rule decides whether the folder mu runs in, the worktree, is passed over.
     const listed = await cli(dir, ['worktrees', '--json', '--cwd', own], { env, cwd: worktree })
     expect(listed.code, listed.stderr).toBe(0)
