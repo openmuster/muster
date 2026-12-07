@@ -34,6 +34,14 @@ versions are affected.
   person. Turn it off in the board module with
   `board({ sync, holdUntrustedSync: false })`. The store moves to version
   18. A workflow run's summary carries the label `workflow.summary`.
+### Fixed
+
+- The daemon's worker lock no longer clears the record of a worker that is
+  still running when it can't read that worker's start time. That happens
+  when `ps` is missing, or when the only `ps` is one muster passes over.
+  The lock cleared such a record, and a second worker could start beside
+  the first. It now keeps the record as held, and clears it only when the
+  process has ended or its start time is read and differs.
 
 ## 0.3.1-alpha.13
 
