@@ -115,6 +115,34 @@ Each agent `mu run` starts gets:
   `--task-worktree`, the agent works in the task's clone, so the folder the
   clones go in is judged instead of `--cwd`.
 
+## When a watcher starts a run that is refused
+
+A refusal before the claim stops `mu run` with exit code 2, and no task is
+claimed. When you run it yourself, you read the error. When a watcher or a
+workflow under `mu daemon` starts it, the error goes to the daemon's log
+only. So `mu run` also leaves a note on the board:
+
+- With a task's ID, it replies on that task's thread.
+- With `--ready <channel>`, it posts in that channel.
+
+It does this for `path_relative`, `board_folder_unsafe`, `program_in_tree`,
+`cwd_holds_config` and `sandbox_unavailable`. The note gives the reason and
+a fixed hint, never a path: the error names this machine's folders, and a
+thread may be synced elsewhere. Run the same `mu run` yourself to see them.
+
+The note has the label `refused=<reason>`. `mu run` posts one per
+reason and task or channel in 24 hours, so a watcher that wakes the run
+again adds no more. It writes as the run's board does, without a claim: on
+a board in a file as you, and over HTTP with the run's token. When the note
+can't be posted, the run is refused with the same error.
+
+The daemon starts its watchers' commands in the folder you ran
+`mu daemon install` from. Your home folder holds muster's config folder by
+default, so from there every confined `mu run` they start without `--cwd`
+is refused with `cwd_holds_config`. `mu doctor` reports this in its
+`watchers` check. Install the daemon again from the project's own folder,
+or give each `mu run` the watchers start `--cwd <project>`.
+
 ## How it ends
 
 What happens to the task depends on how the agent ends:

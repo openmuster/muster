@@ -3,6 +3,21 @@
 What changed for people who use muster, newest first. Security fixes say which
 versions are affected.
 
+## Unreleased
+
+### Added
+
+- A `mu run` refused before its claim leaves a note on the board, as a
+  watcher or workflow under `mu daemon` sends its error only to the daemon's
+  log. That is `path_relative`, `board_folder_unsafe`, `program_in_tree`,
+  `cwd_holds_config` or `sandbox_unavailable`. The note replies on the task
+  the run names, or posts in the `--ready` channel. It gives the reason and
+  a fixed hint, never a path, and is posted once in 24 hours per reason and
+  task or channel. When it can't be posted, the error is the same.
+- `mu doctor` has a `watchers` check. It reports when the installed daemon
+  starts its watchers in a folder where a confined `mu run` is refused, as
+  your home folder is by default.
+
 ## 0.3.1-alpha.13
 
 ### Security
