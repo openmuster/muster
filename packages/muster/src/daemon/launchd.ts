@@ -50,14 +50,14 @@ ${options.cwd ? `  <key>WorkingDirectory</key>\n  <string>${xml(options.cwd)}</s
 `
 }
 
+/** The variables that say where muster's config folder is. */
+const CONFIG_ENV = ['MUSTER_CONFIG', 'XDG_CONFIG_HOME']
+
 /**
  * Where the installed LaunchAgent starts the daemon, and so its watchers' commands: its `WorkingDirectory`, or `/`, where launchd
  * starts a job that names none. With the variables that place the config folder it gives the daemon (`CONFIG_ENV`). Undefined when
  * none is installed.
  */
-/** The variables that say where muster's config folder is. */
-const CONFIG_ENV = ['MUSTER_CONFIG', 'XDG_CONFIG_HOME']
-
 export function startsIn(board: string, home = homedir()): { folder: string; env: Record<string, string> } | undefined {
   let text: string
   try {
