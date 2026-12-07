@@ -57,15 +57,19 @@ Each agent `mu run` starts gets:
   needs, the board's variables, and what you pass with `--env K=V`. Secrets in
   your shell don't reach it by accident.
 - **On a served board, a token of its own:** `mu run` has the board make a
-  token for the run from yours, and gives the agent that token as
-  `MUSTER_TOKEN` in place of yours. The token is held to the run's
+  token for the run from yours, and sets the agent's `MUSTER_TOKEN` to it
+  rather than to yours. The token is held to the run's
   [profile](../01-concepts/06-actors.md) and the task's channel, and is
   marked as the run's. Sync holds what it writes once the task's thread held
   untrusted text (see
   [Writes a run makes after reading outside text](../02-sync/01-overview.md#writes-a-run-makes-after-reading-outside-text)).
-  It lives a day at most, never longer than your own token, and `mu run`
-  revokes it when the run ends. A schedule the agent set then stops. A
+  It lives a day at most, or as long as `--timeout` lets the run go on,
+  never longer than your own token. `mu run` revokes it when the run ends,
+  and says so if the board didn't. A schedule the agent set then stops. A
   `--sandbox` run's token also reaches only the routes a sandbox may call.
+  Only `--sandbox` keeps the agent from your token. Without it the agent
+  runs as you, and can still read your token from `mu run`'s own
+  environment, or from any file of yours that holds it.
   This needs `--as <name>` and a token of yours that can make tokens.
   Without them a plain run gives the agent your token, as before, and
   `mu run` warns that the run's writes aren't marked or held. A token held

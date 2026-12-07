@@ -10,13 +10,18 @@ versions are affected.
 Affects every release up to 0.3.1-alpha.15, for a local `mu run` on a served
 board:
 
-- The agent was given your own `MUSTER_TOKEN`. Anything that steered it
-  could use your token for whatever it allows. What it wrote wasn't marked
-  as the run's, so sync didn't hold it once the task's thread held
+- The agent was given your own `MUSTER_TOKEN`, and what it wrote wasn't
+  marked as the run's. So sync didn't hold it once the task's thread held
   untrusted text. `mu run --as <name>` now has the board make a token for
   the run, held to that profile and the task's channel and marked as the
-  run's. It gives the agent that token, and revokes it when the run ends.
-  A schedule the agent set stops then.
+  run's. The agent's environment has that token, not yours, and what it
+  writes is held. `mu run` revokes the token when the run ends, and a
+  schedule the agent set stops then. With `--timeout`, the token lives
+  only as long as the run can. Closing the terminal now stops a run as
+  `SIGTERM` does, so the token is revoked then too.
+- Only `--sandbox` keeps the agent from your token. Without it the agent
+  runs as you, so it can still read your token from `mu run`'s own
+  environment, or from any file of yours that holds it.
 - When your token can't make one, the agent gets your token as before, and
   what it writes isn't marked or held. That is a run with no `--as`, or a
   token held to channels, as a request to join or `mu token exchange`
