@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { chmodSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { refusedProgram, systemProgram } from '../runner/program.ts'
@@ -49,6 +49,31 @@ ${options.cwd ? `  <key>WorkingDirectory</key>\n  <string>${xml(options.cwd)}</s
 </dict>
 </plist>
 `
+}
+
+/** The variables that say where muster's config folder is. */
+const CONFIG_ENV = ['MUSTER_CONFIG', 'XDG_CONFIG_HOME']
+
+/**
+ * Where the installed LaunchAgent starts the daemon, and so its watchers' commands: its `WorkingDirectory`, or `/`, where launchd
+ * starts a job that names none. With the variables that place the config folder it gives the daemon (`CONFIG_ENV`). Undefined when
+ * none is installed.
+ */
+export function startsIn(board: string, home = homedir()): { folder: string; env: Record<string, string> } | undefined {
+  let text: string
+  try {
+    text = readFileSync(plistPath(board, home), 'utf8')
+  } catch {
+    return undefined
+  }
+  const unxml = (value: string) => value.replaceAll('&lt;', '<').replaceAll('&gt;', '>').replaceAll('&amp;', '&')
+  const named = /<key>WorkingDirectory<\/key>\s*<string>([^<]*)<\/string>/.exec(text)?.[1]
+  const env: Record<string, string> = {}
+  for (const name of CONFIG_ENV) {
+    const value = new RegExp(`<key>${name}</key>\\s*<string>([^<]*)</string>`).exec(text)?.[1]
+    if (value !== undefined) env[name] = unxml(value)
+  }
+  return { folder: named === undefined ? '/' : unxml(named), env }
 }
 
 /** launchctl by its absolute path, or the one `MUSTER_LAUNCHCTL` names: never one in the folder `mu` runs in (see `systemProgram`). */
