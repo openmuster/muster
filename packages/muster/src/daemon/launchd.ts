@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process'
 import { chmodSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
+import { refusedProgram, systemProgram } from '../runner/program.ts'
 
 export const label = (board: string) => `dev.muster.daemon.${board}`
 export const plistPath = (board: string, home = homedir()) => join(home, 'Library', 'LaunchAgents', `${label(board)}.plist`)
@@ -50,9 +51,12 @@ ${options.cwd ? `  <key>WorkingDirectory</key>\n  <string>${xml(options.cwd)}</s
 `
 }
 
-const launchctl = (args: string[]) => execFileSync(process.env.MUSTER_LAUNCHCTL ?? 'launchctl', args, { stdio: ['ignore', 'pipe', 'pipe'], encoding: 'utf8' })
+/** launchctl by its absolute path, or the one `MUSTER_LAUNCHCTL` names: never one in the folder `mu` runs in (see `systemProgram`). */
+const launchctl = (args: string[]) => execFileSync(systemProgram('launchctl', 'MUSTER_LAUNCHCTL'), args, { stdio: ['ignore', 'pipe', 'pipe'], encoding: 'utf8' })
 
 export function install(options: { board: string; program: string[]; dir?: string; log: string; home?: string; uid?: number; env?: Record<string, string>; cwd?: string }): string {
+  // Found before anything is written: a plist left loaded at the next login would run the daemon all the same.
+  systemProgram('launchctl', 'MUSTER_LAUNCHCTL')
   const path = plistPath(options.board, options.home)
   mkdirSync(dirname(path), { recursive: true })
   mkdirSync(dirname(options.log), { recursive: true, mode: 0o700 })
@@ -74,7 +78,9 @@ export function uninstall(options: { board: string; home?: string; uid?: number 
   let wasLoaded = true
   try {
     launchctl(['bootout', `gui/${options.uid ?? process.getuid!()}/${label(options.board)}`])
-  } catch {
+  } catch (error) {
+    // Refused before the plist goes: removed while still loaded, the daemon would run on, and nothing would say so.
+    if (refusedProgram(error)) throw error
     wasLoaded = false
   }
   rmSync(path, { force: true })
@@ -90,7 +96,9 @@ export function loaded(board: string, uid = process.getuid!()): boolean {
   try {
     launchctl(['print', `gui/${uid}/${label(board)}`])
     return true
-  } catch {
+  } catch (error) {
+    // A launchctl muster won't run says nothing of the service: that is said, not taken for "not loaded".
+    if (refusedProgram(error)) throw error
     return false
   }
 }

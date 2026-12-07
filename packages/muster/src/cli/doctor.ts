@@ -11,7 +11,7 @@ import { ROOT, type Board } from '../handle.ts'
 import { hopsText, WAKE_REFUSED } from '../model.ts'
 import { AGENTS } from '../runner/agents.ts'
 import { bare } from '../runner/cloud.ts'
-import { findProgram } from '../runner/program.ts'
+import { findProgram, refusedProgram } from '../runner/program.ts'
 import { sandboxSupport } from '../runner/sandbox.ts'
 import { MIN_SECRET } from '../serve/inbound.ts'
 import { loadOidc, oidcPath } from '../serve/oidc.ts'
@@ -264,8 +264,9 @@ const daemon: Check = async (context) => {
   let installed = false
   try {
     installed = typeof process.getuid === 'function' && services[manager].loaded(service.name)
-  } catch {
-    // No service manager to ask.
+  } catch (error) {
+    // One muster won't run is said, with why; no service manager to ask is "not installed".
+    if (refusedProgram(error)) return problem('daemon', error.message, error.hint ?? 'Run mu doctor from another folder.')
   }
   return ok('daemon', installed ? `${services[manager].label(service.name)} ${manager === 'systemd' ? 'enabled' : 'loaded'}` : 'not installed: mu daemon run runs it here, mu daemon install at login')
 }

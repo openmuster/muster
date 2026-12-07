@@ -118,7 +118,8 @@ export function runLocal(request: RunRequest): { pid: number; done: Promise<RunR
   const sandboxed = request.permissionMode === 'sandboxed'
   if (sandboxed && !request.agent.sandboxes) throw new Failure('sandbox_unsupported', `${request.agent.name} can't run sandboxed: muster only knows how to confine Claude Code and Codex.`, { hint: 'Run it with the default permissions, or pick one of those agents.' })
   if (sandboxed && !request.sandbox) throw new Failure('sandbox_unsupported', 'A sandboxed run needs a sandbox plan.')
-  if (request.worktree) ensureWorktree(request.cwd, request.worktree)
+  // `mu run` makes it before this (`how.folders`); a caller that didn't gets one made passing over the folders the agent may write.
+  if (request.worktree) ensureWorktree(request.cwd, request.worktree, request.writable)
   if (request.keepLogsMs !== undefined) pruneLogs(dirname(request.logDir), request.keepLogsMs, (request.now ?? Date.now)())
   // A log is everything the agent printed, and so everything it read: its owner's alone, whatever the folder above allows.
   mkdirSync(request.logDir, { recursive: true, mode: 0o700 })
