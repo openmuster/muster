@@ -265,7 +265,8 @@ describe.skipIf(!process.env.SANDBOX_TEST_CLAUDE || WINDOWS)('mu run --sandbox w
       expect(new URL(board.MUSTER_URL).hostname).toBe('127.0.0.1')
       const id = await created(h, board)
       // The agent's mu goes through the sandbox's proxy to the board, and settles the task with the claim muster keeps for it.
-      const out = await sandboxed(h, id, [bash(`mu reply ${id} 'from inside the sandbox'`)], { env: board })
+      // As a profile: a sandboxed run on a served board gives its agent a run's token, which needs one.
+      const out = await sandboxed(h, id, [bash(`mu reply ${id} 'from inside the sandbox'`)], { env: board, flags: ['--as', 'claude'] })
       through(out, 1)
       expect(await stateOf(h, id, board)).toBe('completed')
       const thread = JSON.parse((await cli(h.dir, ['read', String(id), '--json'], { env: board })).stdout) as { replies: { text: string }[] }

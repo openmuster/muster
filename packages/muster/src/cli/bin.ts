@@ -12,10 +12,19 @@ if (process.env.MUSTER_SANDBOXED === '1') {
 
 const stop = new AbortController()
 for (const signal of ['SIGINT', 'SIGTERM'] as const) process.on(signal, () => stop.abort(signal))
+// For `mu run`, a closed terminal or a dropped SSH session is a stop too, as SIGTERM: the run then stops its agent, gives its task
+// back and revokes the token it made, rather than die with them unsettled. Every other command keeps SIGHUP's default and dies by
+// it, so a supervisor still restarts `mu daemon run` and `mu serve`, and the daemon's guard counts it as a crash.
+if (process.argv[2] === 'run') process.on('SIGHUP', () => stop.abort('SIGTERM'))
 // A stderr nobody reads any more (the terminal or the parent went away) loses what is said there, and nothing
-// else: a run still stops its agent and settles its task. stdout keeps failing, so `mu tail | head` ends.
+// else: a run still stops its agent and settles its task. A closed pipe says EPIPE, a terminal that hung up EIO.
 process.stderr.on('error', (error: NodeJS.ErrnoException) => {
-  if (error.code !== 'EPIPE') throw error
+  if (error.code !== 'EPIPE' && error.code !== 'EIO') throw error
+})
+// So does a stdout whose terminal hung up, so a run stopped by the hangup still settles and revokes its token. A closed pipe
+// on stdout keeps failing, so `mu tail | head` ends.
+process.stdout.on('error', (error: NodeJS.ErrnoException) => {
+  if (error.code !== 'EIO') throw error
 })
 
 // Node 22 says on stderr, on every run, that its SQLite is experimental. That is noise for a person and
