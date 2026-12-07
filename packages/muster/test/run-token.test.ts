@@ -65,10 +65,10 @@ const agent = (dir: string) => ['--', 'sh', '-c', `cat >/dev/null; env > '${dir}
 
 /**
  * The network between `mu run` and the board. `refuse` answers every request to make a token with a server error; `forbid` with the
- * board's refusal of a token that may not make one; `keep` answers every request to revoke one with a server error; `unmark` passes it on
+ * board's refusal of a token that may not make one; `epoch` says the token it made is marked for the claim's next epoch; `keep` answers every request to revoke one with a server error; `unmark` passes it on
  * without the run it asks for, as a board older than the run's mark would read it.
  */
-async function between(target: string, mode: 'refuse' | 'forbid' | 'unmark' | 'keep') {
+async function between(target: string, mode: 'refuse' | 'forbid' | 'unmark' | 'keep' | 'epoch') {
   let refused = 0
   const server = createServer(async (req, res) => {
     const chunks: Buffer[] = []
@@ -96,7 +96,13 @@ async function between(target: string, mode: 'refuse' | 'forbid' | 'unmark' | 'k
     const headers: Record<string, string> = {}
     for (const name of ['authorization', 'content-type', 'x-muster-profile', 'x-muster-cause']) if (typeof req.headers[name] === 'string') headers[name] = req.headers[name]
     const answer = await fetch(new URL(req.url!, new URL(target).origin), { method: req.method, headers, ...(req.method === 'POST' ? { body } : {}) })
-    res.writeHead(answer.status, { 'content-type': answer.headers.get('content-type') ?? 'application/json' }).end(Buffer.from(await answer.arrayBuffer()))
+    let answered = Buffer.from(await answer.arrayBuffer())
+    if (req.url?.endsWith('/tokenCreate') && mode === 'epoch' && answer.ok) {
+      const made = JSON.parse(answered.toString()) as { ok: { record: { run: { epoch: number } } } }
+      made.ok.record.run.epoch += 1
+      answered = Buffer.from(JSON.stringify(made))
+    }
+    res.writeHead(answer.status, { 'content-type': answer.headers.get('content-type') ?? 'application/json' }).end(answered)
   })
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
   closers.push(() => new Promise((resolve) => (server.closeAllConnections(), server.close(resolve))))
@@ -155,6 +161,41 @@ describe.skipIf(WINDOWS)('a local mu run on a served board gives its agent a tok
     expect(s.posted()).not.toContain('on it')
     const { held } = await s.team.syncHeld()
     expect(held.map((each) => each.text)).toEqual(['on it'])
+  }, 30_000)
+
+  it('refuses, revokes and gives the claim back when the token is marked for another epoch of the claim', async () => {
+    const s = await served()
+    const proxy = await between(s.serving.url, 'epoch')
+    const root = (await s.team.post({ channel: 'work', text: 'fix the footer' })).id
+    await s.team.taskCreate({ thread: root })
+    const run = await cli(s.dir, ['run', String(root), '--as', 'claude', '--cwd', s.dir, '--json', ...agent(s.dir)], { env: { ...s.env, MUSTER_URL: proxy.url } })
+    expect([run.code, reasonOf(run.stderr)]).toEqual([1, 'agent_token_missing'])
+    expect(existsSync(join(s.dir, 'agent.env'))).toBe(false)
+    expect((await s.team.task(root))?.state).toBe('ready')
+    const made = (await s.team.backend.tokens.list()).tokens.filter((each) => each.profile === 'claude')
+    expect(made.map((each) => each.revoked)).toEqual([true])
+  }, 30_000)
+
+  it("revokes the token when the agent fails", async () => {
+    const s = await served()
+    const root = (await s.team.post({ channel: 'work', text: 'fix the footer' })).id
+    await s.team.taskCreate({ thread: root })
+    const run = await cli(s.dir, ['run', String(root), '--as', 'claude', '--cwd', s.dir, '--json', '--', 'sh', '-c', 'cat >/dev/null; mu reply $MUSTER_TASK "trying" >/dev/null; exit 3'], { env: s.env })
+    expect([run.code, JSON.parse(run.stdout).outcome]).toEqual([1, 'failed'])
+    const record = (await s.team.backend.tokens.list()).tokens.find((each) => each.run?.task === root)!
+    expect(record.revoked).toBe(true)
+  }, 30_000)
+
+  it('refuses your token passed on by name through MUSTER_AGENT_ENV, before it claims', async () => {
+    const s = await served()
+    const root = (await s.team.post({ channel: 'work', text: 'fix the footer' })).id
+    await s.team.taskCreate({ thread: root })
+    const run = await cli(s.dir, ['run', String(root), '--as', 'claude', '--cwd', s.dir, '--json', ...agent(s.dir)], { env: { ...s.env, MUSTER_AGENT_ENV: 'BOARD_KEY', BOARD_KEY: s.owner } })
+    expect([run.code, reasonOf(run.stderr)]).toEqual([2, 'agent_token_yours'])
+    expect(errorOf(run.stderr).error.message).toContain('BOARD_KEY')
+    expect(existsSync(join(s.dir, 'agent.env'))).toBe(false)
+    const task = await s.team.task(root)
+    expect([task?.state, task?.claim]).toEqual(['ready', null])
   }, 30_000)
 
   it('refuses an --env value that is your token before it claims, under any name', async () => {
