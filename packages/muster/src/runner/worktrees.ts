@@ -37,17 +37,19 @@ const gitEnv = (extra: Record<string, string> = {}) => ({
   GIT_TERMINAL_PROMPT: '0',
   ...extra,
 })
+/** The folders `repoOf` found a repository from that lie outside it: a linked worktree, such as a run's `--cwd`. */
+const foundFrom = new Set<string>()
 /**
  * git by its absolute path, found on this process's own PATH and never in the folder it runs in: that folder is
  * the repository or a task's clone, which an agent writes, and Windows would look for a bare `git` there first.
- * `also` names more such folders: the repository, for a call in a clone. Nor in the folder `mu` runs in, where a confined agent
- * may have worked: a linked worktree outside the repository's top folder, or one of a bare repository, isn't the repository's own
- * folder, and tools such as npx, direnv and mise put its `node_modules/.bin` first on PATH. Except your home folder, or one that
- * holds it, such as `/`: it holds the git you installed, or every git, and `mu run` confines no agent there while it holds
- * muster's config folder (`cwd_holds_config`). See program.ts.
+ * `also` names more such folders: the repository, for a call in a clone. Nor in the folder `mu` runs in, or one the repository
+ * was found from (`foundFrom`, a run's `--cwd`), where a confined agent may have worked: a linked worktree outside the repository's
+ * top folder, or one of a bare repository, isn't the repository's own folder, and tools such as npx, direnv and mise put its
+ * `node_modules/.bin` first on PATH. Except your home folder, or one that holds it, such as `/`: it holds the git you installed,
+ * or every git, and `mu run` confines no agent there while it holds muster's config folder (`cwd_holds_config`). See program.ts.
  */
 const gitIn = (within: string[]) => {
-  const worked = [process.cwd()].filter((folder) => !insideAny(homedir(), [folder]))
+  const worked = [process.cwd(), ...foundFrom].filter((folder) => !insideAny(homedir(), [folder]))
   const found = programFor('git', [...within, ...worked])
   if ('refused' in found) throw new Failure(found.refused.kind, `muster won't run git from where an agent can write: ${found.refused.message}`)
   return found.path
@@ -85,9 +87,14 @@ const commonOf = (repo: string) => real(git(repo, ['rev-parse', '--path-format=a
  * Refused when the folder is in no repository.
  */
 export function repoOf(cwd: string): string {
+  // Kept before the first git, so neither it nor any later one is found in the folder given. One inside the repository is let
+  // go: the repository's folder is passed over anyway.
+  foundFrom.add(cwd)
   const common = tryGit(cwd, ['rev-parse', '--path-format=absolute', '--git-common-dir'])
   if (common === null) throw new Failure('not_a_repo', `${cwd} isn't in a git repository.`, { hint: 'Give --cwd a folder in the repository.' })
-  return bare(common) ? common : dirname(common)
+  const repo = bare(common) ? common : dirname(common)
+  if (insideAny(cwd, [repo])) foundFrom.delete(cwd)
+  return repo
 }
 
 const bare = (repo: string) => tryGit(repo, ['rev-parse', '--is-bare-repository']) === 'true'

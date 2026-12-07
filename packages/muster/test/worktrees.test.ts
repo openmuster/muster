@@ -1185,9 +1185,13 @@ describe.skipIf(WINDOWS)("the git muster runs from a worktree outside the reposi
       },
     ],
   ]
-  /** Where each command starts: in the worktree, with no --cwd or naming the repository's own folder with it. */
+  /**
+   * Where each command starts: in the worktree; in a folder of its own that names the worktree with --cwd; or in the worktree,
+   * naming the repository's own folder with --cwd.
+   */
   const starts: Array<[string, (at: { worktree: string; own: string }) => { cwd: string; args: string[] }]> = [
     ['started there', ({ worktree }) => ({ cwd: worktree, args: [] })],
+    ['started elsewhere with --cwd', ({ worktree }) => ({ cwd: tempDir(), args: ['--cwd', worktree] })],
     ["started there with --cwd at the repository's folder", ({ worktree, own }) => ({ cwd: worktree, args: ['--cwd', own] })],
   ]
   for (const [layout, make] of layouts) {
