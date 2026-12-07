@@ -2,7 +2,7 @@ import { createHash, randomBytes } from 'node:crypto'
 import { spawn } from 'node:child_process'
 import { RELEASE_HOSTS, VERSION, releaseTarball } from '../version.ts'
 import { ask as askForUpdate, checkPath, readChecked, updateNotice } from './update.ts'
-import { lstatSync, readFileSync, readlinkSync } from 'node:fs'
+import { readFileSync } from 'node:fs'
 import type { Filter } from '../core/reads.ts'
 import type { CheckRequest, PlanTask, Proof, StagedPlan, Task, TaskState, VouchPreview } from '../core/tasks.ts'
 import { cursorAhead, Failure, misuse } from '../failure.ts'
@@ -44,7 +44,7 @@ import { e2b } from '../runner/e2b.ts'
 import { SANDBOX_ENV, cloudflare, vercel, type BaseRecord, type CloudRun, type CloudRunner } from '../runner/cloud.ts'
 import { BUNDLE, BUNDLE_MAX, branchState, commentOnPullRequest, githubRepo, openPullRequest, pushBundle } from '../runner/github.ts'
 import { githubApp, installationToken, type GithubApp } from '../runner/github-app.ts'
-import { cpSync, existsSync, mkdirSync, readdirSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, readdirSync, renameSync, statSync, writeFileSync } from 'node:fs'
 import { basename } from 'node:path'
 import { inspect } from '../inspect/server.ts'
 import { spawn as spawnProcess } from 'node:child_process'
@@ -52,7 +52,7 @@ import { AGENTS, generic, isSessionId } from '../runner/agents.ts'
 import { KEEP_LOGS_MS, agentEnv, runLocal } from '../runner/local.ts'
 import { noRunLog, readRunLog, runLogFolder, runLogs } from '../runner/transcripts.ts'
 import { CHECK_NEEDS_TRUST, CHECK_UNAVAILABLE, NEEDS_UNVERIFIED, UNVERIFIED, UNVERIFIED_REPLY, verifyUntilDone } from '../runner/verify.ts'
-import { pathFolders, pathOf } from '../runner/program.ts'
+import { folded, judge, MAX_LINKS, pathFolders, pathOf, realish } from '../runner/program.ts'
 import { failIdle, idleTimeout } from '../runner/idle.ts'
 import { boardMark, closeTree, importBranch, importReason, listTrees, movedReason, movedRefs, openTreeOr, planTree, pruneTrees, refsOf, refuseWritableRoot, repoOf, treeFolder, type TreePlan, type TreeRow, workspaceRoot } from '../runner/worktrees.ts'
 import { resolve as resolvePath } from 'node:path'
@@ -65,7 +65,7 @@ import { armInbound } from '../serve/inbound.ts'
 import { actorId, fileName, INVISIBLE, parseCause, profileName, untrustedOf, WAKE_REFUSED, type ModelUsage, type Untrusted } from '../model.ts'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { homedir } from 'node:os'
-import { delimiter, dirname, isAbsolute, join, parse as parsePath, sep } from 'node:path'
+import { delimiter, dirname, isAbsolute, join, sep } from 'node:path'
 
 export type Io = {
   out: (text: string) => void
@@ -2310,97 +2310,6 @@ const estimateLine = (e: Estimate): string => {
 /** What the board says when it couldn't answer, rather than answering no: a task claimed meanwhile is given back, not failed. */
 const RELEASE_ON = new Set(['network_error', 'busy', 'bad_answer', 'unauthorized', 'internal'])
 
-/** `path` as it really is, for one that may not exist yet: its nearest folder that does, resolved, with the rest after it. */
-function realish(path: string): string {
-  try {
-    return realpathSync.native(path)
-  } catch {
-    const parent = dirname(path)
-    return parent === path ? path : join(realish(parent), basename(path))
-  }
-}
-
-/** The most links a path is followed through, as the OS allows: past it, as at a loop, the path can't be judged. */
-const MAX_LINKS = 40
-
-const WINDOWS = process.platform === 'win32'
-
-/** The names in `path`, in order: on Windows, `\` and `/` alike part them. */
-const partsOf = (path: string) => path.split(WINDOWS ? /[\\/]/ : sep).filter(Boolean)
-
-/**
- * A Windows path without the `\\?\`, `\\.\` or `\??\` before it, down to the root it names: `C:\` for `\\?\C:\` or `\??\C:`, and
- * `\\server\share\` for `\\?\UNC\server\share\`. Any other such path (a volume's GUID) is put as `\\?\`, which Node can open. A bare
- * `C:` is that drive's root: what Node reads from a link to `\??\C:`. Elsewhere, as given.
- */
-function plain(path: string): string {
-  if (!WINDOWS) return path
-  const named = /^(?:\\\\[?.]\\|\\\?\?\\)(.*)$/.exec(path)
-  const rest = named ? named[1]! : path
-  if (/^[a-z]:$/i.test(rest)) return `${rest}\\`
-  if (!named || /^[a-z]:\\/i.test(rest)) return rest
-  if (/^unc\\/i.test(rest)) return `\\\\${rest.slice(4)}`
-  return `\\\\?\\${rest}`
-}
-
-/** Where an absolute path starts: its root, as `C:\`, `\\server\share\` or `/`. On Windows, a root with no drive (`\x`) is `from`'s drive. */
-function rootOf(path: string, from: string): string {
-  const root = parsePath(path).root
-  return WINDOWS && /^[\\/]$/.test(root) ? parsePath(from).root : root
-}
-
-/**
- * Where `path` leads, followed one part at a time as the OS follows it: each link met on the way, judged by where it sits (its
- * folder as it really is, in its on-disk case, plus its own name), each folder stepped into that isn't a link, where it sits and as
- * it really is (a Windows mount point, which isn't a link, leads elsewhere), and where the path ends, as far as it exists, with the
- * rest as given. `loop` at a loop or past `MAX_LINKS` links, and `gap` at a `..` after a part that isn't there, which the OS takes
- * from where that part would lead. From the path's own root (`C:\` on Windows), as a link that names a root starts again from it.
- */
-function walk(path: string): { links: string[]; steps: string[]; end: string } | 'loop' | 'gap' {
-  const links: string[] = []
-  const steps: string[] = []
-  // Absolute, with its `..` kept: the OS takes one from where the link before it led, not from the name.
-  const absolute = plain(isAbsolute(path) ? path : `${process.cwd()}${sep}${path}`)
-  let at = rootOf(absolute, process.cwd())
-  let rest = partsOf(absolute.slice(parsePath(absolute).root.length))
-  while (rest.length) {
-    const part = rest.shift()!
-    if (part === '.') continue
-    if (part === '..') {
-      at = dirname(at)
-      continue
-    }
-    const next = join(at, part)
-    let target: string
-    try {
-      if (!lstatSync(next).isSymbolicLink()) {
-        at = realpathSync.native(next)
-        steps.push(next, at)
-        continue
-      }
-      target = readlinkSync(next)
-    } catch {
-      // Not there yet, or not to be looked in: the rest is as given, so a part missing in the board's folder ends in it. A `..`
-      // later can't be followed, as no one can say where the missing part leads: it could be made a link to anywhere.
-      if (rest.includes('..')) return 'gap'
-      return { links, steps, end: join(next, ...rest) }
-    }
-    links.push(next)
-    if (links.length > MAX_LINKS) return 'loop'
-    // A target that names a root starts there, a relative one from the link's folder. What Node reads from a Windows link may
-    // start `\\?\` or `\??\`.
-    const aimed = plain(target)
-    if (isAbsolute(aimed)) {
-      at = rootOf(aimed, at)
-      rest = [...partsOf(aimed.slice(parsePath(aimed).root.length)), ...rest]
-    } else rest = [...partsOf(aimed), ...rest]
-  }
-  return { links, steps, end: at }
-}
-
-/** A path as Windows compares it, without regard to case. Elsewhere, as given. */
-const folded = (path: string) => (WINDOWS ? path.toLowerCase() : path)
-
 /**
  * What a board's folder holds that muster runs or trusts outside a confined agent's sandbox, and the agent may then write: muster's
  * config folder (`board.ts`, the module `mu serve` and `mu daemon` run, `workflows.json`, `keys/`), the home folder, and what `also`
@@ -2416,17 +2325,6 @@ const folded = (path: string) => (WINDOWS ? path.toLowerCase() : path)
  */
 function hostHeld(boardDir: string, also: readonly (string | undefined)[]): string | undefined {
   return [configDir(), homedir(), ...also.filter((path): path is string => Boolean(path))].find((path) => judge(boardDir, path) !== undefined)
-}
-
-/** Why `hostHeld` holds `path`: `held` when the board's folder holds it, or `walk`'s `loop` or `gap` when it can't be judged. */
-function judge(boardDir: string, path: string): 'held' | 'loop' | 'gap' | undefined {
-  const given = plain(resolvePath(boardDir))
-  const folders = [given, realish(given)].map(folded)
-  const within = (at: string) => folders.some((folder) => folded(at).startsWith(folder.endsWith(sep) ? folder : folder + sep))
-  const inside = (at: string) => folders.includes(folded(at)) || within(at)
-  const walks = [...new Set([path, resolvePath(path)])].map((form) => walk(form))
-  if (inside(plain(resolvePath(path))) || walks.some((walked) => typeof walked !== 'string' && (walked.links.some(inside) || walked.steps.some(within) || inside(walked.end)))) return 'held'
-  return walks.find((walked) => typeof walked === 'string')
 }
 
 /**
