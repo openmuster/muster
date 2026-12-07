@@ -1,8 +1,8 @@
 import { Failure, misuse } from '../failure.ts'
-import { channelPath, messageText, type By, type Caller } from '../model.ts'
+import { channelPath, messageText, runMarkOf, type By, type Caller } from '../model.ts'
 import { append } from '../store/log.ts'
 import { checkBlocks } from './blocks.ts'
-import { allowed, appendAs, authorize, byOf, findMessage, messageFor, type Context } from './context.ts'
+import { allowed, appendAs, authorize, byOf, findMessage, messageFor, runStamp, type Context } from './context.ts'
 import { nextFire, parseCron, zoneOf, type Cron } from './cron.ts'
 
 export type Schedule = {
@@ -34,7 +34,7 @@ export const CATCH_UP_MAX = 5
 /** How many schedules one token held to channels may have going at once. The board's owner has no such limit. */
 export const SCHEDULES_MAX = 20
 
-type Row = { id: number; principal: string; profile: string | null; channel: string; thread: number | null; text: string; every_s: number | null; times: number | null; until: string | null; fired: number; next_at: string | null; canceled: number; jti: string | null; no_sync: number; cron: string | null; tz: string | null }
+type Row = { id: number; principal: string; profile: string | null; channel: string; thread: number | null; text: string; every_s: number | null; times: number | null; until: string | null; fired: number; next_at: string | null; canceled: number; jti: string | null; no_sync: number; cron: string | null; tz: string | null; run: string | null }
 
 const toSchedule = (row: Row): Schedule => ({
   id: row.id,
@@ -113,7 +113,7 @@ export function create(ctx: Context, caller: Caller, request: ScheduleRequest): 
     const event = appendAs(
       ctx,
       caller,
-      { type: 'schedule.created', by: byOf(caller), channel, thread, data: { thread, text, first: first.toISOString(), every: request.every ?? null, ...(cron ? { cron: cron.text, tz } : {}), times: request.every === undefined && cron === null ? 1 : (request.times ?? null), until: request.until ?? null, ...(caller.token ? { jti: caller.token } : {}), ...(request.noSync === true || caller.noSync === true ? { noSync: true } : {}) } },
+      { type: 'schedule.created', by: byOf(caller), channel, thread, data: { thread, text, first: first.toISOString(), every: request.every ?? null, ...(cron ? { cron: cron.text, tz } : {}), times: request.every === undefined && cron === null ? 1 : (request.times ?? null), until: request.until ?? null, ...(caller.token ? { jti: caller.token } : {}), ...(request.noSync === true || caller.noSync === true ? { noSync: true } : {}), ...runStamp(caller) } },
       now.toISOString(),
     )
     return find(ctx, event.seq)!
@@ -184,8 +184,8 @@ function sendDue(ctx: Context, id: number, now: number, stopped: ((token: string
   ctx.db.write(() => {
     const row = ctx.db.raw.prepare('select * from schedules where id = ?').get(id) as Row
     if (row.canceled === 1 || row.next_at === null || Date.parse(row.next_at) > now) return
-    // What token made it, and whether it stays off every platform, as the event that made it said.
-    const made = { jti: row.jti, no_sync: row.no_sync }
+    // What token made it, whether it stays off every platform, and the run that set it, as the event that made it said.
+    const made = { jti: row.jti, no_sync: row.no_sync, run: row.run === null ? null : runMarkOf(JSON.parse(row.run)) }
     if (stopped && made.jti && stopped(made.jti)) {
       append(ctx.db, { type: 'schedule.canceled', by: { principal: 'board', profile: null }, channel: row.channel, thread: row.thread, data: { id, why: 'token_revoked' } }, new Date(now).toISOString())
       canceled.push(id)
@@ -222,8 +222,8 @@ function sendDue(ctx: Context, id: number, now: number, stopped: ((token: string
         channel: row.channel,
         thread: row.thread ?? 'self',
         // Kept off every platform as the token or request that made it said, or as its thread is, as a reply would be.
-        // Its words are the board's: whoever set the schedule wrote them.
-        data: { re: row.thread, replyTo: null, text: row.text, labels: {}, attachments: [], noSync: made.no_sync === 1 || root?.noSync === true, mentions: [], untrusted: null, schedule: { id, n: fired, slot: new Date(slot).toISOString(), next } },
+        // Its words are the board's: whoever set the schedule wrote them. A run that set it marks it, as what it posts itself.
+        data: { re: row.thread, replyTo: null, text: row.text, labels: {}, attachments: [], noSync: made.no_sync === 1 || root?.noSync === true, mentions: [], untrusted: null, ...(made.run ? { run: made.run } : {}), schedule: { id, n: fired, slot: new Date(slot).toISOString(), next } },
       },
       at,
     )

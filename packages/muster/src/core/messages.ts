@@ -2,7 +2,7 @@ import { Failure, misuse } from '../failure.ts'
 import { actorId, channelPath, fileNameProblem, labelKey, labelValue, LIMITS, messageText, type Attachment, type Caller, type Message, type Untrusted } from '../model.ts'
 import { checkBlocks } from './blocks.ts'
 import { fileAttachable } from './files.ts'
-import { authorize, allowed, byOf, findMessage, fingerprintBy, messageFor, once, type Context, type IdempotencyMatch } from './context.ts'
+import { authorize, allowed, byOf, findMessage, fingerprintBy, messageFor, once, runStamp, type Context, type IdempotencyMatch } from './context.ts'
 
 export type PostRequest = {
   channel: string
@@ -115,7 +115,7 @@ export function post(ctx: Context, caller: Caller, request: PostRequest): Messag
         by: byOf(caller),
         channel,
         thread: 'self',
-        data: { re: null, replyTo: null, text: settled.text, labels, attachments, noSync: request.noSync === true || caller.noSync === true, mentions: settled.mentions, untrusted: untrustedFor(caller) },
+        data: { re: null, replyTo: null, text: settled.text, labels, attachments, noSync: request.noSync === true || caller.noSync === true, mentions: settled.mentions, untrusted: untrustedFor(caller), ...runStamp(caller) },
       })
       return { answer: findMessage(ctx.db, event.seq)!, ref: event.seq }
     },
@@ -163,6 +163,7 @@ export function reply(ctx: Context, caller: Caller, request: ReplyRequest): Mess
           noSync: request.noSync === true || root.noSync || caller.noSync === true,
           mentions: settled.mentions,
           untrusted: untrustedFor(caller),
+          ...runStamp(caller),
         },
       })
       return { answer: findMessage(ctx.db, event.seq)!, ref: event.seq }
@@ -220,7 +221,7 @@ export function edit(ctx: Context, caller: Caller, request: { id: number; text: 
         by: byOf(caller),
         channel: message.channel,
         thread: message.thread,
-        data: { id: message.id, text: settled.text, revision: message.revision + 1, mentions: settled.mentions, untrusted: untrustedFor(caller), ...(caller.noSync ? { noSync: true } : {}) },
+        data: { id: message.id, text: settled.text, revision: message.revision + 1, mentions: settled.mentions, untrusted: untrustedFor(caller), ...(caller.noSync ? { noSync: true } : {}), ...runStamp(caller) },
       })
       hooks.edited?.(ctx, caller, message, emit)
       return { answer: findMessage(ctx.db, message.id)!, ref: message.id }
@@ -242,7 +243,7 @@ export function remove(ctx: Context, caller: Caller, request: { id: number; ifRe
       if (message.deleted) return { answer: message, ref: message.id }
       mayChange(caller, message)
       checkRevision(message, request.ifRevision)
-      emit({ type: 'message.deleted', by: byOf(caller), channel: message.channel, thread: message.thread, data: { id: message.id, ...(caller.noSync ? { noSync: true } : {}) } })
+      emit({ type: 'message.deleted', by: byOf(caller), channel: message.channel, thread: message.thread, data: { id: message.id, ...(caller.noSync ? { noSync: true } : {}), ...runStamp(caller) } })
       hooks.deleted?.(ctx, caller, message, emit)
       return { answer: findMessage(ctx.db, message.id)!, ref: message.id }
     },

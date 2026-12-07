@@ -10,6 +10,7 @@ export const ROUTES = [
   'taskCreate', 'taskPlan', 'taskPlanStages', 'taskClaim', 'taskRenew', 'taskRelease', 'taskComplete', 'taskFail', 'taskVerdict', 'taskBlock',
   'taskUnblock', 'taskAnswer', 'taskReopen', 'taskCancel', 'taskAssign', 'taskDropWorkspace', 'taskNeeds', 'taskList', 'task', 'taskReport',
   'scheduleCreate', 'scheduleCancel', 'scheduleList', 'schemaAdd', 'schemaList', 'filePut', 'fileGet', 'budgetSet', 'budgets',
+  'syncHeld', 'syncRelease',
 ] as const
 
 /**
@@ -31,6 +32,7 @@ export const SANDBOX_ROUTES = [
  * agent in a sandbox must not be able to set going. A report of how agents did and what they cost is the
  * owner's to read: an agent doing a task has no need of it. A check's verdict is its runner's: an agent that
  * could answer its own task's check could pass its own work. Dropping a task's workspace mark lets it complete
- * without its branch: an agent that could drop it could skip the import of its own work.
+ * without its branch: an agent that could drop it could skip the import of its own work. What sync holds is a
+ * person's to read and release: an agent that could release it could send its own words out.
  */
-export const SANDBOX_CLOSED = ['scheduleCreate', 'scheduleCancel', 'scheduleList', 'schemaAdd', 'budgetSet', 'cursorGet', 'cursorSet', 'workflowRequest', 'taskReport', 'taskVerdict', 'taskDropWorkspace'] as const satisfies readonly (typeof ROUTES)[number][]
+export const SANDBOX_CLOSED = ['scheduleCreate', 'scheduleCancel', 'scheduleList', 'schemaAdd', 'budgetSet', 'cursorGet', 'cursorSet', 'workflowRequest', 'taskReport', 'taskVerdict', 'taskDropWorkspace', 'syncHeld', 'syncRelease'] as const satisfies readonly (typeof ROUTES)[number][]

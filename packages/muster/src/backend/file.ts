@@ -24,6 +24,7 @@ import { ensureSchema, settle } from '../store/schema.ts'
 import { isBusyFailure, openDb, ownerOnly, type Db } from '../store/sqlite.ts'
 import { catchUp, deliverPending, holdCatchUp, importPending, outages, readPending, receive, type Sync } from '../sync/engine.ts'
 import { workingPending } from '../sync/working.ts'
+import { heldList, release as releaseHeld } from '../sync/holds.ts'
 import { resolveSync } from '../sync/declare.ts'
 import { fetchFiles } from '../sync/files.ts'
 import { boardKey, retiredKeys } from '../serve/token.ts'
@@ -51,6 +52,12 @@ export type FileOptions = {
   principal?: string
   /** The platforms this board syncs with: secrets named with `env()` are read on first use. */
   sync?: Sync
+  /**
+   * Whether sync holds what a run's agent writes once its task's thread held untrusted text, until a person
+   * releases it (`mu sync release`). Default true. False sends it as any other write, replies to synced
+   * threads included, without waiting for a person.
+   */
+  holdUntrustedSync?: boolean
   fetch?: typeof fetch
   /**
    * Where the board keeps its files' bytes. Default: the folder beside its file. The board remembers the first
@@ -259,7 +266,7 @@ export function file(options: FileOptions = {}): Backend {
     },
     // On the board's own machine the caller is its owner, who may make any token.
     tokens: {
-      create: async (request) => mintToken(signingKey(), registry(), { principal, claims: null }, request, (options.now ?? (() => new Date()))().getTime()),
+      create: async (request) => mintToken(signingKey(), registry(), { principal, claims: null, claimOf: (task) => tasks.liveClaim(ctx(), task) }, request, (options.now ?? (() => new Date()))().getTime()),
       list: async () => ({ tokens: registry().list((options.now ?? (() => new Date()))().getTime()) }),
       revoke: async (request) => {
         if (!registry().revoke(request.id)) throw new Failure('not_found', 'No such token.')
@@ -452,6 +459,9 @@ export function file(options: FileOptions = {}): Backend {
     syncs: Object.freeze(Object.keys(options.sync ?? {})),
     syncCheck: () => void syncOf(),
     syncOutages: async () => outages(ctx()),
+    syncHeld: async (caller) => heldList(ctx(), caller),
+    syncRelease: op(releaseHeld),
+    liveClaim: async (task) => tasks.liveClaim(ctx(), task),
     syncReceive: async (key, received) => {
       hold()
       return receive(ctx(), syncOf(), key, received)
@@ -468,9 +478,9 @@ export function file(options: FileOptions = {}): Backend {
       await readPending(ctx(), sync, options.fetch ?? fetch)
       await fetchFiles(ctx(), sync, options.fetch ?? fetch)
       const inbound = importPending(ctx(), sync)
-      const outbound = await deliverPending(ctx(), sync, options.fetch ?? fetch)
+      const outbound = await deliverPending(ctx(), sync, options.fetch ?? fetch, options.holdUntrustedSync !== false)
       // After what was said has gone out, so a run's summary is there before the thread stops showing as worked on.
-      await workingPending(ctx(), sync, options.fetch ?? fetch)
+      await workingPending(ctx(), sync, options.fetch ?? fetch, options.holdUntrustedSync !== false)
       const skipped = [...caught.skipped, ...inbound.stale, ...outbound.stale]
       return { imported: inbound.imported, delivered: outbound.delivered, failed: inbound.failed + outbound.failed, ...(skipped.length ? { skipped } : {}) }
     },

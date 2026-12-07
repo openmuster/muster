@@ -42,9 +42,9 @@ wakes no watcher, is sent to no outgoing webhook and starts no workflow: see
 | Type | Data |
 | --- | --- |
 | `channel.created` | `path`, `private` |
-| `message.posted` | `re`, `replyTo`, `text`, `labels`, `attachments`, `noSync`, `mentions`, `untrusted`; `schedule` when a schedule sent it; `origin` when sync imported it |
-| `message.edited` | `id`, `text`, `revision`, `mentions`, `untrusted`; `origin` when a platform edited it |
-| `message.deleted` | `id` |
+| `message.posted` | `re`, `replyTo`, `text`, `labels`, `attachments`, `noSync`, `mentions`, `untrusted`; `schedule` when a schedule sent it; `origin` when sync imported it; `run` when a run's token wrote it |
+| `message.edited` | `id`, `text`, `revision`, `mentions`, `untrusted`; `origin` when a platform edited it; `run` when a run's token wrote it |
+| `message.deleted` | `id`; `run` when a run's token deleted it |
 | `labels.changed` | `id`, `set`, `unset`, `before`: the labels as they were |
 | `reaction.added`, `reaction.removed` | `id`, `emoji` |
 | `workflow.requested` | `name`, `on`: the message it was asked on, `args`: text values by name, `profileHeld`: whether the profile in `by` is fixed by the token (or the caller is the board itself, unnarrowed) rather than named by the request, `narrowed`: whether the caller's token is held to channels (a request without it counts as narrowed), `private`: whether the thread's channel is private, so the run is made private too (a request without it counts as private). On the thread of `on`. Changes nothing itself: the daemon that has `name` in its `workflows.json` acts on it |
@@ -61,6 +61,13 @@ edited, with the sync's name and the platform's author, and
 for words written on the board. The board sets it from who is writing, never
 from a request. On an edit, `null` leaves the message's mark as it was: an
 edit never clears one.
+
+`run` is on what a run's token wrote: `{ task, epoch }`, the task and the
+epoch of the claim the token was made from. The board stamps it from its
+record of the token, never from a request, on `message.posted`,
+`message.edited`, `message.deleted` and `schedule.created`. Sync holds such a
+write once the task's thread held untrusted text: see
+[Writes a run makes after reading outside text](../02-sync/01-overview.md#writes-a-run-makes-after-reading-outside-text).
 
 Events from before store version 17 have no `untrusted`. Read their mark from
 what they already say. What sync imported has `origin.key`, and its author
@@ -99,11 +106,14 @@ A claim's token and its verifier never appear in an event a reader gets.
 
 | Type | Data |
 | --- | --- |
-| `schedule.created` | `thread`, `text`, `first`, `every`, `times`, `until`; `cron` and `tz` for a cron schedule |
+| `schedule.created` | `thread`, `text`, `first`, `every`, `times`, `until`; `cron` and `tz` for a cron schedule; `run` when a run's token made it, which each message it sends carries too |
 | `schedule.canceled` | `id` |
 | `schedule.skipped` | `id`, `slot`: a slot too late to send |
 | `sync.delivered` | `id`, `key`, `external`: a message reached a platform. `files`: the platform's IDs for the files sent with it, if any |
 | `sync.failed` | `id`, `key`, `error`: it didn't, after five tries or a day of the platform being down. `error` is a short code, such as `platform_422`, or `unconfirmed` when the platform may have it and there is no way to look |
+| `sync.held` | `id`, `seq`, `key`, `kind`, `reason`, `at`: sync held event `seq`, the message `id`'s post, edit or delete (`kind`: `posted`, `edited` or `deleted`), back from the platform `key`, for `reason` (`untrusted_run`). By `board`, on the message's thread |
+| `sync.released` | `id`, `revision`: a person let what sync holds of message `id` go out, at that revision. If the message changed before it went, sync holds it again |
+| `sync.unheld` | `key`, `seq`, `id`: a released hold ended, once its message went out to `key`, or had nowhere left to go |
 | `sync.dropped` | `key`, `id`, `error`: an event from a platform given up before it was imported, on the thread it was about |
 | `schema.registered` | `name`, `version`, `schema` |
 | `budget.set` | `channel`, `usd` |

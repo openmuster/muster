@@ -154,7 +154,8 @@ What read old events before compaction existed now reads tables kept from
 the log, so the board shows the same afterwards: the report (`task_holds`,
 `tasks.updated_at`), the actors a caller held to channels sees
 (`actor_channels`), a schedule's token and `noSync` (`schedules.jti`,
-`schedules.no_sync`), when the board last set a label, which sync
+`schedules.no_sync`, `schedules.run`), what sync holds (`sync_holds`), when
+the board last set a label, which sync
 compares with a platform's time (`label_times`), and who each message
 mentions, as muster settled it (`messages.mentions`). A step that adds such a
 table fills it from the log, and must ship before any board is compacted:
@@ -716,6 +717,28 @@ Specified as they are built: see `docs/`. Their rules in brief:
   the platform carries a marker and is looked for, among posts by the sync's
   own bot, before it is sent again; where there is no way to look, it is
   recorded as `unconfirmed` and never sent twice.
+- **Run holds**: a token made for a run records `run: { task, epoch }`
+  with the token, and only the holder of that task's live claim, as the
+  token's profile, at that epoch, makes one (`run_not_held`). The server
+  fills `Caller.run` from that record, never from a request, and the policy
+  stamps it as `data.run` on `post`, `reply`, `edit`, `remove` and
+  `scheduleCreate`; a schedule's row keeps it (`schedules.run`) for what it
+  sends. At delivery, sync holds a write with `data.run` when the run's task
+  thread held an untrusted message before it, and a workflow summary
+  (`workflow.summary`), or an edit of one, when the thread it answers, or a
+  task root the workflows profile wrote in the run's channel, did. Reads
+  aren't logged, so that thread is the least the board can tell. A hold is a
+  message hold: `sync.held { id, seq, key, kind, reason }` in the write that
+  moves the platform's cursor past it, folded into `sync_holds`, so it
+  outlives compaction. A person releases it at the revision they read
+  (`sync.released { id, revision }`; refused to a token held to channels, a
+  profile, or a principal with a live claim, as `release_refused`, and as
+  `release_stale` once the message moved on). Sync then sends it once, as it
+  stands at that revision, holds it again if it changed, and ends it with
+  `sync.unheld`. Held writes are never shown as progress text. On by default
+  (`holdUntrustedSync`). A task hold was not chosen: `task.blocked` ends a
+  live claim, so it could only be set after the run, and a run's token
+  writes after its claim ends.
 - **Runners**: start an agent for a task locally or in a cloud sandbox. A
   cloud runner reaches the board only through `mu serve`. A run on this
   machine has three modes: `safe` (the agent's own prompts, the default),

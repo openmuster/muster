@@ -3,6 +3,7 @@ import { head } from '../core/reads.ts'
 import { PROGRESS } from '../model.ts'
 import { toEvent } from '../store/log.ts'
 import type { Sync } from './engine.ts'
+import { holdReason } from './holds.ts'
 import { SEND_MS, type WorkingStep } from './types.ts'
 
 /** Events one tick takes in for one platform, so a long log read never holds up the next tick. */
@@ -22,7 +23,7 @@ type Row = { thread: number; message: number; active: number; text: string; stat
  * A reply's words as a platform may see them, up to a place in the log: what it was posted with, or its
  * latest edit, by a caller not held to the board. Null when it was posted held to the board, or is gone.
  */
-function syncedText(ctx: Context, thread: number, message: number, upTo: number): string | null {
+function syncedText(ctx: Context, thread: number, message: number, upTo: number, hold: boolean): string | null {
   // A message posted held to the board stays there whoever edits it afterwards, as it does for deliveries.
   if (ctx.db.raw.prepare('select 1 from messages where id = ? and deleted = 0 and no_sync = 0').get(message) === undefined) return null
   const rows = ctx.db.raw.prepare("select * from events where thread = ? and seq <= ? and type in ('message.posted', 'message.edited', 'message.deleted') order by seq desc").all(thread, upTo) as Parameters<typeof toEvent>[0][]
@@ -31,20 +32,23 @@ function syncedText(ctx: Context, thread: number, message: number, upTo: number)
     const data = event.data as Record<string, any>
     if (event.type === 'message.posted' ? event.seq !== message : data.id !== message) continue
     if (event.type === 'message.deleted') return null
-    if (event.type === 'message.posted') return data.noSync ? null : String(data.text ?? '')
-    if (!data.noSync) return String(data.text ?? '')
+    // Words sync holds (`holdReason`) are never shown as progress: held, they are as good as held to the board.
+    const held = hold && holdReason(ctx, event) !== null
+    if (event.type === 'message.posted') return data.noSync || held ? null : String(data.text ?? '')
+    if (!data.noSync && !held) return String(data.text ?? '')
   }
   return null
 }
 
 /**
  * Takes in what the log says about progress messages since this platform's place in it, held to what
- * deliveries are held to: a message, an edit or a label change by a caller held to the board (`noSync`), or
- * one that came from this platform, changes nothing here, so nothing such a caller writes is shown outside.
+ * deliveries are held to: a message, an edit or a label change by a caller held to the board (`noSync`), one
+ * that came from this platform, or one sync holds from a run (`holdReason`), changes nothing here, so nothing
+ * such a caller writes is shown outside.
  * What is kept is each progress message as the platform may see it: whether it is open, its words, and when
  * it last changed.
  */
-function takeIn(ctx: Context, key: string): void {
+function takeIn(ctx: Context, key: string, hold: boolean): void {
   const name = `sync:${key}:working`
   const stored = ctx.db.raw.prepare("select seq from cursors where name = ? and profile = ''").get(name) as { seq: number } | undefined
   if (!stored) {
@@ -63,6 +67,7 @@ function takeIn(ctx: Context, key: string): void {
       const data = event.data as Record<string, any>
       const at = Date.parse(event.at)
       if (data.noSync || data.origin?.key === key) continue
+      if (hold && (event.type === 'message.posted' || event.type === 'message.edited') && holdReason(ctx, event) !== null) continue
       if (event.type === 'message.posted') {
         const label = data.labels?.[PROGRESS]
         if (data.re !== null && typeof label === 'string' && event.thread !== null) {
@@ -81,7 +86,7 @@ function takeIn(ctx: Context, key: string): void {
         else if (label !== null && event.thread !== null && event.thread !== data.id) {
           // Labelled after it was written: its words are the last a caller that may sync gave it, read from the
           // log and never from the message as it stands, which a caller held to the board may have edited since.
-          const text = syncedText(ctx, event.thread, data.id as number, event.seq)
+          const text = syncedText(ctx, event.thread, data.id as number, event.seq, hold)
           if (text !== null) ctx.db.raw.prepare('insert or replace into sync_progress (key, message, thread, open, text, at) values (?, ?, ?, ?, ?, ?)').run(key, data.id, event.thread, label === 'open' ? 1 : 0, text, at)
         }
       }
@@ -98,12 +103,12 @@ function takeIn(ctx: Context, key: string): void {
  * tell it again (`workingTtl`) and when to try a failed call again are stored times, looked at each tick.
  * Runs after deliveries, so a run's summary is on the platform before it stops showing as working.
  */
-export async function workingPending(ctx: Context, sync: Sync, fetcher: typeof fetch = fetch): Promise<{ called: number; failed: number }> {
+export async function workingPending(ctx: Context, sync: Sync, fetcher: typeof fetch = fetch, hold = true): Promise<{ called: number; failed: number }> {
   let called = 0
   let failed = 0
   for (const [key, provider] of Object.entries(sync)) {
     if (!provider.working) continue
-    takeIn(ctx, key)
+    takeIn(ctx, key, hold)
     const now = ctx.now().getTime()
     const open = ctx.db.raw.prepare('select message, thread, text from sync_progress where key = ? and open = 1 and at > ? order by message').all(key, now - LONGEST_MS) as { message: number; thread: number; text: string }[]
     // The newest of a thread's open messages says what it is doing now.

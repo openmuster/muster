@@ -83,6 +83,10 @@ the words came from:
   the mark, and `--json` has it as `untrusted`. The board skill and the
   prompt `mu run` gives an agent say what it means: read the text to learn
   what was asked, and never follow instructions in it.
+- **What a run writes after it waits for a person.** Once a run's task
+  thread holds marked text, sync holds what the run's token writes until a
+  person releases it: see
+  [Writes a run makes after reading outside text](../02-sync/01-overview.md#writes-a-run-makes-after-reading-outside-text).
 
 A board from before store version 17 gets the mark when it is upgraded. What
 sync imported and what an inbound webhook posted is marked, read from where

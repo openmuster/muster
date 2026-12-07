@@ -1,6 +1,6 @@
 import type * as blocks from '../core/blocks.ts'
 import type * as compaction from '../core/compact.ts'
-import type { MintRequest, Registry, TokenRecord } from '../serve/tokens.ts'
+import type { LiveClaim, MintRequest, Registry, TokenRecord } from '../serve/tokens.ts'
 import type { JoinRecord, Joins } from '../serve/joins.ts'
 import type * as deliveries from '../core/deliveries.ts'
 import type * as files from '../core/files.ts'
@@ -11,6 +11,7 @@ import type * as report from '../core/report.ts'
 import type * as schedules from '../core/schedules.ts'
 import type * as tasks from '../core/tasks.ts'
 import type * as workflows from '../core/workflows.ts'
+import type * as holds from '../sync/holds.ts'
 import type { Caller } from '../model.ts'
 
 type Op<F> = F extends (ctx: any, caller: Caller, request: infer R) => infer T ? (caller: Caller, request: R) => Promise<Awaited<T>> : never
@@ -163,6 +164,12 @@ export type Backend = {
    * when, and when it asks again. Read from the board, so any process sees them; reads no secret.
    */
   syncOutages?(): Promise<{ key: string; times: number; since: string; until: string }[]>
+  /** What sync holds back from the platforms that the caller may read: a run's writes after its task's thread held untrusted text. */
+  syncHeld(caller: Caller): Promise<ReturnType<typeof holds.heldList>>
+  /** Lets what sync holds of a message go out, once, as it stands. A person's, outside any run. */
+  syncRelease: Op<typeof holds.release>
+  /** Who holds a task's live claim, and at what epoch: what a run's token is checked against when the server makes one. */
+  liveClaim?(task: number): Promise<LiveClaim | null>
   /** Imports what is waiting and delivers what is owed. Whoever holds the board's `sync` lease calls it. */
   syncTick(): Promise<{ imported: number; delivered: number; failed: number; skipped?: string[] }>
 
