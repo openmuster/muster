@@ -2985,6 +2985,8 @@ async function runClaimed(run: Run, parsed: Parsed, agent: Agent, me: Holder, cw
   const { minting, why: unmade } = run.team.backend.kind === 'http' ? await runTokenPlan(run, me) : { minting: false }
   let unmarked = unmade
   if (minting) refuseOwnToken(run, parsed, agent)
+  // A sandboxed run is one whose agent may be steered: it never gets your token. Refused before the claim.
+  if (unmade && makePlan) throw tokenNeeded(unmade, 'the run is sandboxed', 2)
   // For a task workspace, the import is part of finishing: the agent's `complete` leaves the task verifying until it is in.
   const claimed = await claimWith(run, parsed, parsed.positionals[0], me, process.pid, verifier, planned !== null)
   const task = claimed.task.id
@@ -3012,7 +3014,9 @@ async function runClaimed(run: Run, parsed: Parsed, agent: Agent, me: Holder, cw
   const trusted = on(parsed.flags, 'trust-external')
   const inRunner = Boolean(run.io.env.MUSTER_RUNNER) || run.io.env.IS_SANDBOX === '1'
   const asks = !inRunner && ((!agent.sandboxes && !trusted) || makePlan !== undefined || (bypass && !trusted))
-  const authors = asks ? await outsideAuthors(run.team, task).catch(giveBack) : []
+  // Looked for too when the agent would get your token, which it never gets in a thread with outside text.
+  const authors = asks || unmade ? await outsideAuthors(run.team, task).catch(giveBack) : []
+  if (unmade && authors.length) return giveBack(tokenNeeded(unmade, 'its thread has text from outside the board'))
   // Outside text makes a bypassed run a sandboxed one: confined, the agent may write the board's folder, and task worktrees there would
   // be every task's agent's to change. Held before its worktree is made; the thread gets why, and this machine where.
   const switched = authors.length > 0 && agent.sandboxes && bypass && !trusted
@@ -3222,6 +3226,8 @@ async function runClaimed(run: Run, parsed: Parsed, agent: Agent, me: Holder, cw
   const runMade = minted && 'token' in minted ? minted : undefined
   if (runMade) env.MUSTER_TOKEN = runMade.token
   if (minted && 'why' in minted) unmarked = minted.why
+  // The board said no only now: a sandboxed run, or one whose thread has outside text, is refused as above.
+  if (minted && 'why' in minted && (sandbox !== undefined || authors.length)) return giveBack(tokenNeeded(minted.why, sandbox !== undefined ? 'the run is sandboxed' : 'its thread has text from outside the board'))
   // Yours can't make one: the agent gets yours, as before, and is told so.
   if (unmarked) run.io.err(`warning  #${task}  ${unmarkedLine(unmarked)}`)
   const launch = (resume: string | undefined, again?: string) => runLocal({
@@ -3713,6 +3719,13 @@ async function runTokenPlan(run: Run, me: Holder): Promise<{ minting: boolean; w
   if (held) return { minting: false, why: 'your token is held to channels, so it makes no tokens' }
   return { minting: true }
 }
+
+/**
+ * Why a run is refused rather than give its agent your token: its thread has outside text, or it is sandboxed, so the agent may
+ * be steered, and what it wrote with your token wouldn't be held. Exit 2 before the claim, 1 once it was given back.
+ */
+const tokenNeeded = (why: string, because: string, exit: 1 | 2 = 1) =>
+  new Failure('agent_token_needed', `This run's agent would get your own token, and sync wouldn't hold what it writes: ${why}, and ${because}.`, { hint: 'Run it with a token that can make tokens and --as <name>.', exit })
 
 /** What a run whose agent got your token says of it, once, on stderr and in its --json. */
 const unmarkedLine = (why: string) => `this run's writes aren't marked as the run's, so sync won't hold them: ${why}. For that, run with a token that can make tokens and --as <name>`
