@@ -65,10 +65,10 @@ const agent = (dir: string) => ['--', 'sh', '-c', `cat >/dev/null; env > '${dir}
 
 /**
  * The network between `mu run` and the board. `refuse` answers every request to make a token with a server error; `forbid` with the
- * board's refusal of a token that may not make one; `epoch` says the token it made is marked for the claim's next epoch; `keep` answers every request to revoke one with a server error; `unmark` passes it on
+ * board's refusal of a token that may not make one; `unmark-keep` is `unmark` and `keep` both; `epoch` says the token it made is marked for the claim's next epoch; `keep` answers every request to revoke one with a server error; `unmark` passes it on
  * without the run it asks for, as a board older than the run's mark would read it.
  */
-async function between(target: string, mode: 'refuse' | 'forbid' | 'unmark' | 'keep' | 'epoch') {
+async function between(target: string, mode: 'refuse' | 'forbid' | 'unmark' | 'keep' | 'epoch' | 'unmark-keep') {
   let refused = 0
   const server = createServer(async (req, res) => {
     const chunks: Buffer[] = []
@@ -79,7 +79,7 @@ async function between(target: string, mode: 'refuse' | 'forbid' | 'unmark' | 'k
       res.writeHead(503, { 'content-type': 'application/json' }).end(JSON.stringify({ error: { reason: 'unavailable', message: "The board couldn't make the token." } }))
       return
     }
-    if (req.url?.endsWith('/tokenRevoke') && mode === 'keep') {
+    if (req.url?.endsWith('/tokenRevoke') && (mode === 'keep' || mode === 'unmark-keep')) {
       res.writeHead(503, { 'content-type': 'application/json' }).end(JSON.stringify({ error: { reason: 'unavailable', message: "The board couldn't revoke the token." } }))
       return
     }
@@ -88,7 +88,7 @@ async function between(target: string, mode: 'refuse' | 'forbid' | 'unmark' | 'k
       res.writeHead(403, { 'content-type': 'application/json' }).end(JSON.stringify({ error: { reason: 'forbidden', message: "A token that is held to channels, or was made from another, can't make tokens." } }))
       return
     }
-    if (req.url?.endsWith('/tokenCreate') && mode === 'unmark') {
+    if (req.url?.endsWith('/tokenCreate') && (mode === 'unmark' || mode === 'unmark-keep')) {
       const asked = JSON.parse(body.toString()) as { args: { run?: unknown }[] }
       delete asked.args[0]!.run
       body = Buffer.from(JSON.stringify(asked))
@@ -161,6 +161,21 @@ describe.skipIf(WINDOWS)('a local mu run on a served board gives its agent a tok
     expect(s.posted()).not.toContain('on it')
     const { held } = await s.team.syncHeld()
     expect(held.map((each) => each.text)).toEqual(['on it'])
+  }, 30_000)
+
+  it("says, by its ID, a token made without the mark that the board didn't revoke", async () => {
+    const s = await served()
+    const proxy = await between(s.serving.url, 'unmark-keep')
+    const root = (await s.team.post({ channel: 'work', text: 'fix the footer' })).id
+    await s.team.taskCreate({ thread: root })
+    const run = await cli(s.dir, ['run', String(root), '--as', 'claude', '--cwd', s.dir, '--json', ...agent(s.dir)], { env: { ...s.env, MUSTER_URL: proxy.url } })
+    expect([run.code, reasonOf(run.stderr)]).toEqual([1, 'agent_token_missing'])
+    const made = (await s.team.backend.tokens.list()).tokens.filter((each) => each.profile === 'claude')
+    expect(made.map((each) => each.revoked)).toEqual([false])
+    expect(run.stderr).toContain(`warning  #${root}  the token made without the run's mark is still live until it expires (The board couldn't revoke the token.): mu token revoke ${made[0]!.id}`)
+    expect(errorOf(run.stderr).error.message).toContain("no agent was given it, and it couldn't be revoked")
+    expect(existsSync(join(s.dir, 'agent.env'))).toBe(false)
+    expect((await s.team.task(root))?.state).toBe('ready')
   }, 30_000)
 
   it('refuses, revokes and gives the claim back when the token is marked for another epoch of the claim', async () => {

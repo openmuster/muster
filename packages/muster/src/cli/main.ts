@@ -3790,8 +3790,10 @@ async function agentRunToken(run: Run, me: Holder, request: { task: number; epoc
   keepSecret(made.token)
   // A board that made it without the run's mark, as one older than this `mu` would, gets it back: what the agent wrote wouldn't be held.
   if (made.record.run?.task !== request.task || made.record.run.epoch !== request.epoch) {
-    await run.team.backend.tokens.revoke({ id: made.record.id }).catch(() => {})
-    throw new Failure('agent_token_missing', "The board made this run's token without the run's mark, so sync wouldn't hold what the agent writes: it was revoked.", { hint: 'The board may be older than this mu: upgrade it.' })
+    const kept = await run.team.backend.tokens.revoke({ id: made.record.id }).then(() => undefined, (error: unknown) => error)
+    // No agent was given it. One the board didn't take back is said by its ID, as at the end of a run, so you can revoke it yourself.
+    if (kept !== undefined) run.io.err(`warning  #${request.task}  the token made without the run's mark is still live until it expires (${redact(kept instanceof Error ? kept.message : String(kept))}): mu token revoke ${made.record.id}`)
+    throw new Failure('agent_token_missing', `The board made this run's token without the run's mark, so sync wouldn't hold what the agent writes: no agent was given it, and it ${kept === undefined ? 'was revoked' : "couldn't be revoked"}.`, { hint: 'The board may be older than this mu: upgrade it.' })
   }
   return { token: made.token, id: made.record.id }
 }
