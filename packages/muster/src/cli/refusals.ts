@@ -38,7 +38,7 @@ export type TraceTarget = { task?: string | undefined; ready?: string | undefine
  * be read posts nothing, as a note the run can't see would let a watcher it wakes add one each time.
  */
 export async function traceRefusal(team: Board, now: number, target: TraceTarget, error: unknown, stop?: AbortSignal): Promise<void> {
-  if (!(error instanceof Failure) || !(error.reason in NOTES)) return
+  if (!(error instanceof Failure) || !Object.hasOwn(NOTES, error.reason)) return
   if (team.backend.kind === 'file' && team.backend.where !== ':memory:' && !existsSync(team.backend.where)) return
   // Ended at the bound, or when the run is told to stop: the request itself, so a board that never answers keeps nothing open.
   const signal = stop ? AbortSignal.any([stop, AbortSignal.timeout(TRACE_WAIT)]) : AbortSignal.timeout(TRACE_WAIT)
