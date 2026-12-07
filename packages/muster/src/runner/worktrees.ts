@@ -288,8 +288,9 @@ export function gitFoldersByShape(cwd: string): { gitDir: string; common: string
     const dotGit = join(at, '.git')
     const kind = statOf(dotGit)
     if (kind?.isFile()) {
-      // A file names the git folder, as a linked worktree's or a submodule's does. git fails, and looks no higher, when it names none.
-      const named = /^gitdir: (.+?)\s*$/m.exec(small(dotGit) ?? '')?.[1]
+      // A file names the git folder, as a linked worktree's or a submodule's does, on its one line: a `gitdir:` on a later line names
+      // none. git fails, and looks no higher, when it names none.
+      const named = /^gitdir: (.+?)\s*$/.exec(small(dotGit) ?? '')?.[1]
       if (named === undefined) return undefined
       const dir = resolve(at, named)
       // Its `commondir` is judged first, before its HEAD: one muster can't look at (the folder's bits taken away) refuses, never
@@ -348,8 +349,9 @@ export function strayGit(folder: string): string | undefined {
 
 /**
  * The folders task worktrees go in by default, that are there in `folder`, found without git: `DEFAULT_ROOT`, `SIBLING_ROOT`, and
- * a relative `root`, each as if `folder` were the top of its repository. For a sandbox in a folder that is in no repository, as
- * when its agent removed `.git` after an earlier run made task worktrees there. One muster can't look at counts as there.
+ * a relative `root`, each as if `folder` were the top of its repository. For a sandbox whose agent changed `.git` after an earlier
+ * run made task worktrees there: removed it, or made it a file naming another repository's git folder. One muster can't look at
+ * counts as there.
  */
 export function rootsWithoutGit(folder: string, root?: string): string[] {
   return [DEFAULT_ROOT, SIBLING_ROOT, ...(root !== undefined && !isAbsolute(root) ? [root] : [])].map((one) => resolve(folder, one)).filter((one) => {

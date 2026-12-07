@@ -2835,8 +2835,8 @@ function exposedRoot(planned: TreePlan | null, me: Holder, writable: string[] | 
  * another root; and the repository's linked worktrees, which a run in a clone doesn't see from there. In a task's clone, a
  * repository of its own, those of the repository it was made from too, when that one confirms it
  * (`originsOf`): they only ever add locks. Each repository is asked on its own, and one that isn't there (`not_a_repo`) costs only
- * its own folders. A folder in no repository has only an absolute `root`, and the default ones that are there by path
- * (`rootsWithoutGit`). Anything else throws: a `.git` nearer than the repository git takes (`strayGit`, as `sandbox_unavailable`),
+ * its own folders. A folder in no repository has only an absolute `root`. The default folders that are there are added by path
+ * (`rootsWithoutGit`) in any case. Anything else throws: a `.git` nearer than the repository git takes (`strayGit`, as `sandbox_unavailable`),
  * a git muster won't run, a hostile `commondir`, or an error it didn't expect, as a sandbox without those locks would let one
  * task's agent change another's worktree.
  */
@@ -2863,20 +2863,20 @@ function treeRoots(cwd: string, root: string | undefined, writable: string[], gi
     stray(from)
     return []
   }
-  // In no repository, as when the agent removed `.git` after an earlier run made task worktrees here: the default folders that are
-  // there are locked by path. Follow-ups, not done here: the repository's folders as the claim found them, and a sandbox that
-  // denies renaming `.git` itself.
-  const without: string[] = []
-  const here = [...new Set([cwd, ...(worktree !== undefined ? [resolvePath(worktree)] : [])].flatMap((from) => {
+  const froms = [cwd, ...(worktree !== undefined ? [resolvePath(worktree)] : [])]
+  // The default folders that are there, locked by path too, whatever git says: the agent may have removed `.git` after an earlier
+  // run made task worktrees here, or made it a file naming another repository's git folder. Follow-ups, not done here: the
+  // repository's folders as the claim found them; a gitfile's `<common>/worktrees/<id>/gitdir`, checked to point back at it; and a
+  // sandbox that denies renaming `.git` itself.
+  const byPath = froms.flatMap((from) => rootsWithoutGit(from, root))
+  const here = [...new Set(froms.flatMap((from) => {
     try {
       return [repoAt(from)]
     } catch (error) {
-      none(from, error)
-      without.push(...rootsWithoutGit(from, root))
-      return []
+      return none(from, error)
     }
   }))]
-  if (!here.length) return [...new Set([...(root && isAbsolute(root) ? [root] : []), ...without])]
+  if (!here.length) return [...new Set([...(root && isAbsolute(root) ? [root] : []), ...byPath])]
   const of = (repo: string): string[] => {
     try {
       return [...[DEFAULT_ROOT, SIBLING_ROOT, ...(root ? [root] : [])].map((one) => workspaceRoot({ repo, boardDir: null, root: one, also })), ...clonesOf(repo, git), ...worktreesOf(repo, git)]
@@ -2899,7 +2899,7 @@ function treeRoots(cwd: string, root: string | undefined, writable: string[], gi
       return none(repo, error)
     }
   })
-  return [...new Set([...here.flatMap(of), ...found.flatMap(origin), ...without])]
+  return [...new Set([...here.flatMap(of), ...found.flatMap(origin), ...byPath])]
 }
 
 /** Why a sandboxed run can't start here: its working folder holds a secret, or this machine (or the agent installed on it) can't be sandboxed. */

@@ -3,7 +3,7 @@ import { randomBytes } from 'node:crypto'
 import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { delimiter, dirname, join, sep } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { boardMark, closeTree, commonByShape, defaultRoot, gitFoldersByShape, howToDelete, howToLook, importBranch, listTrees, movedRefs, openTree, planTree, pruneTrees, refsOf, refuseWritableRoot, removeTree, repoOf, treeFolder, unpushed, workspaceRoot } from '../src/runner/worktrees.ts'
+import { boardMark, closeTree, commonByShape, defaultRoot, gitFoldersByShape, howToDelete, howToLook, importBranch, listTrees, movedRefs, openTree, planTree, pruneTrees, refsOf, refuseWritableRoot, removeTree, repoOf, strayGit, treeFolder, unpushed, workspaceRoot } from '../src/runner/worktrees.ts'
 import { board, file } from '../src/index.ts'
 import { fold, tables } from '../src/store/fold.ts'
 import { openDb } from '../src/store/sqlite.ts'
@@ -672,6 +672,21 @@ describe.skipIf(WINDOWS)("a git folder's commondir, judged by its shape", () => 
     expect(gitFoldersByShape(bare)).toEqual({ gitDir: bare, common: bare })
     expect(realpathSync(gitFoldersByShape(join(dirname(at), 'bwt'))!.common)).toBe(realpathSync(bare))
     expect(gitFoldersByShape(dirname(dirname(at)))).toBeUndefined()
+  })
+
+  it("takes a gitfile's one line only, as git does: a gitdir on a later line, or one with more after it, names none", () => {
+    const at = repo()
+    const tree = join(dirname(at), 'w')
+    mkdirSync(tree)
+    // git says "invalid gitfile format" for the first, and finds no repository for the second: a `.git` that is no repository's.
+    for (const text of [`# note\ngitdir: ${join(at, '.git')}\n`, `gitdir: ${join(at, '.git')}\n# note\n`]) {
+      writeFileSync(join(tree, '.git'), text)
+      expect(gitFoldersByShape(tree)).toBeUndefined()
+      expect(strayGit(tree)).toBe(join(tree, '.git'))
+    }
+    writeFileSync(join(tree, '.git'), `gitdir: ${join(at, '.git')}\n`)
+    expect(gitFoldersByShape(tree)?.gitDir).toBe(join(at, '.git'))
+    expect(strayGit(tree)).toBeUndefined()
   })
 
   it("refuses one anywhere git doesn't make one, or naming another folder, as a file, a folder or a link, before git runs", () => {

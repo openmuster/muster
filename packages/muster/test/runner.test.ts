@@ -3332,6 +3332,29 @@ describe.skipIf(WINDOWS)('mu run with outside text', () => {
     }
   }, 40_000)
 
+  it("still locks the folder task worktrees went in when the working folder's .git is made a file naming another repository's", async () => {
+    const dir = tempDir()
+    const at = gitRepo(dir)
+    const other = gitRepo(dir, 'other')
+    const { mark } = await markOf(dir)
+    const board = await synced(dir)
+    try {
+      const first = await board.task('fix the login redirect')
+      expect((await cli(dir, ['run', String(first.id), '--agent', 'claude', '--cwd', at, '--sandbox', '--task-worktree'], { env: leavesWork(dir) })).code).toBe(0)
+      expect(existsSync(treeFolder(at, mark, first.id))).toBe(true)
+      // Its agent, which may write the working folder, puts a gitfile naming another repository's git folder where .git was: git
+      // takes that repository for this folder's, and its task worktrees go elsewhere.
+      renameSync(join(at, '.git'), join(dir, 'moved.git'))
+      writeFileSync(join(at, '.git'), `gitdir: ${join(other, '.git')}\n`)
+      const next = await board.task('and the logout')
+      const run = await cli(dir, ['run', String(next.id), '--agent', 'claude', '--cwd', at, '--sandbox'], { env: notesArgs(dir) })
+      expect(run.code, run.stderr).toBe(0)
+      expect(settingsOf(dir).sandbox.filesystem.denyWrite).toContain(`/${join(at, '.muster', 'worktrees')}`)
+    } finally {
+      board.close()
+    }
+  }, 40_000)
+
   it("is held as program_in_tree, and --sandbox refused, when --env PATH has a git but the run's own PATH has only one the agent may write", async () => {
     const dir = tempDir()
     const at = gitRepo(dir)
