@@ -81,14 +81,17 @@ Each agent `mu run` starts gets:
   own `PATH`, passing over an entry that isn't absolute (`.`) and any folder
   inside the one the agent works in, such as its `node_modules/.bin`. An agent
   or a repository it cloned could leave a program of that name there, and
-  Windows looks in the working folder first. When the only match is in there,
-  the task is released and `mu run` says so with kind `program_in_tree`.
+  Windows looks in the working folder first. An entry counts as inside when
+  it passes through that folder at any link on the way to where it ends. The
+  agent could make a folder there a link to a folder of its own elsewhere.
+  When the only match is in there, the task is released and `mu run` says so
+  with kind `program_in_tree`.
   Without `--bypass-permissions`, `--agent claude` and `--agent codex` refuse
   a `PATH` with a relative or empty entry before claiming anything
   (`path_relative`).
   `MUSTER_CLAUDE` and `MUSTER_CODEX` name the CLI by its absolute path
-  instead. A command given with a folder in it, such as `./agent.sh`, is
-  started as given.
+  instead, judged the same way. A command given with a folder in it, such as
+  `./agent.sh`, is started as given.
 - **Not in a folder that holds muster's config folder.** Without
   `--bypass-permissions`, `--agent claude` and `--agent codex` refuse a
   working folder that is muster's config folder, holds it or lies inside it

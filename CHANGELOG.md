@@ -3,6 +3,42 @@
 What changed for people who use muster, newest first. Security fixes say which
 versions are affected.
 
+## Unreleased
+
+### Security
+
+Affects 0.3.1-alpha.10 and 0.3.1-alpha.11, for an agent run by `mu run`
+without `--bypass-permissions`:
+
+- muster finds the agent's CLI and its own git on `PATH`, passing over the
+  folders the agent may write. It judged each `PATH` entry, and a path that
+  `MUSTER_CLAUDE` or `MUSTER_CODEX` names, only by where its links ended.
+  An agent could replace `node_modules/.bin` in its working folder with a
+  link to a folder of its own, such as one in `$TMPDIR`. With that entry
+  first on `PATH`, as `npx`, direnv and mise put it, muster then started the
+  agent's program as you. It did so for the next round's agent, and for the
+  git that `mu run --task-worktree` and `mu worktrees` run. The same held
+  for your own entry that leads through the agent's folder, and for a path
+  with a `..` after a folder there. muster now judges each path as given
+  and at every link on the way to where it ends, as the board-folder check
+  (`board_folder_unsafe`) does. A path that passes through a folder the
+  agent may write is passed over, and so is one that can't be judged.
+
+Affects 0.3.1-alpha.10 and 0.3.1-alpha.11, for `mu run --task-worktree` and
+`mu worktrees` in a linked worktree outside the repository's own folder:
+
+- The git muster runs for task worktrees passed over the repository's
+  folder and the task's clone, but not the folder you ran `mu` in or the
+  one `--cwd` named. A worktree beside the main checkout, or beside a bare
+  repository's folder, is in neither. A confined agent that worked there
+  before, such as Codex without `--bypass-permissions`, could leave a `git`
+  in its `node_modules/.bin`. With that folder first on `PATH`, your next
+  `mu run --task-worktree` or `mu worktrees` there ran it as you. muster
+  now passes over both folders too, for every git it runs on task
+  worktrees. Your home folder, and a folder that holds it such as `/`,
+  still aren't passed over. They hold the git you installed, and by default
+  `mu run` confines no agent there (`cwd_holds_config`).
+
 ## 0.3.1-alpha.11
 
 ### Security
