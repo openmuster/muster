@@ -67,19 +67,21 @@ Affects 0.2.1 to 0.3.1-alpha.11, for `mu run --push`:
   that folder go if it is or holds your home folder. When the only git is
   in that folder, nothing is pushed (`program_in_tree`).
 
-Affects every release up to 0.3.1-alpha.11, for a board in a file. Since
-0.3.1-alpha.8, Linux reads `/proc` instead of asking `ps`. Since
-0.3.1-alpha.10, Windows asks no `ps`:
+Affects every release up to 0.3.1-alpha.11, for `mu run` and `mu tasks run` on
+any board, and for a board in a file. Since 0.3.1-alpha.8, Linux reads `/proc`
+instead of asking `ps`. Since 0.3.1-alpha.10, Windows asks no `ps`:
 
-- A board in a file keeps a lapsed claim while the process that made it
-  still runs. To tell, muster started `ps` by its bare name, with your whole
-  environment. `mu run` and `mu tasks run` asked it on every claim, and any
-  `mu` that read a lapsed claim asked it too. A confined agent that worked
-  in the folder you run `mu` in could leave a `ps` in its
-  `node_modules/.bin`. With that folder first on `PATH`, muster ran it as
-  you. muster now finds `ps` as it finds git, and passes over that folder,
-  unless it is or holds your home folder. When the only `ps` is there, the
-  start can't be read, and a lapsed claim ends with its lease.
+- muster asks `ps` when a process started. `mu run` and `mu tasks run` ask it
+  for their own process on every claim, on any board. A board in a file asks
+  it whenever a lapsed claim is read, to keep the claim while its process
+  runs. Since 0.3.1-alpha.8, the worker lock that the daemon and
+  `mu workflow lock` keep asks it too. muster started `ps` by its bare name,
+  with your whole environment. A confined agent that worked in the folder you
+  run `mu` in could leave a `ps` in its `node_modules/.bin`. With that folder
+  first on `PATH`, muster ran it as you. muster now finds `ps` as it finds
+  git, and passes over that folder, unless it is or holds your home folder.
+  When the only `ps` is there, the start can't be read, and a lapsed claim
+  ends with its lease.
 
 ## 0.3.1-alpha.11
 

@@ -293,12 +293,14 @@ Replace it anyway. Where everything muster keeps lives is on
   such as its `node_modules/.bin`. direnv, mise and npm scripts put such a
   folder on `PATH`. A program left there runs as you whenever you, `mu`, or a
   program you start runs that name. That includes `node`: `mu`, and a CLI
-  installed with npm such as Codex, start `node` by name. When you run agents
-  without a sandbox, keep folders an agent may write off your `PATH`. muster's
-  own lookups pass over the folder you run `mu` in, the one `--cwd` names and
-  the folders it gives an agent. They don't pass over the folders above them.
-  Before you work again in a folder a confined agent worked in, look at what
-  it left there.
+  installed with npm such as Codex, start `node` by name. When agents run on
+  this machine, confined or not, keep folders an agent may write off your
+  `PATH`. muster looks up its own git and `ps` past the folder you run `mu`
+  in, unless that folder is or holds your home folder. For task worktrees, it
+  also looks git up past the folder `--cwd` names. It looks the agent's CLI up
+  past the folders it gives the agent. No lookup passes over the folders above
+  these. Before you work again in a folder a confined agent worked in, look at
+  what it left there.
 - Text on a board is content. Nothing on it should be read as permission to
   run, merge, deploy or publish. What sync and inbound webhooks bring in was
   written by someone outside the board.

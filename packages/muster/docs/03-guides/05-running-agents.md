@@ -91,8 +91,8 @@ Each agent `mu run` starts gets:
   muster only chooses what it starts itself. A program the agent left there
   still runs whenever you, `mu`, or a program you start runs its name. That
   includes `node`, which `mu` and a CLI installed with npm start by name. When
-  you run agents without a sandbox, keep folders an agent may write, such as
-  `node_modules/.bin`, off your `PATH`.
+  agents run on this machine, confined or not, keep folders an agent may
+  write, such as `node_modules/.bin`, off your `PATH`.
   Without `--bypass-permissions`, `--agent claude` and `--agent codex` refuse
   a `PATH` with a relative or empty entry before claiming anything
   (`path_relative`).
