@@ -499,7 +499,8 @@ board folder (`~/.muster`, or the folder `MUSTER_DIR` names).
   - `PATH` has a relative or empty entry;
   - the working folder, or the folder task worktrees go in, is muster's
     config folder, holds it or lies inside it;
-  - the only git on `PATH` is in a folder the agent may write;
+  - the only git on `PATH` is in the folder you ran `mu` in, or in a
+    folder the agent may write;
   - a `.git` in the working folder, or above it, is one git doesn't read
     as a repository, as when its `HEAD` was renamed;
   - every folder on the agent's `PATH`, `/usr/bin` and `/bin` included, is
@@ -513,8 +514,8 @@ board folder (`~/.muster`, or the folder `MUSTER_DIR` names).
   and this machine can't sandbox claude:` and the cause. A relative or
   empty `PATH` entry blocks it as `path_relative` instead, and a folder
   that holds the config folder, or lies inside it, as `cwd_holds_config`.
-  The only git in a folder the agent may write blocks it as
-  `program_in_tree`.
+  The only git in a folder the agent may write, or in the folder you ran
+  `mu` in, blocks it as `program_in_tree`.
   A check you didn't trust with `--trust-check` blocks it as
   `check_needs_trust`. `mu run` names the folder on stderr alone. A
   blocked task can't be claimed. Unblock it with `mu tasks unblock <id>`,
@@ -586,10 +587,10 @@ Expect these:
 - **muster runs no git, Claude Code or bwrap from the agent's folders.**
   Claude Code finds the programs it starts outside its sandbox on the
   agent's `PATH`. For a sandboxed run, muster finds the git, Claude Code
-  and bwrap it runs outside the folders muster gives the agent, and the
-  folder you run `mu` in. The one exception is the git that finds the task
-  worktrees' folder, which may come from that folder. Codex may also write
-  the temporary folder, as above.
+  and bwrap it runs outside the folders muster gives the agent. It looks
+  past the folder you run `mu` in too. The one exception is the git that
+  finds the task worktrees' folder: it may come from that folder itself.
+  Codex may also write the temporary folder, as above.
   What the agent leaves on your own `PATH` still runs in your shell: see
   [What the agent starts with](#what-the-agent-starts-with).
 - **Each run gets a fresh npm cache.** It is removed when the run ends, so

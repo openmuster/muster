@@ -27,16 +27,15 @@ run by `mu run` without `--bypass-permissions`.
   folder muster lets it write, such as `node_modules/.bin`. Entries in the
   folder you run `mu` in are left out too, unless that folder is or holds
   your home folder. It can't write git's hooks and config files, the hooks
-  folder `core.hooksPath` names, or
-  a config file git includes from a folder it writes. Git config that names
-  a program in the working folder still runs what the agent wrote. So does a
-  `core.hooksPath` git doesn't read now. On Linux, the agent can create
-  `.git/commondir` in a repository that isn't a linked worktree. muster
-  refuses any `commondir` git wouldn't make: before the claim of any local
-  run, as `commondir_unsafe`, and before each git command it runs. During a
-  run it kills the agent the moment it sees one, and removes the file once
-  the agent has exited. Then it holds the task as `commondir_created` and
-  fails the run. See
+  folder `core.hooksPath` names, or a config file git includes from a folder
+  it writes. Git config that names a program in the working folder still runs
+  what the agent wrote. So does a `core.hooksPath` git doesn't read now. On
+  Linux, the agent can create `.git/commondir` in a repository that isn't a
+  linked worktree. muster refuses any `commondir` git wouldn't make: before
+  the claim of any local run, as `commondir_unsafe`, and before each git
+  command it runs. During a run it kills the agent the moment it sees one,
+  and removes the file once the agent has exited. Then it holds the task as
+  `commondir_created` and fails the run. See
   [Run an agent in a sandbox on this machine](./packages/muster/docs/03-guides/05-running-agents.md#run-an-agent-in-a-sandbox-on-this-machine).
   Codex gets limited writes and an all-or-nothing network, and still reads
   your files. On Linux it needs bubblewrap and socat, and on Ubuntu 24.04
@@ -62,13 +61,13 @@ run by `mu run` without `--bypass-permissions`.
   `sandbox_unavailable`. A relative or empty `PATH` entry blocks it as
   `path_relative`. A working folder or task worktrees' folder that holds
   muster's config folder, or lies inside it, blocks it as
-  `cwd_holds_config`. The only git, `mu` or agent CLI on `PATH` in a
-  folder the agent may write blocks it as `program_in_tree`. `--sandbox`
-  refuses each of those three there. An untrusted check blocks it as
-  `check_needs_trust`. It applies to a `mu run` you start yourself, and
-  not to a cloud runner's own run. A thread whose first message
-  `mu board compact` removed counts as such text, as muster can't tell who
-  wrote what is gone.
+  `cwd_holds_config`. The only git, `mu` or agent CLI on `PATH` in a folder
+  the agent may write blocks it as `program_in_tree`. So does one in the
+  folder you ran `mu` in. `--sandbox` refuses each of those three there. An
+  untrusted check blocks it as `check_needs_trust`. It applies to a `mu run`
+  you start yourself, and not to a cloud runner's own run. A thread whose
+  first message `mu board compact` removed counts as such text, as muster
+  can't tell who wrote what is gone.
 
 ## 0.3.1-alpha.12
 

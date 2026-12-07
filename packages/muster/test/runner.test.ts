@@ -3277,7 +3277,7 @@ describe.skipIf(WINDOWS)('mu run with outside text', () => {
       await board.comment(made.issue, 'nico', 'please')
       const run = await cli(dir, ['run', String(made.id), '--agent', 'claude', '--cwd', at, '--bypass-permissions'], { env: { ...env, PATH: path } })
       expect(run.code, run.stderr).toBe(1)
-      const reason = "its thread has text from gh:user:nico, and the only git on PATH is in a folder a confined agent may write, which muster won't run outside the agent's sandbox. Run it with --trust-external, or install git elsewhere on PATH."
+      const reason = "its thread has text from gh:user:nico, and the only git on PATH is in the folder you ran mu in, or one a confined agent may write, which muster won't run outside the agent's sandbox. Run it with --trust-external, or install git elsewhere on PATH."
       expect(run.stderr).toContain(`blocked  #${made.id}  ${reason}\n         ${join(bin, 'git')}`)
       expect(await one(dir, made.id)).toMatchObject({ state: 'blocked', hold: { kind: 'program_in_tree', reason } })
       expect(existsSync(join(dir, 'claude.args'))).toBe(false)
@@ -3420,7 +3420,7 @@ describe.skipIf(WINDOWS)('mu run with outside text', () => {
       await board.comment(made.issue, 'nico', 'please')
       const run = await cli(dir, ['run', String(made.id), '--agent', 'claude', '--cwd', at, '--bypass-permissions', '--env', `PATH=${given}`], { env: { ...env, PATH: path } })
       expect(run.code, run.stderr).toBe(1)
-      const reason = "its thread has text from gh:user:nico, and the only git on this run's PATH is in a folder a confined agent may write, which muster won't run outside the agent's sandbox. Run it with --trust-external, or install git elsewhere on PATH."
+      const reason = "its thread has text from gh:user:nico, and the only git on this run's PATH is in the folder you ran mu in, or one a confined agent may write, which muster won't run outside the agent's sandbox. Run it with --trust-external, or install git elsewhere on PATH."
       expect(run.stderr).toContain(`blocked  #${made.id}  ${reason}\n         muster won't run git from where an agent can write: the only git on PATH is ${join(bin, 'git')}`)
       expect(await one(dir, made.id)).toMatchObject({ state: 'blocked', hold: { kind: 'program_in_tree', reason } })
       expect(existsSync(join(dir, 'claude.args'))).toBe(false)
@@ -3466,7 +3466,7 @@ describe.skipIf(WINDOWS)('mu run with outside text', () => {
       const run = await cli(dir, ['run', String(made.id), '--agent', 'claude', '--cwd', at, '--bypass-permissions'], { env: { ...env, PATH: path } })
       expect(run.code, run.stderr).toBe(1)
       // The thread is read by everyone on it: it gets why, and only this machine's stderr gets where.
-      const reason = "its thread has text from gh:user:nico, and the only mu on PATH is in a folder a confined agent may write, which the agent's PATH leaves out. Run it with --trust-external, or install muster where the agent can't write: npm install -g @openmuster/muster."
+      const reason = "its thread has text from gh:user:nico, and the only mu on PATH is in the folder you ran mu in, or one a confined agent may write, which the agent's PATH leaves out. Run it with --trust-external, or install muster where the agent can't write: npm install -g @openmuster/muster."
       expect(run.stderr).toContain(`blocked  #${made.id}  ${reason}\n         ${join(bin, 'mu')}`)
       expect(await one(dir, made.id)).toMatchObject({ state: 'blocked', hold: { kind: 'program_in_tree', reason } })
       expect(existsSync(join(dir, 'claude.args'))).toBe(false)
@@ -3508,7 +3508,7 @@ describe.skipIf(WINDOWS)('mu run with outside text', () => {
       await board.comment(made.issue, 'nico', 'please')
       const run = await cli(dir, ['run', String(made.id), '--agent', 'claude', '--cwd', at, '--bypass-permissions'], { env: { ...env, PATH: path } })
       expect(run.code, run.stderr).toBe(1)
-      const reason = "its thread has text from gh:user:nico, and the only claude on PATH is in a folder a confined agent may write, which muster won't run outside the agent's sandbox. Run it with --trust-external, install claude elsewhere on PATH, or set MUSTER_CLAUDE to it by its absolute path."
+      const reason = "its thread has text from gh:user:nico, and the only claude on PATH is in the folder you ran mu in, or one a confined agent may write, which muster won't run outside the agent's sandbox. Run it with --trust-external, install claude elsewhere on PATH, or set MUSTER_CLAUDE to it by its absolute path."
       expect(run.stderr).toContain(`blocked  #${made.id}  ${reason}\n         ${join(bin, 'claude')}`)
       expect(await one(dir, made.id)).toMatchObject({ state: 'blocked', hold: { kind: 'program_in_tree', reason } })
       expect(existsSync(join(dir, 'claude.args'))).toBe(false)
