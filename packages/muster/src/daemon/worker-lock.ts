@@ -3,7 +3,7 @@ import { chmodSync, linkSync, mkdirSync, readFileSync, readdirSync, realpathSync
 import { basename, dirname, isAbsolute, join } from 'node:path'
 import { Failure, misuse } from '../failure.ts'
 import { channelPath } from '../model.ts'
-import { processStart } from '../process.ts'
+import { processStart, running } from '../process.ts'
 
 /**
  * Who is working a run on this machine, kept per board and channel: every new board's card run is
@@ -59,7 +59,16 @@ function read(path: string): Holder | null {
 }
 
 const same = (a: Holder | null, b: Holder | null) => a !== null && b !== null && a.pid === b.pid && a.start === b.start
-const alive = (holder: Holder | null): holder is Holder => holder !== null && processStart(holder.pid) === holder.start
+/**
+ * Whether `holder` still works: its process runs with the start the record names. A start that can't be read
+ * (no `ps`, or only one muster passes over) from a process that runs is held, not cleared: clearing it would let a
+ * second worker start beside a first that still works. Gone, or a start that is read and differs, holds nothing.
+ */
+const alive = (holder: Holder | null): holder is Holder => {
+  if (holder === null) return false
+  const start = processStart(holder.pid)
+  return start === null ? running(holder.pid) : start === holder.start
+}
 
 function ensure(dir: string) {
   mkdirSync(dir, { recursive: true, mode: 0o700 })
