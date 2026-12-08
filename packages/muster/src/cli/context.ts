@@ -4,6 +4,7 @@
 import { readFileSync, statSync } from 'node:fs'
 import { basename } from 'node:path'
 import type { Filter } from '../core/reads.ts'
+import { bounded } from '../backend/http.ts'
 import { Failure, misuse } from '../failure.ts'
 import { FAILING_PAUSE } from '../daemon/daemon.ts'
 import { FillRefused, fillResults } from '../daemon/steps.ts'
@@ -184,6 +185,31 @@ export function outages(run: Run, deadline?: number) {
       if (!run.json && (failing & (failing - 1)) === 0) run.io.err(`error     ${error.message} Trying again.${failing > 1 ? `  (${failing} tries in a row)` : ''}`)
       await sleep(pause, run.io.stop)
     },
+  }
+}
+
+/** How long telling the board a wait opened or closed may take: past this, the request is ended and the wait goes on. */
+const PRESENCE_WAIT = 2000
+
+/**
+ * Runs `wait`, a command that waits up to `ms` for something on the board, and tells the board it is listening: that a
+ * wait is open before, and that it closed after, however it ends. What `mu actors` shows as `listening`. Neither is let
+ * fail or hold up the command: an older board has no such route, a sandbox may refuse it, and a wait that is stopped
+ * before it says it closed reads as closed once its time is up.
+ */
+export async function listening<T>(run: Run, ms: number, wait: () => Promise<T>): Promise<T> {
+  const say = async (waiting: number | null) => {
+    try {
+      await bounded(AbortSignal.timeout(PRESENCE_WAIT), () => run.team.presence({ waiting }))
+    } catch {
+      // Unsaid: see above.
+    }
+  }
+  await say(Math.ceil(ms / 1000))
+  try {
+    return await wait()
+  } finally {
+    await say(null)
   }
 }
 
