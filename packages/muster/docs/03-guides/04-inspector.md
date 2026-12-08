@@ -159,9 +159,9 @@ closed the dialog is revoked as it arrives, since nobody saw its prompt.
 
 A refusal is muster's own, in its words, under the form: a name that isn't
 a profile, `not_served` with no URL on a board in a file, or `insecure_url`
-for plain http to another host. Start `mu inspect` with
-`MUSTER_INSECURE_HTTP=1` to give a plain http URL on a network that is
-private some other way.
+for plain http to another host. Use https. On a private network, such as a
+tailnet, start `mu inspect` with `MUSTER_INSECURE_HTTP=1`: the prompt then
+sets it too.
 
 ## Work through a list from the keyboard
 

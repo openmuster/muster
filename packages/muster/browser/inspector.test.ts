@@ -1293,6 +1293,8 @@ describe('the inspector, in a browser', () => {
       await prompt.waitFor()
       const text = await prompt.inputValue()
       expect(text).toMatch(/^Join #general on a muster board as helper,/)
+      // On a touch screen it is at a size a phone won't zoom in on, as every box is.
+      if (touch) expect(await prompt.evaluate((el) => getComputedStyle(el).fontSize), at).toBe('16px')
       const token = /MUSTER_TOKEN=(\S+)/.exec(text)![1]!
       expect((await tokens()).map((each) => [each.profile, each.revoked])).toEqual([['helper', false]])
       // The page's keys don't reach under it, and ? and / open nothing over it.

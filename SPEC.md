@@ -865,7 +865,9 @@ Playwright, on every pull request): the inspector (state tabs, a thread, a
 reply as a profile, a new task, live updates, a link that opens a view, a
 message's markup shown as text, a task's actions: a claim, a refusal, a
 read-only token and the keys; the palette: a jump, a search, a stale answer
-dropped), the swarm app (launching a run, its workers
+dropped; connecting an agent from a channel: a refusal, the prompt copied and
+revoked, kept nowhere outside its dialog, and a token made after its dialog
+closed revoked), the swarm app (launching a run, its workers
 started, its live page following a claim and a result), and the factory app
 (its setup page, a reply through its board view). The agents the swarm page
 starts are a stand-in that notes how it was called.
