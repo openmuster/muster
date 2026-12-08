@@ -36,7 +36,7 @@ import { join } from 'node:path'
 import { confinedCwd, refusesIn } from './run-guards.ts'
 import { estimate, estimateLine, runAgent, runLog, worktreesCommand } from './run.ts'
 import { tasks } from './tasks.ts'
-import { FEED, NO_BOARD, WRITE, attach, outages, refuseByWithoutReady, filterOf, key, print, sleep, stopCode, textOf, type Command, type Io, type Module, type Run } from './context.ts'
+import { FEED, NO_BOARD, WRITE, attach, joined, outages, refuseByWithoutReady, filterOf, key, print, sleep, stopCode, textOf, type Command, type Io, type Module, type Run } from './context.ts'
 import { counted, daemonCommands, guardOf, serviceOf } from './daemon-command.ts'
 import { sayModuleFailed, serveCommands } from './serve.ts'
 
@@ -88,7 +88,7 @@ function skillsDir(): string {
   return found
 }
 
-const commands: Record<string, Command> = {
+const commands: Record<string, Command> = joined({
   whoami: {
     spec: {},
     async run(run) {
@@ -1018,9 +1018,7 @@ const commands: Record<string, Command> = {
       print(run, made, () => made.prompt.trimEnd())
     },
   },
-
-  ...serveCommands(main),
-  ...daemonCommands,
+}, serveCommands(main), daemonCommands, {
   tasks: {
     spec: {
       value: ['state', 'limit', 'for', 'lease', 'ready', 'wait', 'result', 'kind', 'file', 'idempotency-key', 'by', 'hold', 'reason', 'channel', 'verify', 'judge', 'verify-attempts', 'verify-timeout', 'vouch'],
@@ -1029,7 +1027,7 @@ const commands: Record<string, Command> = {
     },
     run: tasks,
   },
-}
+})
 
 /**
  * What `mu doctor` reads of a watcher's command started in `folder`: whether it is a `mu run` whose working folder the run refuses,
