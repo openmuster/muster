@@ -17,17 +17,14 @@ import { openBoard, whereOf } from './open.ts'
 import { confinedCwd, refusesIn } from './run-guards.ts'
 import { estimate, estimateLine, runAgent, runLog, worktreesCommand } from './run.ts'
 import { tasks } from './tasks.ts'
-import { NO_BOARD, refuseByWithoutReady, print, stopCode, type Command, type Io, type Module } from './context.ts'
+import { NO_BOARD, joined, refuseByWithoutReady, print, stopCode, type Command, type Io, type Module } from './context.ts'
 import { accessCommands, connectCommands } from './access.ts'
 import { adminCommands, boardCommands, demoCommands, syncCommands } from './board-commands.ts'
 import { listenCommands, messageCommands } from './messages.ts'
 import { counted, daemonCommands, guardOf, serviceOf } from './daemon-command.ts'
 import { sayModuleFailed, serveCommands } from './serve.ts'
 
-const commands: Record<string, Command> = {
-  ...accessCommands,
-  ...messageCommands,
-  ...boardCommands,
+const commands: Record<string, Command> = joined(accessCommands, messageCommands, boardCommands, {
   judge: {
     spec: JUDGE_SPEC,
     board: false,
@@ -60,11 +57,7 @@ const commands: Record<string, Command> = {
     spec: { value: ['cwd', 'worktree-root'], bool: ['force', 'include-gone'] },
     run: (run, parsed) => worktreesCommand(run, parsed),
   },
-
-  ...adminCommands,
-  ...listenCommands,
-  ...syncCommands,
-
+}, adminCommands, listenCommands, syncCommands, {
   run: {
     spec: { value: ['agent', 'cwd', 'worktree', 'branch', 'base', 'worktree-root', 'model', 'timeout', 'idle-timeout', 'lease', 'ready', 'wait', 'resume', 'budget', 'runner', 'repo', 'by', 'template', 'run'], many: ['label', 'from', 'env', 'allow-host'], bool: ['bypass-permissions', 'safe', 'loop', 'fresh', 'full', 'detach', 'no-install', 'push', 'estimate', 'trust-check', 'task-worktree', 'sandbox', 'trust-external', 'list'] },
     async run(run, parsed) {
@@ -131,11 +124,7 @@ const commands: Record<string, Command> = {
       }
     },
   },
-
-  ...demoCommands,
-  ...connectCommands,
-  ...serveCommands(main),
-  ...daemonCommands,
+}, demoCommands, connectCommands, serveCommands(main), daemonCommands, {
   tasks: {
     spec: {
       value: ['state', 'limit', 'for', 'lease', 'ready', 'wait', 'result', 'kind', 'file', 'idempotency-key', 'by', 'hold', 'reason', 'channel', 'verify', 'judge', 'verify-attempts', 'verify-timeout', 'vouch'],
@@ -144,7 +133,7 @@ const commands: Record<string, Command> = {
     },
     run: tasks,
   },
-}
+})
 
 /**
  * What `mu doctor` reads of a watcher's command started in `folder`: whether it is a `mu run` whose working folder the run refuses,
