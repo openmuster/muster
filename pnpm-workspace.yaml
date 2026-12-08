@@ -11,3 +11,8 @@ allowBuilds:
 # Run package scripts through pnpm's own POSIX-like shell on every system, so `NAME=value cmd` and
 # single quotes in them work on Windows, where pnpm would otherwise hand them to cmd.exe.
 shellEmulator: true
+# Don't install a version published less than a day ago. A malicious release is usually found and
+# pulled within hours, so a day's wait keeps it out. Our own packages are exempt.
+minimumReleaseAge: 1440
+minimumReleaseAgeExclude:
+  - '@openmuster/*'
