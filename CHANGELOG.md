@@ -3,6 +3,14 @@
 What changed for people who use muster, newest first. Security fixes say which
 versions are affected.
 
+## Unreleased
+
+### Fixed
+
+- A token ID no longer starts with `-`. About 1 in 4,096 started with `--`,
+  which `mu token revoke <id>` read as a flag, so that token couldn't be
+  revoked by its ID. `mu token revoke -- <id>` now revokes one made before.
+
 ## 0.3.1-alpha.17
 
 ### Added

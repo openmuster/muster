@@ -4,7 +4,7 @@ import { request } from 'node:http'
 import { describe, expect, it } from 'vitest'
 import { board, boardKey, file, http, listen, mint, verify, type Permission } from '../src/index.ts'
 import { processStart } from '../src/process.ts'
-import { mintToken, TOKENS_MAX, type MintRequest } from '../src/serve/tokens.ts'
+import { memoryRegistry, mintToken, TOKENS_MAX, type MintRequest } from '../src/serve/tokens.ts'
 import { ROUTES } from '../src/serve/routes.ts'
 import { cli, cliStart, clock, reason, STOPPED, tempDir, WINDOWS } from './helpers.ts'
 import { join } from 'node:path'
@@ -692,6 +692,18 @@ describe('serve', () => {
     expect((await mine.backend.tokens.list()).tokens[0]!.revoked).toBe(true)
     expect(await reason(mine.backend.tokens.revoke({ id: 'nope' }))).toBe('not_found')
     await server.close()
+  })
+
+  it('never makes a token ID that starts with "-", which a command line would read as a flag', () => {
+    // A board keeps at most 1,000 live tokens, and this makes 2,000: a registry in memory keeps any number.
+    const registry = memoryRegistry()
+    const key = randomBytes(32)
+    // One ID in 64 would start with "-" if nothing stopped it: in 2,000, at least one would, but for 1 time in 10^13.
+    const ids = Array.from({ length: 2000 }, () => mintToken(key, registry, { principal: 'local:user:ada', claims: null }, { profile: null, ttl: 3600 }, Date.now()).record.id)
+    expect(ids.filter((id) => id.startsWith('-'))).toEqual([])
+    // Still 12 characters of base64url, and no two alike.
+    expect(ids.every((id) => /^[A-Za-z0-9_][A-Za-z0-9_-]{11}$/.test(id))).toBe(true)
+    expect(new Set(ids).size).toBe(ids.length)
   })
 
   it("a token held to a profile lists and revokes only that profile's tokens, and answers only its requests to join", async () => {

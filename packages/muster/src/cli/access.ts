@@ -68,8 +68,9 @@ export const connectCommands: Record<string, Command> = {
         return
       }
       if (verb === 'revoke') {
-        const wanted = parsed.positionals[1]
-        if (!wanted) throw misuse('invalid_token', 'Use: mu token revoke <id>. mu token list shows the IDs.')
+        // An ID made by an older muster can start with "--", which reads as a flag: it is given after a bare --.
+        const wanted = parsed.positionals[1] ?? parsed.rest[0]
+        if (!wanted) throw misuse('invalid_token', 'Use: mu token revoke <id>, or mu token revoke -- <id> for one that starts with "-". mu token list shows the IDs.')
         const done = await tokens.revoke({ id: wanted })
         print(run, done, () => `revoked  ${done.revoked}`)
         return

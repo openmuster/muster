@@ -6,6 +6,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { describe, expect, it } from 'vitest'
 import { HELP } from '../src/cli/help.ts'
+import { file } from '../src/index.ts'
 import { cli, cliStart, tempDir, WINDOWS } from './helpers.ts'
 
 /** Names a message's files as a board made before it refused such names could hold them: written to its file directly. */
@@ -724,5 +725,16 @@ describe('files', () => {
     expect((await cli(dir, ['token', 'revoke', made.id])).stdout).toBe(`revoked  ${made.id}\n`)
     expect((await cli(dir, ['token', 'list'])).stdout).toMatch(/revoked\n$/)
     expect(JSON.parse((await cli(dir, ['token', 'revoke', 'nope', '--json'])).stderr).error.reason).toBe('not_found')
+  })
+
+  it('token revoke -- <id> stops a token whose ID starts with "--", which an older muster could make', async () => {
+    const dir = tempDir()
+    const kept = file({ dir: join(dir, 'board'), principal: 'local:user:ada' })
+    kept.registry!().record({ id: '--AAAAAAAAAA', profile: 'fixer', can: { work: ['read'] }, exp: Math.floor(Date.now() / 1000) + 3600, at: Math.floor(Date.now() / 1000), revoked: false })
+    kept.close()
+    // Without the --, the ID is a flag the command doesn't know.
+    expect(JSON.parse((await cli(dir, ['token', 'revoke', '--AAAAAAAAAA', '--json'])).stderr).error.reason).toBe('unknown_flag')
+    expect((await cli(dir, ['token', 'revoke', '--', '--AAAAAAAAAA'])).stdout).toBe('revoked  --AAAAAAAAAA\n')
+    expect((await cli(dir, ['token', 'list'])).stdout).toMatch(/^--AAAAAAAAAA  fixer  work=read  revoked\n$/)
   })
 })
