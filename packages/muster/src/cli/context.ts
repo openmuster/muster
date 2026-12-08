@@ -214,3 +214,18 @@ export function refuseByWithoutReady(parsed: Parsed) {
     throw misuse('invalid_by', '--by narrows which ready task you take: use it with --ready <channel>.', 'A task named by its ID is that task, whoever made it: leave --by out.')
   }
 }
+
+/**
+ * The commands table, joined from the tables the command files hold, in the order given. A name two of them both give would
+ * let one command quietly stand in for another, so it is refused when the CLI loads.
+ */
+export function joined(...tables: Record<string, Command>[]): Record<string, Command> {
+  const all: Record<string, Command> = {}
+  for (const table of tables) {
+    for (const [name, command] of Object.entries(table)) {
+      if (Object.hasOwn(all, name)) throw new Error(`Two commands are named ${name}.`)
+      all[name] = command
+    }
+  }
+  return all
+}
