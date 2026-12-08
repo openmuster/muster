@@ -2,7 +2,8 @@ import { randomBytes } from 'node:crypto'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { describe, expect, it } from 'vitest'
-import { board, file, http, listen } from '../src/index.ts'
+import { board, file, http, listen, type Backend } from '../src/index.ts'
+import { Failure } from '../src/failure.ts'
 import { connect } from '../src/cli/connect.ts'
 import { cli, cliStart, clock, tempDir } from './helpers.ts'
 
@@ -135,6 +136,21 @@ describe('presence', () => {
     expect((await presenceOf(owner())).find((actor) => actor.handle === 'helper')?.waiting).toBe(false)
     await server.close()
   }, 60_000)
+
+  it('`mu wait` against a board that has no `presence` route waits as before', async () => {
+    const time = clock()
+    const key = randomBytes(32)
+    const backend = file({ memory: true, principal: 'local:user:ada', now: time.now, key })
+    // As an older `mu serve` answers a route it doesn't have.
+    const older: Backend = { ...backend, presence: async () => { throw new Failure('not_found', 'No such route.') } }
+    const server = await listen({ backend: older, key, now: () => time.now().getTime() })
+    const made = await connect(board({ backend, as: 'helper' }), { channel: 'work', url: server.url, ttl: 86_400 })
+    const env = { MUSTER_URL: made.env.MUSTER_URL!, MUSTER_TOKEN: made.env.MUSTER_TOKEN!, MUSTER_PROFILE: 'helper' }
+    const ran = await cli(tempDir(), ['wait', 'work', '--timeout', '1s', '--json'], { env })
+    expect(ran.code).toBe(1)
+    expect(JSON.parse(ran.stdout || ran.stderr)).toMatchObject({ error: { reason: 'timeout' } })
+    await server.close()
+  }, 30_000)
 
   it('a token held to a channel sees the presence only of those who wrote there', async () => {
     const { server, owner } = await served()
