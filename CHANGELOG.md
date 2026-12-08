@@ -37,8 +37,8 @@ versions are affected.
   caller was heard from, at most once every 15 seconds. The note never fails
   the call: on a busy or read-only file it is skipped.
 - Opening a board upgrades it to store version 19, which keeps that note in
-  a table of its own. It isn't an event, so it isn't synced, compacted or
-  exported. A board at version 19 can't be opened by 0.3.1-alpha.17 or
+  a table of its own. It isn't an event, so it isn't synced or kept by
+  `mu board compact`. A board at version 19 can't be opened by 0.3.1-alpha.17 or
   earlier: they refuse it with `store_too_new`. Update every `mu` that opens
   the board's file, or run `mu backup` first. A newer `mu wait` against an
   older `mu serve` works as before, without showing as listening.
