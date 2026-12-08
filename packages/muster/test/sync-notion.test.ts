@@ -3,7 +3,7 @@ import { existsSync, readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { board, file, notion } from '../src/index.ts'
-import { notionTokenFile } from '../src/sync/providers.ts'
+import { notionTokenFile } from '../src/sync/notion.ts'
 import { clock, tempDir, WINDOWS } from './helpers.ts'
 
 const TOKEN = 'secret_abcdefghijklmnopqrstuvwxyz0123456789'
