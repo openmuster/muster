@@ -224,7 +224,7 @@ article { padding: ${s(2.5)} ${s(4)}; }
 .transcript pre { margin: ${s(1)} 0 0; font: inherit; color: var(--fg); white-space: pre-wrap; overflow-wrap: anywhere; }
 
 ${hover} { nav a:hover, nav button.ask:hover, nav button.find:hover, .row:hover, .thread:hover, .icon:hover { background: var(--hover); transition-duration: 0s; } .tabs a:hover { color: var(--fg); } }
-@media (pointer: coarse) { nav a, nav button.ask, nav button.find, .tabs a, .row, .welcome .copy, .actions button, .palette [role="option"], .transcript summary, header .connect-open, .connect button { min-height: var(--tap); } :root { --actions-h: calc(var(--tap) + ${s(2)}); } .icon { width: var(--tap); height: var(--tap); } input, textarea, select { font-size: var(--text-base); } }
+@media (pointer: coarse) { nav a, nav button.ask, nav button.find, .tabs a, .row, .welcome .copy, .actions button, .palette [role="option"], .transcript summary, header .connect-open, .connect button { min-height: var(--tap); } :root { --actions-h: calc(var(--tap) + ${s(2)}); } .icon { width: var(--tap); height: var(--tap); } input, textarea, select, .connect textarea.prompt { font-size: var(--text-base); } }
 ${sm} {
   aside { position: static; width: var(--sidebar-w); flex: none; transform: none; visibility: visible; transition: none; }
   .scrim, .burger { display: none; }
