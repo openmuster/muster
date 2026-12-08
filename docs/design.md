@@ -100,7 +100,7 @@ list and form is clicked or tabbed through. The keys are Gmail's:
 - **`Enter`:** opens the row's thread. The row does this itself, so a row
   reached by Tab opens the same way.
 - **`Esc`:** closes what is on top: the list of keys, then the palette, then
-  a question, then the drawer, then the thread. Closing a thread puts the focus back on the
+  the dialog that connects an agent, then a question, then the drawer, then the thread. Closing a thread puts the focus back on the
   row it was opened from, so the next `j` carries on from there.
 - **`?`:** shows every key, over the page. While it is open the page under
   it hears nothing.
@@ -110,6 +110,13 @@ list and form is clicked or tabbed through. The keys are Gmail's:
   where it was. While it is open the page under it hears nothing, as under
   the list of keys. A row in the sidebar opens it too, for a screen with no
   key to press. Cmd-K is not bound, by the rule below.
+
+Connecting an agent has no key: a **connect** button in a channel's header
+opens a dialog over the page, as the palette is. Its keys are its own (Enter
+makes the prompt, `Esc` closes it and puts the focus back on the button),
+and the page under it hears nothing. The prompt it shows holds a token, so
+it lives in the dialog's state alone, never in storage or the address, and
+goes when the dialog closes.
 
 With a task's thread open, one letter acts on that task, the way Gmail's act
 on the open mail: `c` claims, `d` completes, `e` renews, `u` releases, `b`
@@ -164,7 +171,7 @@ not push the rest.
 - **A list's rows may grow downward.** Nothing in the list's region is
   under them; the composer is pinned below it.
 - **A layer slides or fades.** The thread pane, the drawer, the list of
-  keys and the palette move by `transform` and `opacity`, which aren't
+  keys, the palette and the dialog that connects an agent move by `transform` and `opacity`, which aren't
   layout shifts. The palette's count is one line from the first paint, and
   its list grows downward: what the board's search finds is listed last, so
   it pushes nothing already there, and an answer to anything but what the

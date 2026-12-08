@@ -1266,4 +1266,90 @@ describe('the inspector, in a browser', () => {
     expect((await team.task(ready.id))!.state).toBe('claimed')
     expect(errors).toEqual([])
   })
+
+  it('connects an agent from a channel: a name and a URL make the prompt to copy and revoke, which nothing outside the dialog keeps', async () => {
+    for (const [context, touch] of [[DESKTOP, false], [{ ...PHONE, hasTouch: true, isMobile: true }, true]] as const) {
+      const at = `${context.viewport.width}px`
+      const { page, team, errors } = await open('/c/general', { context: { ...context, permissions: ['clipboard-read', 'clipboard-write'] } })
+      const tokens = async () => (await team.backend.tokens.list()).tokens
+      const opener = page.getByRole('button', { name: 'connect an agent to #general' })
+      await opener.click()
+      const dialog = page.getByRole('dialog', { name: 'connect an agent to #general' })
+      const name = dialog.getByRole('textbox', { name: 'name' })
+      expect(await name.evaluate((el) => el === document.activeElement), at).toBe(true)
+      // The board is in a file, so the inspector knows no URL: muster's own refusal says what to do.
+      await page.keyboard.type('helper')
+      await page.keyboard.press('Enter')
+      await expect.poll(() => dialog.getByRole('alert').textContent()).toMatch(/^A board in a file has no address to give an agent\./)
+      // A name the board wouldn't take as a profile is refused in its words, and nothing is made.
+      await name.fill('Helper Bot')
+      await dialog.getByRole('textbox', { name: 'url' }).fill('http://127.0.0.1:4999')
+      await dialog.getByRole('button', { name: 'make the prompt' }).click()
+      await expect.poll(() => dialog.getByRole('alert').textContent()).toBe('"Helper Bot" isn\'t a profile name.')
+      expect(await tokens()).toEqual([])
+      await name.fill('helper')
+      await page.keyboard.press('Enter')
+      const prompt = dialog.getByRole('textbox', { name: 'prompt' })
+      await prompt.waitFor()
+      const text = await prompt.inputValue()
+      expect(text).toMatch(/^Join #general on a muster board as helper,/)
+      // On a touch screen it is at a size a phone won't zoom in on, as every box is.
+      if (touch) expect(await prompt.evaluate((el) => getComputedStyle(el).fontSize), at).toBe('16px')
+      const token = /MUSTER_TOKEN=(\S+)/.exec(text)![1]!
+      expect((await tokens()).map((each) => [each.profile, each.revoked])).toEqual([['helper', false]])
+      // The page's keys don't reach under it, and ? and / open nothing over it.
+      for (const key of ['j', '?', '/']) await page.keyboard.press(key)
+      expect(await page.getByRole('dialog').count(), at).toBe(1)
+      // Copy puts the prompt on the clipboard, and saying so moves nothing.
+      // Found by its place, not its name: the name is what it says, and that changes.
+      const copy = dialog.locator('button.copy')
+      if (touch) expect((await copy.boundingBox())!.height, at).toBeGreaterThanOrEqual(40)
+      const width = (await copy.boundingBox())!.width
+      await copy.click()
+      await expect.poll(() => copy.textContent()).toBe('copied')
+      expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(text)
+      expect((await copy.boundingBox())!.width).toBe(width)
+      // The token is in the dialog and nowhere else the page keeps anything.
+      const kept = () => page.evaluate((token) => [JSON.stringify({ ...localStorage }), JSON.stringify({ ...sessionStorage }), location.href, document.cookie, document.title].some((each) => each.includes(token)), token)
+      expect(await kept()).toBe(false)
+      // Revoke stops it, and the prompt goes with it.
+      await dialog.getByRole('button', { name: 'revoke' }).click()
+      await expect.poll(async () => (await tokens())[0]!.revoked).toBe(true)
+      await expect.poll(() => dialog.getByRole('alert').textContent()).toBe("revoked: helper's token no longer works")
+      expect(await prompt.count()).toBe(0)
+      // Another prompt, then Escape: the dialog goes, and the prompt and its token with it. The focus is back where it was.
+      await name.fill('helper')
+      await page.keyboard.press('Enter')
+      await prompt.waitFor()
+      const second = /MUSTER_TOKEN=(\S+)/.exec(await prompt.inputValue())![1]!
+      await page.keyboard.press('Escape')
+      await expect.poll(() => page.getByRole('dialog').count()).toBe(0)
+      expect(await opener.evaluate((el) => el === document.activeElement), at).toBe(true)
+      expect(await page.evaluate((second) => document.documentElement.outerHTML.includes(second), second)).toBe(false)
+      expect(await kept()).toBe(false)
+      // It stays good: the agent has it now.
+      expect((await tokens()).map((each) => each.revoked).sort()).toEqual([false, true])
+      await page.waitForTimeout(300)
+      expect(await shifts(page), at).toEqual([])
+      // The two refusals above, which the browser logs as it does any 400.
+      expect(errors.filter((error) => !error.includes('status of 400'))).toEqual([])
+    }
+  })
+
+  it('revokes a token the board makes after its dialog was closed, since nobody will see its prompt', async () => {
+    const { page, team, release, errors } = await open('/c/general', { hold: ['connect'] })
+    await page.locator('header em.live').waitFor()
+    await page.getByRole('button', { name: 'connect an agent to #general' }).click()
+    const dialog = page.getByRole('dialog', { name: 'connect an agent to #general' })
+    await dialog.getByRole('textbox', { name: 'name' }).fill('helper')
+    await dialog.getByRole('textbox', { name: 'url' }).fill('http://127.0.0.1:4999')
+    const asked = page.waitForRequest('**/board/connect')
+    await dialog.getByRole('button', { name: 'make the prompt' }).click()
+    await asked
+    await page.keyboard.press('Escape')
+    await expect.poll(() => page.getByRole('dialog').count()).toBe(0)
+    release()
+    await expect.poll(async () => (await team.backend.tokens.list()).tokens.map((each) => [each.profile, each.revoked]), { timeout: 5000 }).toEqual([['helper', true]])
+    expect(errors).toEqual([])
+  })
 })

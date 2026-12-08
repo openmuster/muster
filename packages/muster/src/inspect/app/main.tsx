@@ -1,4 +1,4 @@
-import { Activity, Bell, Hash, ListTodo, Menu, Paperclip, Search, Tag, UserPlus, X } from 'lucide-react'
+import { Activity, Bell, Hash, ListTodo, Menu, Paperclip, Plug, Search, Tag, UserPlus, X } from 'lucide-react'
 import { useEffect, useReducer, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode, type RefObject } from 'react'
 import { createRoot } from 'react-dom/client'
 import type { FeedEvent, ThreadSummary } from '../../core/reads.ts'
@@ -8,6 +8,7 @@ import type { JoinRecord } from '../../serve/joins.ts'
 import { ACTIONS, actionsFor, announcements, FIRST_RUN, firstRun, GLYPH, initial, isProfile, link,openCount, reduce, refusal, requestFor, shown, staleClaims, TABS, tasksFor, unchanged, who, type Kept, type Shown, type Tab, type TaskAction, type Viewer } from './store.ts'
 import { MARK_PATH } from '../mark.ts'
 import { useKeys, type Binding } from './keys.ts'
+import { Connect } from './connect.tsx'
 import { paletteItems, said as sayCount, SEARCH_MIN, searchItems, type Item } from './palette.ts'
 import { notices, permission, show, type Permission } from './notify.ts'
 import { eventText, names, Said, type Names } from './mentions.tsx'
@@ -392,7 +393,7 @@ function App() {
   }
   /** J and K move down and up the rows that open, in the views that are lists to work through. */
   const move = (by: 1 | -1) => () => {
-    if (keys || palette || asking || (view.kind !== 'tasks' && view.kind !== 'activity')) return false
+    if (keys || palette || asking || connecting !== null || (view.kind !== 'tasks' && view.kind !== 'activity')) return false
     const rows = Array.from(document.querySelectorAll<HTMLElement>('main .rows [data-row]'))
     if (rows.length === 0) return false
     const at = rows.indexOf(document.activeElement as HTMLElement)
@@ -472,6 +473,13 @@ function App() {
     setPalette(false)
     paletteFrom.current?.focus()
   }
+  // Connecting an agent to the channel you are in: a dialog over the page, as the palette is. The focus comes back.
+  const [connecting, setConnecting] = useState<string | null>(null)
+  const connectFrom = useRef<HTMLElement | null>(null)
+  const closeConnect = () => {
+    setConnecting(null)
+    connectFrom.current?.focus()
+  }
   /** Goes where a palette item points, or does its action on the open task. */
   const choose = (item: Item) => {
     closePalette()
@@ -500,8 +508,8 @@ function App() {
     does: first.does,
     run: () => {
       // A key pressed while an action is on its way does nothing, and nothing else either.
-      if (busy() && !keys && !palette && available.some((each) => ACTIONS.find((item) => item.action === each)!.key === first.key)) return true
-      const action = keys || palette || asking ? undefined : ACTIONS.find((each) => each.key === first.key && available.includes(each.action))
+      if (busy() && !keys && !palette && connecting === null && available.some((each) => ACTIONS.find((item) => item.action === each)!.key === first.key)) return true
+      const action = keys || palette || asking || connecting !== null ? undefined : ACTIONS.find((each) => each.key === first.key && available.includes(each.action))
       if (!action) return false
       start(action.action)
       return true
@@ -514,10 +522,11 @@ function App() {
     {
       keys: ['Escape'],
       shown: 'esc',
-      does: 'close this list, the palette, a question, the menu, or the thread, back on its row',
+      does: 'close this list, the palette, connecting an agent, a question, the menu, or the thread, back on its row',
       run: () => {
         if (keys) showKeys(false)
         else if (palette) closePalette()
+        else if (connecting !== null) closeConnect()
         else if (asking) stopAsking()
         else if (menu) setMenu(false)
         else if (thread !== null) {
@@ -527,8 +536,8 @@ function App() {
         return true
       },
     },
-    { keys: ['?'], shown: '?', does: 'show every key', run: () => (palette ? false : (showKeys(!keys), true)) },
-    { keys: ['/'], shown: '/', does: 'jump to a task, channel or thread, or search the board', run: () => (keys || palette ? false : (openPalette(), true)) },
+    { keys: ['?'], shown: '?', does: 'show every key', run: () => (palette || connecting !== null ? false : (showKeys(!keys), true)) },
+    { keys: ['/'], shown: '/', does: 'jump to a task, channel or thread, or search the board', run: () => (keys || palette || connecting !== null ? false : (openPalette(), true)) },
     ...actionKeys,
   ]
   useKeys(bindings)
@@ -629,6 +638,9 @@ function App() {
           <b>{title}</b>
           {view.kind === 'tasks' && <span>oldest first</span>}
           <em className={state.connected ? 'live' : 'down'}>{link(state)}</em>
+          {view.kind === 'channel' && (
+            <button className="quiet connect-open" aria-label={`connect an agent to #${view.path}`} aria-haspopup="dialog" onClick={(event) => ((connectFrom.current = event.currentTarget), setConnecting(view.path))}><Plug size={ICON} /> connect</button>
+          )}
           {state.error && (
             <p className="error banner" role="alert" onClick={() => dispatch({ type: 'error', error: null })}>
               {state.error}
@@ -795,6 +807,7 @@ function App() {
           })()}
         </section>
       )}
+      {connecting !== null && <Connect channel={connecting} call={call} onClose={closeConnect} />}
       {palette && <Palette known={{ tasks: state.tasks, channels: state.channels, threads: state.threads, open: task, actions: available, names: state.names }} onChoose={choose} onClose={closePalette} />}
       {keys && (
         <>

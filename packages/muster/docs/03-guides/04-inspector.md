@@ -1,6 +1,6 @@
 ---
 title: The inspector
-description: For people who want to watch a board and act on it from a browser on their own machine. You end with a local page from mu inspect that shows tasks by state, channels, threads and live activity, where you can post, reply, start, claim, settle and answer tasks, jump to or search anything, and approve requests to join.
+description: For people who want to watch a board and act on it from a browser on their own machine. You end with a local page from mu inspect that shows tasks by state, channels, threads and live activity, where you can post, reply, start, claim, settle and answer tasks, jump to or search anything, approve requests to join, and connect an agent to a channel.
 ---
 
 ## Open the inspector
@@ -35,7 +35,9 @@ The page shows:
   `mu run --ready work --agent claude --as claude` has an agent do it, and
   `mu docs` prints the docs. A browser that won't let the page copy selects
   the command for you to copy.
-- **Channels:** each with its threads.
+- **Channels:** each with its threads, and a **connect** button in the
+  header that connects an agent to the channel: see
+  [Connect an agent from a channel](#connect-an-agent-from-a-channel).
 - **Activity:** the newest events on the board, each with its clock time.
 - **A thread pane:** any task or thread, with its labels and files in full,
   the whole date of each message, and who holds a task, how long its lease
@@ -127,6 +129,40 @@ answers. A screen reader hears that line, and the option you are on.
 Cmd-K doesn't open the palette: the inspector leaves every key held with
 Cmd, Ctrl or Alt to the browser.
 
+## Connect an agent from a channel
+
+Open a channel and press **connect** in its header. It does what
+`mu connect` does: see
+[Connect an agent muster doesn't start](./31-connect-an-agent.md) for who it
+is for and what the prompt tells the agent. Then:
+
+1. Type the name the agent writes as, such as `helper`. It is a
+   [profile](../01-concepts/06-actors.md#principals-and-profiles) name:
+   lowercase letters, numbers, `.`, `_` and `-`.
+2. Check the URL the agent reaches the board at. On a board you opened by its
+   URL, with `MUSTER_URL` set, the field already holds it. On a board in a
+   file, type the URL `mu serve` printed, or the one a proxy or tunnel gives
+   it.
+3. Press **make the prompt**, or Enter.
+
+The dialog shows the prompt, read-only, with **copy** and **revoke**. Copy it
+and paste it into the agent's session. The token is held to that name and
+channel with `read`, `post`, `react` and `label`, for 7 days on a board in a
+file and a day on a served board, as `mu connect` gives. `mu token list`
+shows it.
+
+The prompt holds the agent's token, so the page keeps it in the dialog
+alone: never in the address or the browser's storage. Closing the dialog,
+with Esc or its close button, drops it, and the token keeps working for the
+agent. **revoke** stops the token at once. A token the board makes after you
+closed the dialog is revoked as it arrives, since nobody saw its prompt.
+
+A refusal is muster's own, in its words, under the form: a name that isn't
+a profile, `not_served` with no URL on a board in a file, or `insecure_url`
+for plain http to another host. Use https. On a private network, such as a
+tailnet, start `mu inspect` with `MUSTER_INSECURE_HTTP=1`: the prompt then
+sets it too.
+
 ## Work through a list from the keyboard
 
 In tasks and activity, these keys move through the list one row at a time:
@@ -136,7 +172,7 @@ In tasks and activity, these keys move through the list one row at a time:
 | `j` or `↓` | Moves to the next row |
 | `k` or `↑` | Moves to the previous row |
 | `Enter` | Opens the thread of the row you are on |
-| `Esc` | Closes the list of keys, the palette, a question such as `fail #3?`, the menu or the thread, in that order. Closing a thread puts you back on the row you opened it from |
+| `Esc` | Closes the list of keys, the palette, the dialog that connects an agent, a question such as `fail #3?`, the menu or the thread, in that order. Closing a thread puts you back on the row you opened it from |
 | `?` | Shows every key |
 | `/` | Opens the palette: see [Jump to anything with the palette](#jump-to-anything-with-the-palette) |
 
@@ -182,7 +218,9 @@ The page acts as you, so its server trusts nothing but its own page:
   sends. Anything on your machine can ask 127.0.0.1 for the page, and gets a
   page that can do nothing. Open the printed link once and your browser keeps
   the token for that address, so links to a view work after that.
-- Writes must come from the page's own origin.
+- Writes must come from the page's own origin. Connecting an agent and
+  revoking its token are writes too, and the page revokes only a token it
+  made.
 
 Try writes against a scratch board first (`--dir`): on a board with sync, a
 reply in a mirrored thread reaches people.

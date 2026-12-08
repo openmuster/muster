@@ -3,7 +3,7 @@
 import { Failure, misuse } from '../failure.ts'
 import { duration, list, on, pairs, str } from './args.ts'
 import { span, who } from './format.ts'
-import { connect, until } from './connect.ts'
+import { connect, CONNECT_TTL, until } from '../connect.ts'
 import { dropRetiredKeys, rotateKey } from '../serve/token.ts'
 import { profileName } from '../model.ts'
 import { print, sleep, stopCode, type Command } from './context.ts'
@@ -68,8 +68,9 @@ export const connectCommands: Record<string, Command> = {
         return
       }
       if (verb === 'revoke') {
-        const wanted = parsed.positionals[1]
-        if (!wanted) throw misuse('invalid_token', 'Use: mu token revoke <id>. mu token list shows the IDs.')
+        // An ID made by an older muster can start with "--", which reads as a flag: it is given after a bare --.
+        const wanted = parsed.positionals[1] ?? parsed.rest[0]
+        if (!wanted) throw misuse('invalid_token', 'Use: mu token revoke <id>, or mu token revoke -- <id> for one that starts with "-". mu token list shows the IDs.')
         const done = await tokens.revoke({ id: wanted })
         print(run, done, () => `revoked  ${done.revoked}`)
         return
@@ -179,7 +180,8 @@ export const connectCommands: Record<string, Command> = {
       for (const [pattern, permissions] of Object.entries(pairs(list(parsed.flags, 'can'), 'can'))) can[pattern] = permissions.split(',').filter(Boolean)
       const me = await run.team.whoami()
       // A token made over HTTP lives a day at most; on the board's own machine, a week unless --ttl says.
-      const ttl = duration(str(parsed.flags, 'ttl') ?? (me.mode === 'file' ? '7d' : '1d'), 'ttl')
+      const asked = str(parsed.flags, 'ttl')
+      const ttl = asked === undefined ? CONNECT_TTL[me.mode] : duration(asked, 'ttl')
       const made = await connect(run.team, { channel, url: str(parsed.flags, 'url'), ttl, ...(Object.keys(can).length ? { can } : {}), insecure: run.io.env.MUSTER_INSECURE_HTTP === '1' })
       // The prompt alone goes to stdout, so it can be piped to the clipboard; what to revoke goes beside it, on stderr.
       if (!run.json) run.io.err(`connected  ${made.profile}  #${made.channel}  until ${until(made.exp)}\nrevoke     mu token revoke ${made.id}`)
