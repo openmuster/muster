@@ -7,10 +7,13 @@ import type { Backend } from '../backend/types.ts'
 import { Failure, misuse } from '../failure.ts'
 import { actorId, profileName, type Caller } from '../model.ts'
 import { readRunLog } from '../runner/transcripts.ts'
+import { connecting } from './connect.ts'
 import { ICON_SVG } from './mark.ts'
 import { ROUTES } from '../serve/server.ts'
 
 const ALLOWED = new Set<string>(ROUTES)
+/** The page's own routes for connecting an agent: see `./connect.ts`. */
+const CONNECTS = new Set(['connect', 'connectUrl', 'connectRevoke'])
 
 const PAGE = (title: string) => `<!doctype html>
 <html lang="en">
@@ -49,6 +52,8 @@ export type InspectOptions = {
   log?: (line: string) => void
   /** The folder this machine's runs are logged in, for a task's transcript. Left out, the page shows none. */
   runs?: string
+  /** MUSTER_INSECURE_HTTP=1 where the inspector runs: a connected agent may be given a plain http URL to another host. */
+  insecure?: boolean
 }
 
 /** The most of a run's stdout, and of its stderr, the page is sent: their ends. */
@@ -66,6 +71,8 @@ export const TRANSCRIPT_BYTES = 64 * 1024
 export function inspect(options: InspectOptions): Promise<{ url: string; link: string; token: string; close(): Promise<void> }> {
   const token = randomBytes(24).toString('base64url')
   let origin = ''
+  // Connecting an agent from the page: a write like any other, behind the page's token and origin.
+  const connects = connecting(options.backend, options.insecure === true)
   const send = (res: ServerResponse, status: number, body: unknown) => {
     const text = JSON.stringify(body)
     res.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store' })
@@ -110,7 +117,7 @@ export function inspect(options: InspectOptions): Promise<{ url: string; link: s
         // Who the page belongs to, as the board names them: what a mention of them reads as, for its notifications.
         if (route === 'whoami') return send(res, 200, { ok: actorId(await options.backend.self(null)) })
         const answering = route === 'joinList' || route === 'joinApprove' || route === 'joinDeny'
-        if (!ALLOWED.has(route) && !answering && route !== 'caller' && route !== 'transcript') throw new Failure('not_found', 'No such route.')
+        if (!ALLOWED.has(route) && !answering && !CONNECTS.has(route) && route !== 'caller' && route !== 'transcript') throw new Failure('not_found', 'No such route.')
         const chunks: Buffer[] = []
         for await (const chunk of req) chunks.push(chunk as Buffer)
         const body = chunks.length ? (JSON.parse(Buffer.concat(chunks).toString('utf8')) as { args?: unknown[]; as?: string | null }) : {}
@@ -121,6 +128,10 @@ export function inspect(options: InspectOptions): Promise<{ url: string; link: s
           const result = route === 'joinList' ? await joins.list() : route === 'joinDeny' ? await joins.deny(request) : await joins.approve(request)
           return send(res, 200, { ok: result })
         }
+        // An agent is connected as you, the board's owner, the way `mu connect` would, under the name the page gives it.
+        if (route === 'connectUrl') return send(res, 200, { ok: connects.url() })
+        if (route === 'connect') return send(res, 200, { ok: await connects.connect((body.args ?? [])[0]) })
+        if (route === 'connectRevoke') return send(res, 200, { ok: await connects.revoke((body.args ?? [])[0]) })
         const caller: Caller = await options.backend.self(body.as ? profileName(body.as) : null)
         // What the page may do, so it offers only what the board would take: who it acts as, and what by channel.
         if (route === 'caller') return send(res, 200, { ok: { principal: caller.principal, profile: caller.profile, can: caller.can ?? null } })
