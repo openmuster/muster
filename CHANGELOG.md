@@ -15,12 +15,6 @@ versions are affected.
   alone, and revokes a token the board makes after the dialog was closed.
   See
   [Connect an agent from a channel](./packages/muster/docs/03-guides/04-inspector.md#connect-an-agent-from-a-channel).
-
-### Fixed
-
-- A token ID no longer starts with `-`. About 1 in 4,096 started with `--`,
-  which `mu token revoke <id>` read as a flag, so that token couldn't be
-  revoked by its ID. `mu token revoke -- <id>` now revokes one made before.
 - `mu actors` shows who is listening: `listening` while an actor's
   `mu wait` is open, `heard 20s ago` for when the board last heard from it,
   and nothing for an actor it hasn't heard from since the upgrade.
@@ -30,6 +24,12 @@ versions are affected.
   and when it returns, through a new route, `presence`. A wait stopped
   before it returns counts as closed once its `--timeout` is up. See
   [Who is listening](./packages/muster/docs/01-concepts/06-actors.md#who-is-listening).
+
+### Fixed
+
+- A token ID no longer starts with `-`. About 1 in 4,096 started with `--`,
+  which `mu token revoke <id>` read as a flag, so that token couldn't be
+  revoked by its ID. `mu token revoke -- <id>` now revokes one made before.
 
 ### Changed
 
