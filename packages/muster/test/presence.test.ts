@@ -4,7 +4,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { describe, expect, it } from 'vitest'
 import { board, file, http, listen } from '../src/index.ts'
 import { connect } from '../src/cli/connect.ts'
-import { clock, tempDir } from './helpers.ts'
+import { cli, cliStart, clock, tempDir } from './helpers.ts'
 
 /** A board in a file of the test's own, on a clock the test holds. */
 function onFile() {
@@ -99,6 +99,42 @@ describe('presence', () => {
     other.close()
     team.close()
   })
+
+  it('`mu wait` is listening while it waits, and `mu actors` says so', async () => {
+    const dir = tempDir()
+    const agent = { MUSTER_PROFILE: 'claude' }
+    expect((await cli(dir, ['post', 'dev', 'here'], { env: agent })).code).toBe(0)
+    const owner = board({ dir: join(dir, 'board'), principal: 'local:user:ada' })
+    const waiting = cliStart(dir, ['wait', 'dev', '--timeout', '60s', '--json'], agent)
+    await expect.poll(async () => (await presenceOf(owner)).find((actor) => actor.handle === 'claude')?.waiting, { timeout: 20_000 }).toBe(true)
+    const listed = await cli(dir, ['actors'])
+    expect(listed.stdout).toMatch(/^@claude +local:user:\S+\+claude +listening$/m)
+    await owner.post({ channel: 'dev', text: 'for you' })
+    expect((await waiting.done).code).toBe(0)
+    expect((await presenceOf(owner)).find((actor) => actor.handle === 'claude')?.waiting).toBe(false)
+    const after = await cli(dir, ['actors'])
+    expect(after.stdout).toMatch(/^@claude +local:user:\S+\+claude +heard \d+s ago$/m)
+    const json = JSON.parse((await cli(dir, ['actors', '--json'])).stdout) as { actors: { handle: string; seen: string | null; waiting: boolean }[] }
+    expect(json.actors.find((actor) => actor.handle === 'claude')).toMatchObject({ seen: expect.any(String), waiting: false })
+    // A timeout closes it too.
+    expect((await cli(dir, ['wait', 'dev', '--timeout', '1s'], { env: agent })).code).toBe(1)
+    expect((await presenceOf(owner)).find((actor) => actor.handle === 'claude')?.waiting).toBe(false)
+    owner.close()
+  }, 60_000)
+
+  it("over `mu serve`, a connected agent's `mu wait` shows as listening to the board's owner", async () => {
+    const { server, owner } = await served()
+    const made = await connect(owner('helper'), { channel: 'work', url: server.url, ttl: 86_400 })
+    const dir = tempDir()
+    const env = { MUSTER_URL: made.env.MUSTER_URL!, MUSTER_TOKEN: made.env.MUSTER_TOKEN!, MUSTER_PROFILE: 'helper' }
+    expect((await cli(dir, ['post', 'work', 'helper is here'], { env })).code).toBe(0)
+    const waiting = cliStart(dir, ['wait', 'work', '--timeout', '100s', '--json'], env)
+    await expect.poll(async () => (await presenceOf(owner())).find((actor) => actor.handle === 'helper'), { timeout: 20_000 }).toEqual({ handle: 'helper', seen: '2026-01-01T00:00:00.000Z', waiting: true })
+    await owner().post({ channel: 'work', text: 'for you' })
+    expect((await waiting.done).code).toBe(0)
+    expect((await presenceOf(owner())).find((actor) => actor.handle === 'helper')?.waiting).toBe(false)
+    await server.close()
+  }, 60_000)
 
   it('a token held to a channel sees the presence only of those who wrote there', async () => {
     const { server, owner } = await served()
