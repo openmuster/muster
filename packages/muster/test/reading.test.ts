@@ -217,13 +217,13 @@ describe('reading', () => {
     expect(await team.as('worker').cursorGet('inbox')).toBeNull()
   })
 
-  it('actors lists everyone who wrote, with the handle people mention them by', async () => {
+  it('actors lists everyone who wrote, with the handle people mention them by and when each was last heard from', async () => {
     const { team } = memoryBoard()
     await team.post({ channel: 'dev', text: 'x' })
     await team.as('claude').post({ channel: 'dev', text: 'y' })
     expect((await team.actors()).actors).toEqual([
-      { id: 'local:user:ada', handle: 'ada', principal: 'local:user:ada', profile: null },
-      { id: 'local:user:ada+claude', handle: 'claude', principal: 'local:user:ada', profile: 'claude' },
+      { id: 'local:user:ada', handle: 'ada', principal: 'local:user:ada', profile: null, seen: '2026-01-01T00:00:00.000Z', waiting: false },
+      { id: 'local:user:ada+claude', handle: 'claude', principal: 'local:user:ada', profile: 'claude', seen: '2026-01-01T00:00:00.000Z', waiting: false },
     ])
   })
 

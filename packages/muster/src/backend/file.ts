@@ -12,6 +12,7 @@ import * as files from '../core/files.ts'
 import type { FileStore } from '../store/files.ts'
 import * as leases from '../core/leases.ts'
 import * as messages from '../core/messages.ts'
+import * as presence from '../core/presence.ts'
 import * as reads from '../core/reads.ts'
 import * as report from '../core/report.ts'
 import * as schedules from '../core/schedules.ts'
@@ -32,6 +33,7 @@ import { configDir } from '../cli/claims.ts'
 import { appendProofs, compactProofs, readProofs } from './proofs.ts'
 import { dbRegistry, mintToken, type Registry } from '../serve/tokens.ts'
 import { dbJoins } from '../serve/joins.ts'
+import { ROUTES } from '../serve/routes.ts'
 import type { Backend } from './types.ts'
 
 export type FileOptions = {
@@ -215,7 +217,7 @@ export function file(options: FileOptions = {}): Backend {
   const lastId = () => (ctx().db.raw.prepare('select coalesce(max(id), 0) as id from tasks').get() as { id: number }).id
   const claimEntry = (task: tasks.Task, workspace: boolean): tasks.ProofEntry => ({ kind: 'claim', task: task.id, epoch: task.claim!.epoch, check: task.check ? tasks.checkHash(task.check) : null, workspace })
 
-  return {
+  const backend: Backend = {
     kind: 'file',
     get where() {
       return where()
@@ -296,6 +298,7 @@ export function file(options: FileOptions = {}): Backend {
       const c = ctx()
       return reads.actors(c, narrowed(c, caller))
     },
+    presence: async (caller, request) => presence.presence(ctx(), caller, request),
     head: async () => reads.head(ctx()),
     cursorGet: async (caller, name) => reads.cursorGet(ctx(), caller, name),
     cursorSet: async (caller, name, seq) => reads.cursorSet(ctx(), caller, name, seq),
@@ -489,4 +492,18 @@ export function file(options: FileOptions = {}): Backend {
       db = null
     },
   }
+  // Who is listening: every call a caller makes is noted, at most once in 15 seconds, once it is answered, so
+  // `mu serve` notes its callers too. A board that couldn't be opened notes nothing, and a note never fails the call.
+  for (const route of ROUTES) {
+    if (route === 'presence') continue
+    const answer = backend[route] as (caller: Caller, ...rest: unknown[]) => Promise<unknown>
+    ;(backend as Record<string, unknown>)[route] = async (caller: Caller, ...rest: unknown[]) => {
+      try {
+        return await answer(caller, ...rest)
+      } finally {
+        if (db) presence.heard(ctx(), caller)
+      }
+    }
+  }
+  return backend
 }
