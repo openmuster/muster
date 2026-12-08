@@ -1293,7 +1293,7 @@ export const Sandbox = { async create(template, options) {
   })
 
   it('a wait that never answers still ends at the deadline', async () => {
-    const { attend } = await import('../src/cli/main.ts')
+    const { attend } = await import('../src/cli/cloud.ts')
     // On a clock the test moves: on the wall clock a busy machine made the deadline look missed.
     vi.useFakeTimers()
     try {

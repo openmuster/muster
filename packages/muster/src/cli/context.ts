@@ -5,6 +5,7 @@ import { readFileSync, statSync } from 'node:fs'
 import { basename } from 'node:path'
 import type { Filter } from '../core/reads.ts'
 import { Failure, misuse } from '../failure.ts'
+import { FillRefused, fillResults } from '../daemon/steps.ts'
 import type { Board } from '../handle.ts'
 import { id, list, on, str, type Flags, type Parsed, type Spec } from './args.ts'
 import type { Paint } from './colour.ts'
@@ -108,3 +109,46 @@ export const key = (flags: Flags) => {
   const value = str(flags, 'idempotency-key')
   return value === undefined ? {} : { idempotencyKey: value }
 }
+
+export const sleep = (ms: number, signal: AbortSignal) =>
+  new Promise<void>((resolve) => {
+    if (signal.aborted) return resolve()
+    const timer = setTimeout(done, ms)
+    function done() {
+      clearTimeout(timer)
+      signal.removeEventListener('abort', done)
+      resolve()
+    }
+    signal.addEventListener('abort', done)
+  })
+
+export const stopCode = (signal: AbortSignal) => (signal.reason === 'SIGTERM' ? 143 : 130)
+
+/**
+ * Fills a workflow task's `{steps.<key>.result}` once it is claimed, before any agent reads it. A task
+ * whose text was changed since the daemon made it is held (`workflow.edited`) for a person to read; one this
+ * caller can't fill, or whose filled text the board won't take (too long, say), fails with why. Either way
+ * no agent works it, and why is returned. When the board couldn't answer (out of reach, busy, a token that
+ * ran out) the claim is given back and the error thrown: the task is taken again later. Null when all is well.
+ */
+export async function filled(run: Run, task: number, owner: string, token: string, team: Board = run.team): Promise<string | null> {
+  try {
+    await fillResults(run.team, task, owner)
+    return null
+  } catch (error) {
+    if (!(error instanceof Failure) || RELEASE_ON.has(error.reason)) {
+      await team.taskRelease({ id: task, token }).catch(() => {})
+      throw error
+    }
+    if (error instanceof FillRefused && error.why === 'edited') {
+      await team.taskBlock({ id: task, token, kind: 'workflow.edited', reason: error.message })
+      return error.message
+    }
+    const reason = `couldn't quote the earlier steps' results into it: ${error.message}`
+    await team.taskFail({ id: task, token, reason })
+    return reason
+  }
+}
+
+/** What the board says when it couldn't answer, rather than answering no: a task claimed meanwhile is given back, not failed. */
+const RELEASE_ON = new Set(['network_error', 'busy', 'bad_answer', 'unauthorized', 'internal'])
