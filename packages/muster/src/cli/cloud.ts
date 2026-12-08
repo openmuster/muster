@@ -1,6 +1,6 @@
 // What a cloud run does here before and after its sandbox: the runner it starts on (E2B, Vercel or Cloudflare), the token and
 // repository it is handed, the agent's claim, the wait for it to exit, and the pull request `--push` opens from what it left.
-// A local run is in main.ts; the two share only what sits in context.ts and run-guards.ts, so neither loads the other.
+// A local run is in run.ts; the two share only what sits in context.ts and run-guards.ts, so neither loads the other.
 import { randomBytes } from 'node:crypto'
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { dirname, isAbsolute, join } from 'node:path'

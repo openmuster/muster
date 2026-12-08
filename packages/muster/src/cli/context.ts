@@ -5,9 +5,11 @@ import { readFileSync, statSync } from 'node:fs'
 import { basename } from 'node:path'
 import type { Filter } from '../core/reads.ts'
 import { Failure, misuse } from '../failure.ts'
+import { FAILING_PAUSE } from '../daemon/daemon.ts'
 import { FillRefused, fillResults } from '../daemon/steps.ts'
 import type { Board } from '../handle.ts'
-import { id, list, on, str, type Flags, type Parsed, type Spec } from './args.ts'
+import { duration, id, list, on, str, type Flags, type Parsed, type Spec } from './args.ts'
+import { keepClaim, type Holder } from './claims.ts'
 import type { Paint } from './colour.ts'
 import type { ModulePath } from './module.ts'
 
@@ -152,3 +154,63 @@ export async function filled(run: Run, task: number, owner: string, token: strin
 
 /** What the board says when it couldn't answer, rather than answering no: a task claimed meanwhile is given back, not failed. */
 const RELEASE_ON = new Set(['network_error', 'busy', 'bad_answer', 'unauthorized', 'internal'])
+
+/** Failures that mean the board is out of reach for now, not that anything is wrong with this daemon. */
+export const UNREACHABLE = new Set(['network_error', 'bad_answer'])
+
+/**
+ * Rides out a board that is out of reach for now, for a command that waits: a gateway's 502 or a dropped
+ * connection isn't an answer, so the poll goes again after a pause that doubles, as the daemon's does.
+ * Only once the command has reached the board (`ok`): a board out of reach from the start is said at
+ * once, as any command says it. `failed` rethrows what isn't an outage, and an outage whose next try
+ * would come after the deadline, so the command says what went wrong rather than that nothing came.
+ * With no deadline it waits for as long as the command runs. A stop ends the pause at once, and
+ * `failed` returns: the caller checks the stop and exits as stopped.
+ */
+export function outages(run: Run, deadline?: number) {
+  let failing = 0
+  let reached = false
+  return {
+    ok() {
+      reached = true
+      failing = 0
+    },
+    async failed(error: unknown): Promise<void> {
+      if (run.io.stop.aborted) return
+      if (!reached || !(error instanceof Failure) || !UNREACHABLE.has(error.reason)) throw error
+      const pause = Math.min(FAILING_PAUSE, 500 * 2 ** failing++)
+      if (deadline !== undefined && Date.now() + pause >= deadline) throw error
+      // Said on the first failure and then less and less often, as the daemon does; a --json run's stderr is kept for its one document.
+      if (!run.json && (failing & (failing - 1)) === 0) run.io.err(`error     ${error.message} Trying again.${failing > 1 ? `  (${failing} tries in a row)` : ''}`)
+      await sleep(pause, run.io.stop)
+    },
+  }
+}
+
+export const lease = (flags: Flags) => {
+  const value = str(flags, 'lease')
+  return value === undefined ? {} : { lease: duration(value, 'lease') }
+}
+
+/**
+ * A claim token the caller chose, from the environment and never from a flag, where any user on the
+ * machine could read it. A run that can't keep a token between its processes derives the same one in
+ * each: it claims under it, and settles with it wherever it next runs.
+ */
+export const chosenClaim = (run: Run) => run.io.env.MUSTER_CLAIM_TOKEN || undefined
+
+/** Keeps a claim for the commands that follow. With a chosen token the store is a convenience, so a host with nowhere to write still claims. */
+export function keep(run: Run, me: Holder, task: number, claim: { token: string; until: string }) {
+  try {
+    keepClaim(me, task, claim)
+  } catch (error) {
+    if (chosenClaim(run) === undefined) throw error
+  }
+}
+
+/** `--by` narrows which ready task is taken. A task named by its ID is that task, whoever made it, so --by there would be ignored: it is refused. */
+export function refuseByWithoutReady(parsed: Parsed) {
+  if (str(parsed.flags, 'by') !== undefined && str(parsed.flags, 'ready') === undefined) {
+    throw misuse('invalid_by', '--by narrows which ready task you take: use it with --ready <channel>.', 'A task named by its ID is that task, whoever made it: leave --by out.')
+  }
+}
