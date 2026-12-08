@@ -151,7 +151,11 @@ export function mintToken(key: Buffer, registry: Registry, maker: { principal: s
       throw new Failure('run_not_held', `A token for a run on task ${run.task} is made only by whoever holds its claim now, as ${profile ?? 'the profile it is held to'}, at epoch ${run.epoch}.`, { hint: 'Claim the task first, and make the token for the profile that claimed it.' })
     }
   }
-  const id = randomBytes(9).toString('base64url')
+  // An ID is a word on a command line (`mu token revoke <id>`), where one that starts with `--` reads as a
+  // flag. So one that starts with "-" is drawn again: every other 12 characters of base64url stay as likely
+  // as each other, which changing the first character would not keep.
+  let id = randomBytes(9).toString('base64url')
+  while (id.startsWith('-')) id = randomBytes(9).toString('base64url')
   const claims: Claims = { sub: maker.principal, profile, ...(Object.keys(can).length ? { can } : {}), exp, jti: id, ...(remote || maker.workload ? { minted: true } : {}), ...(request.noSync || maker.claims?.noSync ? { noSync: true } : {}), ...(request.sandbox === true ? { sandbox: true } : {}) }
   const record: TokenRecord = { id, profile, can: Object.keys(can).length ? can : null, exp, at: Math.floor(now / 1000), revoked: false, ...(run ? { run } : {}) }
   registry.record(record)

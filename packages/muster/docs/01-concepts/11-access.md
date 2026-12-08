@@ -92,7 +92,9 @@ when the token is revoked through the server, and within 4 seconds when it is
 revoked by another process on the board's machine. The board keeps that list in its own file, as records of what it
 made, never the tokens themselves. A token with an ID the board has no
 record of is refused, so restoring a board from an old backup stops the
-tokens made since.
+tokens made since. An ID made by an older muster can start
+with `--`, which a command line reads as a flag: give it after a bare `--`,
+as `mu token revoke -- <id>`.
 
 A token held to a profile lists and revokes only the tokens held to that same
 profile. It can't see the owner's token or another profile's, and revoking

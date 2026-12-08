@@ -451,7 +451,7 @@ export const demoCommands: Record<string, Command> = {
     spec: { value: ['port'], bool: ['no-open'] },
     async run(run, parsed) {
       const port = str(parsed.flags, 'port')
-      const serving = await inspect({ backend: run.team.backend, ...(port ? { port: Number(port) } : {}), runs: join(configDir(), 'runs'), log: (line) => run.io.err(line) })
+      const serving = await inspect({ backend: run.team.backend, ...(port ? { port: Number(port) } : {}), runs: join(configDir(), 'runs'), insecure: run.io.env.MUSTER_INSECURE_HTTP === '1', log: (line) => run.io.err(line) })
       // The part after the # is what lets a page act as you: a browser keeps it, and nothing else on this machine is told it.
       run.io.out(`inspector  ${serving.link}`)
       run.io.out('reads and writes as you; stop it with ctrl-c')
