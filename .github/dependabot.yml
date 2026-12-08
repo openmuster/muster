@@ -4,6 +4,8 @@ updates:
   - package-ecosystem: npm
     directory: /
     schedule: { interval: weekly }
+    # Propose nothing younger than pnpm installs (minimumReleaseAge in pnpm-workspace.yaml).
+    cooldown: { default-days: 1 }
     open-pull-requests-limit: 5
     groups:
       dev-tooling:
