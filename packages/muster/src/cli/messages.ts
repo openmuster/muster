@@ -5,7 +5,7 @@ import { type Board } from '../handle.ts'
 import { cursor, duration, id, list, on, pairs, str } from './args.ts'
 import { eventLine, messageLines, span, taskState, threadLines, untrustedText, who } from './format.ts'
 import { actorId, untrustedOf, type Untrusted } from '../model.ts'
-import { FEED, WRITE, attach, outages, filterOf, key, print, sleep, stopCode, textOf, type Command } from './context.ts'
+import { FEED, WRITE, attach, listening, outages, filterOf, key, print, sleep, stopCode, textOf, type Command } from './context.ts'
 
 /**
  * Refuses a cursor past the board's last event: one this board never gave out, most likely because it was
@@ -217,32 +217,35 @@ export const listenCommands: Record<string, Command> = {
       if (given === undefined) outage.ok()
       let checked = false
       let pause = 100
-      for (;;) {
-        let page: Awaited<ReturnType<Board['events']>>
-        try {
-          if (given !== undefined && !checked) await notAhead(run.team, after)
-          checked = true
-          page = await run.team.events({ after, filter, limit: 1 })
-          outage.ok()
-        } catch (error) {
-          await outage.failed(error)
+      // A wait open on the board: what `mu actors` shows as listening.
+      return listening(run, timeout, async () => {
+        for (;;) {
+          let page: Awaited<ReturnType<Board['events']>>
+          try {
+            if (given !== undefined && !checked) await notAhead(run.team, after)
+            checked = true
+            page = await run.team.events({ after, filter, limit: 1 })
+            outage.ok()
+          } catch (error) {
+            await outage.failed(error)
+            if (run.io.stop.aborted) return stopCode(run.io.stop)
+            continue
+          }
+          after = page.cursor
+          const event = page.events[0]
+          if (event) {
+            const next = `mu wait ${parsed.positionals[0] ?? ''} --after ${page.cursor}`.replace(/\s+/g, ' ')
+            print(run, { event, cursor: page.cursor, next }, () => `${eventLine(event, run.now(), run.paint)}\n\nnext: ${next}`)
+            return 0
+          }
           if (run.io.stop.aborted) return stopCode(run.io.stop)
-          continue
+          if (Date.now() >= deadline) {
+            throw new Failure('timeout', `Nothing matched within ${span(timeout)}.`, { hint: "A timeout isn't an answer.", data: { cursor: after }, next: [`mu wait ${parsed.positionals[0] ?? ''} --after ${after}`.replace(/\s+/g, ' ')] })
+          }
+          await sleep(Math.min(pause, Math.max(0, deadline - Date.now())), run.io.stop)
+          pause = Math.min(pause * 2, 1000)
         }
-        after = page.cursor
-        const event = page.events[0]
-        if (event) {
-          const next = `mu wait ${parsed.positionals[0] ?? ''} --after ${page.cursor}`.replace(/\s+/g, ' ')
-          print(run, { event, cursor: page.cursor, next }, () => `${eventLine(event, run.now(), run.paint)}\n\nnext: ${next}`)
-          return 0
-        }
-        if (run.io.stop.aborted) return stopCode(run.io.stop)
-        if (Date.now() >= deadline) {
-          throw new Failure('timeout', `Nothing matched within ${span(timeout)}.`, { hint: "A timeout isn't an answer.", data: { cursor: after }, next: [`mu wait ${parsed.positionals[0] ?? ''} --after ${after}`.replace(/\s+/g, ' ')] })
-        }
-        await sleep(Math.min(pause, Math.max(0, deadline - Date.now())), run.io.stop)
-        pause = Math.min(pause * 2, 1000)
-      }
+      })
     },
   },
 

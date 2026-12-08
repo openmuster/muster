@@ -332,8 +332,19 @@ export function channels(ctx: Context, caller: Caller, request: { under?: string
   return { channels: rows.filter((row) => allowed(caller, row.path, 'read') && (!scope || inScope(row.path, scope))) }
 }
 
-export function actors(ctx: Context, caller?: Caller): { actors: { id: string; handle: string; principal: string; profile: string | null }[] } {
-  const rows = ctx.db.raw.prepare("select principal, profile, handle from actors where principal != 'board' order by principal, profile").all() as { principal: string; profile: string; handle: string }[]
+/**
+ * Who has written on the board, with the handle people mention them by, when each last called the board (`seen`, at
+ * most 15 seconds behind, see `presence.ts`; null if never since presence was kept) and whether it has a wait open now (`waiting`).
+ */
+export function actors(ctx: Context, caller?: Caller): { actors: { id: string; handle: string; principal: string; profile: string | null; seen: string | null; waiting: boolean }[] } {
+  const rows = ctx.db.raw
+    .prepare(
+      `select a.principal as principal, a.profile as profile, a.handle as handle, p.at as seen, p.waiting_until as until
+       from actors a left join presence p on p.principal = a.principal and p.profile = a.profile
+       where a.principal != 'board' order by a.principal, a.profile`,
+    )
+    .all() as { principal: string; profile: string; handle: string; seen: string | null; until: number | null }[]
+  const now = ctx.now().getTime()
   // A token held to some channels sees only who wrote in them: a name is a fact about a channel too.
   const visible = (row: { principal: string; profile: string }) => {
     if (!caller?.can) return true
@@ -346,6 +357,8 @@ export function actors(ctx: Context, caller?: Caller): { actors: { id: string; h
       handle: row.handle,
       principal: row.principal,
       profile: row.profile || null,
+      seen: row.seen,
+      waiting: row.until !== null && row.until > now,
     })),
   }
 }

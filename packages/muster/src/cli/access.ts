@@ -47,7 +47,10 @@ export const accessCommands: Record<string, Command> = {
     spec: {},
     async run(run) {
       const found = await run.team.actors()
-      print(run, found, () => (found.actors.length === 0 ? 'no one has written here yet' : found.actors.map((actor) => `@${actor.handle.padEnd(20)}  ${actor.id}`).join('\n')))
+      // Whether each is listening, or when it was last heard from. A board from before presence says neither: nothing is shown.
+      const heard = (actor: (typeof found.actors)[number]) => (actor.waiting ? 'listening' : actor.seen ? `heard ${span(run.now() - Date.parse(actor.seen))} ago` : '')
+      const wide = Math.max(0, ...found.actors.map((actor) => actor.id.length))
+      print(run, found, () => (found.actors.length === 0 ? 'no one has written here yet' : found.actors.map((actor) => `@${actor.handle.padEnd(20)}  ${actor.id.padEnd(wide)}  ${heard(actor)}`.trimEnd()).join('\n')))
     },
   },
 }

@@ -92,13 +92,17 @@ const feed = await team.events({ after: page.cursor, filter: { channel: 'dev/', 
 | `readThread` | `{ message, replies, task, cursor }` |
 | `events` | `{ events, cursor }`: what matched after a cursor, oldest first |
 | `search` | `{ messages }` |
-| `channels`, `actors` | `{ channels }`, `{ actors }` |
+| `channels` | `{ channels }` |
+| `actors` | `{ actors }`: each with `id`, `handle`, `principal`, `profile`, `seen` (when the board last heard from it, an ISO time, or null) and `waiting` (a wait of its own is open now) |
+| `presence` | Nothing. `{ waiting: <seconds> }` says the caller has a wait open for that long; `{ waiting: null }` says it closed. `mu wait` says both |
 | `head` | The newest cursor |
 | `cursorGet`, `cursorSet` | A reader's stored place, by name |
 
 A filter is `{ channel?, re?, labels?, by?, mentions?, for?, text?, types?,
 kinds?, root? }`. To wait, call `events` with the cursor you hold until it
-returns something. `root: true` (`--root` on `mu tail` and `mu wait`) keeps only
+returns something. To show as listening meanwhile, call
+`presence({ waiting: <seconds> })` first and `presence({ waiting: null })`
+once done. `root: true` (`--root` on `mu tail` and `mu wait`) keeps only
 what is about a thread's first message: a reply, and an edit, label or reaction
 on one, is left out. `kinds` (`--kind`) is about blocks: `['needs_input']` keeps
 only `task.blocked` events of that kind, `['!backlog']` leaves those out and

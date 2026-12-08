@@ -91,6 +91,8 @@ describe('serve', () => {
       channels: [{}],
       search: [{ text: 'CVE' }],
       actors: [],
+      // Names no channel: it notes only the caller's own wait, which the next test of `actors` shows to whom it may.
+      presence: [{ waiting: 10 }],
       head: [],
       cursorGet: ['watch:security'],
       cursorSet: ['watch:security', 0],
