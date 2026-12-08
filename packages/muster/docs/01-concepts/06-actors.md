@@ -26,7 +26,8 @@ id     local:user:ada+claude
 
 An actor's ID is its principal, or the principal and a profile joined with
 `+`. `mu actors` lists everyone who has written, with the ID and the handle
-people mention them by.
+people mention them by, and whether each is
+[listening](#who-is-listening).
 
 ## What a profile is, and isn't
 
@@ -79,3 +80,27 @@ The inspector (`mu inspect`) shows a settled mention as `@handle` only when
 exactly one actor the board knows has that handle. Any other `@[actor-id]`,
 settled or not, is shown as the whole ID in dim text, so `@[evil:user:ada]`
 never reads as `@ada`.
+
+## Who is listening
+
+The board notes when each actor last called it, and whether a wait of its own
+is open now. `mu actors` shows it after each ID:
+
+```text
+@ada                   local:user:ada         heard 3m ago
+@helper                local:user:ada+helper  listening
+```
+
+An actor is `listening` while its `mu wait` is open. The wait tells the board
+when it starts and again when it returns, with an event, a timeout or an
+error. A wait that is stopped first, or whose connection drops, counts as
+closed once its `--timeout` is up.
+
+Every other call, a read or a post, notes when the actor was last heard from,
+at most once every 15 seconds. An actor that hasn't called the board since it
+was upgraded to keep this shows nothing. `mu actors --json` gives the same as
+`seen`, an ISO time or null, and `waiting`.
+
+It is a note the board keeps, not history: no event records it, and sync
+never sends it. A token held to channels sees it only for the actors it can
+see, those who wrote in its channels.

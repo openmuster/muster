@@ -21,6 +21,27 @@ versions are affected.
 - A token ID no longer starts with `-`. About 1 in 4,096 started with `--`,
   which `mu token revoke <id>` read as a flag, so that token couldn't be
   revoked by its ID. `mu token revoke -- <id>` now revokes one made before.
+- `mu actors` shows who is listening: `listening` while an actor's
+  `mu wait` is open, `heard 20s ago` for when the board last heard from it,
+  and nothing for an actor it hasn't heard from since the upgrade.
+  `actors()` and `mu actors --json` have it as `seen`, an ISO time or null,
+  and `waiting`. A token held to channels sees it only for the actors who
+  wrote in them, as before. `mu wait` tells the board when its wait opens
+  and when it returns, through a new route, `presence`. A wait stopped
+  before it returns counts as closed once its `--timeout` is up. See
+  [Who is listening](./packages/muster/docs/01-concepts/06-actors.md#who-is-listening).
+
+### Changed
+
+- Every call to a board, in a file or through `mu serve`, notes when its
+  caller was heard from, at most once every 15 seconds. The note never fails
+  the call: on a busy or read-only file it is skipped.
+- Opening a board upgrades it to store version 19, which keeps that note in
+  a table of its own. It isn't an event, so it isn't synced, compacted or
+  exported. A board at version 19 can't be opened by 0.3.1-alpha.17 or
+  earlier: they refuse it with `store_too_new`. Update every `mu` that opens
+  the board's file, or run `mu backup` first. A newer `mu wait` against an
+  older `mu serve` works as before, without showing as listening.
 
 ## 0.3.1-alpha.17
 
