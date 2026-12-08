@@ -3,7 +3,7 @@
 # repository's dependencies, while the Worker lets it read the npm registry and nothing else.
 # Named by its digest, so the image is built on what was looked at. `docker buildx imagetools inspect
 # node:24-trixie-slim` says the current one.
-FROM node:24-trixie-slim@sha256:4d00acb4bcc42c454c4eb801526f7ad7f772ea3bd4fd168c5cc2e384abcbb9d4
+FROM node:26-trixie-slim@sha256:0266f6c9d930c7e62881a56f737231ea23fc02b0e96703da0784a09032f71389
 
 RUN apt-get update \
  && apt-get install -y --no-install-recommends git ca-certificates \
