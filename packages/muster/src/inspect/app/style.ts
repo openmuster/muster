@@ -32,7 +32,7 @@ export const STYLE = `
   --scrollbar: 6px; --tap: 40px; --col-state: 100px; --glyph-w: 2ch; --col-event: 124px; --col-id: 44px; --col-does: 20ch; --text-min: 180px;
   --duration-pulse: 1.6s;
   --press: 0.97; --faded: 0.5; --disabled: 0.4;
-  --z-banner: 5; --z-pane: 10; --z-scrim: 20; --z-drawer: 30; --z-keys: 40; --keys-w: 360px; --palette-w: 560px;
+  --z-banner: 5; --z-pane: 10; --z-scrim: 20; --z-drawer: 30; --z-keys: 40; --keys-w: 360px; --palette-w: 560px; --col-label: 4ch; --prompt-h: 240px;
   color-scheme: dark;
 }
 @media (prefers-color-scheme: light) { :root:not([data-theme="dark"]) { ${declarations(COLOURS.light)} --scrim: rgb(0 0 0 / 0.3); --shade: rgb(0 0 0 / 0.1); color-scheme: light; } }
@@ -141,7 +141,7 @@ code { border: var(--hairline) solid var(--line); border-radius: var(--radius-sm
 .welcome .does { flex: none; width: var(--col-does); color: var(--dim); }
 .welcome .command { flex: 0 1 auto; min-width: 0; padding: ${s(1)} ${s(2)}; font-size: var(--text-sm); color: var(--fg); overflow-wrap: anywhere; user-select: all; cursor: text; }
 /* As wide as "selected", the longest thing it says, from the first paint, and its word starts in one place: what it says moves nothing. */
-.welcome .copy { flex: none; margin-left: 0; padding: ${s(1)} ${s(2)}; font-size: var(--text-xs); min-width: calc(8ch + ${s(4)} + var(--hairline) * 2); text-align: start; }
+.welcome .copy, .connect .copy { flex: none; margin-left: 0; padding: ${s(1)} ${s(2)}; font-size: var(--text-xs); min-width: calc(8ch + ${s(4)} + var(--hairline) * 2); text-align: start; }
 /* On a narrow screen what a command does goes on a line of its own, above it. */
 @container (max-width: ${ROWS.where}px) { .welcome .does { width: 100%; } }
 .error { margin: 0; padding: ${s(2)} ${s(4)}; border-bottom: var(--hairline) solid var(--line); transition: opacity var(--duration) var(--ease-out), transform var(--duration) var(--ease-out); }
@@ -196,6 +196,22 @@ button:disabled { opacity: var(--disabled); }
 .palette [role="option"].on { background: var(--hover); }
 .palette [role="option"] .text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .palette [role="option"] .meta { flex: none; }
+/* Connecting an agent, from a channel's header: over everything like the palette, a name and a URL, then the
+   prompt to paste, read-only, with what to do with it under it. */
+header .connect-open { display: flex; align-items: center; gap: ${s(1.5)}; padding: ${s(1)} ${s(2)}; font-size: var(--text-xs); }
+.connect { position: fixed; z-index: var(--z-keys); top: ${s(16)}; left: 50%; translate: -50% 0; width: min(var(--palette-w), calc(100% - ${s(8)})); max-height: calc(100dvh - ${s(32)}); overflow: auto; background: var(--bg); border: var(--hairline) solid var(--line); border-radius: var(--radius); transition: opacity var(--duration) var(--ease-out); }
+@starting-style { .connect { opacity: 0; } }
+.connect header { padding: ${s(1)} ${s(4)}; }
+.connect header .icon { margin-left: auto; }
+.connect .body { display: flex; flex-direction: column; gap: ${s(3)}; padding: ${s(3)} ${s(4)} ${s(4)}; }
+.connect label { display: flex; align-items: center; gap: ${s(3)}; color: var(--dim); }
+.connect label span { flex: none; width: var(--col-label); }
+.connect label input { flex: 1; min-width: 0; }
+.connect .meta { margin: 0; }
+.connect textarea.prompt { height: var(--prompt-h); padding: ${s(2)}; border: var(--hairline) solid var(--line); border-radius: var(--radius); font-size: var(--text-xs); white-space: pre; overflow: auto; cursor: text; }
+.connect textarea.prompt:focus-visible { border-color: var(--ring); }
+.connect .bar .hint { flex: 1; }
+.connect .said { margin: 0; padding: ${s(2.5)} ${s(4)}; border-top: var(--hairline) solid var(--line); overflow-wrap: anywhere; user-select: text; }
 kbd { border: var(--hairline) solid var(--line); border-radius: var(--radius-sm); padding: 0 ${s(1)}; font: inherit; }
 article { padding: ${s(2.5)} ${s(4)}; }
 .labels { display: flex; gap: ${s(1.5)}; align-items: center; margin-top: ${s(1)}; color: var(--dim); flex-wrap: wrap; }
@@ -208,7 +224,7 @@ article { padding: ${s(2.5)} ${s(4)}; }
 .transcript pre { margin: ${s(1)} 0 0; font: inherit; color: var(--fg); white-space: pre-wrap; overflow-wrap: anywhere; }
 
 ${hover} { nav a:hover, nav button.ask:hover, nav button.find:hover, .row:hover, .thread:hover, .icon:hover { background: var(--hover); transition-duration: 0s; } .tabs a:hover { color: var(--fg); } }
-@media (pointer: coarse) { nav a, nav button.ask, nav button.find, .tabs a, .row, .welcome .copy, .actions button, .palette [role="option"], .transcript summary { min-height: var(--tap); } :root { --actions-h: calc(var(--tap) + ${s(2)}); } .icon { width: var(--tap); height: var(--tap); } input, textarea, select { font-size: var(--text-base); } }
+@media (pointer: coarse) { nav a, nav button.ask, nav button.find, .tabs a, .row, .welcome .copy, .actions button, .palette [role="option"], .transcript summary, header .connect-open, .connect button { min-height: var(--tap); } :root { --actions-h: calc(var(--tap) + ${s(2)}); } .icon { width: var(--tap); height: var(--tap); } input, textarea, select { font-size: var(--text-base); } }
 ${sm} {
   aside { position: static; width: var(--sidebar-w); flex: none; transform: none; visibility: visible; transition: none; }
   .scrim, .burger { display: none; }

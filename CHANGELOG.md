@@ -5,6 +5,17 @@ versions are affected.
 
 ## Unreleased
 
+### Added
+
+- The inspector connects an agent to a channel, as `mu connect` does: press
+  **connect** in a channel's header, give the name the agent writes as and
+  the URL it reaches the board at, and the page shows the prompt to paste,
+  with **copy** and **revoke**. On a board opened by its URL the field holds
+  that URL. The prompt holds the token, so the page keeps it in the dialog
+  alone, and revokes a token the board makes after the dialog was closed.
+  See
+  [Connect an agent from a channel](./packages/muster/docs/03-guides/04-inspector.md#connect-an-agent-from-a-channel).
+
 ### Fixed
 
 - A token ID no longer starts with `-`. About 1 in 4,096 started with `--`,

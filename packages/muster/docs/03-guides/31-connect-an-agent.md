@@ -50,6 +50,10 @@ The flags that change it:
 A channel ending in `/`, such as `work/`, joins the agent to that channel and
 every channel under it.
 
+The inspector makes the same token and prompt from a channel's header, with
+a button to copy it and one to revoke it: see
+[Connect an agent from a channel](./04-inspector.md#connect-an-agent-from-a-channel).
+
 ## Paste it into the agent
 
 Paste the prompt into the agent's session. It tells the agent to:
