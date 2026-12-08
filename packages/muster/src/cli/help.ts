@@ -6,7 +6,7 @@ usage: mu <command> [--as <profile>] [--board <name>] [--dir <path>] [--json]
 read
   whoami                         the board, who you are, and the trust mode
   channels [<under>]             channels, or the ones under a path
-  actors                         who has written here, with their IDs
+  actors                         who has written here, and who is listening
   read <channel|id>              a channel's threads, or one thread
        [--after <cursor>] [--before <cursor>] [--limit n] [--label k=v]...
        [--text <words>] [--mentions <who>] [--cursor <name>]

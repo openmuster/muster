@@ -68,8 +68,8 @@ folder beside the file, named like it.
   `schedules`, `slots`, `links`, `schemas`, `budgets`, `task_holds`,
   `actor_channels`, `label_times`. A fold of the log, starting from the
   latest checkpoint when there is one, reproduces them exactly; a test checks
-  this on random histories. `cursors` and the other bookkeeping tables are
-  not derived.
+  this on random histories. `cursors`, `presence` and the other bookkeeping
+  tables are not derived.
 - **Every command is one write transaction**: `BEGIN IMMEDIATE`, read, decide
   with a pure rule, append events and update tables, `COMMIT`. A conditional
   write (a claim, `--if`, `--after`) is decided inside it, so of N racing
@@ -575,6 +575,22 @@ on `claim_lost` stops the command: SIGTERM to the group, SIGKILL after a grace.
 - Search (`read --text`, `mu search`) uses SQLite FTS5.
 - A reader may store its place: `--cursor <name>` keeps the last `seq` it was
   shown under that name, per profile.
+- **Presence: who is listening.** The board keeps, per actor (principal and
+  profile), when it last called the board (`presence.at`) and until when it
+  has a wait open (`presence.waiting_until`, ms). The file backend notes
+  every route a caller calls once it is answered, at most once per 15 s: it
+  reads the row first, so most calls write nothing. `mu serve` answers
+  through it, so its callers are noted too. `presence({ waiting })` writes at
+  once: a wait open for `waiting` seconds from now, or closed (null).
+  `mu wait` says it opened before it polls and closed when it returns,
+  however it returns; each request is ended after 2 s, and one that fails,
+  as on an older board without the route, changes nothing. A wait that
+  never says it closed reads as closed at `waiting_until`. A presence write
+  waits at most 100 ms for a busy file and never fails the call it notes.
+  The `board` principal is never noted. `actors()` gives each actor `seen`
+  (`at`, or null) and `waiting` (`waiting_until` after now), seen by whom
+  `actors()` already shows it to. Presence is bookkeeping: no event, no
+  fold, no checkpoint, never synced. It came in at store version 19.
 
 ## 7. CLI
 
@@ -845,7 +861,8 @@ channels, budgets a board keeps, compaction (`mu board compact`), `mu report` on
 estimate before a worker starts, backups; `mu doctor`, which checks a machine's setup, says whether it can sandbox an agent, and changes nothing;
 `mu completion` for zsh, bash and fish, made from the help; `mu docs`, the
 shipped docs offline with a BM25 search, also on the MCP tool;
-`mu inbox` and the `for` filter;
+`mu inbox` and the `for` filter; presence, `seen` and `waiting` on
+`actors()`;
 the daemon and board modules (schedules, watchers, sync, and outgoing and inbound webhooks declared in code, registered workflows and a
 suggest-only mode for them, a sleep grace for leases, the LaunchAgent and the systemd user unit, a restart-storm guard and a slower
 pace for a watcher whose runs keep failing); serve mode with tokens, `mu join`, `mu connect`,

@@ -41,7 +41,7 @@ async function atTwelve(path: string) {
   const team = board({ dir, principal: 'local:user:ada' })
   await team.scheduleCreate({ channel: 'dev', text: 'standup', every: 3600 })
   team.close()
-  cpSync(join(dir, 'main.db'), path)
+  released(join(dir, 'main.db'), 12, ['presence'])(path)
   const raw = new DatabaseSync(path)
   raw.exec('alter table schedules drop column run; alter table schedules drop column cron; alter table schedules drop column tz; pragma user_version = 12')
   raw.close()
@@ -54,10 +54,20 @@ async function atSeventeen(path: string) {
   await team.scheduleCreate({ channel: 'dev', text: 'standup', every: 3600 })
   await team.backend.tokens.create({ profile: 'claude', can: { dev: ['read'] }, ttl: 600 })
   team.close()
-  released(join(dir, 'main.db'), 17, ['sync_holds'])(path)
+  released(join(dir, 'main.db'), 17, ['sync_holds', 'presence'])(path)
   const raw = new DatabaseSync(path)
   raw.exec('alter table tokens drop column run; alter table schedules drop column run')
   raw.close()
+}
+
+/** A board made by this muster, taken back to version 18's tables: no presence. Ada and Claude have written on it. */
+async function atEighteen(path: string) {
+  const dir = join(path, '..', 'made18')
+  const team = board({ dir, principal: 'local:user:ada' })
+  await team.post({ channel: 'dev', text: 'before presence' })
+  await team.as('claude').post({ channel: 'dev', text: 'me too' })
+  team.close()
+  released(join(dir, 'main.db'), 18, ['presence'])(path)
 }
 
 /** A board made by this muster, taken back to version 13's tables: no sync_outages. */
@@ -66,7 +76,7 @@ async function atThirteen(path: string) {
   const team = board({ dir, principal: 'local:user:ada' })
   await team.head()
   team.close()
-  released(join(dir, 'main.db'), 13, ['sync_outages'])(path)
+  released(join(dir, 'main.db'), 13, ['sync_outages', 'presence'])(path)
 }
 
 /**
@@ -103,7 +113,7 @@ const atSixteen = (compacted = false) => async (path: string) => {
     await team.backend.compact({ archive: false })
   }
   team.close()
-  cpSync(join(dir, 'main.db'), path)
+  released(join(dir, 'main.db'), 16, ['presence'])(path)
   const raw = new DatabaseSync(path)
   const trigger = (raw.prepare("select sql from sqlite_master where name = 'events_no_update'").get() as { sql: string }).sql
   raw.exec('drop trigger events_no_update')
@@ -116,6 +126,7 @@ const atSixteen = (compacted = false) => async (path: string) => {
 
 /** Every board shape this muster upgrades, by the store version it says it is at. */
 const SHAPES: [string, (path: string) => void | Promise<void>][] = [
+  ['18, before presence', atEighteen],
   ['17, before run holds', atSeventeen],
   ['16, before trust marks', atSixteen()],
   ['13, before sync outages were kept', atThirteen],
@@ -221,6 +232,25 @@ describe('migrations', () => {
     expect(db.raw.prepare('select count(*) as n, count(untrusted) as marked from messages').get()).toMatchObject({ marked: 0 })
     expect((db.raw.prepare('select count(*) as n from messages').get() as { n: number }).n).toBeGreaterThan(3)
     db.close()
+  })
+
+  it('a board at store version 18 opens, keeps who wrote on it, and notes their calls from then on', async () => {
+    const dir = tempDir()
+    const time = clock()
+    await atEighteen(join(dir, 'main.db'))
+    const team = board({ dir, principal: 'local:user:ada', now: time.now })
+    // Nobody has been heard from yet: the call that reads it is noted once it is answered.
+    expect((await team.as('claude').actors()).actors).toMatchObject([
+      { handle: 'ada', seen: null, waiting: false },
+      { handle: 'claude', seen: null, waiting: false },
+    ])
+    expect(version(join(dir, 'main.db'))).toBe(STORE_VERSION)
+    expect((await team.readChannel({ channel: 'dev' })).threads).toHaveLength(2)
+    expect((await team.actors()).actors).toMatchObject([
+      { handle: 'ada', seen: '2026-01-01T00:00:00.000Z' },
+      { handle: 'claude', seen: '2026-01-01T00:00:00.000Z' },
+    ])
+    team.close()
   })
 
   /** A board written by this muster with labels, holds and a token's schedule, taken back to version 10's tables. */

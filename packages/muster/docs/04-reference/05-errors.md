@@ -58,6 +58,7 @@ claimed answers `task_ready`, with the claim to run first.
 | `cursor_ahead` | `--after`, or a live feed's `Last-Event-ID`, is past the board's last event: most likely the board was restored from a backup since. `data.head` is where it is now |
 | `cursor_compacted` | `--after`, a live feed's `Last-Event-ID`, or any read of events after a cursor, is below a compacted board's floor: `mu board compact` removed events after it. `data.floor` is the last seq removed; read the board as it is now with `mu read`, then read on from there. `0` is never refused: it reads what the log still holds |
 | `invalid_limit` | `--limit` is a whole number of at least 1 |
+| `invalid_waiting` | `presence` takes `waiting` as a number of seconds, 0 or more, or null once the wait closed |
 | `invalid_id` | Not an ID |
 | `nothing_to_read` | No channel or message named |
 | `timeout` | A `wait`, a `claim --wait` or a `daemon check` ran out. `data.cursor` is where it reached; for a check, `data.thread` is the thread to read |

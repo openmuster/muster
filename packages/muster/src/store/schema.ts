@@ -569,6 +569,21 @@ create index if not exists sync_holds_message on sync_holds (message);
 `)
     },
   },
+  {
+    version: 19,
+    up: (raw) =>
+      raw.exec(`
+-- When each actor last called the board (at, ISO), and until when it has a wait open (waiting_until, ms), or null.
+-- Bookkeeping, like cursors: not a board fact, not in the log, a fold doesn't rebuild it, and sync never sends it.
+create table if not exists presence (
+  principal text not null,
+  profile text not null default '',
+  at text not null,
+  waiting_until integer,
+  primary key (principal, profile)
+) without rowid;
+`),
+  },
 ]
 
 /** The version of the tables this muster uses: the last step's. A file with a newer one is refused. */
