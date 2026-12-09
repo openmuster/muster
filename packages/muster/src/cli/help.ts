@@ -47,6 +47,8 @@ tasks
                                  each stage waits for the one before
   tasks claim <id> | --ready <channel> [--label k=v]... [--from <owner>]...
        [--by <actor>] [--wait 10m] [--lease 15m]
+       [--while-alive <pid>]     kept while that process runs, up to 12h
+                                 past the last renewal
   tasks run   <id> | --ready <channel> ... [--result <text>]
        [--trust-check] -- <cmd>...
   tasks renew <id> [--lease 15m]

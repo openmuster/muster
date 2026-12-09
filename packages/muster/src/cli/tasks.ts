@@ -2,6 +2,7 @@
 // vouch, answer, reopen, cancel, assign, set what one needs, and the flags each verb takes. `mu tasks run` and the claim
 // are in run.ts, which `tasks` calls; the entry in the commands table, with the spec, stays in main.ts.
 import { readFileSync } from 'node:fs'
+import { isAncestor, processStart, signallable } from '../process.ts'
 import type { CheckRequest, PlanTask, StagedPlan, Task, TaskState, VouchPreview } from '../core/tasks.ts'
 import { Failure, misuse } from '../failure.ts'
 import { GLOBAL, duration, id, list, on, pairs, str, type Flags, type Parsed } from './args.ts'
@@ -20,7 +21,7 @@ const CLAIM_FLAGS = ['ready', 'label', 'from', 'by', 'lease', 'wait']
 const TASK_FLAGS: Record<(typeof TASK_VERBS)[number] | 'list', readonly string[]> = {
   list: ['state', 'limit', 'label', 'latest'],
   create: ['label', 'needs', 'for', 'claim', 'lease', 'hold', 'reason', 'file', 'idempotency-key', 'no-sync', 'attach', 'verify', 'judge', 'verify-attempts', 'verify-timeout'],
-  claim: CLAIM_FLAGS,
+  claim: [...CLAIM_FLAGS, 'while-alive'],
   renew: ['lease'],
   release: [],
   complete: ['result'],
@@ -67,6 +68,30 @@ function checkFlags(flags: Flags): CheckRequest | undefined {
     ...(timeout !== undefined ? { timeout: Math.round(duration(timeout, 'verify-timeout')) } : {}),
   } as CheckRequest
 }
+
+/**
+ * The process `--while-alive` names, checked here, where it runs. It must be one this `mu` runs under, such as
+ * the agent's harness: not pid 1, which every process runs under, not another user's, and not an unrelated one,
+ * which would hold the task for as long as it happens to run. A pid alone on Windows could be a later process
+ * given the same pid, and a process that isn't running, or whose start can't be read, would keep nothing.
+ */
+function aliveFlag(parsed: Parsed): number | undefined {
+  const value = str(parsed.flags, 'while-alive')
+  if (value === undefined) return undefined
+  const pid = Number(value)
+  const hint = "Name a process this mu runs under that outlives the call, such as your agent's harness: $PPID from its shell tool."
+  if (!/^[1-9][0-9]*$/.test(value) || !Number.isSafeInteger(pid)) throw misuse('invalid_pid', `"${value}" isn't a process ID.`, hint)
+  if (process.platform === 'win32') throw misuse('invalid_pid', "--while-alive isn't available on Windows, where a pid alone can't tell one process from a later one.", 'Claim with a lease, and renew it: mu tasks renew <id>.')
+  if (pid === 1) throw misuse('invalid_pid', 'Process 1 runs for as long as the machine does, so it would hold the task until the 12 hours are up.', hint)
+  if (processStart(pid) === null) throw misuse('invalid_pid', `${pid} isn't a running process.`, hint)
+  if (!signallable(pid)) throw misuse('invalid_pid', `${pid} is another user's process.`, hint)
+  if (!isAncestor(pid)) throw misuse('invalid_pid', `${pid} isn't a process this mu runs under.`, hint)
+  return pid
+}
+
+/** How a claim is held, as `mu tasks claim` says it: from the claim the board gave back, which may be one already held. */
+const heldLine = (run: Run, task: Task, now: number) =>
+  task.claim?.whileAlive ? `yours while its process runs, up to ${run.paint.dim(span(Date.parse(task.claim.whileAlive.until) - now))}` : `yours for ${run.paint.dim(span(Date.parse(task.claim!.until) - now))}`
 
 const outcomeLine = (run: Run, word: string, task: Task, now: number) => `${word}  ${run.paint.dim(`#${task.id}`)}  ${taskState(task, now, run.paint)}`
 
@@ -170,8 +195,9 @@ export async function tasks(run: Run, parsed: Parsed): Promise<number | void> {
       return print(run, { ...document, outcome: 'created' }, () => outcomeLine(run, 'created', made.task, now()))
     }
     case 'claim': {
-      const claimed = await claimWith(run, parsed, target, me, undefined)
-      return print(run, { task: claimed.task, outcome: 'claimed' }, () => `${run.paint.dim(`#${claimed.task.id}`)}  yours for ${run.paint.dim(span(Date.parse(claimed.task.claim!.until) - now()))}  #${claimed.task.channel}`)
+      const alive = aliveFlag(parsed)
+      const claimed = await claimWith(run, parsed, target, me, alive, undefined, false, alive !== undefined)
+      return print(run, { task: claimed.task, outcome: 'claimed' }, () => `${run.paint.dim(`#${claimed.task.id}`)}  ${heldLine(run, claimed.task, now())}  #${claimed.task.channel}`)
     }
     case 'renew': {
       const task = id(target, 'a task')

@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
-import { board, slack } from '../src/index.ts'
+import { board, file, slack } from '../src/index.ts'
 import { ensureSchema, migrate, MIGRATIONS, STORE_VERSION, type Migration } from '../src/store/schema.ts'
 import { fold, tables } from '../src/store/fold.ts'
 import { openDb } from '../src/store/sqlite.ts'
@@ -68,6 +68,23 @@ async function atEighteen(path: string) {
   await team.as('claude').post({ channel: 'dev', text: 'me too' })
   team.close()
   released(join(dir, 'main.db'), 18, ['presence'])(path)
+  const raw = new DatabaseSync(path)
+  raw.exec('alter table tasks drop column claim_alive')
+  raw.close()
+}
+
+/** A board made by this muster with a task claimed, taken back to version 19's tables: no while-alive mark on a claim. */
+async function atNineteen(path: string) {
+  const dir = join(path, '..', 'made19')
+  const team = board({ dir, principal: 'local:user:ada' })
+  const { task } = await team.taskCreate({ channel: 'dev', text: 'claimed before the mark' })
+  await team.as('claude').taskClaim({ id: task.id, lease: 600 })
+  await team.taskCreate({ channel: 'dev', text: 'ready' })
+  team.close()
+  released(join(dir, 'main.db'), 19)(path)
+  const raw = new DatabaseSync(path)
+  raw.exec('alter table tasks drop column claim_alive')
+  raw.close()
 }
 
 /** A board made by this muster, taken back to version 13's tables: no sync_outages. */
@@ -126,6 +143,7 @@ const atSixteen = (compacted = false) => async (path: string) => {
 
 /** Every board shape this muster upgrades, by the store version it says it is at. */
 const SHAPES: [string, (path: string) => void | Promise<void>][] = [
+  ['19, before while-alive claims', atNineteen],
   ['18, before presence', atEighteen],
   ['17, before run holds', atSeventeen],
   ['16, before trust marks', atSixteen()],
@@ -251,6 +269,32 @@ describe('migrations', () => {
       { handle: 'claude', seen: '2026-01-01T00:00:00.000Z' },
     ])
     team.close()
+  })
+
+  it('a board at store version 19 opens with its claims as they were, plain ones, and takes a while-alive claim from then on', async () => {
+    const dir = tempDir()
+    await atNineteen(join(dir, 'main.db'))
+    const time = clock()
+    const alive = new Set(['4242@Mon Jan  1 00:00:00 2026'])
+    const team = board({ backend: file({ dir, principal: 'local:user:ada', now: time.now, alive: (pid, start) => alive.has(`${pid}@${start}`) }) })
+    const before = await team.task(1)
+    expect(before).toMatchObject({ state: 'claimed', claim: { by: { profile: 'claude' } } })
+    expect(before!.claim).not.toHaveProperty('whileAlive')
+    expect(version(join(dir, 'main.db'))).toBe(STORE_VERSION)
+    // Windows refuses a while-alive claim: the upgrade itself is checked above.
+    if (process.platform === 'win32') return team.close()
+    const ready = (await team.taskList({ channel: 'dev' })).tasks.find((task) => task.state === 'ready')!
+    const kept = await team.as('lead').taskClaim({ id: ready.id, pid: 4242, pidStart: 'Mon Jan  1 00:00:00 2026', whileAlive: true })
+    expect(kept.task.claim?.whileAlive).toEqual({ until: '2026-01-01T12:00:00.000Z' })
+    team.close()
+    // A fold of the log gives the same tables, the old claim and the new one with it.
+    const db = openDb(join(dir, 'main.db'))
+    const rebuilt = fold(db, join(tempDir(), 'fold.db'))
+    const rows = (of: typeof db) => of.raw.prepare("select id, claim_alive from tasks where state = 'claimed' order by id").all()
+    expect(rows(db)).toEqual([{ id: 1, claim_alive: null }, { id: ready.id, claim_alive: 1 }])
+    expect(rows(rebuilt)).toEqual(rows(db))
+    db.close()
+    rebuilt.close()
   })
 
   /** A board written by this muster with labels, holds and a token's schedule, taken back to version 10's tables. */

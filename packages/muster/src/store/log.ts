@@ -249,7 +249,7 @@ function applyTask(db: Db, event: BoardEvent) {
   const touch = (sets: string, ...values: unknown[]) =>
     raw.prepare(`update tasks set ${sets}, updated_seq = ?, updated_at = ? where id = ?`).get(...(values as never[]), event.seq, event.at, id)
   // A claim's end ends what it was waiting on: a check still to answer is answered by no one now.
-  const clearClaim = 'claim_principal = null, claim_profile = null, claim_until = null, claim_token = null, claim_renewed = null, claim_pid = null, claim_pid_start = null, claim_verifier = null, verifying = 0, pending_result = null'
+  const clearClaim = 'claim_principal = null, claim_profile = null, claim_until = null, claim_token = null, claim_renewed = null, claim_pid = null, claim_pid_start = null, claim_alive = null, claim_verifier = null, verifying = 0, pending_result = null'
   const state = (next: string) => taskLabel(db, id, next)
 
   switch (event.type) {
@@ -270,7 +270,7 @@ function applyTask(db: Db, event: BoardEvent) {
       break
     case 'task.claimed':
       touch(
-        "state = 'claimed', epoch = ?, claim_principal = ?, claim_profile = ?, claim_until = ?, claim_token = ?, claim_renewed = ?, claim_pid = ?, claim_pid_start = ?, claim_verifier = ?, verifying = 0, pending_result = null, workspace = max(workspace, ?)",
+        "state = 'claimed', epoch = ?, claim_principal = ?, claim_profile = ?, claim_until = ?, claim_token = ?, claim_renewed = ?, claim_pid = ?, claim_pid_start = ?, claim_alive = ?, claim_verifier = ?, verifying = 0, pending_result = null, workspace = max(workspace, ?)",
         data.epoch,
         event.by.principal,
         event.by.profile,
@@ -279,6 +279,7 @@ function applyTask(db: Db, event: BoardEvent) {
         event.at,
         data.pid ?? null,
         data.pidStart ?? null,
+        data.whileAlive ? 1 : null,
         data.verifier ?? null,
         data.workspace ? 1 : 0,
       )
@@ -288,7 +289,8 @@ function applyTask(db: Db, event: BoardEvent) {
       touch('claim_until = ?, claim_renewed = ?', data.until, event.at)
       break
     case 'task.extended':
-      touch('claim_until = ?', data.until)
+      // A sleep's extension of a while-alive claim moves its last renewal too, so the sleep doesn't count toward its 12 hours.
+      touch('claim_until = ?, claim_renewed = coalesce(?, claim_renewed)', data.until, data.renewed ?? null)
       break
     case 'task.released':
       touch(`state = 'ready', ${clearClaim}`)
