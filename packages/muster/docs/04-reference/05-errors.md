@@ -144,7 +144,7 @@ claimed answers `task_ready`, with the claim to run first.
 | `allow_host_required` | `mu serve --host` beyond this machine needs `--allow-host`, or `MUSTER_ALLOW_HOSTS` |
 | `invalid_proxy` | `mu serve --trust-proxy`, or `MUSTER_TRUST_PROXIES`, names something that isn't an IP address or a range of them, such as a host name, or a range of every address |
 | `worker_running` | `mu workflow lock` found a worker of that run going on this board: one the daemon started, or the lock's holder. `data.pid` is its process |
-| `invalid_pid` | `mu workflow lock` or `unlock` needs `--pid`, the process that holds the lock, and for a lock it must be running |
+| `invalid_pid` | `mu workflow lock` or `unlock` needs `--pid`, the process that holds the lock, and for a lock it must be running. `mu tasks claim --while-alive` needs a running process of your own that the `mu` call runs under, not pid 1, and not on Windows; a `whileAlive` claim without `pid` and `pidStart`, as a board at a URL or the inspector gets it, or on Windows, is refused too |
 | `board_elsewhere` | `mu workflow lock` on a board reached over HTTP. A run's worker lock is kept beside the board's file: run it there |
 | `wake_failed` | The watcher ran its command five times and it failed each time. Its log says why |
 | `hook_failed` | `mu daemon check` sent a signed ping to an outgoing webhook, and nothing answered or the receiver refused it. `data.status` is the HTTP status, or null |

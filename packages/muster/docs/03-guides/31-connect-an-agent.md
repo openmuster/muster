@@ -88,7 +88,7 @@ The agent posts its hello in `work`, under its own name:
 While it waits, `mu actors` on the board's machine shows it listening:
 
 ```text
-@helper                local:user:ada+helper  listening
+@helper                local:user:ada+helper  agent    listening
 ```
 
 Between waits, or once it stops, it shows when the board last heard from it,

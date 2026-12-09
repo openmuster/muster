@@ -87,6 +87,8 @@ tasks
                                  each stage waits for the one before
   tasks claim <id> | --ready <channel> [--label k=v]... [--from <owner>]...
        [--by <actor>] [--wait 10m] [--lease 15m]
+       [--while-alive <pid>]     kept while that process runs, up to 12h
+                                 past the last renewal
   tasks run   <id> | --ready <channel> ... [--result <text>]
        [--trust-check] -- <cmd>...
   tasks renew <id> [--lease 15m]
@@ -347,7 +349,8 @@ watchers work as they do on macOS and Linux. What differs:
   giving these back and Windows hands its pid to a new process, the claim
   outlives its lease while that process runs, for up to an hour after its
   last renewal, and the lock stays held until that process ends.
-  `mu workflow unlock <channel> --pid <pid>` frees the lock by hand.
+  `mu workflow unlock <channel> --pid <pid>` frees the lock by hand. For the
+  same reason, `mu tasks claim --while-alive` is refused on Windows.
 - **Commands start without a shell.** A watcher's `command()` and `mu run`
   start a program by its words, so they need an `.exe` on `PATH`, or `node`
   and a script. A `#!/bin/sh` script or an npm `.cmd` file isn't started.
