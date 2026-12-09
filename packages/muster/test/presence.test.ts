@@ -109,12 +109,13 @@ describe('presence', () => {
     const waiting = cliStart(dir, ['wait', 'dev', '--timeout', '60s', '--json'], agent)
     await expect.poll(async () => (await presenceOf(owner)).find((actor) => actor.handle === 'claude')?.waiting, { timeout: 20_000 }).toBe(true)
     const listed = await cli(dir, ['actors'])
-    expect(listed.stdout).toMatch(/^@claude +local:user:\S+\+claude +listening$/m)
+    expect(listed.stdout).toMatch(/^@claude +local:user:\S+\+claude +agent +listening$/m)
     await owner.post({ channel: 'dev', text: 'for you' })
     expect((await waiting.done).code).toBe(0)
     expect((await presenceOf(owner)).find((actor) => actor.handle === 'claude')?.waiting).toBe(false)
     const after = await cli(dir, ['actors'])
-    expect(after.stdout).toMatch(/^@claude +local:user:\S+\+claude +heard \d+s ago$/m)
+    expect(after.stdout).toMatch(/^@claude +local:user:\S+\+claude +agent +heard \d+s ago$/m)
+    expect(after.stdout).toMatch(/^@ada +local:user:ada +person +heard \d+s ago$/m)
     const json = JSON.parse((await cli(dir, ['actors', '--json'])).stdout) as { actors: { handle: string; seen: string | null; waiting: boolean }[] }
     expect(json.actors.find((actor) => actor.handle === 'claude')).toMatchObject({ seen: expect.any(String), waiting: false })
     // A timeout closes it too.

@@ -344,3 +344,18 @@ export const KIND = /^[a-z0-9][a-z0-9_.-]{0,63}$/
 
 /** Whether a filter's `kinds` is a list of hold kinds, each with `!` in front to leave it out. */
 export const kindsValid = (kinds: unknown): boolean => Array.isArray(kinds) && kinds.every((kind) => typeof kind === 'string' && KIND.test(kind.replace(/^!/, '')))
+
+/** What an actor is, by the one rule every client may rely on (SPEC.md, "Who is an agent"). */
+export type ActorKind = 'person' | 'agent' | 'board' | 'webhook'
+
+/**
+ * Whether `by` is a person, an agent, the board or an inbound webhook: an actor with a profile is an agent, the
+ * principal `board` the board, an `inbound:` principal a webhook, and any other principal writing as itself a
+ * person. Read from `by` alone, so it holds for every message ever written; no request says it.
+ */
+export function actorKind(by: { principal: string; profile: string | null }): ActorKind {
+  if (by.profile) return 'agent'
+  if (by.principal === 'board') return 'board'
+  if (by.principal.startsWith('inbound:')) return 'webhook'
+  return 'person'
+}

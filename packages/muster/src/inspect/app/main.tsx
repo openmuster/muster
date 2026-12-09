@@ -8,6 +8,7 @@ import type { JoinRecord } from '../../serve/joins.ts'
 import { ACTIONS, actionsFor, announcements, FIRST_RUN, firstRun, GLYPH, initial, isProfile, link,openCount, reduce, refusal, requestFor, shown, staleClaims, TABS, tasksFor, unchanged, who, type Kept, type Shown, type Tab, type TaskAction, type Viewer } from './store.ts'
 import { MARK_PATH } from '../mark.ts'
 import { useKeys, type Binding } from './keys.ts'
+import { Author } from './author.tsx'
 import { Connect } from './connect.tsx'
 import { paletteItems, said as sayCount, SEARCH_MIN, searchItems, type Item } from './palette.ts'
 import { notices, permission, show, type Permission } from './notify.ts'
@@ -688,7 +689,7 @@ function App() {
             {loadingThreads && <Skeleton kind="thread" />}
             {(state.threads[view.path] ?? []).map((item) => (
               <div key={item.message.id} className={thread === item.message.id ? 'thread on' : 'thread'} {...opens(`thread-${item.message.id}`, openRow(`thread-${item.message.id}`, item.message.id))}>
-                <div className="by" title={when(item.message.at)}>#{item.message.id} {who(item.message.by)} · {ago(item.message.at)} <Untrusted message={item.message} />{item.task && <code className="state"><State state={item.task.state} /></code>}</div>
+                <div className="by" title={when(item.message.at)}>#{item.message.id} <Author by={item.message.by} /> · {ago(item.message.at)} <Untrusted message={item.message} />{item.task && <code className="state"><State state={item.task.state} /></code>}</div>
                 <div className="text"><Said text={item.message.text} mentions={item.message.mentions} known={state.names} /></div>
                 {item.replies > 0 && <div className="meta">{item.replies} {item.replies === 1 ? 'reply' : 'replies'}</div>}
               </div>
@@ -770,7 +771,7 @@ function App() {
           <div className="messages">
             {[state.open.message, ...state.open.replies].map((message) => (
               <article key={message.id}>
-                <div className="by">{who(message.by)} · {when(message.at)}<Untrusted message={message} /></div>
+                <div className="by"><Author by={message.by} /> · {when(message.at)}<Untrusted message={message} /></div>
                 {/* A task's two lines are there from the first paint, so a claim arriving fills them rather than pushing the text. */}
                 {message.id === task?.id && (
                   <div className="by holder">

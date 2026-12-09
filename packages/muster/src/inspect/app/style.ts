@@ -123,6 +123,8 @@ header a.icon { margin-left: auto; }
 code { border: var(--hairline) solid var(--line); border-radius: var(--radius-sm); padding: 0 ${s(1)}; font: inherit; font-size: var(--text-xs); color: var(--dim); }
 .thread { padding: ${s(2.5)} ${s(4)}; }
 .thread .by, article .by { color: var(--dim); font-size: var(--text-xs); }
+/* "agent" beside an agent's name: a label, outlined in the hairline, in the dim ink, never a colour (docs/design.md). */
+.by .kind { border: var(--hairline) solid var(--line); border-radius: var(--radius-sm); color: var(--dim); white-space: nowrap; }
 .text { white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; cursor: text; }
 .row .text { white-space: nowrap; cursor: default; }
 /* A token shown by its whole ID, not a name: the board didn't settle it, or no one handle names it. */
