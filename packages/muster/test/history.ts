@@ -44,7 +44,7 @@ export async function history(dir: string, seed: number, steps: number, time = c
         case 5: if (messages.length) await me.label({ id: some(), unset: ['step'] }); break
         case 6: if (messages.length) await me.react({ id: some(), emoji: pick(['eyes', 'rocket']), remove: next() < 0.3 }); break
         case 7: { const made = await me.taskCreate({ channel: pick(channels), text, needs: taskIds.length && next() < 0.5 ? [pick(taskIds)] : [], idempotencyKey: next() < 0.3 ? `k${step % 7}` : undefined } as never); taskIds.push(made.task.id); messages.push(made.task.id); break }
-        case 8: { const held = await me.taskClaim(next() < 0.5 && taskIds.length ? { id: pick(taskIds), lease: 60 } : { ready: 'db/', lease: 120 }); tokens.set(held.task.id, { token: held.token, as: actor }); break }
+        case 8: { const held = await me.taskClaim(next() < 0.5 && taskIds.length ? { id: pick(taskIds), lease: 60, ...(taskIds.length % 3 === 0 ? { pid: 4242, pidStart: 'Mon Jan  1 00:00:00 2026', whileAlive: true } : {}) } : { ready: 'db/', lease: 120 }); tokens.set(held.task.id, { token: held.token, as: actor }); break }
         case 9: if (tokens.size) { const [id, held] = pick([...tokens]); await who[held.as]!.taskComplete({ id, token: held.token, result: text }); tokens.delete(id) } break
         case 10: if (tokens.size) { const [id, held] = pick([...tokens]); await who[held.as]!.taskFail({ id, token: held.token, reason: text }); tokens.delete(id) } break
         case 11: if (tokens.size) { const [id, held] = pick([...tokens]); await who[held.as]!.taskBlock({ id, token: held.token, reason: text, kind: 'needs_input' }); tokens.delete(id) } break

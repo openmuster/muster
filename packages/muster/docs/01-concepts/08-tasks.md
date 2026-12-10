@@ -127,12 +127,67 @@ mu tasks release 12 --as ada
   `task_finished`, which say where it stands.
 - **A slow agent isn't a dead one.** `mu tasks run` and `mu run` record their
   own process. If the lease lapses while that process is still running, the
-  claim is kept, for at most an hour past its last renewal.
+  claim is kept, for at most an hour past its last renewal. An agent whose
+  harness runs it can ask for the same, longer:
+  [a claim held while a process runs](#a-claim-held-while-a-process-runs).
 - **A sleeping laptop gives the time back.** Leases that were live when the
   machine slept are extended by the time it was asleep, once the daemon ticks
   again.
 - **A task that keeps being dropped is held.** After two claims end with no
   result the board blocks it as `failing`.
+
+## A claim held while a process runs
+
+An agent that a harness runs, such as a Claude Code subagent, can't renew
+while it waits on an hour-long build: nothing of it runs until the build
+returns. Each `mu` call it makes ends at once, so the process to name is the
+harness, which runs as long as the session does:
+
+```bash
+mu tasks claim 12 --while-alive $PPID --as claude
+```
+
+```text
+#12  yours while its process runs, up to 12h  #work
+```
+
+The process you name must be one the `mu` call runs under: its parent, or
+a process above that. `mu` refuses pid 1, another user's process and one
+beside it, which would hold the task for as long as it happens to run.
+`$$` or `$PPID` in a wrapper script names a short-lived shell, the
+script's own or the one that started it, which ends with the tool call:
+name the harness's pid instead.
+
+The board records that process by its pid and the time it started. When the
+lease lapses and that same process still runs, the claim is extended, up to
+12 hours past its last renewal; `mu tasks renew` starts the 12 hours again.
+Once the process has exited, the claim ends within 15 minutes, or within
+its lease if that is longer. A machine that sleeps gives the time back: the
+sleep doesn't count toward the 12 hours.
+
+Anyone who reads the task sees how it is held. `claim.whileAlive.until` is
+the latest the claim is kept, and `mu tasks` shows it in place of the time
+left:
+
+```text
+#12     claimed    Build the release  claude via ada · while its process runs, up to 11h  #work
+```
+
+The 12 hours is a cap on purpose. A harness's process lives while its
+session is open, whether the agent in it is working, hung or gone: every
+subagent of a session shares it. With no cap, a task an agent left without
+settling would be held for as long as the session stays open. At the cap
+the claim lapses like any other and counts as an attempt, so a task dropped
+twice is held as `failing`. A holder that settles it after that is told
+`claim_lost`.
+
+It works on a board in a file, on the machine the process runs on, and not
+on Windows. A board at a URL, and the
+[inspector](../03-guides/04-inspector.md), can't see your processes, and
+refuse it with `invalid_pid`. A process in a container, or in any other
+process namespace, has another pid outside it. A check from outside finds
+no process with that pid and start time, so the claim ends with its lease,
+as a plain claim does: it fails safe, never kept by another process.
 
 ## A claim from a run that keeps nothing
 

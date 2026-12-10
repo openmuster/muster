@@ -18,6 +18,16 @@ const clock = (ms: number) => {
   return s < 3600 ? `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}` : span(ms)
 }
 
+/**
+ * How long a claim has left. One kept past its lease while its process runs shows that, not `0:00 left`; one made
+ * `whileAlive` shows it from the start, as its lease is extended for as long as its process runs.
+ */
+function left(claim: NonNullable<Task['claim']>, now: number, paint: Paint): string {
+  if (claim.whileAlive) return `while its process runs, up to ${paint.dim(span(Date.parse(claim.whileAlive.until) - now))}`
+  if (Date.parse(claim.until) <= now) return 'kept while its process runs'
+  return `${paint.dim(clock(Date.parse(claim.until) - now))} left`
+}
+
 /** Who wrote something, as the board shows it: `claude via ada`, or `ada`. */
 export function who(by: By): string {
   const person = by.principal.slice(by.principal.lastIndexOf(':') + 1)
@@ -77,8 +87,8 @@ const checkLine = (task: Task) => (task.check ? `${task.workspace ? 'import, the
 
 export function taskState(task: Task, now: number, paint: Paint = PLAIN): string {
   const state = paint.state(task.state)
-  if (task.state === 'claimed' && task.claim && task.verifying) return `${paint.state(shownState(task))}  ${[who(task.claim.by), checkLine(task), `${paint.dim(clock(Date.parse(task.claim.until) - now))} left`].filter(Boolean).join(' · ')}`
-  if (task.state === 'claimed' && task.claim) return `${state}  ${who(task.claim.by)} · ${paint.dim(clock(Date.parse(task.claim.until) - now))} left`
+  if (task.state === 'claimed' && task.claim && task.verifying) return `${paint.state(shownState(task))}  ${[who(task.claim.by), checkLine(task), left(task.claim, now, paint)].filter(Boolean).join(' · ')}`
+  if (task.state === 'claimed' && task.claim) return `${state}  ${who(task.claim.by)} · ${left(task.claim, now, paint)}`
   if (task.state === 'waiting') return `${state}  needs ${task.needs.map((id) => paint.dim(`#${id}`)).join(' ')}`
   if (task.state === 'blocked' && task.hold) return `${state}  ${task.hold.kind}${task.hold.reason ? `: ${firstLine(task.hold.reason, 60)}` : ''}`
   if (task.state === 'completed') return `${state}${task.result ? `  ${firstLine(task.result, 60)}` : ''}`
@@ -101,7 +111,7 @@ export function taskRow(task: TaskListing, now: number, paint: Paint = PLAIN): s
     .join(' ')
   const parts = [padded(paint.dim(`#${task.id}`), `#${task.id}`, 6), padded(paint.state(shownState(task)), shownState(task), 9), firstLine(task.text, 44)]
   if (labels) parts.push(labels)
-  if (task.state === 'claimed' && task.claim) parts.push(`${who(task.claim.by)} · ${paint.dim(clock(Date.parse(task.claim.until) - now))} left`)
+  if (task.state === 'claimed' && task.claim) parts.push(`${who(task.claim.by)} · ${left(task.claim, now, paint)}`)
   if (task.state === 'waiting') parts.push(`needs ${task.needs.map((id) => paint.dim(`#${id}`)).join(' ')}`)
   if (task.state === 'blocked' && task.hold) parts.push(task.hold.kind)
   if (task.state === 'claimed' && task.verifying && task.check) parts.push(checkLine(task))

@@ -18,7 +18,7 @@ const ALLOWED = new Set<string>(ROUTES)
 const SANDBOX = new Set<string>(SANDBOX_ROUTES)
 
 /** Removes `pid` and `pidStart` from a request, at any depth. */
-function withoutPids(value: unknown, depth = 0): void {
+export function withoutPids(value: unknown, depth = 0): void {
   if (!value || typeof value !== 'object' || depth > 6) return
   if (!Array.isArray(value)) {
     delete (value as { pid?: unknown }).pid

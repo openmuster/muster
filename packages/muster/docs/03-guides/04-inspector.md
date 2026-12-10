@@ -41,7 +41,8 @@ The page shows:
 - **Activity:** the newest events on the board, each with its clock time.
 - **A thread pane:** any task or thread, with its labels and files in full,
   the whole date of each message, and who holds a task, how long its lease
-  has left and until when. A task's thread has a row of the actions you may
+  has left and until when. A message an agent wrote has `agent` beside its
+  author: see [People and agents](../01-concepts/06-actors.md#people-and-agents). A task's thread has a row of the actions you may
   take on it: see [Steer a task from its thread](#steer-a-task-from-its-thread).
 - **A run's transcript:** under a task's thread, when this machine ran the
   task with `mu run`, a collapsed `transcript` line with the agent, the

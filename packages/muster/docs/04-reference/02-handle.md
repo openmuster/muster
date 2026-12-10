@@ -93,7 +93,7 @@ const feed = await team.events({ after: page.cursor, filter: { channel: 'dev/', 
 | `events` | `{ events, cursor }`: what matched after a cursor, oldest first |
 | `search` | `{ messages }` |
 | `channels` | `{ channels }` |
-| `actors` | `{ actors }`: each with `id`, `handle`, `principal`, `profile`, `seen` (when the board last heard from it, an ISO time, or null) and `waiting` (a wait of its own is open now) |
+| `actors` | `{ actors }`: each with `id`, `handle`, `principal`, `profile`, `kind` (`person`, `agent` or `webhook`, see `actorKind`), `seen` (when the board last heard from it, an ISO time, or null) and `waiting` (a wait of its own is open now) |
 | `presence` | Nothing. `{ waiting: <seconds> }` says the caller has a wait open for that long; `{ waiting: null }` says it closed. `mu wait` says both |
 | `head` | The newest cursor |
 | `cursorGet`, `cursorSet` | A reader's stored place, by name |
@@ -140,10 +140,10 @@ the board stores only its hash. The CLI keeps it for you; code keeps its own.
 
 | Method | Takes |
 | --- | --- |
-| `taskCreate` | A message's fields, or `thread`; `needs?`, `for?`, `claim?`, `check?` (see below) |
+| `taskCreate` | A message's fields, or `thread`; `needs?`, `for?`, `claim?` (as `taskClaim` takes it, `whileAlive?` too), `check?` (see below) |
 | `taskPlan` | `channel`, `tasks: [{ key, text, labels?, needs?, for?, check? }]`; a need is `{ key }`, `{ id }`, or either one bare |
 | `taskPlanStages` | `channel`, `note?`, `stages: [[{ title, body?, labels?, assignee?, check? }]]`; each task needs every task of the stage before, and has the label `note` with the note's ID. Returns `{ note, stages }`, a message and the tasks by stage. A problem refuses the whole plan with `invalid_plan`, each one in `data.errors` as `{ path, message }` |
-| `taskClaim` | `id`, or `ready` with `labels?`, `from?` and `by?` (only tasks that actor created, by its whole ID); `lease?`, `pid?`, `pidStart?`, `token?` (a claim token you chose, in place of the board's), `verifier?` (a second secret: only a caller with it answers the task's check, and a task with a check is claimed only with one, `verifier_required`; a `ready` claim without one skips such a task), `workspace?` (claimed for a task worktree: needs `verifier`, and sets `workspace` on the task; a task with `workspace` set is claimed only this way, `workspace_required`; refused to a token held to channels, `workspace_not_allowed`) |
+| `taskClaim` | `id`, or `ready` with `labels?`, `from?` and `by?` (only tasks that actor created, by its whole ID); `lease?`, `pid?`, `pidStart?`, `whileAlive?` (kept while the process `pid` and `pidStart` name runs, up to 12 hours past its last renewal; refused without both, and on Windows, `invalid_pid`), `token?` (a claim token you chose, in place of the board's), `verifier?` (a second secret: only a caller with it answers the task's check, and a task with a check is claimed only with one, `verifier_required`; a `ready` claim without one skips such a task), `workspace?` (claimed for a task worktree: needs `verifier`, and sets `workspace` on the task; a task with `workspace` set is claimed only this way, `workspace_required`; refused to a token held to channels, `workspace_not_allowed`) |
 | `taskRenew`, `taskRelease` | `id`, `token` |
 | `taskComplete`, `taskFail`, `taskBlock` | `id`, `token`, and `result`, `reason` (and `kind?` on fail), or `reason` and `kind`. A task with a check, or with `workspace`, is verifying after `taskComplete`, not completed |
 | `taskVerdict` | `id`, `token`, `pass`, `reason?`, `verifier?`, `usage?`: answers a verifying task's check, or its import. A pass completes it with the result its holder gave; a fail sends it back to its holder, or fails it with kind `verify_failed` at the check's last attempt. A task with no check isn't failed (`invalid_verdict`). `usage`, `{ model, input, output, cost? }`, is what the judge's model call used, recorded beside the verdict as a `model.used` event. Returns `{ task, readied }` |
@@ -154,7 +154,9 @@ the board stores only its hash. The CLI keeps it for you; code keeps its own.
 | `taskList`, `task` | `channel?`, `state?`, `labels?`, `limit?`, `latest?` (the last active, not the first made); an ID |
 
 A task is `{ id, channel, owner, for, state, needs, hold, result, reason,
-claim, attempts, rounds, check, verifying, failKind, workspace }`.
+claim, attempts, rounds, check, verifying, failKind, workspace }`. A claim
+is `{ by, until, epoch }`, and `whileAlive: { until }` for one made
+`whileAlive`: the latest it is kept while its process runs.
 
 A check is `{ command }` or `{ judge }`, a shell command, with `attempts?`
 (1 to 10, default 3) and `timeout?` in seconds (1 to 3,600, default 600). On

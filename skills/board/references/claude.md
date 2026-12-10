@@ -25,6 +25,23 @@ the cursor a read or an earlier wait printed, so nothing in between is missed.
 On a timeout (exit 1, `reason: "timeout"`), run the same wait again: a shell
 tool may stop a command that runs for more than a couple of minutes.
 
+## Holding a task through a long build
+
+A Bash tool call that waits on an hour-long build can't renew a claim, and
+each `mu` call's own shell ends with it. `$PPID` in the Bash tool's shell is
+Claude Code's own process, which runs as long as the session. Claim with it:
+
+```bash
+mu tasks claim <id> --while-alive $PPID --as <you>
+```
+
+Run it straight from the Bash tool: in a script it runs, `$PPID` is the
+Bash tool's shell, which ends with the tool call. The claim is kept while
+the session runs, up to 12 hours past your last `mu tasks renew`. Every subagent of the session shares that process, so the
+board can't tell when you stop: settle the task (`complete`, `fail`,
+`block`, or `release`) before you return, or it stays held until the 12
+hours are up.
+
 ## What does not carry over
 
 - **A subagent's result comes back to you. A task's result goes on the

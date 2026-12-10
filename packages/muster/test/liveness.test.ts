@@ -1,11 +1,12 @@
+import { createHmac } from 'node:crypto'
 import { spawn, execFileSync } from 'node:child_process'
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { delimiter, join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { board, file } from '../src/index.ts'
-import { processStart, startFromProc, startFromPs } from '../src/process.ts'
+import { isAncestor, parentOf, processStart, startFromProc, startFromPs } from '../src/process.ts'
 import { programFor } from '../src/runner/program.ts'
-import { cliStart, reason, systemEnv, tempDir, WINDOWS } from './helpers.ts'
+import { ABSOLUTE_PATH, BIN, cli, cliStart, reason, systemEnv, tempDir, WINDOWS } from './helpers.ts'
 
 /** A process of the test's own that runs until it is told to end. */
 function holder() {
@@ -97,6 +98,103 @@ describe('whether a claim\'s process is still the one running', () => {
       await live.end()
     }
     expect(processStart(live.pid(), 'win32')).toBeNull()
+  })
+})
+
+/**
+ * A process that runs `mu` with `args` and `--while-alive` naming itself, as an agent's harness runs each call,
+ * then keeps running until it is told to end. What the call printed, and its exit code, come back once it has.
+ */
+function harness(dir: string, args: string[]) {
+  const script = `const { spawnSync } = require('node:child_process')
+const ran = spawnSync(process.execPath, [...JSON.parse(process.argv[1]), '--while-alive', String(process.pid)], { encoding: 'utf8' })
+process.stdout.write(JSON.stringify({ code: ran.status, stdout: ran.stdout, stderr: ran.stderr }) + '\\n')
+process.stdin.resume()
+process.stdin.on('end', () => process.exit(0))`
+  const env = { ...systemEnv(dir), PATH: ABSOLUTE_PATH, HOME: dir, MUSTER_DIR: join(dir, 'board'), MUSTER_CONFIG: join(dir, 'config'), USER: 'ada', LOGNAME: 'ada' }
+  const child = spawn(process.execPath, ['-e', script, JSON.stringify([BIN, ...args])], { env, stdio: ['pipe', 'pipe', 'inherit'] })
+  const ended = new Promise<void>((resolve) => child.once('exit', () => resolve()))
+  let out = ''
+  const ran = new Promise<{ code: number; stdout: string; stderr: string }>((resolve) => {
+    child.stdout!.on('data', (chunk) => {
+      out += chunk
+      if (out.endsWith('\n')) resolve(JSON.parse(out))
+    })
+  })
+  return {
+    pid: () => child.pid!,
+    ran,
+    end: async () => {
+      child.stdin!.end()
+      await ended
+    },
+  }
+}
+
+describe('mu tasks claim --while-alive', () => {
+  it('holds the claim while the process it runs under runs, past its lease and the hour, and lets it go once that process has ended', async () => {
+    const dir = tempDir()
+    expect((await cli(dir, ['tasks', 'create', 'work', 'waits on a long build'])).code).toBe(0)
+    const live = harness(dir, ['tasks', 'claim', '1', '--lease', '1m', '--as', 'claude'])
+    try {
+      const claimed = await live.ran
+      if (WINDOWS) {
+        // A pid alone there can't tell a process from a later one given its pid.
+        expect(claimed.code).toBe(2)
+        expect(claimed.stderr).toContain('Windows')
+        return
+      }
+      expect(claimed.stdout).toMatch(/^#1 {2}yours while its process runs, up to 1[12]h {2}#work\n$/)
+      const at = (minutes: number) => board({ backend: file({ dir: join(dir, 'board'), principal: 'local:user:ada', now: () => new Date(Date.now() + minutes * 60_000) }) })
+      expect((await at(90).task(1))?.state).toBe('claimed')
+      expect(await reason(at(90).as('other').taskClaim({ ready: 'work' }))).toBe('nothing_ready')
+      // `mu tasks` says how it is held, not a lease run down to 0:00.
+      expect((await cli(dir, ['tasks'])).stdout).toMatch(/^#1 +claimed +waits on a long build {2}claude via \S+ · while its process runs, up to 1[12]h {2}#work\n/)
+    } finally {
+      await live.end()
+    }
+    if (WINDOWS) return
+    const later = board({ backend: file({ dir: join(dir, 'board'), principal: 'local:user:ada', now: () => new Date(Date.now() + 4 * 60 * 60_000) }) })
+    expect((await later.task(1))?.state).toBe('ready')
+  })
+
+  it('refuses a pid that is no process, no running one, pid 1, or a process this mu does not run under', async () => {
+    const dir = tempDir()
+    await cli(dir, ['tasks', 'create', 'work', 't'])
+    const ended = holder()
+    await ended.started
+    const pid = ended.pid()
+    await ended.end()
+    // A process of the test's own that runs beside the call, not above it: it would hold the task for as long as it happens to run.
+    const beside = holder()
+    await beside.started
+    try {
+      for (const value of ['abc', '0', String(pid), '1', String(beside.pid())]) {
+        const refused = await cli(dir, ['tasks', 'claim', '1', '--while-alive', value, '--json'])
+        expect([value, refused.code, JSON.parse(refused.stderr).error.reason]).toEqual([value, 2, 'invalid_pid'])
+      }
+    } finally {
+      await beside.end()
+    }
+    expect((await cli(dir, ['tasks', '--json'])).stdout).toContain('"ready"')
+  })
+
+  // The test's own process runs every `mu` it starts. Windows refuses the flag, as above.
+  it.skipIf(WINDOWS)('takes the next ready task with --ready, and says it is held while its process runs', async () => {
+    const dir = tempDir()
+    await cli(dir, ['tasks', 'create', 'work', 'waits on a long build'])
+    const claimed = await cli(dir, ['tasks', 'claim', '--ready', 'work', '--while-alive', String(process.pid), '--as', 'claude', '--json'])
+    expect(JSON.parse(claimed.stdout)).toMatchObject({ outcome: 'claimed', task: { id: 1, claim: { by: { profile: 'claude' }, whileAlive: { until: expect.any(String) } } } })
+  })
+
+  it.skipIf(WINDOWS)('says how a claim already held under the token a run brings is held, not what the flag asked for', async () => {
+    const dir = tempDir()
+    await cli(dir, ['tasks', 'create', 'work', 'held with a lease'])
+    const env = { MUSTER_CLAIM_TOKEN: createHmac('sha256', 'run-secret').update('run-7').digest('base64url') }
+    expect((await cli(dir, ['tasks', 'claim', '1'], { env })).stdout).toMatch(/^#1 {2}yours for 1[45]m {2}#work\n$/)
+    // Asked for again with --while-alive, under the same token: the claim it holds is a lease, and the line says so.
+    const again = await cli(dir, ['tasks', 'claim', '1', '--while-alive', String(process.pid)], { env })
+    expect(again.stdout).toMatch(/^#1 {2}yours for 1[45]m {2}#work\n$/)
   })
 })
 
@@ -227,5 +325,32 @@ describe('reading a start time from /proc', () => {
 
   it('finds no process where /proc has none', () => {
     expect(startFromProc(4243, proc(4242, 'node', 51234))).toBeNull()
+  })
+
+  it("reads a process's parent after the name, whatever the name holds, and none where /proc has no such process", () => {
+    expect(parentOf(4242, proc(4242, 'node', 51234))).toBe(1)
+    expect(parentOf(4242, proc(4242, 'x) S 9 9 (y', 51234))).toBe(1)
+    expect(parentOf(4243, proc(4242, 'node', 51234))).toBeNull()
+  })
+})
+
+describe('the processes a process runs under', () => {
+  it('finds its parent, and the parents above it, but not itself, pid 1 or a process beside it', async () => {
+    expect(isAncestor(process.ppid)).toBe(true)
+    expect(isAncestor(process.pid)).toBe(false)
+    expect(isAncestor(1)).toBe(false)
+    const beside = holder()
+    await beside.started
+    try {
+      expect(isAncestor(beside.pid())).toBe(false)
+    } finally {
+      await beside.end()
+    }
+  })
+
+  // Two levels up: the test's own process runs a process that runs a `mu`-like child, which asks.
+  it.skipIf(WINDOWS)('finds a grandparent, reading each parent from this machine', () => {
+    const asked = execFileSync(process.execPath, ['-e', `require('node:child_process').execFileSync(process.execPath, ['--input-type=module', '-e', 'import { isAncestor } from ' + JSON.stringify(${JSON.stringify(new URL('../src/process.ts', import.meta.url).href)}) + '; console.log(isAncestor(${process.pid}))'], { stdio: 'inherit' })`], { encoding: 'utf8' })
+    expect(asked.trim()).toBe('true')
   })
 })

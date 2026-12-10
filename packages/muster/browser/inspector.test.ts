@@ -312,6 +312,23 @@ describe('the inspector, in a browser', () => {
     expect(errors).toEqual([])
   })
 
+  it("marks an agent's message with `agent` beside its name, outlined in the dim ink, and a person's with nothing", async () => {
+    const { page, team, errors } = await open('/c/general')
+    await team.post({ channel: 'general', text: 'a person here' })
+    const row = page.locator('.rows .thread', { hasText: 'kickoff' })
+    await expect.poll(() => page.locator('.rows .thread', { hasText: 'a person here' }).count(), { timeout: 5000 }).toBe(1)
+    expect(await row.locator('.by .kind').textContent()).toBe('agent')
+    expect(await page.locator('.rows .thread', { hasText: 'a person here' }).locator('.kind').count()).toBe(0)
+    const look = await row.locator('.by .kind').evaluate((el) => {
+      const own = getComputedStyle(el)
+      const by = getComputedStyle(el.closest('.by')!)
+      return { same: own.color === by.color, border: own.borderTopStyle, width: own.borderTopWidth, background: own.backgroundColor, wrap: own.whiteSpace }
+    })
+    // Its own rule keeps the word on one line beside the name.
+    expect(look).toEqual({ same: true, border: 'solid', width: '1px', background: 'rgba(0, 0, 0, 0)', wrap: 'nowrap' })
+    expect(errors).toEqual([])
+  })
+
   it('shows a mention in a thread by the name people type, tells a screen reader that name, and never a forged one or markup', async () => {
     const { page, team, errors } = await open('/c/general')
     // Anyone who posts can settle `@[...]` by typing it: an ID made to look like someone's, or one holding markup.

@@ -41,6 +41,57 @@ export function running(pid: number): boolean {
   }
 }
 
+/** Whether this process may signal `pid`: one of its own user's (or any, as root). Another user's answers EPERM. */
+export function signallable(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) return false
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch {
+    return false
+  }
+}
+
+/**
+ * The parent of a process, or null when it can't be read: field 4 of `<root>/<pid>/stat` where there is a /proc,
+ * `ps -o ppid=` elsewhere, found as `startFromPs` finds it.
+ */
+export function parentOf(pid: number, root = '/proc'): number | null {
+  if (!Number.isInteger(pid) || pid <= 0) return null
+  hasProc ??= existsSync('/proc/self/stat')
+  let text: string | undefined
+  if (hasProc || root !== '/proc') {
+    try {
+      const stat = readFileSync(join(root, String(pid), 'stat'), 'utf8')
+      text = stat.slice(stat.lastIndexOf(')') + 2).split(' ')[1]
+    } catch {
+      return null
+    }
+  } else {
+    try {
+      const ps = programFor('ps', runFolder())
+      if (!('path' in ps)) return null
+      text = execFileSync(ps.path, ['-o', 'ppid=', '-p', String(pid)], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], env: { ...process.env, LC_ALL: 'C' } }).trim()
+    } catch {
+      return null
+    }
+  }
+  return text !== undefined && /^\d+$/.test(text) ? Number(text) : null
+}
+
+/**
+ * Whether `pid` is one of the processes this one runs under: its parent, that one's parent, and so on, up to but
+ * never including pid 1, which every process runs under. A parent that can't be read ends the search, unfound.
+ */
+export function isAncestor(pid: number): boolean {
+  let at: number | null = process.ppid
+  for (let hops = 0; at !== null && at > 1 && hops < 64; hops++) {
+    if (at === pid) return true
+    at = parentOf(at)
+  }
+  return false
+}
+
 /**
  * The start from `<root>/<pid>/stat`: its clock ticks since boot (field 22), with the boot's ID, so a pid and a
  * tick count that come round again after a reboot are another process. The fields are counted after the

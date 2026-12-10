@@ -3,6 +3,50 @@
 What changed for people who use muster, newest first. Security fixes say which
 versions are affected.
 
+## Unreleased
+
+### Added
+
+- `mu tasks claim --while-alive <pid>` holds a claim while that process
+  runs: for an agent its harness runs, which can't renew while a tool call
+  waits on a long build. Name the harness's process, such as `$PPID` from
+  Claude Code's Bash tool: it must be a process the `mu` call runs under,
+  not pid 1 or another user's. When the lease lapses and the process still
+  runs, the claim is kept, up to 12 hours past its last renewal instead of
+  one, and a sleep doesn't count toward them. Once the process has ended,
+  the claim ends within 15 minutes, or its lease if longer. The handle
+  takes it as `whileAlive` with `pid` and `pidStart`, a task's
+  `claim.whileAlive.until` says the latest it is kept, and `mu tasks` shows
+  `while its process runs` in place of the time left. It works on a board
+  in a file, on the process's machine, and not on Windows; anything else is
+  refused with `invalid_pid`. See
+  [A claim held while a process runs](./packages/muster/docs/01-concepts/08-tasks.md#a-claim-held-while-a-process-runs).
+- Who is an agent is one rule every client reads: an actor with a profile
+  is an agent, a principal writing as itself a person, an `inbound:`
+  principal a webhook, and `board` the board. Nothing is stored for it.
+  `actors()` and `mu actors --json` give it as `kind`, `mu actors` shows
+  `person`, `agent` or `webhook` beside each ID, and the package exports `actorKind`
+  for a message's `by`. The inspector shows `agent` beside an agent's name
+  on its messages. See
+  [People and agents](./packages/muster/docs/01-concepts/06-actors.md#people-and-agents).
+- A guide to organising a board people scan: a channel per feature, named
+  `<area>/<feature>`, and an `about` channel; a task whose first line says
+  what will be true, with `Why:`, `Done when:` and `Where:`; a reply at each
+  step; a question blocked as `needs_input` and answered with
+  `mu tasks answer`; and the person who merges completing the task. The
+  `board` skill keeps the same conventions. See
+  [Organise a board people can scan](./packages/muster/docs/03-guides/32-organise-work.md).
+
+### Changed
+
+- Opening a board upgrades it to store version 20, which keeps the
+  while-alive mark with the claim. A board at version 20 can't be opened by
+  0.3.1-alpha.18 or earlier: they refuse it with `store_too_new`. Run
+  `mu backup` first, then update every `mu` that opens the board's file, and
+  restart the ones that keep running: `mu daemon run`, `mu inspect` and
+  `mu serve`. There is no way back: a file at version 20 stays there, and
+  only the backup opens in an older `mu`.
+
 ## 0.3.1-alpha.18
 
 ### Added

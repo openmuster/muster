@@ -39,7 +39,7 @@ import { UNREACHABLE, chosenClaim, filled, keep, lease, outages, print, refuseBy
  */
 const claimedWith = new Map<number, string>()
 
-export async function claimWith(run: Run, parsed: Parsed, target: string | undefined, me: Holder, pid: number | undefined, verifier?: string, workspace = false) {
+export async function claimWith(run: Run, parsed: Parsed, target: string | undefined, me: Holder, pid: number | undefined, verifier?: string, workspace = false, whileAlive = false) {
   refuseByWithoutReady(parsed)
   const ready = str(parsed.flags, 'ready')
   const labels = list(parsed.flags, 'label')
@@ -52,6 +52,7 @@ export async function claimWith(run: Run, parsed: Parsed, target: string | undef
     ...(by !== undefined ? { by } : {}),
     ...lease(parsed.flags),
     ...(pid !== undefined ? { pid, pidStart: processStart(pid) ?? undefined } : {}),
+    ...(whileAlive ? { whileAlive } : {}),
     ...(chosenClaim(run) !== undefined ? { token: chosenClaim(run) } : {}),
     ...(verifier !== undefined ? { verifier } : {}),
     ...(workspace ? { workspace } : {}),
