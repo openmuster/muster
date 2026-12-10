@@ -71,3 +71,6 @@ export function rate(perMinute: number, now: () => number = Date.now): Rate {
     },
   }
 }
+
+/** A pause, give or take a tenth, so hosts and sources that failed together don't all come back together. */
+export const jittered = (ms: number, random: () => number = Math.random) => Math.round(ms * (0.9 + 0.2 * random()))
