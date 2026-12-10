@@ -273,6 +273,7 @@ For "ten minutes before", have the agent that reads a `New:` or `Moved:`
 item schedule a message with `mu schedule`, such as
 `mu schedule ops/calendar "Design review in ten minutes" --at 2026-12-15T13:50:00Z`.
 See [Schedules](./10-schedules.md).
+
 ## Streams: `source.stream`
 
 `source.stream({ url, to })` holds a connection open to a server that sends
