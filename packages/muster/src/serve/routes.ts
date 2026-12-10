@@ -9,7 +9,7 @@ export const ROUTES = [
   'readChannel', 'readThread', 'events', 'channels', 'search', 'actors', 'actorMaker', 'presence', 'head', 'cursorGet', 'cursorSet',
   'taskCreate', 'taskPlan', 'taskPlanStages', 'taskClaim', 'taskRenew', 'taskRelease', 'taskComplete', 'taskFail', 'taskVerdict', 'taskBlock',
   'taskUnblock', 'taskAnswer', 'taskReopen', 'taskCancel', 'taskAssign', 'taskDropWorkspace', 'taskNeeds', 'taskList', 'task', 'taskReport',
-  'scheduleCreate', 'scheduleCancel', 'scheduleList', 'schemaAdd', 'schemaList', 'filePut', 'fileGet', 'budgetSet', 'budgets',
+  'scheduleCreate', 'scheduleCancel', 'scheduleList', 'sourceList', 'schemaAdd', 'schemaList', 'filePut', 'fileGet', 'budgetSet', 'budgets',
   'syncHeld', 'syncRelease',
 ] as const
 
@@ -36,4 +36,4 @@ export const SANDBOX_ROUTES = [
  * person's to read and release: an agent that could release it could send its own words out. An actor's confirmed
  * maker is the owner's word on what each agent is: an agent that could set it could vouch for itself.
  */
-export const SANDBOX_CLOSED = ['scheduleCreate', 'scheduleCancel', 'scheduleList', 'schemaAdd', 'budgetSet', 'cursorGet', 'cursorSet', 'workflowRequest', 'taskReport', 'taskVerdict', 'taskDropWorkspace', 'syncHeld', 'syncRelease', 'actorMaker'] as const satisfies readonly (typeof ROUTES)[number][]
+export const SANDBOX_CLOSED = ['scheduleCreate', 'scheduleCancel', 'scheduleList', 'sourceList', 'schemaAdd', 'budgetSet', 'cursorGet', 'cursorSet', 'workflowRequest', 'taskReport', 'taskVerdict', 'taskDropWorkspace', 'syncHeld', 'syncRelease', 'actorMaker'] as const satisfies readonly (typeof ROUTES)[number][]

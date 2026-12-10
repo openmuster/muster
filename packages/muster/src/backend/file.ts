@@ -244,6 +244,7 @@ export function file(options: FileOptions = {}): Backend {
       failing: async (where, error, message) => sourceState.failing(ctx(), where, error, message),
       working: async (where) => sourceState.working(ctx(), where),
       dropped: async (where, count, why) => sourceState.dropped(ctx(), where, count, why),
+      declare: async (sources) => sourceState.declare(ctx(), sources),
     },
     deliveries: {
       read: async (request) => deliveries.read(ctx(), request),
@@ -418,6 +419,7 @@ export function file(options: FileOptions = {}): Backend {
     schemaList: async () => blocks.schemaList(ctx()),
     scheduleCreate: op(schedules.create),
     scheduleCancel: op(schedules.cancel),
+    sourceList: async (caller) => sourceState.list(ctx(), caller),
     scheduleList: async (caller) => {
       const c = ctx()
       return schedules.list(c, narrowed(c, caller))

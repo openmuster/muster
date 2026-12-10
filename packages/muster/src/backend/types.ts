@@ -76,6 +76,8 @@ export type Backend = {
     working(where: { name: string; channel: string }): Promise<boolean>
     /** Writes `source.dropped`: how many items it dropped, and why. */
     dropped(where: { name: string; channel: string }, count: number, why: 'rate'): Promise<void>
+    /** Replaces the sources and inbound webhooks the board lists with the ones a host's module declares. True when they changed. */
+    declare(sources: readonly sourceState.Declared[]): Promise<boolean>
   }
   /**
    * Where each watcher declared in code stands: what it delivered above its cursor and what it is
@@ -173,6 +175,8 @@ export type Backend = {
   scheduleCreate: Op<typeof schedules.create>
   scheduleCancel: Op<typeof schedules.cancel>
   scheduleList(caller: Caller): Promise<ReturnType<typeof schedules.list>>
+  /** The event sources and inbound webhooks the board module declares, as its hosts said: where each writes, whether one runs it, whether it is failing. */
+  sourceList(caller: Caller): Promise<ReturnType<typeof sourceState.list>>
   /** Sends what is due now. Whoever holds the board's `tick` lease calls it. */
   scheduleTick(caller: Caller): Promise<ReturnType<typeof schedules.tick>>
 
