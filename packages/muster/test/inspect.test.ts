@@ -7,6 +7,7 @@ import { ACTIONS, actionsFor, announcements, may, staleClaims, FIRST_RUN, firstR
 import { notices, show } from '../src/inspect/app/notify.ts'
 import { eventText, names, pieces, readable, Said, type Names } from '../src/inspect/app/mentions.tsx'
 import { Author, isAgent } from '../src/inspect/app/author.tsx'
+import { held, left } from '../src/inspect/app/lease.ts'
 import { actorKind } from '../src/index.ts'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
@@ -668,4 +669,15 @@ describe('mu inspect on macOS', () => {
       await started.done
     }
   }, 30_000)
+})
+
+describe('a claim’s time left in the page', () => {
+  const now = Date.parse('2026-01-01T12:00:00Z')
+  it('counts a lease down in minutes and seconds', () => {
+    expect(held({ until: '2026-01-01T12:14:59Z' }, now)).toBe('14:59 left')
+    expect(left('2026-01-01T11:00:00Z', now)).toBe('0:00 left')
+  })
+  it('gives a while-alive claim its cap, not its lapsed lease', () => {
+    expect(held({ until: '2026-01-01T11:50:00Z', whileAlive: { until: '2026-01-01T23:00:00Z' } }, now)).toBe('while its process runs, up to 11h')
+  })
 })

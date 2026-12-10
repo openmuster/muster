@@ -4,6 +4,7 @@ import { createRoot } from 'react-dom/client'
 import type { FeedEvent, ThreadSummary } from '../../core/reads.ts'
 import type { TaskListing } from '../../core/tasks.ts'
 import type { Message } from '../../model.ts'
+import { held, left } from './lease.ts'
 import type { JoinRecord } from '../../serve/joins.ts'
 import { ACTIONS, actionsFor, announcements, FIRST_RUN, firstRun, GLYPH, initial, isProfile, link,openCount, reduce, refusal, requestFor, shown, staleClaims, TABS, tasksFor, unchanged, who, type Kept, type Shown, type Tab, type TaskAction, type Viewer } from './store.ts'
 import { MARK_PATH } from '../mark.ts'
@@ -89,12 +90,6 @@ const ago = (at: string) => {
 const when = (at: string) => new Date(at).toLocaleString()
 /** A time in a log: the clock today, the whole date before. */
 const clock = (at: string) => (new Date(at).toDateString() === new Date().toDateString() ? new Date(at).toLocaleTimeString() : when(at))
-/** How long a lease has left, as `m:ss left`. */
-const left = (until: string) => {
-  const s = Math.max(0, Math.round((Date.parse(until) - Date.now()) / 1000))
-  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')} left`
-}
-
 /**
  * A link to a view: a real address, so it takes the keyboard's focus and opens in a new tab when asked
  * to. A plain click stays on this page.
@@ -670,7 +665,7 @@ function App() {
                         <code key={key} title={`${key}=${value}`}>{key}={value}</code>
                       ))}
                       <span className="grow" />
-                      {task.claim && <span className="meta" title={who(task.claim.by)}>{task.claim.by.profile ?? who(task.claim.by)} · {left(task.claim.until)}</span>}
+                      {task.claim && <span className="meta" title={who(task.claim.by)}>{task.claim.by.profile ?? who(task.claim.by)} · {held(task.claim)}</span>}
                       {task.state === 'waiting' && <span className="meta">needs {task.needs.map((id) => `#${id}`).join(' ')}</span>}
                       {task.hold && <span className="meta">{task.hold.kind}</span>}
                       <span className="meta where">#{task.channel}</span>
@@ -779,7 +774,7 @@ function App() {
                     <div>
                       <State state={shown(task)} />
                       {task.verifying && task.check && ` · check ${task.check.failed + 1} of ${task.check.attempts}`}
-                      {task.claim && ` · ${left(task.claim.until)}, until ${clock(task.claim.until)}`}
+                      {task.claim && (task.claim.whileAlive ? ` · ${held(task.claim)}, until ${clock(task.claim.whileAlive.until)} at the latest` : ` · ${left(task.claim.until)}, until ${clock(task.claim.until)}`)}
                       {task.hold && ` · ${task.hold.kind}`}
                     </div>
                   </div>
