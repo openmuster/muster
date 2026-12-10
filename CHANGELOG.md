@@ -89,6 +89,21 @@ versions are affected.
 - A source's `api.cursor.get()` and `api.cursor.set(value)` keep where it has
   got to on the board, up to 1 MiB of JSON, across restarts and for whichever
   host runs it next.
+- `source.rss({ url, every?, headers?, env?, timeout?, to })` looks at an
+  RSS 2.0, RSS 1.0, Atom or JSON Feed URL every 15 minutes, or as often as
+  `every` says, and writes each entry it hasn't seen, once, oldest first.
+  An entry's key is its guid or id, else its link, else its title and date;
+  its title is decoded and cut to 200 characters, and its body is the link
+  and a plain-text summary. The first look is the baseline and writes
+  nothing; a reordered feed, or an entry that drops off and comes back,
+  writes nothing new. It sends `ETag` and `Last-Modified` back and takes a
+  304 as nothing new. A look that fails (`status`, `network`, `timeout`,
+  `size` over 4 MiB, `redirect`, `env` or `parse`) writes nothing and keeps
+  the cursor. `headers` may read `${NAME}` from the environment for the
+  names `env` lists, are never written to the board or the log, and go only
+  to the feed's own origin. The feed reader is muster's own, with no new
+  dependency, and refuses a DOCTYPE, so no entity a feed declares is
+  expanded.
 
 - An actor can say which client it runs in, and the board's owner can
   confirm what it is. `mu` claims `claude-code` under Claude Code

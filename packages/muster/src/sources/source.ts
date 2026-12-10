@@ -3,6 +3,7 @@ import { Failure } from '../failure.ts'
 import { channelPath, labelKey, labelValue, LIMITS, messageText, profileName } from '../model.ts'
 import { execStart } from './exec.ts'
 import { HEADER_REF, pageStart, shownUrl } from './page.ts'
+import { rssStart } from './rss.ts'
 
 /**
  * Event sources: what happens outside the board (a command's output, a feed, a folder, anything the owner's
@@ -149,10 +150,35 @@ export type PageSourceOptions = {
   timeout?: number | string
 }
 
+/** What `source.rss()` takes. */
+export type RssSourceOptions = {
+  to: SourceTo
+  /** The most items it writes in any minute, 1 to 10,000. Default 60. An entry dropped over it is seen, and not written later. */
+  perMinute?: number
+  /** False keeps it declared and runs it nowhere. Default true. */
+  enabled?: boolean
+  /** The machine it runs on, by host name, as for `source.custom()`. */
+  on?: string
+  /** The feed: an http or https URL of an RSS 2.0, RSS 1.0, Atom or JSON Feed document. */
+  url: string
+  /** How often it is looked at: milliseconds, or `'30s'`, `'5m'`, `'1h'`. At least a second. Default 15 minutes. */
+  every?: number | string
+  /**
+   * Headers sent with each look, such as `{ authorization: 'Bearer ${FEED_TOKEN}' }`. A `${NAME}` is read from the
+   * environment at each look, and each name in one must be in `env`. They go to the feed's own origin only: a
+   * redirect elsewhere gets none of them.
+   */
+  headers?: Record<string, string>
+  /** The environment variables its headers may name with `${NAME}`. Nothing else is read. */
+  env?: string[]
+  /** How long one look may take, the whole body read included, before it counts as failed. Default 30 seconds. */
+  timeout?: number | string
+}
+
 const BUILT = Symbol.for('muster.source')
 
 /** A source as a builder made it: what the board module's `sources` takes. */
-export type Source = { readonly [BUILT]: true; readonly kind: string; readonly options: CustomSourceOptions | ExecSourceOptions | PageSourceOptions }
+export type Source = { readonly [BUILT]: true; readonly kind: string; readonly options: CustomSourceOptions | ExecSourceOptions | PageSourceOptions | RssSourceOptions }
 
 /** A source as `board()` checked it. */
 export type CheckedSource = {
@@ -169,6 +195,8 @@ export type CheckedSource = {
   exec?: { run: readonly string[]; follow: boolean; every: number; env: readonly string[] }
   /** A page source's URL without its query or fragment, how often, and the variables its headers read: never the headers themselves. */
   page?: { url: string; every: number; env: readonly string[] }
+  /** An rss source's URL, how often, and the names its headers read: never the headers themselves, which may hold a secret. */
+  rss?: { url: string; every: number; env: readonly string[] }
   start: CustomSourceOptions['start']
 }
 
@@ -191,6 +219,13 @@ export const source = {
    * status other than 2xx, no answer, a body over 1 MiB or a value that isn't there writes nothing.
    */
   page: (options: PageSourceOptions): Source => ({ [BUILT]: true, kind: 'page', options }),
+  /**
+   * A feed looked at every so often (RSS 2.0, RSS 1.0, Atom or JSON Feed): each entry it hasn't seen is an item,
+   * written once, oldest first. Its key is the entry's guid or id, else its link, else its title and date. Its first
+   * look is the baseline and writes nothing. A look that fails (an answer that isn't 2xx, no answer, longer than
+   * `timeout`, more than 4 MiB, or no feed) writes nothing and leaves the cursor as it was.
+   */
+  rss: (options: RssSourceOptions): Source => ({ [BUILT]: true, kind: 'rss', options }),
 }
 
 /** Where a module's sources are, as their errors say. */
@@ -198,7 +233,7 @@ export const SOURCES_CODE = 'board({ sources })'
 // No "." in a name: it is the last part of the principal `source:<name>`, a lease's name and a label's value.
 const NAME = /^[a-z0-9][a-z0-9_-]{0,63}$/
 const TO_KEYS = new Set(['channel', 'creates', 'ready', 'for'])
-const OPTION_KEYS: Record<string, Set<string>> = { custom: new Set(['to', 'on', 'perMinute', 'enabled', 'start']), exec: new Set(['to', 'on', 'perMinute', 'enabled', 'run', 'every', 'follow', 'timeout', 'env']), page: new Set(['to', 'on', 'perMinute', 'enabled', 'url', 'every', 'path', 'match', 'headers', 'env', 'timeout']) }
+const OPTION_KEYS: Record<string, Set<string>> = { custom: new Set(['to', 'on', 'perMinute', 'enabled', 'start']), exec: new Set(['to', 'on', 'perMinute', 'enabled', 'run', 'every', 'follow', 'timeout', 'env']), page: new Set(['to', 'on', 'perMinute', 'enabled', 'url', 'every', 'path', 'match', 'headers', 'env', 'timeout']), rss: new Set(['to', 'on', 'perMinute', 'enabled', 'url', 'every', 'headers', 'env', 'timeout']) }
 /** The shortest wait between two looks a source may ask for. */
 export const EVERY_MIN = 1000
 /** How long an exec source's run may take, unless it says. */
@@ -213,6 +248,10 @@ const PAGE_TIMEOUT_MAX = 10 * 60_000
 export const PAGE_EVERY = 5 * 60_000
 /** How long a page's fetch may take, unless it says. */
 export const PAGE_TIMEOUT = 30_000
+/** How often an rss source looks at its feed, unless it says. */
+export const RSS_EVERY = 15 * 60_000
+/** How long an rss source's look may take, unless it says. */
+export const RSS_TIMEOUT = 30_000
 
 /** Milliseconds, from a number of them or from `'30s'`, `'5m'`, `'1h'`, `'1d'`; null for anything else. */
 export function millis(value: unknown): number | null {
@@ -248,6 +287,7 @@ export function checkSources(sources: unknown, taken: ReadonlySet<string>): Chec
     let start: CustomSourceOptions['start']
     let exec: CheckedSource['exec']
     let page: CheckedSource['page']
+    let rss: CheckedSource['rss']
     if (kind === 'exec') {
       const spec = checkExec(name, given, fail)
       start = execStart(spec)
@@ -256,6 +296,10 @@ export function checkSources(sources: unknown, taken: ReadonlySet<string>): Chec
       const spec = checkPage(name, given, fail)
       start = pageStart(spec)
       page = Object.freeze({ url: shownUrl(spec.url), every: spec.every, env: spec.env })
+    } else if (kind === 'rss') {
+      const spec = checkRss(name, given, fail)
+      start = rssStart(spec)
+      rss = Object.freeze({ url: spec.url, every: spec.every, env: spec.env })
     } else {
       if (typeof given.start !== 'function') throw fail(`Source "${name}" in ${SOURCES_CODE} needs "start": a function of the api, which calls api.emit for each thing it sees.`)
       start = given.start as CustomSourceOptions['start']
@@ -286,7 +330,7 @@ export function checkSources(sources: unknown, taken: ReadonlySet<string>): Chec
         throw fail(`"for" of source "${name}" in ${SOURCES_CODE} isn't a profile name: lowercase letters, numbers, ".", "_" and "-".`)
       }
     }
-    return { name, kind, channel, creates, ready: to.ready === true, for: assignee, on: typeof given.on === 'string' ? given.on.trim() : null, perMinute, enabled: given.enabled !== false, ...(exec ? { exec } : {}), ...(page ? { page } : {}), start }
+    return { name, kind, channel, creates, ready: to.ready === true, for: assignee, on: typeof given.on === 'string' ? given.on.trim() : null, perMinute, enabled: given.enabled !== false, ...(exec ? { exec } : {}), ...(page ? { page } : {}), ...(rss ? { rss } : {}), start }
   })
 }
 
@@ -348,6 +392,41 @@ function checkPage(name: string, given: Record<string, unknown>, fail: (why: str
     for (const [, variable] of value.matchAll(HEADER_REF)) if (!env.includes(variable!)) throw fail(`Header "${header}" ${where} reads \${${variable}}, which "env" doesn't list. Add it: env: ['${variable}'].`)
   }
   return { name, url: url.href, every, path: (given.path as string | undefined) ?? null, match: (given.match as string | undefined) ?? null, headers: Object.freeze({ ...(headers as Record<string, string>) }), env: Object.freeze([...(env as string[])]), timeout }
+}
+
+/** An rss source's options, checked: the feed's URL, how often, how long a look may take, its headers as written and the names they read. */
+export type CheckedRss = { name: string; url: string; every: number; timeout: number; headers: Readonly<Record<string, string>>; env: readonly string[] }
+
+
+function checkRss(name: string, given: Record<string, unknown>, fail: (why: string) => Failure): CheckedRss {
+  const what = `of source "${name}" in ${SOURCES_CODE}`
+  let url: URL | null = null
+  try {
+    url = typeof given.url === 'string' ? new URL(given.url) : null
+  } catch {
+    url = null
+  }
+  if (url === null || (url.protocol !== 'https:' && url.protocol !== 'http:')) throw fail(`"url" ${what} is the feed's http or https URL: 'https://github.com/nodejs/node/releases.atom'.`)
+  if (url.username || url.password) throw fail(`"url" ${what} has a user name or password in it: send them in "headers", with the secret named by \${NAME} and listed in "env".`)
+  const every = given.every === undefined ? RSS_EVERY : millis(given.every)
+  if (every === null || every < EVERY_MIN) throw fail(`"every" ${what} is how often it looks: '15m', '1h', or milliseconds, at least a second.`)
+  const timeout = given.timeout === undefined ? RSS_TIMEOUT : millis(given.timeout)
+  if (timeout === null) throw fail(`"timeout" ${what} is how long one look may take: '30s', '1m', or milliseconds.`)
+  const env = given.env ?? []
+  if (!Array.isArray(env) || !env.every((each) => typeof each === 'string' && /^[A-Za-z_][A-Za-z0-9_]*$/.test(each))) throw fail(`"env" ${what} is a list of environment variable names its headers may read.`)
+  const headers = given.headers ?? {}
+  if (headers === null || typeof headers !== 'object' || Array.isArray(headers)) throw fail(`"headers" ${what} is an object of header names and text: { authorization: 'Bearer \${FEED_TOKEN}' }.`)
+  const kept: Record<string, string> = {}
+  for (const [header, value] of Object.entries(headers as Record<string, unknown>)) {
+    if (!HEADER_NAME.test(header)) throw fail(`"${header}" in "headers" ${what} isn't a header name.`)
+    // The value is never said: it may be a secret written out.
+    if (typeof value !== 'string' || /[\r\n\0]/.test(value)) throw fail(`The header "${header}" ${what} is text on one line.`)
+    for (const [, variable] of value.matchAll(/\$\{([^}]*)\}/g)) {
+      if (!(env as string[]).includes(variable!)) throw fail(`The header "${header}" ${what} reads \${${variable}}, which isn't in "env": list each name it reads there.`)
+    }
+    kept[header.toLowerCase()] = value
+  }
+  return { name, url: url.href, every, timeout, headers: Object.freeze(kept), env: Object.freeze([...(env as string[])]) }
 }
 
 /** The idempotency key an item's key becomes: the source's name, and the key hashed, so a key of any length or shape is one key. */
