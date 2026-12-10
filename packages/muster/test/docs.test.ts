@@ -177,6 +177,19 @@ describe('docs and skills', () => {
     for (const name of Object.keys(SPECS)) expect([name, new RegExp(`^  ${name}[ \\n]`, 'm').test(HELP)]).toEqual([name, true])
   })
 
+  it('the skill and the guide name channels the same way', () => {
+    // An agent reads the skill and a person the guide; if one says `<area>/<feature>` and the other
+    // `<project>/<feature>`, a board gets both kinds of group side by side.
+    const skill = readFileSync(join(root, 'skills/board/SKILL.md'), 'utf8')
+    const guide = readFileSync(join(root, 'packages/muster/docs/03-guides/32-organise-work.md'), 'utf8')
+    for (const text of [skill, guide]) {
+      expect(text).toContain('`<group>/<feature>`')
+      expect(text).not.toMatch(/`<(area|project)>\/<feature>`/)
+      expect(text).toMatch(/a\s+board\s+for\s+one\s+project/i)
+      expect(text).toMatch(/a\s+board\s+for\s+several\s+projects/i)
+    }
+  })
+
   it("the skill's limits are the ones the code enforces", () => {
     const skill = readFileSync(join(root, 'skills/board/SKILL.md'), 'utf8')
     const table = skill.slice(skill.indexOf('## Limits'), skill.indexOf('## Coming back later'))
