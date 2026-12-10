@@ -375,6 +375,35 @@ describe('the inspector, in a browser', () => {
     expect(await shifts(page)).toEqual([])
   })
 
+  it('lists the schedules in the sidebar, soonest first: a row opens its thread, the heading folds them away, and the fold is kept', async () => {
+    const { page, team, errors, kickoff } = await open()
+    const soon = Date.now() + 5 * 60_000
+    await team.as('lead').scheduleCreate({ channel: 'ops/reports', text: 'weekly report\nwith the numbers', cron: '0 9 * * MON', tz: 'Europe/Bucharest' })
+    await team.as('lead').scheduleCreate({ thread: kickoff.id, text: 'check the redirect again', at: new Date(soon).toISOString() })
+    const sidebar = page.locator('nav a.schedule')
+    await expect.poll(() => sidebar.locator('.leaf').allTextContents()).toEqual(['check the redirect again', 'weekly report'])
+    expect(await sidebar.first().locator('.when').textContent()).toMatch(/^in [45]m$/)
+    expect(await sidebar.nth(1).getAttribute('title')).toContain('#ops/reports · 0 9 * * MON (Europe/Bucharest)')
+    await sidebar.first().click()
+    await expect.poll(() => new URL(page.url()).search).toBe(`?thread=${kickoff.id}`)
+    const heading = page.locator('nav h6.fold button')
+    await heading.click()
+    expect(await heading.getAttribute('aria-expanded')).toBe('false')
+    expect(await sidebar.count()).toBe(0)
+    await page.reload()
+    await page.locator('header em.live').waitFor()
+    await page.locator('nav h6.fold').waitFor()
+    expect(await page.locator('nav h6.fold button').getAttribute('aria-expanded')).toBe('false')
+    expect(await sidebar.count()).toBe(0)
+    expect(errors).toEqual([])
+  })
+
+  it('a board with no schedules has no schedules heading', async () => {
+    const { page } = await open()
+    await rows(page).first().waitFor()
+    expect(await page.locator('nav h6.fold').count()).toBe(0)
+  })
+
   it('says it is reconnecting when the inspector stops', async () => {
     const { page, serving } = await open()
     await serving.close()
