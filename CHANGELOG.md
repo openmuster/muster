@@ -27,6 +27,19 @@ versions are affected.
   process group is stopped. A line the board won't take is skipped and said
   in the log. The command gets PATH, HOME and the board's own variables, the
   names `env` lists and `MUSTER_SOURCE`, nothing else.
+- `source.page({ to, url, every?, path?, match?, headers?, env?, timeout? })`
+  fetches a URL every 5 minutes, or every `every` (at least 10 seconds),
+  and watches one value: a field of its JSON (`path: 'status.indicator'`),
+  what a regular expression finds in its text (`match`), or the whole page.
+  The first look is the baseline; after that each change writes one item,
+  `<name>: <was> → <now>`, with the URL as its body, and a value that comes
+  back is written again. A status other than 2xx, no answer, a body over
+  1 MiB, a fetch slower than `timeout` (default 30 seconds) or a value
+  that isn't there writes nothing and says `source.failing` with `status`,
+  `network`, `size`, `timeout`, `path`, `match`, `json`, `redirect` or
+  `env`. A header value reads a variable `env` lists as `${NAME}`, at each
+  look, sent only to the URL's own origin and never written to the board.
+  It uses Node's own `fetch`, and adds no dependency.
 - `source.exec({ to, run, follow: true })` runs a command that keeps running,
   such as `kubectl get events -w`, and writes each line as it comes, in
   order. A plain line is written every time it comes; a JSON line with a

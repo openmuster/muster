@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import { Failure } from '../failure.ts'
 import { channelPath, labelKey, labelValue, LIMITS, messageText, profileName } from '../model.ts'
 import { execStart } from './exec.ts'
+import { HEADER_REF, pageStart } from './page.ts'
 
 /**
  * Event sources: what happens outside the board (a command's output, a feed, a folder, anything the owner's
@@ -123,10 +124,35 @@ export type ExecSourceOptions = {
   env?: string[]
 }
 
+/** What `source.page()` takes. */
+export type PageSourceOptions = {
+  to: SourceTo
+  /** The most items it writes in any minute, 1 to 10,000. Default 60. */
+  perMinute?: number
+  /** False keeps it declared and runs it nowhere. Default true. */
+  enabled?: boolean
+  /** The machine it runs on, by host name, as for `source.custom()`. */
+  on?: string
+  /** The page: an http or https URL, with no user name or password in it. */
+  url: string
+  /** How often it is fetched: milliseconds, or `'30s'`, `'5m'`, `'1h'`. At least 10 seconds. Default 5 minutes. */
+  every?: number | string
+  /** A dotted path into the page's JSON, the value watched: `'status.indicator'`, `'items.0.version'`. Not with `match`. */
+  path?: string
+  /** A regular expression run on the page's text, the value watched: its first group when it has one, else what it matched. Not with `path`. */
+  match?: string
+  /** Headers to send. A value may read an environment variable that `env` lists, as `${NAME}`: `{ authorization: 'Bearer ${STATUS_TOKEN}' }`. */
+  headers?: Record<string, string>
+  /** The environment variables the headers read. Read at each look, sent only to the page's own origin, and never written anywhere. */
+  env?: string[]
+  /** How long one fetch may take, body and all, before the look counts as failed. Default 30 seconds. */
+  timeout?: number | string
+}
+
 const BUILT = Symbol.for('muster.source')
 
 /** A source as a builder made it: what the board module's `sources` takes. */
-export type Source = { readonly [BUILT]: true; readonly kind: string; readonly options: CustomSourceOptions | ExecSourceOptions }
+export type Source = { readonly [BUILT]: true; readonly kind: string; readonly options: CustomSourceOptions | ExecSourceOptions | PageSourceOptions }
 
 /** A source as `board()` checked it. */
 export type CheckedSource = {
@@ -141,6 +167,8 @@ export type CheckedSource = {
   enabled: boolean
   /** An exec source's command, how often, and what it is passed: for `mu doctor` and `mu sources` to read. */
   exec?: { run: readonly string[]; follow: boolean; every: number; env: readonly string[] }
+  /** A page source's URL, how often, and the variables its headers read: never the headers themselves. */
+  page?: { url: string; every: number; env: readonly string[] }
   start: CustomSourceOptions['start']
 }
 
@@ -156,6 +184,13 @@ export const source = {
    * nothing and leaves the cursor as it was.
    */
   exec: (options: ExecSourceOptions): Source => ({ [BUILT]: true, kind: 'exec', options }),
+  /**
+   * A URL fetched every so often, and one value on it watched: a field of its JSON (`path`), what a regular
+   * expression finds in its text (`match`), or the whole body. Its first look is the baseline and writes nothing;
+   * after that, each look whose value differs from the last one seen writes one item, `<name>: <was> → <now>`. A
+   * status other than 2xx, no answer, a body over 1 MiB or a value that isn't there writes nothing.
+   */
+  page: (options: PageSourceOptions): Source => ({ [BUILT]: true, kind: 'page', options }),
 }
 
 /** Where a module's sources are, as their errors say. */
@@ -163,11 +198,17 @@ export const SOURCES_CODE = 'board({ sources })'
 // No "." in a name: it is the last part of the principal `source:<name>`, a lease's name and a label's value.
 const NAME = /^[a-z0-9][a-z0-9_-]{0,63}$/
 const TO_KEYS = new Set(['channel', 'creates', 'ready', 'for'])
-const OPTION_KEYS: Record<string, Set<string>> = { custom: new Set(['to', 'on', 'perMinute', 'enabled', 'start']), exec: new Set(['to', 'on', 'perMinute', 'enabled', 'run', 'every', 'follow', 'timeout', 'env']) }
+const OPTION_KEYS: Record<string, Set<string>> = { custom: new Set(['to', 'on', 'perMinute', 'enabled', 'start']), exec: new Set(['to', 'on', 'perMinute', 'enabled', 'run', 'every', 'follow', 'timeout', 'env']), page: new Set(['to', 'on', 'perMinute', 'enabled', 'url', 'every', 'path', 'match', 'headers', 'env', 'timeout']) }
 /** The shortest wait between two looks a source may ask for. */
 export const EVERY_MIN = 1000
 /** How long an exec source's run may take, unless it says. */
 export const EXEC_TIMEOUT = 60_000
+/** The shortest wait between two fetches of a page: it is someone else's server. */
+export const PAGE_EVERY_MIN = 10_000
+/** How often a page is fetched, unless it says. */
+export const PAGE_EVERY = 5 * 60_000
+/** How long a page's fetch may take, unless it says. */
+export const PAGE_TIMEOUT = 30_000
 
 /** Milliseconds, from a number of them or from `'30s'`, `'5m'`, `'1h'`, `'1d'`; null for anything else. */
 export function millis(value: unknown): number | null {
@@ -202,10 +243,15 @@ export function checkSources(sources: unknown, taken: ReadonlySet<string>): Chec
     for (const key of Object.keys(given)) if (!takes.has(key)) throw fail(`Source "${name}" in ${SOURCES_CODE} has "${key}", which it doesn't take. It takes ${[...takes].join(', ')}.`)
     let start: CustomSourceOptions['start']
     let exec: CheckedSource['exec']
+    let page: CheckedSource['page']
     if (kind === 'exec') {
       const spec = checkExec(name, given, fail)
       start = execStart(spec)
       exec = Object.freeze({ run: spec.run, follow: spec.follow, every: spec.every, env: spec.env })
+    } else if (kind === 'page') {
+      const spec = checkPage(name, given, fail)
+      start = pageStart(spec)
+      page = Object.freeze({ url: spec.url, every: spec.every, env: spec.env })
     } else {
       if (typeof given.start !== 'function') throw fail(`Source "${name}" in ${SOURCES_CODE} needs "start": a function of the api, which calls api.emit for each thing it sees.`)
       start = given.start as CustomSourceOptions['start']
@@ -236,7 +282,7 @@ export function checkSources(sources: unknown, taken: ReadonlySet<string>): Chec
         throw fail(`"for" of source "${name}" in ${SOURCES_CODE} isn't a profile name: lowercase letters, numbers, ".", "_" and "-".`)
       }
     }
-    return { name, kind, channel, creates, ready: to.ready === true, for: assignee, on: typeof given.on === 'string' ? given.on.trim() : null, perMinute, enabled: given.enabled !== false, ...(exec ? { exec } : {}), start }
+    return { name, kind, channel, creates, ready: to.ready === true, for: assignee, on: typeof given.on === 'string' ? given.on.trim() : null, perMinute, enabled: given.enabled !== false, ...(exec ? { exec } : {}), ...(page ? { page } : {}), start }
   })
 }
 
@@ -256,6 +302,48 @@ function checkExec(name: string, given: Record<string, unknown>, fail: (why: str
   const env = given.env ?? []
   if (!Array.isArray(env) || !env.every((each) => typeof each === 'string' && /^[A-Za-z_][A-Za-z0-9_]*$/.test(each))) throw fail(`"env" of source "${name}" in ${SOURCES_CODE} is a list of environment variable names to pass on.`)
   return { name, run: Object.freeze([...(run as string[])]), follow, every, timeout, env: Object.freeze([...(env as string[])]) }
+}
+
+/** A page source's options, checked: its URL, how often, what it watches, what it sends, and how long a fetch may take. */
+export type CheckedPage = { name: string; url: string; every: number; path: string | null; match: string | null; headers: Readonly<Record<string, string>>; env: readonly string[]; timeout: number }
+
+const HEADER_NAME = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/
+
+function checkPage(name: string, given: Record<string, unknown>, fail: (why: string) => Failure): CheckedPage {
+  const where = `of source "${name}" in ${SOURCES_CODE}`
+  let url: URL | null = null
+  try {
+    if (typeof given.url === 'string') url = new URL(given.url)
+  } catch {
+    url = null
+  }
+  if (url === null || (url.protocol !== 'http:' && url.protocol !== 'https:')) throw fail(`"url" ${where} is the page to fetch: an http or https URL, such as 'https://www.githubstatus.com/api/v2/status.json'.`)
+  if (url.username !== '' || url.password !== '') throw fail(`"url" ${where} has a user name or password in it, which would be written with each item. Send it in a header instead, read from env.`)
+  const every = given.every === undefined ? PAGE_EVERY : millis(given.every)
+  if (every === null || every < PAGE_EVERY_MIN) throw fail(`"every" ${where} is how often the page is fetched: '30s', '5m', '1h', or milliseconds, at least 10 seconds.`)
+  const timeout = given.timeout === undefined ? PAGE_TIMEOUT : millis(given.timeout)
+  if (timeout === null) throw fail(`"timeout" ${where} is how long one fetch may take: '10s', '1m', or milliseconds.`)
+  if (given.path !== undefined && given.match !== undefined) throw fail(`Source "${name}" in ${SOURCES_CODE} has both "path" and "match": it watches one value, a field of the page's JSON or what a regular expression finds in its text.`)
+  if (given.path !== undefined && (typeof given.path !== 'string' || !/^[^.]+(\.[^.]+)*$/.test(given.path))) throw fail(`"path" ${where} is a dotted path into the page's JSON: 'status.indicator', 'items.0.version'.`)
+  if (given.match !== undefined) {
+    if (typeof given.match !== 'string' || given.match === '') throw fail(`"match" ${where} is a regular expression, as text: 'Version ([0-9.]+)'.`)
+    try {
+      new RegExp(given.match)
+    } catch (error) {
+      throw fail(`"match" ${where} isn't a regular expression: ${(error as Error).message}`)
+    }
+  }
+  const env = given.env ?? []
+  if (!Array.isArray(env) || !env.every((each) => typeof each === 'string' && /^[A-Za-z_][A-Za-z0-9_]*$/.test(each))) throw fail(`"env" ${where} is a list of the environment variable names its headers read.`)
+  const headers = given.headers ?? {}
+  if (headers === null || typeof headers !== 'object' || Array.isArray(headers)) throw fail(`"headers" ${where} is an object of header names and values: { accept: 'application/json' }.`)
+  for (const [header, value] of Object.entries(headers)) {
+    if (!HEADER_NAME.test(header)) throw fail(`"${header}" in "headers" ${where} isn't a header name.`)
+    if (typeof value !== 'string') throw fail(`Header "${header}" ${where} is text. To send a secret, list its variable in env and write '\${NAME}' in the value: { authorization: 'Bearer \${STATUS_TOKEN}' }.`)
+    if (/[\r\n\0]/.test(value)) throw fail(`Header "${header}" ${where} has a line break, which a header can't carry.`)
+    for (const [, variable] of value.matchAll(HEADER_REF)) if (!env.includes(variable!)) throw fail(`Header "${header}" ${where} reads \${${variable}}, which "env" doesn't list. Add it: env: ['${variable}'].`)
+  }
+  return { name, url: url.href, every, path: (given.path as string | undefined) ?? null, match: (given.match as string | undefined) ?? null, headers: Object.freeze({ ...(headers as Record<string, string>) }), env: Object.freeze([...(env as string[])]), timeout }
 }
 
 /** The idempotency key an item's key becomes: the source's name, and the key hashed, so a key of any length or shape is one key. */
