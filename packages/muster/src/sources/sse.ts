@@ -22,7 +22,7 @@ export type SseEvent = {
 export class SseParser {
   /** The last `retry:` the stream gave, in milliseconds, or null until it gives one. */
   retry: number | null = null
-  /** The stream's last event ID, carried across events, and across connections when given to the next parser. */
+  /** The stream's last event ID as of the last event that ended, carried across events, and across connections when given to the next parser. */
   lastEventId: string
   private readonly max: number
   private readonly decoder = new TextDecoder('utf-8')
@@ -105,11 +105,8 @@ export class SseParser {
       }
     } else if (field === 'event') this.type = value
     else if (field === 'id') {
-      // An ID with a NUL in it is ignored, as the standard says.
-      if (!value.includes('\0')) {
-        this.id = value
-        this.lastEventId = value
-      }
+      // An ID with a NUL in it is ignored, as the standard says. It is the stream's last ID only once its event ends.
+      if (!value.includes('\0')) this.id = value
     } else if (field === 'retry') {
       if (/^[0-9]+$/.test(value)) this.retry = Number(value)
     }
@@ -117,6 +114,8 @@ export class SseParser {
   }
 
   private dispatch(): SseEvent | null {
+    // An event that ends moves the stream on, with data or without: one cut off by a drop doesn't.
+    if (this.id !== null) this.lastEventId = this.id
     const event: SseEvent | null = this.any ? { data: this.oversized ? '' : this.data.join('\n'), type: this.type || 'message', id: this.id, lastEventId: this.lastEventId, oversized: this.oversized } : null
     this.data = []
     this.bytes = 0

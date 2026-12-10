@@ -39,6 +39,14 @@ describe('the SSE parser', () => {
     expect(parser.lastEventId).toBe('5')
   })
 
+  it('an ID is the last ID only once its event ends: one cut off by a drop never is', () => {
+    const parser = new SseParser(1024, '1')
+    expect(parser.push('id: 5\ndata: par')).toEqual([])
+    expect(parser.lastEventId).toBe('1')
+    expect(parser.push('t\n\n')).toEqual([{ data: 'part', type: 'message', id: '5', lastEventId: '5', oversized: false }])
+    expect(parser.lastEventId).toBe('5')
+  })
+
   it('an ID with NUL in it is ignored, and the last ID starts where it is told to', () => {
     const { events } = read(['id: a\0b\ndata: x\n\n'], 1024, '3')
     expect(events).toEqual([{ data: 'x', type: 'message', id: null, lastEventId: '3', oversized: false }])

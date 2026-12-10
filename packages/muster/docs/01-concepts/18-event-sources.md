@@ -316,9 +316,11 @@ Each event is one item:
   every time it comes.
 
 An event over 64 KiB is skipped, and the host's log says so. So is a binary
-WebSocket message. An SSE `event:` type and comments are ignored.
+WebSocket message. An SSE line is dropped as it comes once it passes 64 KiB,
+so no event is ever held whole past that. An SSE `event:` type and comments are ignored.
 
-A connection that drops writes nothing. It is opened again after a pause:
+A connection that drops writes nothing, and so does one cut for staying
+silent for minutes. It is opened again after a pause:
 3 seconds, or what the stream's `retry:` asks, from 1 second to 10 minutes.
 An SSE stream is sent `Last-Event-ID`, the last ID it gave, which the source
 keeps on the board, so a restart carries on from there too. Connections that
@@ -334,8 +336,8 @@ event, or stays up a minute, writes `source.recovered`.
 
 Events are written one at a time, in order. An SSE stream isn't read further
 until what it sent is written, so a fast server waits. A WebSocket can't be
-made to wait: past 100 messages waiting, more are dropped and the log says
-how many.
+made to wait: past 100 messages waiting, or about 1 MiB of text between
+them, more are dropped and the log gives the count.
 
 `headers` are sent with each connection, a WebSocket's handshake included. A
 `${NAME}` in one is read from the environment then, and every name it reads

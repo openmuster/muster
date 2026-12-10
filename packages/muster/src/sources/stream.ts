@@ -48,7 +48,12 @@ export type CheckedStream = { name: string; url: string; headers: Readonly<Recor
 export const EVENT_MAX = 64 * 1024
 /** How many WebSocket messages may wait to be written. A WebSocket can't be paused: past this, a message is dropped and said in the log. */
 export const QUEUE_MAX = 100
-/** How long a connection has to be answered, before it counts as failed. The stream itself may then stay quiet as long as it likes. */
+/** The most text WebSocket messages waiting to be written may hold together, in characters: past this, too, a message is dropped. */
+export const QUEUE_BYTES = 1024 * 1024
+/**
+ * How long a connection has to be answered, before it counts as failed. After that no timer of ours ends it, though
+ * fetch may cut an SSE body that stays silent for minutes: that is a drop, and it connects again.
+ */
 const CONNECT_TIMEOUT = 30_000
 /** The pause before a dropped connection is opened again, unless the stream's `retry:` says another. */
 const RETRY = 3000
@@ -162,7 +167,7 @@ export function streamItem(spec: Pick<CheckedStream, 'path' | 'key' | 'title'>, 
 /** One connection's run: whether it opened, whether it delivered anything, and a write that failed, which ends the source's run. */
 type Conn = { opened: boolean; delivered: boolean; fatal: unknown; onOpen: () => void }
 /** What lasts across connections: the last event ID, the pause a stream asked for, and the count that makes each key of its own. */
-type Session = { lastId: string; retry: number; seq: number; nonce: string; print: string }
+type Session = { lastId: string; retry: number; seq: number; nonce: string; print: string; badId: boolean }
 
 /** What a connection's events do: write each, in turn, and move the cursor once each is done with. */
 function deliverer(spec: CheckedStream, api: SourceApi, session: Session, conn: Conn) {
@@ -196,6 +201,9 @@ function deliverer(spec: CheckedStream, api: SourceApi, session: Session, conn: 
 async function keepId(api: SourceApi, session: Session, id: string) {
   if (id === session.lastId) return
   if (id.length > ID_MAX || /[^\x20-\x7e]/.test(id)) {
+    // Said once a run: a stream that gives such IDs gives them on every event.
+    if (session.badId) return
+    session.badId = true
     api.log(`an event ID longer than ${ID_MAX} or with characters a header can't carry: not sent back on reconnect`)
     return
   }
@@ -289,8 +297,9 @@ type WithHeaders = new (url: string, init: { headers: Record<string, string> }) 
 
 /**
  * One WebSocket connection, until it closes or the source stops. Each text message is an event; a binary one is
- * skipped and said. Messages are written one at a time, in order, and a WebSocket can't be paused, so past
- * `QUEUE_MAX` waiting a message is dropped and said. Its handshake follows no redirect, to anywhere.
+ * skipped and said, and so is one over `EVENT_MAX`, before it is kept. Messages are written one at a time, in order,
+ * and a WebSocket can't be paused, so past `QUEUE_MAX` waiting, or `QUEUE_BYTES` between them, a message is dropped
+ * and said. Its handshake follows no redirect, to anywhere.
  */
 function websocket(spec: CheckedStream, api: SourceApi, session: Session, conn: Conn, timing: Timing, from: NodeJS.ProcessEnv): Promise<void> {
   const { headers, secrets } = pageHeaders(spec, from)
@@ -299,14 +308,22 @@ function websocket(spec: CheckedStream, api: SourceApi, session: Session, conn: 
     const ws = new (WebSocket as unknown as WithHeaders)(spec.url, { headers })
     ws.binaryType = 'arraybuffer'
     const queue: string[] = []
+    let queued = 0
     let writing = false
     let ended: Error | null = null
     let closed = false
     let settled = false
     let overflow = 0
+    let big = 0
     let binary = false
     const timer = setTimeout(() => end(failed('network', `wasn't answered within ${Math.round(timing.connectTimeout / 1000)}s`)), timing.connectTimeout)
-    const onAbort = () => end(null)
+    // A stop clears what waits, however the connection ended: nothing is written once the source stops.
+    const onAbort = () => {
+      queue.length = 0
+      queued = 0
+      end(null)
+      settle()
+    }
     // The first end of any kind: an error (Node 22 sends no close after a failed handshake), a close, a stop.
     function end(why: Error | null) {
       if (closed) return
@@ -314,14 +331,18 @@ function websocket(spec: CheckedStream, api: SourceApi, session: Session, conn: 
       ended = why
       clearTimeout(timer)
       if (ws.readyState === WebSocket.CONNECTING || ws.readyState === WebSocket.OPEN) ws.close()
-      if (api.signal.aborted || conn.fatal !== null) queue.length = 0
+      if (api.signal.aborted || conn.fatal !== null) {
+        queue.length = 0
+        queued = 0
+      }
       settle()
     }
     function settle() {
       if (settled || writing || queue.length > 0 || !closed) return
       settled = true
       api.signal.removeEventListener('abort', onAbort)
-      if (overflow > 0) api.log(`dropped ${overflow} messages that came faster than they were written`)
+      if (big > 1) api.log(`skipped ${big} events in all over ${EVENT_MAX / 1024} KiB`)
+      if (overflow > 1) api.log(`dropped ${overflow} messages in all that came faster than they were written`)
       if (api.signal.aborted) return resolve()
       if (conn.fatal !== null) return reject(conn.fatal)
       if (!conn.opened) return reject(ended ?? failed('network', "couldn't connect"))
@@ -333,8 +354,10 @@ function websocket(spec: CheckedStream, api: SourceApi, session: Session, conn: 
       writing = true
       while (queue.length > 0 && conn.fatal === null && !api.signal.aborted) {
         const data = queue.shift()!
-        await deliver(Buffer.byteLength(data) > EVENT_MAX ? null : data, null, null).catch(() => {
+        queued -= data.length
+        await deliver(data, null, null).catch(() => {
           queue.length = 0
+          queued = 0
           end(null)
         })
       }
@@ -353,11 +376,20 @@ function websocket(spec: CheckedStream, api: SourceApi, session: Session, conn: 
         binary = true
         return
       }
-      if (queue.length >= QUEUE_MAX) {
-        overflow += 1
+      // Its length first, which costs nothing and is never more than its bytes: then its bytes, near the cap only.
+      const data = event.data
+      if (data.length > EVENT_MAX || (data.length * 3 > EVENT_MAX && Buffer.byteLength(data) > EVENT_MAX)) {
+        // Said at the first, and counted at the end: a server sending nothing else can't fill the log.
+        if (++big === 1) api.log(`skipped an event over ${EVENT_MAX / 1024} KiB`)
         return
       }
-      queue.push(event.data)
+      if (queue.length >= QUEUE_MAX || queued + data.length > QUEUE_BYTES) {
+        overflow += 1
+        if (overflow === 1) api.log('dropping messages that come faster than they are written')
+        return
+      }
+      queue.push(data)
+      queued += data.length
       void drain()
     })
     ws.addEventListener('error', (event) => {
@@ -388,7 +420,7 @@ export function streamStart(spec: CheckedStream, options: { random?: () => numbe
     const print = hash(spec.url)
     const before = (await api.cursor.get()) as Cursor | null
     const lastId = before !== null && typeof before === 'object' && before.stream === print && typeof before.id === 'string' ? before.id : ''
-    const session: Session = { lastId, retry: timing.retry, seq: 0, nonce: `${Date.now().toString(36)}.${randomBytes(3).toString('hex')}`, print }
+    const session: Session = { lastId, retry: timing.retry, seq: 0, nonce: `${Date.now().toString(36)}.${randomBytes(3).toString('hex')}`, print, badId: false }
     let strikes = 0
     while (!api.signal.aborted) {
       let steady: NodeJS.Timeout | null = null

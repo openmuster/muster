@@ -8,7 +8,7 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { board, source } from '../src/index.ts'
 import { sourceApi } from '../src/sources/host.ts'
-import type { CheckedSource } from '../src/sources/source.ts'
+import type { CheckedSource, SourceApi } from '../src/sources/source.ts'
 import { EVENT_MAX, retryWithin, RETRY_MAX, RETRY_MIN, streamItem, streamStart, type CheckedStream } from '../src/sources/stream.ts'
 import { tempDir } from './helpers.ts'
 
@@ -88,13 +88,13 @@ async function wsServer(connected: (n: number, socket: { text(message: string): 
 }
 
 /** A board, and a stream source run on it straight, fast: reconnects in milliseconds. */
-function setup(url: string, more: Partial<CheckedStream> = {}, env: NodeJS.ProcessEnv = {}, perMinute = 600) {
+function setup(url: string, more: Partial<CheckedStream> = {}, env: NodeJS.ProcessEnv = {}, perMinute = 600, wrap: (api: SourceApi) => SourceApi = (api) => api) {
   const team = board({ dir: join(tempDir(), 'board'), principal: 'local:user:ada' })
   const lines: string[] = []
   const checked: CheckedSource = { name: 'events', kind: 'stream', channel: 'ops/events', creates: 'message', ready: false, for: null, on: null, perMinute, enabled: true, start: () => {} }
   const spec: CheckedStream = { name: 'events', url, headers: {}, env: [], path: null, key: null, title: null, ...more }
   const stop = new AbortController()
-  const api = sourceApi(team, checked, stop.signal, (line) => lines.push(line))
+  const api = wrap(sourceApi(team, checked, stop.signal, (line) => lines.push(line)))
   const running = streamStart(spec, { random: () => 0.5, from: env, timing: { retry: 20, retryMin: 10, steady: 60_000, connectTimeout: 3000 } })(api)
   let done = false
   const end = async () => {
@@ -108,7 +108,7 @@ function setup(url: string, more: Partial<CheckedStream> = {}, env: NodeJS.Proce
   const texts = async () => (await team.readChannel({ channel: 'ops/events', limit: 500 })).threads.map((thread) => thread.message.text).reverse()
   const titles = async () => (await texts()).map((text) => text.split('\n')[0])
   const events = async () => (await team.events({ after: 0 })).events
-  return { team, lines, running, texts, titles, events, end }
+  return { team, lines, running, texts, titles, events, end, stop }
 }
 
 describe('source.stream in the board module', () => {
@@ -196,6 +196,18 @@ describe('a stream source over SSE', () => {
     expect(s.lines.some((line) => line.includes('the connection dropped') || line.includes('the stream ended'))).toBe(true)
   })
 
+  it('an event cut off by a drop is asked for again: the last ID moves only once an event ends', async () => {
+    const server = await sseServer((n, _request, response) => {
+      if (n === 0) {
+        stream(response, 'id: 1\ndata: one\n\nid: 2\ndata: tw')
+        setTimeout(() => response.destroy(), 50)
+      } else stream(response, 'id: 2\ndata: two\n\n')
+    })
+    const s = setup(server.url)
+    await vi.waitFor(async () => expect(await s.texts()).toEqual(['one', 'two']), { timeout: 5000 })
+    expect(server.seen[1]!['last-event-id']).toBe('1')
+  })
+
   it('carries the last ID over a restart, from the cursor', async () => {
     const server = await sseServer((n, _request, response) => stream(response, n === 0 ? 'id: 7\ndata: seven\n\n' : 'data: later\n\n'))
     const dir = tempDir()
@@ -253,6 +265,21 @@ describe('a stream source over SSE', () => {
     const s = setup(server.url)
     await vi.waitFor(async () => expect(await s.texts()).toEqual(['after']), { timeout: 5000 })
     expect(s.lines.some((line) => line.includes('skipped an event over 64 KiB'))).toBe(true)
+  })
+
+  it('drops a huge line with no newline as it comes, and keeps working after it', async () => {
+    const server = await sseServer((_n, _request, response) => {
+      stream(response, 'data: ')
+      // 4 MiB with no line end, in pieces: never held whole.
+      const piece = 'z'.repeat(256 * 1024)
+      for (let n = 0; n < 16; n++) response.write(piece)
+      response.write('\n\ndata: after\n\n')
+      setTimeout(() => response.write('data: still here\n\n'), 50)
+    })
+    const s = setup(server.url)
+    await vi.waitFor(async () => expect(await s.texts()).toEqual(['after', 'still here']), { timeout: 10_000 })
+    expect(s.lines.filter((line) => line.includes('skipped an event over 64 KiB'))).toHaveLength(1)
+    expect((await s.events()).map((event) => event.type)).not.toContain('source.failing')
   })
 
   it('writes many events in order, each awaited', async () => {
@@ -332,6 +359,45 @@ describe('a stream source over a WebSocket', () => {
     const s = setup(server.url)
     await vi.waitFor(async () => expect(await s.titles()).toEqual([`${'y'.repeat(199)}…`, 'after']), { timeout: 5000 })
     expect(s.lines.some((line) => line.includes('skipped an event over 64 KiB'))).toBe(true)
+  })
+
+  it('skips many oversized messages before keeping them, saying so once, and keeps working', async () => {
+    const server = await wsServer((_n, socket) => {
+      const big = 'z'.repeat(EVENT_MAX + 1)
+      for (let n = 0; n < 40; n++) socket.text(big)
+      socket.text('after')
+      setTimeout(() => socket.text('still here'), 50)
+    })
+    const s = setup(server.url)
+    await vi.waitFor(async () => expect(await s.texts()).toEqual(['after', 'still here']), { timeout: 10_000 })
+    expect(s.lines.filter((line) => line.includes('skipped an event over 64 KiB'))).toHaveLength(1)
+    expect((await s.events()).map((event) => event.type)).not.toContain('source.failing')
+  })
+
+  it('stops, though messages still wait to be written after the connection closed', async () => {
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => (release = resolve))
+    let emitting = false
+    const server = await wsServer((_n, socket) => {
+      for (const message of ['one', 'two', 'three']) socket.text(message)
+      setTimeout(() => socket.drop(), 50)
+    })
+    const s = setup(server.url, {}, {}, 600, (api) => ({
+      ...api,
+      emit: async (item) => {
+        emitting = true
+        await gate
+        return api.emit(item)
+      },
+    }))
+    await vi.waitFor(() => expect(emitting).toBe(true), { timeout: 5000 })
+    // Long enough for the close to come in while the first write waits: what is being checked is the stop after it.
+    await new Promise((resolve) => setTimeout(resolve, 200))
+    s.stop.abort()
+    release()
+    const ended = await Promise.race([s.running.then(() => 'stopped'), new Promise((resolve) => setTimeout(() => resolve('hung'), 3000))])
+    expect(ended).toBe('stopped')
+    expect((await s.texts()).length).toBeLessThanOrEqual(1)
   })
 
   it('a handshake refused is a network failure, and a later one that delivers recovers', async () => {

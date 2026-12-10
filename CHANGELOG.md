@@ -97,7 +97,8 @@ versions are affected.
   other data is a plain line. An event's key is its SSE `id:`, else its
   `key` field, else its data and place in the stream, so an event with
   neither is written each time it comes. An event over 64 KiB, or a binary
-  message, is skipped and said in the log. A dropped connection writes
+  message, is skipped and said in the log, before any of it is kept; at most
+  100 WebSocket messages, about 1 MiB, wait to be written. A dropped connection writes
   nothing and is opened again after a pause, 3 seconds or what the stream's
   `retry:` asks within 1 second to 10 minutes, growing while connections
   keep failing; an SSE stream is sent `Last-Event-ID`, kept on the board
