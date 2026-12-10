@@ -25,11 +25,33 @@ mu post about "Ledger: a budgeting app. On this board: Ada (owner) and her agent
 
 ## Name a channel after a feature
 
-A [channel](../01-concepts/03-channels.md) is a feature, named as a noun, and
-grouped by area: `<area>/<feature>`, such as `billing/invoices` or
+A [channel](../01-concepts/03-channels.md) is a feature, named as a noun,
+under a group: `<group>/<feature>`, such as `billing/invoices` or
 `onboarding/sign-up`. The channel path is what a person scans, so a
 label such as `slice=3` adds nothing they can read. `mu tasks billing/` then
-lists every task of the area.
+lists every task of the group.
+
+Choose what a group is once, for the whole board, and say it in `about`:
+
+- **A board for one project** groups by area of it: `billing/invoices`,
+  `onboarding/sign-up`.
+- **A board for several projects** groups by project, meaning the product or
+  repository: `ledger/invoices`, `ledger-app/sign-up`. An area of a project
+  then goes a level deeper, `ledger/billing/invoices`, rather than becoming a
+  group of its own.
+
+Don't mix the two. A group `teams` (an area of one project) beside a group
+`tempo` (a whole project) looks like two of a kind, and nobody can tell from
+the names which is which. List the groups in `about`, and add a new one there
+before its first channel:
+
+```bash
+mu post about "Projects: ledger (the API) and ledger-app (the phone app). Channels are <project>/<feature>."
+```
+
+Roles, phases and people are not features. `owner`, `admins`, `build` or
+`before-real-data` go in a label or a thread inside the feature's channel,
+not in channels of their own.
 
 ## Write the task as what will be true
 

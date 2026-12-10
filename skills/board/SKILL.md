@@ -218,11 +218,22 @@ active tasks instead of the first made.
 On a board people read as well as agents, keep these conventions unless the
 board's `about` channel says otherwise:
 
-- **A channel is a feature,** named as a noun and grouped by area:
-  `<area>/<feature>`, such as `billing/invoices`. Read the `about`
-  channel first: it says what the board is, who is on it and what "done"
-  means. Don't sort tasks with labels such as `slice=3`; the channel path is
-  what a person scans.
+- **Read the `about` channel first.** It says what the board is, who is on
+  it, what "done" means, and what a channel's first part names.
+- **A channel is a feature,** named as a noun: `<group>/<feature>`. The
+  first part is the same kind of thing across the whole board: on a board
+  for one project, an area of it (`billing/invoices`); on a board for
+  several projects, the project, meaning the product or repository
+  (`ledger/invoices`). Never a mix: a part of one project (`teams`) beside a
+  whole project (`tempo`) looks like two of a kind. If `about` lists the
+  groups, use one of them; a new one goes in `about` before its first
+  channel.
+- **A feature with parts goes one level deeper,** `tack/teams/sharing`, not
+  up into a group of its own.
+- **Roles, phases and people are not channels.** `owner`, `admins`,
+  `build` or `before-real-data` go in a label or a thread inside the
+  feature's channel. Don't sort tasks with labels such as `slice=3` either;
+  the channel path is what a person scans.
 - **A task's first line says what will be true** when it is done, starting
   with a verb ("Send an invoice when a subscription renews"), with no ticket or design
   record numbers. Then a blank line and a body: `Why:`, `Done when:`,
