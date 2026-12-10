@@ -1,9 +1,10 @@
 import { Activity, Bell, Hash, ListTodo, Menu, Paperclip, Plug, Search, Tag, UserPlus, X } from 'lucide-react'
-import { useEffect, useReducer, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode, type RefObject } from 'react'
+import { useEffect, useReducer, useRef, useState, type KeyboardEvent, type RefObject } from 'react'
 import { createRoot } from 'react-dom/client'
 import type { FeedEvent, ThreadSummary } from '../../core/reads.ts'
 import type { TaskListing } from '../../core/tasks.ts'
 import type { Message } from '../../model.ts'
+import type { Schedule } from '../../core/schedules.ts'
 import { held, left } from './lease.ts'
 import type { JoinRecord } from '../../serve/joins.ts'
 import { ACTIONS, actionsFor, announcements, FIRST_RUN, firstRun, GLYPH, initial, isProfile, link,openCount, reduce, refusal, requestFor, shown, staleClaims, TABS, tasksFor, unchanged, who, type Kept, type Shown, type Tab, type TaskAction, type Viewer } from './store.ts'
@@ -15,6 +16,8 @@ import { paletteItems, said as sayCount, SEARCH_MIN, searchItems, type Item } fr
 import { notices, permission, show, type Permission } from './notify.ts'
 import { eventText, names, Said, type Names } from './mentions.tsx'
 import { ICON, ICON_SMALL, STYLE } from './style.ts'
+import { Link } from './nav-link.tsx'
+import { Schedules } from './schedules.tsx'
 
 /**
  * The page's token. It arrives in the link `mu inspect` printed, after the `#`: the one part of an
@@ -90,24 +93,6 @@ const ago = (at: string) => {
 const when = (at: string) => new Date(at).toLocaleString()
 /** A time in a log: the clock today, the whole date before. */
 const clock = (at: string) => (new Date(at).toDateString() === new Date().toDateString() ? new Date(at).toLocaleTimeString() : when(at))
-/**
- * A link to a view: a real address, so it takes the keyboard's focus and opens in a new tab when asked
- * to. A plain click stays on this page.
- */
-function Link(props: { href: string; go: (href: string) => void; on?: boolean; className?: string; title?: string; label?: string; children: ReactNode }) {
-  const follow = (event: MouseEvent) => {
-    if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
-    event.preventDefault()
-    props.go(props.href)
-  }
-  const className = [props.className, props.on ? 'on' : ''].filter(Boolean).join(' ')
-  return (
-    <a href={props.href} className={className || undefined} title={props.title} aria-label={props.label} aria-current={props.on ? 'page' : undefined} onClick={follow}>
-      {props.children}
-    </a>
-  )
-}
-
 /**
  * What makes a row something to open: a click, or Enter once the keyboard has reached it (by Tab, or by
  * J and K). `key` names the row, so the keyboard can come back to it when its thread is closed.
@@ -273,8 +258,8 @@ function App() {
 
   const refresh = async () => {
     // A name in the "as" box that the board wouldn't take, as one half typed can be, is no one: it isn't asked about.
-    const [viewer, channels, tasks, head, known] = await Promise.all([me === null || isProfile(me) ? call<Viewer>('caller', [], me).catch(() => null) : null,call<{ channels: { path: string; threads: number }[] }>('channels'), Promise.all([call<{ tasks: TaskListing[] }>('taskList', [{ state: 'open', limit: 1000 }]), call<{ tasks: TaskListing[] }>('taskList', [{ state: 'all', latest: true, limit: 1000 }])]).then(([open, latest]) => ({ tasks: [...new Map([...open.tasks, ...latest.tasks].map((task) => [task.id, task])).values()].sort((a, b) => a.id - b.id) })), call<number>('head'), call<{ actors: { id: string; handle: string }[] }>('actors').then((known) => names(known.actors), () => undefined)])
-    dispatch({ type: 'snapshot', channels: channels.channels, tasks: tasks.tasks, cursor: head, viewer, names: known })
+    const [viewer, channels, tasks, head, known, schedules] = await Promise.all([me === null || isProfile(me) ? call<Viewer>('caller', [], me).catch(() => null) : null,call<{ channels: { path: string; threads: number }[] }>('channels'), Promise.all([call<{ tasks: TaskListing[] }>('taskList', [{ state: 'open', limit: 1000 }]), call<{ tasks: TaskListing[] }>('taskList', [{ state: 'all', latest: true, limit: 1000 }])]).then(([open, latest]) => ({ tasks: [...new Map([...open.tasks, ...latest.tasks].map((task) => [task.id, task])).values()].sort((a, b) => a.id - b.id) })), call<number>('head'), call<{ actors: { id: string; handle: string }[] }>('actors').then((known) => names(known.actors), () => undefined), call<{ schedules: Schedule[] }>('scheduleList').then((listed) => listed.schedules, () => undefined)])
+    dispatch({ type: 'snapshot', channels: channels.channels, tasks: tasks.tasks, cursor: head, viewer, names: known, schedules })
     if (view.kind === 'channel') dispatch({ type: 'threads', channel: view.path, threads: (await call<{ threads: ThreadSummary[] }>('readChannel', [{ channel: view.path, limit: 100 }])).threads })
     if (thread) {
       const open = await call<{ message: Message; replies: Message[] }>('readThread', [{ id: thread }])
@@ -596,6 +581,7 @@ function App() {
               </Link>
             )
           })}
+          <Schedules schedules={state.schedules} go={go} now={Date.now()} />
         </nav>
         <nav>
           <Link href="/joins" go={go} on={view.kind === 'joins'}><UserPlus size={ICON} /> requests to join</Link>

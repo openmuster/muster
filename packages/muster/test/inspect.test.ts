@@ -8,6 +8,8 @@ import { notices, show } from '../src/inspect/app/notify.ts'
 import { eventText, names, pieces, readable, Said, type Names } from '../src/inspect/app/mentions.tsx'
 import { Author, isAgent } from '../src/inspect/app/author.tsx'
 import { held, left } from '../src/inspect/app/lease.ts'
+import { hrefOf, label, repeats, Schedules, until } from '../src/inspect/app/schedules.tsx'
+import type { Schedule } from '../src/core/schedules.ts'
 import { actorKind } from '../src/index.ts'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
@@ -679,5 +681,57 @@ describe('a claim’s time left in the page', () => {
   })
   it('gives a while-alive claim its cap, not its lapsed lease', () => {
     expect(held({ until: '2026-01-01T11:50:00Z', whileAlive: { until: '2026-01-01T23:00:00Z' } }, now)).toBe('while its process runs, up to 11h')
+  })
+})
+
+describe("the sidebar's schedules", () => {
+  const now = Date.parse('2026-12-10T12:00:00Z')
+  const at = (s: number) => new Date(now + s * 1000).toISOString()
+  const schedule = (over: Partial<Schedule> = {}): Schedule => ({ id: 1, by: { principal: 'local:user:ada', profile: null }, channel: 'ops/reports', thread: null, text: 'weekly report', every: null, cron: null, tz: null, times: null, until: null, fired: 0, next: at(3 * 3600), canceled: false, ...over })
+  const html = (schedules: Schedule[]) => renderToStaticMarkup(createElement(Schedules, { schedules, go: () => {}, now }))
+
+  it('says how long until the next send, rounding minutes up and days down, and "due" once it has come', () => {
+    expect([1, 20, 60, 61, 3599, 3600, 86_399, 86_400, 29.9 * 86_400].map((s) => until(at(s), now))).toEqual(['in 1m', 'in 1m', 'in 1m', 'in 2m', 'in 1h', 'in 1h', 'in 23h', 'in 1d', 'in 29d'])
+    expect(until(at(0), now)).toBe('due')
+    expect(until(at(-90), now)).toBe('due')
+  })
+
+  it('says how a schedule repeats: its cron and zone, its period, or once, and how many of a fixed count it has sent', () => {
+    expect(repeats(schedule({ cron: '0 9 * * MON', tz: 'Europe/Bucharest' }))).toBe('0 9 * * MON (Europe/Bucharest)')
+    expect(repeats(schedule({ every: 3600 }))).toBe('every 1h')
+    expect(repeats(schedule({ every: 90 }))).toBe('every 90s')
+    expect(repeats(schedule({ every: 2 * 86_400, times: 5, fired: 2 }))).toBe('every 2d, 2 of 5 sent')
+    expect(repeats(schedule())).toBe('once')
+  })
+
+  it("names a schedule by the first line of what it sends, and opens its thread, or else its channel", () => {
+    expect(label(schedule({ text: '\n  pay   the\tbills \nthen file them' }))).toBe('pay the bills')
+    expect(hrefOf(schedule())).toBe('/c/ops%2Freports')
+    expect(hrefOf(schedule({ thread: 12 }))).toBe('/c/ops%2Freports?thread=12')
+  })
+
+  it('lists the ones still to send, soonest first, and shows nothing on a board with none', () => {
+    expect(html([])).toBe('')
+    expect(html([schedule({ next: null }), schedule({ canceled: true })])).toBe('')
+    const shown = html([schedule({ id: 1, text: 'later', next: at(29 * 86_400) }), schedule({ id: 2, text: 'sooner', channel: 'finance', next: at(300) })])
+    expect(shown.indexOf('sooner')).toBeLessThan(shown.indexOf('later'))
+    expect(shown).toContain('#finance · once')
+    expect(shown).toContain('in 5m')
+    expect(shown).toContain('in 29d')
+    expect(shown).toContain('aria-expanded="true"')
+  })
+
+  it('shows what a schedule sends as text, never as markup', () => {
+    const shown = html([schedule({ text: '<img src=x onerror=alert(1)>' })])
+    expect(shown).not.toContain('<img')
+    expect(shown).toContain('&lt;img')
+  })
+
+  it('a snapshot brings the schedules, and one without them keeps those the page has', () => {
+    const one = schedule()
+    const first = reduce(initial, { type: 'snapshot', channels: [], tasks: [], cursor: 1, schedules: [one] })
+    expect(first.schedules).toEqual([one])
+    expect(reduce(first, { type: 'snapshot', channels: [], tasks: [], cursor: 2 }).schedules).toEqual([one])
+    expect(reduce(first, { type: 'snapshot', channels: [], tasks: [], cursor: 3, schedules: [] }).schedules).toEqual([])
   })
 })
