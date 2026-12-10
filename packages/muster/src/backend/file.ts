@@ -419,7 +419,11 @@ export function file(options: FileOptions = {}): Backend {
     schemaList: async () => blocks.schemaList(ctx()),
     scheduleCreate: op(schedules.create),
     scheduleCancel: op(schedules.cancel),
-    sourceList: async (caller) => sourceState.list(ctx(), caller),
+    sourceList: async (caller) => {
+      const c = ctx()
+      // A private channel is known to a narrowed token only by name: as every read here, it is told which ones are.
+      return sourceState.list(c, narrowed(c, caller))
+    },
     scheduleList: async (caller) => {
       const c = ctx()
       return schedules.list(c, narrowed(c, caller))

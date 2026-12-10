@@ -37,6 +37,16 @@ describe('sourceList', () => {
     team.close()
   })
 
+  it("hides a source in a private channel from a token for every channel, as a private channel's threads are", async () => {
+    const team = board({ memory: true, principal: 'local:user:ada' })
+    await team.createChannel({ path: 'security', private: true })
+    await team.backend.sourceState!.declare([{ ...feed, name: 'cves', channel: 'security' }, status])
+    const everywhere: Caller = { principal: 'local:user:ada', profile: 'watcher', can: { '*': ['read'] } }
+    expect((await team.backend.sourceList(everywhere)).sources.map((each) => each.name)).toEqual(['status'])
+    expect((await team.backend.sourceList(OWNER)).sources.map((each) => each.name)).toEqual(['cves', 'status'])
+    team.close()
+  })
+
   it('says a source runs while a host holds its lease, and is closed to sandboxes', async () => {
     const team = board({ memory: true, principal: 'local:user:ada' })
     await team.backend.sourceState!.declare([feed])
