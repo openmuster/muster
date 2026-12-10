@@ -41,7 +41,7 @@ async function atTwelve(path: string) {
   const team = board({ dir, principal: 'local:user:ada' })
   await team.scheduleCreate({ channel: 'dev', text: 'standup', every: 3600 })
   team.close()
-  released(join(dir, 'main.db'), 12, ['presence', 'actor_makers', 'source_state'])(path)
+  released(join(dir, 'main.db'), 12, ['presence', 'actor_makers', 'source_state', 'source_health'])(path)
   const raw = new DatabaseSync(path)
   raw.exec('alter table schedules drop column run; alter table schedules drop column cron; alter table schedules drop column tz; pragma user_version = 12')
   raw.close()
@@ -54,7 +54,7 @@ async function atSeventeen(path: string) {
   await team.scheduleCreate({ channel: 'dev', text: 'standup', every: 3600 })
   await team.backend.tokens.create({ profile: 'claude', can: { dev: ['read'] }, ttl: 600 })
   team.close()
-  released(join(dir, 'main.db'), 17, ['sync_holds', 'presence', 'actor_makers', 'source_state'])(path)
+  released(join(dir, 'main.db'), 17, ['sync_holds', 'presence', 'actor_makers', 'source_state', 'source_health'])(path)
   const raw = new DatabaseSync(path)
   raw.exec('alter table tokens drop column run; alter table schedules drop column run')
   raw.close()
@@ -67,7 +67,7 @@ async function atEighteen(path: string) {
   await team.post({ channel: 'dev', text: 'before presence' })
   await team.as('claude').post({ channel: 'dev', text: 'me too' })
   team.close()
-  released(join(dir, 'main.db'), 18, ['presence', 'actor_makers', 'source_state'])(path)
+  released(join(dir, 'main.db'), 18, ['presence', 'actor_makers', 'source_state', 'source_health'])(path)
   const raw = new DatabaseSync(path)
   raw.exec('alter table tasks drop column claim_alive')
   raw.close()
@@ -81,7 +81,7 @@ async function atNineteen(path: string) {
   await team.as('claude').taskClaim({ id: task.id, lease: 600 })
   await team.taskCreate({ channel: 'dev', text: 'ready' })
   team.close()
-  released(join(dir, 'main.db'), 19, ['actor_makers', 'source_state'])(path)
+  released(join(dir, 'main.db'), 19, ['actor_makers', 'source_state', 'source_health'])(path)
   const raw = new DatabaseSync(path)
   raw.exec('alter table tasks drop column claim_alive')
   raw.exec('alter table presence drop column client; alter table presence drop column client_source; alter table presence drop column client_at')
@@ -95,7 +95,7 @@ async function atTwenty(path: string) {
   await team.post({ channel: 'dev', text: 'before claims' })
   await team.as('claude').post({ channel: 'dev', text: 'me too' })
   team.close()
-  released(join(dir, 'main.db'), 20, ['actor_makers', 'source_state'])(path)
+  released(join(dir, 'main.db'), 20, ['actor_makers', 'source_state', 'source_health'])(path)
   const raw = new DatabaseSync(path)
   raw.exec('alter table presence drop column client; alter table presence drop column client_source; alter table presence drop column client_at')
   raw.close()
@@ -107,7 +107,7 @@ async function atThirteen(path: string) {
   const team = board({ dir, principal: 'local:user:ada' })
   await team.head()
   team.close()
-  released(join(dir, 'main.db'), 13, ['sync_outages', 'presence', 'actor_makers', 'source_state'])(path)
+  released(join(dir, 'main.db'), 13, ['sync_outages', 'presence', 'actor_makers', 'source_state', 'source_health'])(path)
 }
 
 /**
@@ -144,7 +144,7 @@ const atSixteen = (compacted = false) => async (path: string) => {
     await team.backend.compact({ archive: false })
   }
   team.close()
-  released(join(dir, 'main.db'), 16, ['presence', 'actor_makers', 'source_state'])(path)
+  released(join(dir, 'main.db'), 16, ['presence', 'actor_makers', 'source_state', 'source_health'])(path)
   const raw = new DatabaseSync(path)
   const trigger = (raw.prepare("select sql from sqlite_master where name = 'events_no_update'").get() as { sql: string }).sql
   raw.exec('drop trigger events_no_update')
@@ -465,22 +465,23 @@ describe('migrations', () => {
   })
 })
 
-describe('version 23: where each event source has got to', () => {
-  it('a board at version 22 gains source_state, and keeps what it had', async () => {
+describe('versions 23 and 24: where each event source has got to, and whether it is failing', () => {
+  it('a board at version 22 gains source_state and source_health, and keeps what it had', async () => {
     const dir = tempDir()
     const made = join(dir, 'made22')
     const team = board({ dir: made, principal: 'local:user:ada' })
     await team.post({ channel: 'dev', text: 'before sources kept anything' })
     team.close()
     const path = join(dir, 'main.db')
-    released(join(made, 'main.db'), 22, ['source_state'])(path)
+    released(join(made, 'main.db'), 22, ['source_state', 'source_health'])(path)
     const upgraded = board({ dir, principal: 'local:user:ada' })
     expect((await upgraded.readChannel({ channel: 'dev' })).threads.map((thread) => thread.message.text)).toEqual(['before sources kept anything'])
     await upgraded.backend.sourceState!.set('feed', { run: 'x', keys: ['a'] })
     expect(await upgraded.backend.sourceState!.get('feed')).toEqual({ run: 'x', keys: ['a'] })
     upgraded.close()
     const raw = new DatabaseSync(path)
-    expect(raw.prepare('pragma user_version').get()).toEqual({ user_version: 23 })
+    expect(raw.prepare('pragma user_version').get()).toEqual({ user_version: 24 })
+    expect(raw.prepare("select name from sqlite_master where name = 'source_health'").get()).toEqual({ name: 'source_health' })
     raw.close()
   })
 })

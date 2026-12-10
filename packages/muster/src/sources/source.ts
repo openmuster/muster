@@ -35,8 +35,8 @@ export type SourceApi = {
   /**
    * Writes an item onto the board, once per key, and answers with the ID of the message or task it is. Over the
    * source's `perMinute` it writes nothing and answers `{ id: null }`: never a throw, so a source in a burst keeps
-   * going, and the next item written carries how many were dropped (the label `dropped`). Refused once `signal`
-   * is aborted.
+   * going, and the next item written carries how many were dropped (the label `dropped`). Once `signal` is
+   * aborted it writes nothing and answers `{ id: null }` too: a timer the source left behind does no harm.
    */
   emit(item: SourceItem): Promise<{ id: number | null }>
   /** A line for the host's log, with the source's name before it. */
@@ -44,9 +44,18 @@ export type SourceApi = {
   /**
    * Where the source has got to, kept on the board between looks (JSON, up to 1 MiB): `get()` is null until it
    * first `set`s one, so a source can take its first look as the baseline and report nothing. Kept across
-   * restarts, and for whichever host runs it next. `set` is refused once `signal` is aborted.
+   * restarts, and for whichever host runs it next. Once `signal` is aborted, `set` keeps nothing.
    */
   readonly cursor: { get(): Promise<unknown>; set(value: unknown): Promise<void> }
+  /**
+   * Says the source isn't working: a look failed, a connection dropped. It keeps running. The first failure in a
+   * row writes `source.failing` in its channel, with a short code (`error.code` when it is one, the reason of a
+   * muster `Failure`, or `error`); the words go to the host's log and `mu sources`, never into the log. Use it for
+   * an error caught in the source's own timers and sockets: one it doesn't catch there stops the whole process.
+   */
+  failing(error: unknown): Promise<void>
+  /** Says the source works again: after `failing`, writes `source.recovered`. Cheap when it was working anyway. */
+  working(): Promise<void>
 }
 
 /** Where a source's items go, and what they make there. */
