@@ -396,7 +396,10 @@ depth. A change to `dir`, `mask`, `ignore` or `recursive` takes a new
 baseline.
 
 A link is never followed, to a file or a folder, so nothing outside `dir`
-is read.
+is read. Before a file is attached, the file opened must be the very one
+the look found, and still inside `dir` once links are resolved: a file or
+folder swapped for a link in between is written without the file, and the
+look fails with `attach`.
 
 `attach: true` puts the file on the board with its item, so an agent on
 another machine can read it with `mu download <id>`. A file over the
@@ -404,9 +407,9 @@ board's 25 MB for one file is written without it, and its body says so. A
 source stores at most 100 MB of files a day.
 
 A look fails with `dir` when the folder isn't there or can't be read,
-`size` past 10,000 files, and `attach` when the board won't store the
-file. A failed look writes nothing it hadn't written already, and the
-file that failed is tried again at the next look. Looks that keep failing
+`size` past 10,000 files, and `attach` when a file can't be read or the
+board won't store it. A file that fails to attach is tried again at the
+next look, and the files after it are written meanwhile. Looks that keep failing
 wait longer between them, as an exec source's do. Put `on` on a folder
 source when other machines run the same module: the folder is on one
 machine.

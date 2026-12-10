@@ -1,23 +1,23 @@
 // `source.folder()`: a folder on this machine, each file that appears or changes an item. The folder is a real one in a
 // temporary folder and the board a real one beside it; the clock a look reads is injected, so settling takes no waiting.
-import { appendFileSync, mkdirSync, renameSync, rmSync, symlinkSync, truncateSync, utimesSync, writeFileSync } from 'node:fs'
+import { appendFileSync, chmodSync, lstatSync, mkdirSync, renameSync, rmSync, symlinkSync, truncateSync, utimesSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import { FILE_MAX } from '../src/core/files.ts'
 import { board, source } from '../src/index.ts'
-import { folderStart, look, matches, type FolderState } from '../src/sources/folder.ts'
+import { folderStart, look, matches, settledBytes, type FolderState } from '../src/sources/folder.ts'
 import { sourceApi } from '../src/sources/host.ts'
 import type { CheckedFolder, CheckedSource } from '../src/sources/source.ts'
 import { tempDir } from './helpers.ts'
 
-function setup() {
+function setup(to: Partial<CheckedSource> = {}) {
   const root = tempDir()
   const dir = join(root, 'inbox')
   mkdirSync(dir)
   let team = board({ dir: join(root, 'board'), principal: 'local:user:ada' })
   const lines: string[] = []
-  const checked: CheckedSource = { name: 'inbox', kind: 'folder', channel: 'ops/inbox', creates: 'message', ready: false, for: null, on: null, perMinute: 60, enabled: true, start: () => {} }
+  const checked: CheckedSource = { name: 'inbox', kind: 'folder', channel: 'ops/inbox', creates: 'message', ready: false, for: null, on: null, perMinute: 60, enabled: true, start: () => {}, ...to }
   let clock = 1_000_000
   let state: FolderState = { pending: new Map() }
   const spec = (more: Partial<CheckedFolder> = {}): CheckedFolder => ({ name: 'inbox', dir, mask: [], ignore: [], recursive: false, settle: 2000, attach: false, every: 60_000, ...more })
@@ -105,7 +105,7 @@ describe('source.folder', () => {
     expect(await s.settled()).toEqual({ written: 1, baseline: false })
     expect(await s.titles()).toEqual(['scan.pdf'])
     const [message] = await s.messages()
-    expect(message!.text).toBe(`scan.pdf\n\nNew: 5 bytes, in ${s.dir}.`)
+    expect(message!.text).toBe(`scan.pdf\n\nNew: 5 bytes.`)
     expect(message!.labels).toMatchObject({ source: 'inbox' })
     expect(message!.untrusted).toMatchObject({ via: 'source', source: 'inbox' })
     // Looked at again and again, it is written once.
@@ -220,7 +220,8 @@ describe('source.folder', () => {
     expect(matches(['*'], 'a/b')).toBe(true)
   })
 
-  it('never follows a link, to a file or a folder outside it', async () => {
+  // Windows makes a link only with a privilege.
+  it.skipIf(process.platform === 'win32')('never follows a link, to a file or a folder outside it', async () => {
     const s = setup()
     const outside = join(s.root, 'outside')
     mkdirSync(join(outside, 'deep'), { recursive: true })
@@ -273,19 +274,115 @@ describe('source.folder', () => {
     utimesSync(big, 2_000_000_000, 2_000_000_000)
     await s.settled({ attach: true })
     const huge = (await s.messages())[1]!
-    expect(huge.text).toBe(`huge.bin\n\nNew: 25.0 MB, in ${s.dir}.\nNot attached: it is over the board's 25 MB for one file.`)
+    expect(huge.text).toBe(`huge.bin\n\nNew: 25.0 MB.\nNot attached: it is over the board's 25 MB for one file.`)
     expect(huge.attachments).toEqual([])
+    s.team.close()
+  })
+
+  it('attaches the file to a task too, as the docs show', async () => {
+    const s = setup({ creates: 'task', for: 'clerk' })
+    await s.once({ attach: true })
+    s.put('invoice.pdf', 'INV-1')
+    await s.settled({ attach: true })
+    const [message] = await s.messages()
+    expect(message!.text.split('\n')[0]).toBe('invoice.pdf')
+    expect(message!.attachments).toEqual([expect.objectContaining({ name: 'invoice.pdf', size: 5 })])
+    const got = await s.team.fileGet({ message: message!.id, id: message!.attachments[0]!.id })
+    expect(Buffer.from(got.data, 'base64').toString()).toBe('INV-1')
+    s.team.close()
+  })
+
+  // Windows makes links only with a privilege, and chmod there doesn't stop the owner reading; root reads anything.
+  const posix = process.platform !== 'win32' && process.getuid?.() !== 0
+
+  it.skipIf(!posix)("fails with code attach for a file it can't read, writes the files after it, and writes it once it can", async () => {
+    const s = setup()
+    await s.once({ attach: true })
+    const locked = s.put('locked.pdf', 'L')
+    chmodSync(locked, 0)
+    s.put('later.pdf', 'later')
+    await s.once({ attach: true })
+    s.tick(2000)
+    expect(await codeOf(s.once({ attach: true }))).toEqual(['attach', expect.stringMatching(/locked\.pdf can't be read \(EACCES\)/)])
+    expect(await s.titles()).toEqual(['later.pdf'])
+    // Tried again at each look until it can be read.
+    expect((await codeOf(s.once({ attach: true })))![0]).toBe('attach')
+    chmodSync(locked, 0o644)
+    expect(await s.once({ attach: true })).toEqual({ written: 1, baseline: false })
+    expect(await s.titles()).toEqual(['later.pdf', 'locked.pdf'])
+    s.team.close()
+  })
+
+  it.skipIf(!posix)('never reads a file outside the folder swapped in, by a link, after the look found the file', async () => {
+    const s = setup()
+    const outside = join(s.root, 'outside')
+    mkdirSync(join(outside, 'sub'), { recursive: true })
+    const found = (path: string) => {
+      const at = lstatSync(join(s.dir, path), { bigint: true })
+      return { size: Number(at.size), mtime: Number(at.mtimeMs), dev: at.dev, ino: at.ino }
+    }
+    // The file itself swapped for a link to a secret of the same size and time.
+    const file = s.put('key.txt', 'inside!')
+    const seen = found('key.txt')
+    writeFileSync(join(outside, 'id_ed25519'), 'SECRET!')
+    utimesSync(join(outside, 'id_ed25519'), new Date(seen.mtime), new Date(seen.mtime))
+    rmSync(file)
+    symlinkSync(join(outside, 'id_ed25519'), file)
+    expect(await settledBytes(s.spec(), 'key.txt', seen)).toBe('foreign')
+    // A folder on the way swapped for a link to a folder outside, which O_NOFOLLOW doesn't see.
+    s.put('sub/key.txt', 'inside!')
+    const deep = found('sub/key.txt')
+    writeFileSync(join(outside, 'sub', 'key.txt'), 'SECRET!')
+    utimesSync(join(outside, 'sub', 'key.txt'), new Date(deep.mtime), new Date(deep.mtime))
+    renameSync(join(s.dir, 'sub'), join(s.root, 'moved'))
+    symlinkSync(join(outside, 'sub'), join(s.dir, 'sub'), 'dir')
+    expect(await settledBytes(s.spec(), 'sub/key.txt', deep)).toBe('foreign')
+    // The same file, still in the folder, is read.
+    s.put('fine.txt', 'mine')
+    expect((await settledBytes(s.spec(), 'fine.txt', found('fine.txt'))).toString()).toBe('mine')
+    s.team.close()
+  })
+
+  it.skipIf(!posix)('writes an item whose file turned foreign without the file, and says attach', async () => {
+    const s = setup()
+    const outside = join(s.root, 'outside')
+    mkdirSync(outside)
+    await s.once({ attach: true, recursive: true })
+    s.put('sub/key.txt', 'inside!')
+    // The look that writes it finds the folder swapped by the time it opens the file: the swap happens as the
+    // board is asked for the cursor, between the look's scan and its read. The file has settled already.
+    const mtime = Number(lstatSync(join(s.dir, 'sub', 'key.txt'), { bigint: true }).mtimeMs)
+    const api = s.api()
+    const get = api.cursor.get
+    let swapped = false
+    const spied = { ...api, cursor: { ...api.cursor, get: async () => {
+      if (!swapped) {
+        swapped = true
+        const was = lstatSync(join(s.dir, 'sub', 'key.txt'))
+        writeFileSync(join(outside, 'key.txt'), 'SECRET!')
+        utimesSync(join(outside, 'key.txt'), was.atime, was.mtime)
+        renameSync(join(s.dir, 'sub'), join(s.root, 'moved'))
+        symlinkSync(outside, join(s.dir, 'sub'), 'dir')
+      }
+      return get()
+    } } }
+    expect(await codeOf(look(s.spec({ attach: true, recursive: true }), spied, { pending: new Map([['sub/key.txt', { size: 7, mtime, since: 0 }]]) }, () => 10_000_000))).toEqual(['attach', expect.stringMatching(/wasn't attached/)])
+    const [message] = await s.messages()
+    expect(message!.text).toContain("Not attached: what opened at its path wasn't the file the look found")
+    expect(message!.attachments).toEqual([])
+    expect(JSON.stringify(await s.team.events({ after: 0 }))).not.toContain(Buffer.from('SECRET!').toString('base64'))
     s.team.close()
   })
 
   it('fails with code size when the folder has more files than it keeps track of', async () => {
     const s = setup()
     // The cap counts files that count: past it, nothing is written and the cursor stays.
-    for (let n = 0; n <= 10_000; n++) writeFileSync(join(s.dir, `f${n}`), '')
-    expect(await codeOf(s.once())).toEqual(['size', expect.stringMatching(/more than 10,000 files/)])
-    expect(await s.once({ mask: ['f1*'] })).toEqual({ written: 0, baseline: true })
+    for (const name of ['a', 'b', 'c', 'd']) s.put(name)
+    expect(await codeOf(look(s.spec(), s.api(), { pending: new Map() }, Date.now, 3))).toEqual(['size', expect.stringMatching(/more than 3 files/)])
+    expect(await s.titles()).toEqual([])
+    expect(await look(s.spec({ mask: ['a', 'b'] }), s.api(), { pending: new Map() }, Date.now, 3)).toEqual({ written: 0, baseline: true })
     s.team.close()
-  }, 30_000)
+  })
 
   it('is woken by the system when a file appears, long before its next full look', async () => {
     const s = setup()

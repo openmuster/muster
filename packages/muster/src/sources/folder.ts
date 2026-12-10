@@ -1,7 +1,7 @@
 import { constants, watch, type FSWatcher } from 'node:fs'
-import { lstat, open, readdir, stat } from 'node:fs/promises'
+import { lstat, open, readdir, realpath, stat } from 'node:fs/promises'
 import { createHash } from 'node:crypto'
-import { join } from 'node:path'
+import { join, sep } from 'node:path'
 import { FILE_MAX } from '../core/files.ts'
 import { STATE_MAX } from '../core/source-state.ts'
 import { Failure } from '../failure.ts'
@@ -76,14 +76,17 @@ const temporary = (name: string) => name.startsWith('.') || name.startsWith('~$'
 const codeOf = (error: unknown) => String((error as { code?: unknown }).code ?? 'error')
 const gone = (error: unknown) => codeOf(error) === 'ENOENT'
 
+/** A file a look found: its size and time (whole milliseconds), and which file it is on its disk. */
+type Found = { size: number; mtime: number; dev: bigint; ino: bigint }
+
 /**
- * Every file in the folder that counts, by its path inside it, with its size and time (whole milliseconds). Regular
- * files only: a link is never followed, to a file or a folder, so nothing outside the folder is ever read. A folder
- * that isn't there or can't be read, the top or any inside it, fails the whole look with the code `dir`: a look that
- * skipped a part would forget its files, and write them all again once it could read them.
+ * Every file in the folder that counts, by its path inside it. Regular files only: a link is never followed, to a
+ * file or a folder, so nothing outside the folder is ever read. A folder that isn't there or can't be read, the top
+ * or any inside it, fails the whole look with the code `dir`: a look that skipped a part would forget its files, and
+ * write them all again once it could read them. Past `most` files, it fails with `size`.
  */
-async function scan(spec: CheckedFolder): Promise<Map<string, [number, number]>> {
-  const files = new Map<string, [number, number]>()
+async function scan(spec: CheckedFolder, most: number): Promise<Map<string, Found>> {
+  const files = new Map<string, Found>()
   try {
     if (!(await stat(spec.dir)).isDirectory()) throw failed('dir', `${spec.dir} isn't a folder`)
   } catch (error) {
@@ -104,7 +107,7 @@ async function scan(spec: CheckedFolder): Promise<Map<string, [number, number]>>
       if (temporary(name) || matches(spec.ignore, path)) continue
       let found
       try {
-        found = await lstat(join(spec.dir, path))
+        found = await lstat(join(spec.dir, path), { bigint: true })
       } catch (error) {
         if (gone(error)) continue
         throw failed('dir', `${join(spec.dir, path)} can't be read (${codeOf(error)})`)
@@ -114,8 +117,8 @@ async function scan(spec: CheckedFolder): Promise<Map<string, [number, number]>>
         continue
       }
       if (!found.isFile() || (spec.mask.length > 0 && !matches(spec.mask, path))) continue
-      files.set(path, [found.size, Math.trunc(found.mtimeMs)])
-      if (files.size > FILES_MAX) throw failed('size', `${spec.dir} has more than ${FILES_MAX.toLocaleString('en-US')} files that count: narrow it with mask or ignore, or watch a folder inside it`)
+      files.set(path, { size: Number(found.size), mtime: Number(found.mtimeMs), dev: found.dev, ino: found.ino })
+      if (files.size > most) throw failed('size', `${spec.dir} has more than ${most.toLocaleString('en-US')} files that count: narrow it with mask or ignore, or watch a folder inside it`)
     }
   }
   await walk('')
@@ -126,26 +129,43 @@ async function scan(spec: CheckedFolder): Promise<Map<string, [number, number]>>
 const sized = (bytes: number) => (bytes < 1024 ? `${bytes} bytes` : bytes < 1024 * 1024 ? `${(bytes / 1024).toFixed(1)} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`)
 
 /**
- * The file's bytes, read without following a link, when it is still the size and time it settled at; null when it
- * isn't (it changed, or went, since the look), so it waits to settle again.
+ * The bytes of the file a look found at `path`, read only once it is certain they are that file's, inside the
+ * folder. `changed` when it is the same file at another size or time, or went, so it waits to settle again.
+ * `foreign` when what opens there is another file: the last part swapped for a link (refused by O_NOFOLLOW), a
+ * folder on the way swapped for one (which O_NOFOLLOW doesn't see, nor anything on Windows, which has no such
+ * flag), or a file that isn't under the folder once links are resolved. Nothing of a foreign file is read.
  */
-async function settledBytes(spec: CheckedFolder, path: string, size: number, mtime: number): Promise<Buffer | null> {
+export async function settledBytes(spec: Pick<CheckedFolder, 'dir'>, path: string, found: Found): Promise<Buffer | 'changed' | 'foreign'> {
+  const at = join(spec.dir, path)
   let handle
   try {
-    // O_NOFOLLOW: a file swapped for a link since the look is refused here, not followed. Windows has no such flag.
-    handle = await open(join(spec.dir, path), constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0))
+    handle = await open(at, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0))
   } catch (error) {
-    if (gone(error) || codeOf(error) === 'ELOOP') return null
+    if (gone(error)) return 'changed'
+    if (codeOf(error) === 'ELOOP') return 'foreign'
     throw failed('attach', `${path} can't be read (${codeOf(error)})`)
   }
   try {
-    const now = await handle.stat()
-    if (!now.isFile() || now.size !== size || Math.trunc(now.mtimeMs) !== mtime) return null
-    const data = Buffer.alloc(size)
+    const opened = await handle.stat({ bigint: true })
+    // The file opened is the one the look found by lstat, inside the folder: the same disk, the same file on it.
+    if (opened.dev !== found.dev || opened.ino !== found.ino) return 'foreign'
+    // And it is still in the folder, links resolved, and what that path names now is the file opened.
+    let root: string
+    let real: string
+    try {
+      ;[root, real] = await Promise.all([realpath(spec.dir), realpath(at)])
+    } catch {
+      return 'foreign'
+    }
+    if (!real.startsWith(root.endsWith(sep) ? root : `${root}${sep}`)) return 'foreign'
+    const there = await stat(real, { bigint: true }).catch(() => null)
+    if (there === null || there.dev !== opened.dev || there.ino !== opened.ino) return 'foreign'
+    if (!opened.isFile() || Number(opened.size) !== found.size || Number(opened.mtimeMs) !== found.mtime) return 'changed'
+    const data = Buffer.alloc(found.size)
     let read = 0
-    while (read < size) {
-      const { bytesRead } = await handle.read(data, read, size - read, read)
-      if (bytesRead === 0) return null
+    while (read < found.size) {
+      const { bytesRead } = await handle.read(data, read, found.size - read, read)
+      if (bytesRead === 0) return 'changed'
       read += bytesRead
     }
     return data
@@ -161,11 +181,13 @@ const titled = (path: string) => path.replace(/[\u0000-\u001f\u007f\u2028\u2029]
  * One look: the whole folder, compared with the cursor. The first look, or the first since `dir`, `mask`, `ignore` or
  * `recursive` changed, writes nothing. After that, a file not in the cursor, or with another size or time, waits until
  * a later look finds it the same at least `settle` after it was first found so, and is then written, oldest first.
- * A file that went is forgotten, so one put back is new again. The items are written before the cursor moves.
+ * A file that went is forgotten, so one put back is new again. The items are written before the cursor moves. A file
+ * that fails to attach is left for the next look and the rest go on; the first such failure is thrown after them, with
+ * the code `attach`.
  */
-export async function look(spec: CheckedFolder, api: SourceApi, state: FolderState, now: () => number = Date.now): Promise<{ written: number; baseline: boolean } | null> {
+export async function look(spec: CheckedFolder, api: SourceApi, state: FolderState, now: () => number = Date.now, most = FILES_MAX): Promise<{ written: number; baseline: boolean } | null> {
   if (api.signal.aborted) return null
-  const files = await scan(spec)
+  const files = await scan(spec, most)
   const print = printOf(spec)
   const before = (await api.cursor.get()) as Cursor | null
   const keep = async (kept: Record<string, [number, number]>) => {
@@ -176,7 +198,7 @@ export async function look(spec: CheckedFolder, api: SourceApi, state: FolderSta
   const valid = before !== null && typeof before === 'object' && before.files !== null && typeof before.files === 'object'
   if (!valid || before.dir !== spec.dir || before.print !== print) {
     state.pending.clear()
-    await keep(Object.fromEntries(files))
+    await keep(Object.fromEntries([...files].map(([path, found]) => [path, [found.size, found.mtime]])))
     api.log(`first look: ${files.size} file${files.size === 1 ? '' : 's'} in ${spec.dir} seen, none written. A file that appears or changes from now on is.`)
     return { written: 0, baseline: true }
   }
@@ -184,7 +206,7 @@ export async function look(spec: CheckedFolder, api: SourceApi, state: FolderSta
   const next: Record<string, [number, number]> = Object.create(null) as Record<string, [number, number]>
   const ready: string[] = []
   const at = now()
-  for (const [path, [size, mtime]] of files) {
+  for (const [path, { size, mtime }] of files) {
     const was = Object.hasOwn(before.files, path) ? before.files[path] : undefined
     if (was) next[path] = was
     if (was && was[0] === size && was[1] === mtime) {
@@ -196,43 +218,55 @@ export async function look(spec: CheckedFolder, api: SourceApi, state: FolderSta
     if (at - seen.since >= spec.settle) ready.push(path)
   }
   for (const path of state.pending.keys()) if (!files.has(path)) state.pending.delete(path)
-  ready.sort((a, b) => files.get(a)![1] - files.get(b)![1] || (a < b ? -1 : 1))
+  ready.sort((a, b) => files.get(a)!.mtime - files.get(b)!.mtime || (a < b ? -1 : 1))
   let written = 0
+  let failure: unknown = null
   try {
     for (const path of ready) {
       if (api.signal.aborted) break
-      const [size, mtime] = files.get(path)!
-      const lines = [`${next[path] ? 'Changed' : 'New'}: ${sized(size)}, in ${spec.dir}.`]
+      const found = files.get(path)!
+      const lines = [`${next[path] ? 'Changed' : 'New'}: ${sized(found.size)}.`]
       let file: SourceItem['file']
-      if (spec.attach) {
-        const name = path.slice(path.lastIndexOf('/') + 1)
-        const problem = fileNameProblem(name)
-        if (size > FILE_MAX) lines.push(`Not attached: it is over the board's 25 MB for one file.`)
-        else if (problem) lines.push(`Not attached: ${problem}`)
-        else {
-          const data = await settledBytes(spec, path, size, mtime)
-          if (data === null) {
-            // It changed since the look: it settles again before it is written.
-            state.pending.delete(path)
-            continue
-          }
-          file = { name, data }
-        }
-      }
-      const item: SourceItem = { key: JSON.stringify([spec.dir, path, size, mtime]), title: titled(path), body: lines.join('\n'), ...(file ? { file } : {}) }
       try {
-        if ((await api.emit(item)).id !== null) written += 1
+        if (spec.attach) {
+          const name = path.slice(path.lastIndexOf('/') + 1)
+          const problem = fileNameProblem(name)
+          if (found.size > FILE_MAX) lines.push(`Not attached: it is over the board's 25 MB for one file.`)
+          else if (problem) lines.push(`Not attached: ${problem}`)
+          else {
+            const data = await settledBytes(spec, path, found)
+            if (data === 'changed') {
+              // It changed since the look: it settles again before it is written.
+              state.pending.delete(path)
+              continue
+            }
+            if (data === 'foreign') {
+              lines.push("Not attached: what opened at its path wasn't the file the look found in the folder.")
+              failure ??= failed('attach', `${titled(path)} wasn't attached: what opened at its path wasn't the file the look found in ${spec.dir}`)
+            } else file = { name, data }
+          }
+        }
+        const item: SourceItem = { key: JSON.stringify([spec.dir, path, found.size, found.mtime]), title: titled(path), body: lines.join('\n'), ...(file ? { file } : {}) }
+        try {
+          if ((await api.emit(item)).id !== null) written += 1
+        } catch (error) {
+          if (!(error instanceof Failure) || error.reason !== 'invalid_item') throw error
+          api.log(`skipped ${titled(path)}: ${error.message}`)
+        }
       } catch (error) {
-        if (!(error instanceof Failure) || error.reason !== 'invalid_item') throw error
-        api.log(`skipped ${titled(path)}: ${error.message}`)
+        // A file that won't attach waits for the next look; the files after it go on.
+        if ((error as { code?: unknown }).code !== 'attach') throw error
+        failure ??= error
+        continue
       }
-      next[path] = [size, mtime]
+      next[path] = [found.size, found.mtime]
       state.pending.delete(path)
     }
   } finally {
     // What was written stays written however the rest went: a file that failed is not in it, and is tried again.
     await keep(next)
   }
+  if (failure !== null) throw failure
   return { written, baseline: false }
 }
 

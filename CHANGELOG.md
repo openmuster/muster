@@ -157,8 +157,10 @@ versions are affected.
   `attach: true` puts the file on the board with its item, up to 25 MB; a
   bigger one is written without it, and its body says so. A look fails
   with `dir` for a folder that isn't there or can't be read, `size` past
-  10,000 files, and `attach` for a file the board wouldn't store, which is
-  tried again at the next look.
+  10,000 files, and `attach` for a file it can't read or the board wouldn't
+  store, which is tried again at the next look. A file attached must be the
+  one the look found, still inside `dir`: one swapped for a link, or under a
+  folder swapped for one, is written without its bytes.
 - An item a source emits may carry a file, `file: { name, data, type? }`,
   stored on the board as the source and attached to what it writes.
 
