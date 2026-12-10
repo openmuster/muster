@@ -44,21 +44,45 @@ function quietly(ctx: Context, write: (now: Date) => void): boolean {
 const unnoted = (caller: Caller) => caller.principal === 'board'
 
 /**
- * Notes that `caller` called the board, when its last note is `HEARD_EVERY` old or more. The note is read first, and
- * written only then, so most calls write nothing. Never throws: see `quietly`.
+ * Notes that `caller` called the board, when its last note is `HEARD_EVERY` old or more, and what client it says it
+ * is (`caller.client`) whenever that differs from the last claim noted. The latest claim replaces the one before; a
+ * call that claims nothing leaves it as it was. The note is read first, and written only then, so most calls write
+ * nothing. Never throws: see `quietly`.
+ *
+ * The claim is the caller's own word. Nothing reads it but `actors()`: it decides no permission, claim, route or limit.
  */
 export function heard(ctx: Context, caller: Caller): void {
   if (unnoted(caller)) return
+  const claim = caller.client ?? null
   try {
-    const row = ctx.db.raw.prepare('select at from presence where principal = ? and profile = ?').get(caller.principal, caller.profile ?? '') as { at: string } | undefined
+    const row = ctx.db.raw.prepare('select at, client, client_source from presence where principal = ? and profile = ?').get(caller.principal, caller.profile ?? '') as
+      | { at: string; client: string | null; client_source: string | null }
+      | undefined
     if (row) {
       const age = ctx.now().getTime() - Date.parse(row.at)
-      if (age >= 0 && age < HEARD_EVERY) return
+      const sameClaim = claim === null || (row.client === claim.name && row.client_source === claim.source)
+      if (age >= 0 && age < HEARD_EVERY && sameClaim) return
+      if (claim !== null && sameClaim) return void noteAt(ctx, caller)
     }
   } catch {
     // Unread, so written below; that write is as quiet.
   }
+  if (claim === null) return void noteAt(ctx, caller)
   quietly(ctx, (now) => {
+    const at = now.toISOString()
+    ctx.db.raw
+      .prepare(
+        `insert into presence (principal, profile, at, client, client_source, client_at) values (?, ?, ?, ?, ?, ?)
+         on conflict (principal, profile) do update set at = excluded.at, client = excluded.client, client_source = excluded.client_source,
+           client_at = case when presence.client is excluded.client and presence.client_source is excluded.client_source then presence.client_at else excluded.client_at end`,
+      )
+      .run(caller.principal, caller.profile ?? '', at, claim.name, claim.source, at)
+  })
+}
+
+/** Notes only when `caller` called: its claim, if any, stays as it was. */
+function noteAt(ctx: Context, caller: Caller): boolean {
+  return quietly(ctx, (now) => {
     ctx.db.raw
       .prepare('insert into presence (principal, profile, at) values (?, ?, ?) on conflict (principal, profile) do update set at = excluded.at')
       .run(caller.principal, caller.profile ?? '', now.toISOString())

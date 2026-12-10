@@ -484,7 +484,7 @@ describe('cli', () => {
       '       [--after <cursor>] [--before <cursor>] [--limit n] [--label k=v]...',
       '       [--text <words>] [--mentions <who>] [--cursor <name>]',
       '',
-      'global: [--as <profile>] [--board <name>] [--dir <path>] [--url <board url>] [--json]',
+      'global: [--as <profile>] [--board <name>] [--dir <path>] [--url <board url>] [--client <name>] [--json]',
       'mu help --all lists every command.',
     ])
     expect((await cli(dir, ['help', 'read'])).stdout).toBe(read.stdout)

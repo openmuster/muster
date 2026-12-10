@@ -11,6 +11,7 @@ import * as deliveries from '../core/deliveries.ts'
 import * as files from '../core/files.ts'
 import type { FileStore } from '../store/files.ts'
 import * as leases from '../core/leases.ts'
+import * as makers from '../core/makers.ts'
 import * as messages from '../core/messages.ts'
 import * as presence from '../core/presence.ts'
 import * as reads from '../core/reads.ts'
@@ -298,6 +299,7 @@ export function file(options: FileOptions = {}): Backend {
       const c = ctx()
       return reads.actors(c, narrowed(c, caller))
     },
+    actorMaker: op(makers.confirmMaker),
     presence: async (caller, request) => presence.presence(ctx(), caller, request),
     head: async () => reads.head(ctx()),
     cursorGet: async (caller, name) => reads.cursorGet(ctx(), caller, name),

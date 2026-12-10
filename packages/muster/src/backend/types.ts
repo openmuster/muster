@@ -5,6 +5,7 @@ import type { JoinRecord, Joins } from '../serve/joins.ts'
 import type * as deliveries from '../core/deliveries.ts'
 import type * as files from '../core/files.ts'
 import type * as leases from '../core/leases.ts'
+import type * as makers from '../core/makers.ts'
 import type * as messages from '../core/messages.ts'
 import type * as presence from '../core/presence.ts'
 import type * as reads from '../core/reads.ts'
@@ -111,6 +112,8 @@ export type Backend = {
   channels: Read<typeof reads.channels>
   search: Op<typeof reads.search>
   actors(caller: Caller): Promise<ReturnType<typeof reads.actors>>
+  /** Confirms an actor's maker, or clears it with null: the board's owner only. Recorded, never acted on. */
+  actorMaker: Op<typeof makers.confirmMaker>
   /**
    * Says the caller has a wait open for the next `waiting` seconds, or that it closed (null): what `actors()` reads as
    * `waiting`. `mu wait` says both. A board notes every other call by itself, as `seen`.

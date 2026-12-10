@@ -35,7 +35,46 @@ export type Caller = {
    * what the caller writes, as `data.run`, and sync holds such writes once the task's thread held untrusted text.
    */
   run?: RunMark
+  /**
+   * What the caller says it is (`client`): a name it gave itself, or one `mu` read from its agent's
+   * environment. Never checked, and never used for permissions, claims, routing or limits: the board only
+   * notes it beside the caller's presence, for `actors()` to show. See `clientClaim`.
+   */
+  client?: ClientClaim
 }
+
+/**
+ * A client a caller claims to be, such as `claude-code`, and where the claim came from: `flag`, given outright
+ * (`--client`, `MUSTER_CLIENT`, or `client` in code), or `env`, read by `mu` from a variable its agent sets.
+ * Self-declared: muster records it and acts on nothing it says.
+ */
+export type ClientClaim = { name: string; source: 'env' | 'flag' }
+
+/** The longest client name the board keeps: a longer one is cut to this many characters. */
+export const CLIENT_MAX = 64
+
+/**
+ * A claimed client's name as the board keeps it: trimmed, cut to `CLIENT_MAX` characters, and only printable
+ * ASCII, so it can travel in a header and print in a terminal. Null for anything else, or nothing.
+ */
+export function clientName(value: unknown): string | null {
+  if (typeof value !== 'string') return null
+  const trimmed = value.trim()
+  if (trimmed.length === 0 || !/^[\x20-\x7e]+$/.test(trimmed)) return null
+  return trimmed.slice(0, CLIENT_MAX).trimEnd()
+}
+
+/** A whole client claim when `name` is a client's name and `source` one of the two; else null. */
+export function clientClaim(name: unknown, source: unknown): ClientClaim | null {
+  const kept = clientName(name)
+  return kept !== null && (source === 'env' || source === 'flag') ? { name: kept, source } : null
+}
+
+/**
+ * The maker the board's owner confirmed for an actor: a short lowercase name such as `claude` or `codex`.
+ * muster keeps no list of makers: a client reading it decides what each name looks like.
+ */
+export const MAKER = /^[a-z0-9][a-z0-9._-]{0,31}$/
 
 /** The run a token was made for, as the board stamps it on what that token writes (`data.run`). */
 export type RunMark = { task: number; epoch: number }

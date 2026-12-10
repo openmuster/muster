@@ -203,6 +203,18 @@ export function apply(db: Db, event: BoardEvent) {
       raw.prepare('delete from sync_holds where key = ? and seq = ?').get(data.key, data.seq)
       break
 
+    case 'actor.maker': {
+      // The board's owner confirmed an actor's maker, or cleared it (null) back to what the actor claims.
+      if (typeof data.principal !== 'string') break
+      const profile = typeof data.profile === 'string' ? data.profile : ''
+      if (typeof data.maker === 'string') {
+        raw
+          .prepare('insert into actor_makers (principal, profile, maker, confirmed_by, at) values (?, ?, ?, ?, ?) on conflict (principal, profile) do update set maker = excluded.maker, confirmed_by = excluded.confirmed_by, at = excluded.at')
+          .get(data.principal, profile, data.maker, actorId(event.by), event.at)
+      } else raw.prepare('delete from actor_makers where principal = ? and profile = ?').get(data.principal, profile)
+      break
+    }
+
     case 'budget.set':
       if (data.usd === null) raw.prepare('delete from budgets where channel = ?').get(data.channel)
       else raw.prepare('insert into budgets (channel, usd) values (?, ?) on conflict (channel) do update set usd = excluded.usd').get(data.channel, data.usd)
