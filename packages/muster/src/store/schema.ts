@@ -593,6 +593,29 @@ create table if not exists presence (
       if (!columns.includes('claim_alive')) raw.exec('alter table tasks add column claim_alive integer')
     },
   },
+  {
+    // Who an actor says it is, and the maker its board's owner confirmed. The claim (`client`, where it came from as
+    // `client_source`, and when it was last set to that as `client_at`) is noted with presence: bookkeeping, not in
+    // the log. The confirmation is the owner's decision, so it is an event, `actor.maker`, folded into `actor_makers`.
+    // Neither is used for permissions, claims, routing or limits.
+    version: 21,
+    up: (raw) => {
+      const columns = (raw.prepare('pragma table_info(presence)').all() as { name: string }[]).map((column) => column.name)
+      if (!columns.includes('client')) raw.exec('alter table presence add column client text')
+      if (!columns.includes('client_source')) raw.exec('alter table presence add column client_source text')
+      if (!columns.includes('client_at')) raw.exec('alter table presence add column client_at text')
+      raw.exec(`
+create table if not exists actor_makers (
+  principal text not null,
+  profile text not null default '',
+  maker text not null,
+  confirmed_by text not null,
+  at text not null,
+  primary key (principal, profile)
+) without rowid;
+`)
+    },
+  },
 ]
 
 /** The version of the tables this muster uses: the last step's. A file with a newer one is refused. */
@@ -661,4 +684,4 @@ export async function settle(path: string, sleep: (ms: number) => Promise<void>,
 }
 
 /** The tables a fold of the log rebuilds, and a checkpoint keeps, for the fold test and for repair. */
-export const DERIVED_TABLES = ['channels', 'messages', 'actors', 'idempotency', 'tasks', 'needs', 'schedules', 'slots', 'links', 'schemas', 'budgets', 'task_holds', 'actor_channels', 'label_times', 'sync_holds'] as const
+export const DERIVED_TABLES = ['channels', 'messages', 'actors', 'idempotency', 'tasks', 'needs', 'schedules', 'slots', 'links', 'schemas', 'budgets', 'task_holds', 'actor_channels', 'label_times', 'sync_holds', 'actor_makers'] as const

@@ -346,8 +346,8 @@ async function dispatch(name: string, command: (typeof commands)[string], parsed
       team = board({ backend: http({ url, token: '', insecure: false }), as: null })
     } else {
       // `mu connect --url` is where the agent reaches the board, not the board this command opens: on the board's
-      // own machine that is the file, served by a mu serve the agent reaches at that URL.
-      const { url: _given, ...opening } = parsed.flags
+      // own machine that is the file, served by a mu serve the agent reaches at that URL. Its --client is the agent's too.
+      const { url: _given, client: _agents, ...opening } = parsed.flags
       team = openBoard(whereOf(name === 'connect' ? opening : parsed.flags, io.env))
     }
     const go = async () => {

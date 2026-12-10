@@ -4,9 +4,10 @@ import { describe, expect, it } from 'vitest'
 
 // AGENTS.md, "No favourite agent": the core reads no agent-specific environment variables. The places
 // that may name them are the adapter that says what each agent CLI needs passed through to it, and the
-// one that calls a model for the features an operator turns on (`mu judge`).
+// one that calls a model for the features an operator turns on (`mu judge`), and the one that reads which client a
+// `mu` call runs under from the variable that client documents (a claim the board records and never acts on).
 const SRC = join(import.meta.dirname, '..', 'src')
-const ADAPTERS = new Set(['runner/agents.ts', 'llm/anthropic.ts'])
+const ADAPTERS = new Set(['runner/agents.ts', 'llm/anthropic.ts', 'config/clients.ts'])
 // A constant that merely starts like a variable's name: the Claude Code version the sandbox settings need, never read from the environment.
 const NOT_VARIABLES = new Set(['CLAUDE_FLOOR'])
 const AGENT_VARIABLE = /\b(?:(?:CLAUDE|ANTHROPIC|CODEX|OPENAI|GEMINI|CURSOR|AIDER|COPILOT)_[A-Z0-9_]+|CLAUDECODE)\b/g

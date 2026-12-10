@@ -332,18 +332,54 @@ export function channels(ctx: Context, caller: Caller, request: { under?: string
   return { channels: rows.filter((row) => allowed(caller, row.path, 'read') && (!scope || inScope(row.path, scope))) }
 }
 
+/** What an actor says it is, as its last call claimed: see `heard`. Never checked, and never acted on. */
+export type ActorClient = { name: string; source: 'env' | 'flag'; at: string }
+
+/** The maker the board's owner confirmed for an actor, who confirmed it, and when. */
+export type ActorMaker = { value: string; confirmedBy: string; at: string }
+
+/** One actor, as `actors()` lists it. */
+export type ActorListing = {
+  id: string
+  handle: string
+  principal: string
+  profile: string | null
+  kind: ActorKind
+  seen: string | null
+  waiting: boolean
+  /** What it says it is, or null when it never said. Self-declared: muster checks nothing and acts on nothing it says. */
+  client: ActorClient | null
+  /** What the board's owner confirmed it is (`mu actors confirm`), or null. It wins over `client` for anyone who reads both. */
+  maker: ActorMaker | null
+}
+
 /**
  * Who has written on the board, with the handle people mention them by, whether each is a person or an agent (`kind`, see `actorKind`), when each last called the board (`seen`, at
- * most 15 seconds behind, see `presence.ts`; null if never since presence was kept) and whether it has a wait open now (`waiting`).
+ * most 15 seconds behind, see `presence.ts`; null if never since presence was kept) and whether it has a wait open now (`waiting`). And who each says it is (`client`, its own
+ * claim) and the maker the board's owner confirmed (`maker`): neither decides anything on the board.
  */
-export function actors(ctx: Context, caller?: Caller): { actors: { id: string; handle: string; principal: string; profile: string | null; kind: ActorKind; seen: string | null; waiting: boolean }[] } {
+export function actors(ctx: Context, caller?: Caller): { actors: ActorListing[] } {
   const rows = ctx.db.raw
     .prepare(
-      `select a.principal as principal, a.profile as profile, a.handle as handle, p.at as seen, p.waiting_until as until
+      `select a.principal as principal, a.profile as profile, a.handle as handle, p.at as seen, p.waiting_until as until,
+         p.client as client, p.client_source as client_source, p.client_at as client_at, m.maker as maker, m.confirmed_by as confirmed_by, m.at as maker_at
        from actors a left join presence p on p.principal = a.principal and p.profile = a.profile
+       left join actor_makers m on m.principal = a.principal and m.profile = a.profile
        where a.principal != 'board' order by a.principal, a.profile`,
     )
-    .all() as { principal: string; profile: string; handle: string; seen: string | null; until: number | null }[]
+    .all() as {
+    principal: string
+    profile: string
+    handle: string
+    seen: string | null
+    until: number | null
+    client: string | null
+    client_source: string | null
+    client_at: string | null
+    maker: string | null
+    confirmed_by: string | null
+    maker_at: string | null
+  }[]
   const now = ctx.now().getTime()
   // A token held to some channels sees only who wrote in them: a name is a fact about a channel too.
   const visible = (row: { principal: string; profile: string }) => {
@@ -360,6 +396,8 @@ export function actors(ctx: Context, caller?: Caller): { actors: { id: string; h
       kind: actorKind({ principal: row.principal, profile: row.profile || null }),
       seen: row.seen,
       waiting: row.until !== null && row.until > now,
+      client: row.client !== null && (row.client_source === 'env' || row.client_source === 'flag') ? { name: row.client, source: row.client_source, at: row.client_at ?? row.seen ?? '' } : null,
+      maker: row.maker !== null ? { value: row.maker, confirmedBy: row.confirmed_by ?? '', at: row.maker_at ?? '' } : null,
     })),
   }
 }

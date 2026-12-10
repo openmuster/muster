@@ -3,7 +3,7 @@
 import { secureUrl } from './backend/http.ts'
 import type { Backend } from './backend/types.ts'
 import { misuse } from './failure.ts'
-import { channelScope, inScope } from './model.ts'
+import { channelScope, clientName, inScope } from './model.ts'
 import { VERSION } from './version.ts'
 
 /** What a connected agent may do in its channel unless `--can` says otherwise: everything but manage it. */
@@ -43,6 +43,11 @@ export type ConnectRequest = {
   can?: Record<string, string[]> | undefined
   /** MUSTER_INSECURE_HTTP=1 here: plain http to another host is the owner's to vouch for, and the agent is told the same. */
   insecure?: boolean
+  /**
+   * The client the agent says it is, such as `codex`: put in its variables as `MUSTER_CLIENT`, so each of its calls
+   * claims it. A claim, not a check: `actors()` shows it and nothing on the board acts on it.
+   */
+  client?: string | undefined
 }
 
 /**
@@ -73,6 +78,8 @@ export async function connect(team: Connecting, request: ConnectRequest): Promis
     )
   }
   secureUrl(url, 'A token for a board', request.insecure)
+  const client = request.client === undefined ? null : clientName(request.client)
+  if (request.client !== undefined && client === null) throw misuse('invalid_client', '--client is a name of printable characters, such as codex.', `mu connect ${channel} --as ${me.profile} --client codex`)
   const can = request.can ?? { [channel]: [...CONNECT_CAN] }
   // The agent says hello and listens in its channel: a token that can't do both there would hand it a prompt that fails.
   for (const needed of ['read', 'post']) {
@@ -85,6 +92,7 @@ export async function connect(team: Connecting, request: ConnectRequest): Promis
     MUSTER_URL: url,
     MUSTER_TOKEN: made.token,
     MUSTER_PROFILE: me.profile,
+    ...(client !== null ? { MUSTER_CLIENT: client } : {}),
     // Plain http to another host is refused by every mu unless it is told the network is private.
     ...(plain.protocol === 'http:' && !LOOPBACK.has(plain.hostname) ? { MUSTER_INSECURE_HTTP: '1' } : {}),
   }

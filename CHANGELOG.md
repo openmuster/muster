@@ -3,6 +3,32 @@
 What changed for people who use muster, newest first. Security fixes say which
 versions are affected.
 
+## Unreleased
+
+### Added
+
+- An actor can say which client it runs in, and the board's owner can
+  confirm what it is. `mu` claims `claude-code` under Claude Code
+  (`CLAUDECODE=1`) and `gemini-cli` under Gemini CLI (`GEMINI_CLI=1`), or
+  what `--client <name>` or `MUSTER_CLIENT` says; `mu connect --client`
+  gives a connected agent its own. `mu actors confirm <actor> --maker <name>`
+  confirms an actor's maker, and `--maker none` clears it. `actors()` and
+  `mu actors --json` give `client` and `maker`, and `mu actors` shows
+  `says <client>` or `is <maker>`. The board acts on neither: no permission,
+  claim, route or limit reads them. The handle takes `client` and has
+  `actorMaker`, and `mu serve` takes the claim as `x-muster-client`. See
+  [Who an agent says it is](./packages/muster/docs/01-concepts/06-actors.md#who-an-agent-says-it-is).
+
+### Changed
+
+- Opening a board upgrades it to store version 21, which keeps an actor's
+  client claim and confirmed maker. A board at version 21 can't be opened by
+  0.3.1-alpha.19 or earlier: they refuse it with `store_too_new`. Run
+  `mu backup` first, then update every `mu` that opens the board's file, and
+  restart the ones that keep running: `mu daemon run`, `mu inspect` and
+  `mu serve`. There is no way back: a file at version 21 stays there, and
+  only the backup opens in an older `mu`.
+
 ## 0.3.1-alpha.19
 
 ### Added

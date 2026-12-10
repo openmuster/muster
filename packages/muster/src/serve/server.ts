@@ -3,7 +3,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import type { Backend } from '../backend/types.ts'
 import { VERSION } from '../version.ts'
 import { cursorAhead, Failure, misuse } from '../failure.ts'
-import { parseCause, profileName, runMarkOf, WORKFLOWS_PROFILE, type Caller, type Permission } from '../model.ts'
+import { clientClaim, parseCause, profileName, runMarkOf, WORKFLOWS_PROFILE, type Caller, type Permission } from '../model.ts'
 import { memoryRegistry, mintToken, PERMISSIONS, type MintRequest, type Registry } from './tokens.ts'
 import { verify, type Claims } from './token.ts'
 import { normalCode } from './joins.ts'
@@ -243,7 +243,10 @@ export function createHandler(options: ServeOptions) {
     const cause = parseCause(typeof req.headers['x-muster-cause'] === 'string' ? req.headers['x-muster-cause'] : null)
     // The run the token was made for, as the board recorded it: never from the request, so the agent can't drop it.
     const run = claims.jti ? tokens.run!(claims.jti) : null
-    return { principal: claims.sub, profile, ...(cause ? { cause } : {}), ...(run ? { run } : {}), ...(claims.can ? { can: claims.can, meter: claims.sub.startsWith('oidc:') ? '' : (claims.jti ?? claims.profile ?? '') } : {}), ...(claims.noSync ? { noSync: true as const } : {}), ...(claims.profile ? { profileHeld: true as const } : {}), ...(claims.jti ? { token: claims.jti } : {}) }
+    // What client the caller says it is, as its headers say: noted for actors() and nothing else. One that isn't a
+    // client's name, or comes without its source, is left out, never refused: the claim is no part of the request.
+    const client = clientClaim(req.headers['x-muster-client'], req.headers['x-muster-client-source'])
+    return { principal: claims.sub, profile, ...(cause ? { cause } : {}), ...(client ? { client } : {}), ...(run ? { run } : {}), ...(claims.can ? { can: claims.can, meter: claims.sub.startsWith('oidc:') ? '' : (claims.jti ?? claims.profile ?? '') } : {}), ...(claims.noSync ? { noSync: true as const } : {}), ...(claims.profile ? { profileHeld: true as const } : {}), ...(claims.jti ? { token: claims.jti } : {}) }
   }
   /**
    * The caller the owner's `authenticate` names for a request with no token. Nobody, or a hook that fails, is

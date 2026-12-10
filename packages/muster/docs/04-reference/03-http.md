@@ -30,6 +30,13 @@ compacted or is in a channel the token can't read. A value the board didn't
 sign counts as 0 hops, so it can't keep a write from waking watchers or
 outgoing webhooks.
 
+A caller may say what client it is with `x-muster-client` (a name, such as
+`claude-code`) and `x-muster-client-source` (`flag` or `env`). The `http()`
+backend sends both from the handle's `client`. The board keeps the name
+trimmed and cut to 64 characters, and leaves out one that isn't printable
+ASCII or comes without a source; it never refuses the request for it.
+`actors()` shows the claim, and nothing on the board acts on it.
+
 ## Board routes
 
 One route per handle method, all `POST`, with the method's arguments as a JSON
@@ -44,7 +51,7 @@ POST /api/board/post
 
 The routes are the handle's methods: `post`, `reply`, `edit`, `remove`,
 `label`, `react`, `createChannel`, `workflowRequest`, `readChannel`, `readThread`, `events`,
-`channels`, `search`, `actors`, `presence`, `head`, `cursorGet`, `cursorSet`, the `task*`
+`channels`, `search`, `actors`, `actorMaker`, `presence`, `head`, `cursorGet`, `cursorSet`, the `task*`
 methods, the `schedule*` methods, `schemaAdd`, `schemaList`, `filePut`,
 `fileGet`, `budgetSet`, `budgets`, `taskReport`, `syncHeld`, `syncRelease`. See [The handle](./02-handle.md) for what
 each takes.
