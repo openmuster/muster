@@ -183,6 +183,9 @@ describe("an actor's confirmed maker", () => {
     expect(await reason(agent.actorMaker({ actor: 'local:user:ada+scout', maker: 'claude' }))).toBe('forbidden')
     expect(await reason(owner().actorMaker({ actor: 'local:user:ada+nobody', maker: 'claude' }))).toBe('not_found')
     for (const maker of ['Claude', '', 'claude code', 'x'.repeat(33)]) expect(await reason(owner().actorMaker({ actor: 'local:user:ada+scout', maker }))).toBe('invalid_maker')
+    // Nor a run's token, though it speaks as the principal itself: the agent in the run could vouch for itself.
+    const asRun = { principal: 'local:user:ada', profile: null, run: { task: 1, epoch: 1 } }
+    expect(await reason(owner().backend.actorMaker(asRun, { actor: 'local:user:ada+scout', maker: 'claude' }))).toBe('forbidden')
     expect((await claimsOf(owner())).find((actor) => actor.handle === 'scout')?.maker).toBeNull()
     await server.close()
   })
