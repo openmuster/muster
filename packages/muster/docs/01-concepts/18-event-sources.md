@@ -172,4 +172,4 @@ writes `source.recovered`. The failure's own words go to the host's log and to
 `mu sources`, never into the board's log. A watcher tailing the channel gets
 all three; see the [events reference](../04-reference/04-events.md).
 `mu doctor` names a source that is failing, a program that isn't on `PATH`,
-and a name in an exec source's `env` that isn't set.
+and a name in a source's `env` that isn't set.

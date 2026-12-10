@@ -437,6 +437,11 @@ const sources: Check = async (context) => {
   const wrong: string[] = []
   const fixes: string[] = []
   for (const source of declared) {
+    const passed = (source.page?.env ?? []).filter((name) => !context.env[name])
+    if (passed.length) {
+      wrong.push(`source ${source.name} passes ${passed.join(', ')}, not set here`)
+      fixes.push(`export ${passed.map((name) => `${name}=<value>`).join(' ')} where the daemon runs`)
+    }
     if (!source.exec) continue
     const program = source.exec.run[0]!
     const here = isAbsolute(program) ? (existsSync(program) ? program : null) : program.includes('/') || program.includes('\\') ? program : onPath(program, context.env)
