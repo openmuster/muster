@@ -156,8 +156,7 @@ export async function look(spec: CheckedExec, api: SourceApi): Promise<{ written
       if (seen.has(key)) continue
       seen.add(key)
       try {
-        await api.emit(item)
-        written += 1
+        if ((await api.emit(item)).id !== null) written += 1
       } catch (error) {
         if (!(error instanceof Failure) || error.reason !== 'invalid_item') throw error
         api.log(`skipped a line: ${error.message}`)

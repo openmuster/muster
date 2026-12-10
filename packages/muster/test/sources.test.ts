@@ -56,7 +56,7 @@ describe('event sources in the board module', () => {
 
   it('are declared on the handle without their code: name, kind, channel, what they make and for whom', () => {
     const team = board({ memory: true, sources: { scans: source.custom({ to: { channel: 'finance/inbox', creates: 'task', for: 'finance' }, on: 'mac-mini', start: () => {} }) } })
-    expect(team.sources).toEqual([{ name: 'scans', kind: 'custom', channel: 'finance/inbox', creates: 'task', ready: false, for: 'finance', on: 'mac-mini' }])
+    expect(team.sources).toEqual([{ name: 'scans', kind: 'custom', channel: 'finance/inbox', creates: 'task', ready: false, for: 'finance', on: 'mac-mini', perMinute: 60 }])
     expect(Object.isFrozen(team.sources[0])).toBe(true)
   })
 })
@@ -150,7 +150,7 @@ describe('running sources', () => {
     const host = team.start({ log: (line) => lines.push(line) })
     await vi.waitFor(() => expect(api()).not.toBeNull(), { timeout: 5000 })
     const { id } = await api()!.emit({ key: 'v1', title: 'v1 is out' })
-    expect((await team.readThread({ id })).message.by.principal).toBe('source:releases')
+    expect((await team.readThread({ id: id! })).message.by.principal).toBe('source:releases')
     expect(await team.backend.leases!.holder('source:releases')).not.toBeNull()
     host.stop()
     await host.done
@@ -189,7 +189,7 @@ describe('running sources', () => {
     const lines: string[] = []
     let quick = true
     const flaky: CheckedSource = {
-      name: 'flaky', kind: 'custom', channel: 'ops/feed', creates: 'message', ready: false, for: null, on: null,
+      name: 'flaky', kind: 'custom', channel: 'ops/feed', creates: 'message', ready: false, for: null, on: null, perMinute: 60,
       start: async () => {
         if (!quick) await new Promise((resolve) => setTimeout(resolve, 400))
         throw new Error('ended')
@@ -223,7 +223,7 @@ describe('running sources', () => {
     const team = boardAt({})
     await team.post({ channel: 'general', text: 'board exists' })
     const runs: string[] = []
-    const make = (who: string): CheckedSource => ({ name: 'feed', kind: 'custom', channel: 'ops/feed', creates: 'message', ready: false, for: null, on: null, start: () => void runs.push(who) })
+    const make = (who: string): CheckedSource => ({ name: 'feed', kind: 'custom', channel: 'ops/feed', creates: 'message', ready: false, for: null, on: null, perMinute: 60, start: () => void runs.push(who) })
     const lease = { ttl: 2000, every: 100, wait: 50 }
     const a = stopFor()
     const b = stopFor()
