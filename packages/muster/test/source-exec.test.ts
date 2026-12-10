@@ -4,7 +4,7 @@ import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import { board, source } from '../src/index.ts'
-import { look, OUTPUT_MAX } from '../src/sources/exec.ts'
+import { follow, look, OUTPUT_MAX } from '../src/sources/exec.ts'
 import { sourceApi } from '../src/sources/host.ts'
 import type { CheckedExec, CheckedSource } from '../src/sources/source.ts'
 import { tempDir } from './helpers.ts'
@@ -32,7 +32,7 @@ function setup(more: { creates?: 'task' } = {}) {
   const open = () => board({ dir: join(dir, 'board'), principal: 'local:user:ada' })
   let team = open()
   const lines: string[] = []
-  const spec = (run: string[] = [process.execPath, script, file], timeout = 10_000): CheckedExec => ({ name: 'feed', run, every: 1000, timeout, env: [] })
+  const spec = (run: string[] = [process.execPath, script, file], timeout = 10_000): CheckedExec => ({ name: 'feed', run, follow: false, every: 1000, timeout, env: [] })
   const checked: CheckedSource = { name: 'feed', kind: 'exec', channel: 'ops/feed', creates: more.creates ?? 'message', ready: false, for: null, on: null, start: () => {} }
   const once = async (run?: string[], timeout?: number, signal = new AbortController().signal) => look(spec(run, timeout), sourceApi(team, checked, signal, (line) => lines.push(line)))
   const texts = async () => (await team.readChannel({ channel: 'ops/feed' })).threads.map((thread) => thread.message.text).reverse()
@@ -206,6 +206,123 @@ describe('an exec source the host runs', () => {
     expect([message.by.principal, message.untrusted]).toEqual(['source:feed', { via: 'source', source: 'feed' }])
     host.stop()
     await host.done
+    team.close()
+  })
+})
+
+/**
+ * A followed command: writes its pid beside the file, then prints what is added to the file as it comes, until a
+ * line `END <code>` makes it exit with that code.
+ */
+const TAIL = `
+const { readFileSync, writeFileSync } = require('node:fs')
+const file = process.argv[2]
+writeFileSync(file + '.pid', String(process.pid))
+let at = 0
+setInterval(() => {
+  const text = readFileSync(file, 'utf8')
+  const fresh = text.slice(at)
+  at = text.length
+  const end = /^END (\\d+)$/m.exec(fresh)
+  if (!end) return process.stdout.write(fresh)
+  process.stdout.write(fresh.slice(0, end.index))
+  process.stderr.write('told to end\\n')
+  process.stdout.end(() => process.exit(Number(end[1])))
+}, 20)
+`
+
+function following() {
+  const dir = tempDir()
+  const script = join(dir, 'tail.cjs')
+  writeFileSync(script, TAIL)
+  const file = join(dir, 'events.txt')
+  writeFileSync(file, '')
+  const team = board({ dir: join(dir, 'board'), principal: 'local:user:ada' })
+  const lines: string[] = []
+  const spec: CheckedExec = { name: 'feed', run: [process.execPath, script, file], follow: true, every: 0, timeout: 0, env: [] }
+  const checked: CheckedSource = { name: 'feed', kind: 'exec', channel: 'ops/feed', creates: 'message', ready: false, for: null, on: null, start: () => {} }
+  const stop = new AbortController()
+  const api = sourceApi(team, checked, stop.signal, (line) => lines.push(line))
+  const texts = async () => (await team.readChannel({ channel: 'ops/feed' })).threads.map((thread) => thread.message.text).reverse()
+  const pid = () => Number(readFileSync(`${file}.pid`, 'utf8'))
+  return { dir, script, file, team, lines, spec, api, stop, texts, pid }
+}
+
+describe('source.exec with follow: true', () => {
+  it('is checked: no "every" or "timeout" beside it, and "every" is needed without it', () => {
+    const make = (options: Record<string, unknown>) => () => board({ memory: true, sources: { feed: source.exec({ to: { channel: 'ops/feed' }, run: ['kubectl', 'get', 'events', '-w'], ...options } as never) } })
+    expect(make({ follow: true, every: '5m' })).toThrow(/"every" and "timeout" are for a command run every so often/)
+    expect(make({ follow: true, timeout: '5m' })).toThrow(/"every" and "timeout" are for a command run every so often/)
+    expect(make({ follow: 'yes' })).toThrow(/"follow" of source "feed" .* is true or false/)
+    expect(make({})).toThrow(/Or follow: true/)
+    expect(make({ follow: true })).not.toThrow()
+  })
+
+  it('writes each line as it comes, in order: a plain line every time it comes, a keyed JSON line once', async () => {
+    const f = following()
+    const running = follow(f.spec, f.api)
+    await vi.waitFor(() => expect(existsSync(`${f.file}.pid`)).toBe(true), { timeout: 5000 })
+    appendFileSync(f.file, 'build failed\n{"key":"deploy-7","title":"deploy 7 started"}\n')
+    await vi.waitFor(async () => expect(await f.texts()).toHaveLength(2), { timeout: 5000 })
+    appendFileSync(f.file, 'build failed\n{"key":"deploy-7","title":"deploy 7 started"}\n{"title":"no key"}\n{"title":"no key"}\n')
+    await vi.waitFor(async () => expect(await f.texts()).toEqual(['build failed', 'deploy 7 started', 'build failed', 'no key', 'no key']), { timeout: 5000 })
+    f.stop.abort()
+    await running
+    f.team.close()
+  })
+
+  it.skipIf(process.platform === 'win32')('stops its command when the source stops, and leaves nothing running', async () => {
+    const f = following()
+    const running = follow(f.spec, f.api)
+    await vi.waitFor(() => expect(existsSync(`${f.file}.pid`)).toBe(true), { timeout: 5000 })
+    const pid = f.pid()
+    f.stop.abort()
+    await running
+    await vi.waitFor(() => expect(() => process.kill(pid, 0)).toThrow(), { timeout: 8000 })
+    f.team.close()
+  })
+
+  it('a command that ends, even with exit 0, fails, after what it printed is written', async () => {
+    const f = following()
+    const running = follow(f.spec, f.api)
+    await vi.waitFor(() => expect(existsSync(`${f.file}.pid`)).toBe(true), { timeout: 5000 })
+    appendFileSync(f.file, 'last words\nEND 0\n')
+    await expect(running).rejects.toThrow(/ended with exit 0: told to end/)
+    expect(await f.texts()).toEqual(['last words'])
+    f.team.close()
+  })
+
+  it('skips a line the board will not take, and drops one too long to keep, saying so', async () => {
+    const f = following()
+    const running = follow(f.spec, f.api)
+    await vi.waitFor(() => expect(existsSync(`${f.file}.pid`)).toBe(true), { timeout: 5000 })
+    appendFileSync(f.file, `{"title":"x","labels":{"source":"y"}}\n${'z'.repeat(70 * 1024)}\nafter\n`)
+    await vi.waitFor(async () => expect(await f.texts()).toEqual(['after']), { timeout: 5000 })
+    expect(f.lines.some((line) => line.includes('skipped a line'))).toBe(true)
+    expect(f.lines.some((line) => line.includes('dropped a line longer than 64 KiB'))).toBe(true)
+    f.stop.abort()
+    await running
+    f.team.close()
+  })
+
+  it('the host starts a command that ended again, after a pause', async () => {
+    const dir = tempDir()
+    const script = join(dir, 'tail.cjs')
+    writeFileSync(script, TAIL)
+    const file = join(dir, 'events.txt')
+    writeFileSync(file, '')
+    const team = board({ dir: join(dir, 'board'), principal: 'local:user:ada', sources: { feed: source.exec({ to: { channel: 'ops/feed' }, run: [process.execPath, script, file], follow: true }) } })
+    const lines: string[] = []
+    const host = team.start({ log: (line) => lines.push(line) })
+    await vi.waitFor(() => expect(existsSync(`${file}.pid`)).toBe(true), { timeout: 8000 })
+    const first = Number(readFileSync(`${file}.pid`, 'utf8'))
+    appendFileSync(file, 'one\nEND 1\n')
+    await vi.waitFor(() => expect(lines.some((line) => /^error +feed {2}.*ended with exit 1.*\(starts again in 1s\)$/.test(line))).toBe(true), { timeout: 8000 })
+    // Started again: a new process, reading the file from its start, so "one" comes again and is written again.
+    await vi.waitFor(() => expect(Number(readFileSync(`${file}.pid`, 'utf8'))).not.toBe(first), { timeout: 8000 })
+    host.stop()
+    await host.done
+    expect((await team.readChannel({ channel: 'ops/feed' })).threads.map((thread) => thread.message.text)).toContain('one')
     team.close()
   })
 })

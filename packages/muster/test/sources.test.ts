@@ -184,6 +184,29 @@ describe('running sources', () => {
     team.close()
   })
 
+  it('a pause doubles while a source keeps failing soon after it starts, and starts over once it ran steadily', async () => {
+    const team = boardAt({})
+    const lines: string[] = []
+    let quick = true
+    const flaky: CheckedSource = {
+      name: 'flaky', kind: 'custom', channel: 'ops/feed', creates: 'message', ready: false, for: null, on: null,
+      start: async () => {
+        if (!quick) await new Promise((resolve) => setTimeout(resolve, 400))
+        throw new Error('ended')
+      },
+    }
+    const stop = stopFor()
+    const loop = sourceLoop(team, team.backend.leases!, flaky, stop.signal, { steady: 300 }, (line) => lines.push(line))
+    const pauses = () => lines.filter((line) => line.startsWith('error')).map((line) => /starts again in (\d+)s/.exec(line)![1])
+    await vi.waitFor(() => expect(pauses()).toEqual(['1', '2']), { timeout: 8000 })
+    // From now on it runs longer than `steady` before it fails: each time, it was working, and the pause starts over.
+    quick = false
+    await vi.waitFor(() => expect(pauses().slice(2, 4)).toEqual(['1', '1']), { timeout: 15000 })
+    stop.abort()
+    await loop
+    team.close()
+  })
+
   it('a source pinned to another machine never runs here; pinned to this one, it does', async () => {
     const team = boardAt({ elsewhere: handed().made(undefined, 'another-machine'), here: handed().made(undefined, thisHost()) })
     const lines: string[] = []

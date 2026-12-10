@@ -79,9 +79,16 @@ export type ExecSourceOptions = {
   on?: string
   /** The command, as its words, the first the program: never a string a shell splits. */
   run: string[]
-  /** How often it is run: milliseconds, or `'30s'`, `'5m'`, `'1h'`. At least a second. */
-  every: number | string
-  /** How long one run may take before it is stopped and the look counts as failed. Default 60 seconds. */
+  /** How often it is run: milliseconds, or `'30s'`, `'5m'`, `'1h'`. At least a second. Not with `follow`. */
+  every?: number | string
+  /**
+   * Run once and kept running: each line it prints is an item as it comes, with no baseline. A plain line is
+   * written every time it comes; a line that is a JSON object with a `key` is written once per key, restarts
+   * included. A command that ends, however it ends, is started again after a pause that doubles while it keeps
+   * ending soon after it starts.
+   */
+  follow?: boolean
+  /** How long one run may take before it is stopped and the look counts as failed. Default 60 seconds. Not with `follow`. */
   timeout?: number | string
   /** Names to pass on from this process's environment, beside PATH, HOME and the board's own. Nothing else is. */
   env?: string[]
@@ -123,7 +130,7 @@ export const SOURCES_CODE = 'board({ sources })'
 // No "." in a name: it is the last part of the principal `source:<name>`, a lease's name and a label's value.
 const NAME = /^[a-z0-9][a-z0-9_-]{0,63}$/
 const TO_KEYS = new Set(['channel', 'creates', 'ready', 'for'])
-const OPTION_KEYS: Record<string, Set<string>> = { custom: new Set(['to', 'on', 'start']), exec: new Set(['to', 'on', 'run', 'every', 'timeout', 'env']) }
+const OPTION_KEYS: Record<string, Set<string>> = { custom: new Set(['to', 'on', 'start']), exec: new Set(['to', 'on', 'run', 'every', 'follow', 'timeout', 'env']) }
 /** The shortest wait between two looks a source may ask for. */
 export const EVERY_MIN = 1000
 /** How long an exec source's run may take, unless it says. */
@@ -192,18 +199,21 @@ export function checkSources(sources: unknown, taken: ReadonlySet<string>): Chec
 }
 
 /** An exec source's options, checked: the command's words, how often, how long a run may take, and what it is passed. */
-export type CheckedExec = { name: string; run: readonly string[]; every: number; timeout: number; env: readonly string[] }
+export type CheckedExec = { name: string; run: readonly string[]; follow: boolean; every: number; timeout: number; env: readonly string[] }
 
 function checkExec(name: string, given: Record<string, unknown>, fail: (why: string) => Failure): CheckedExec {
   const run = given.run
   if (!Array.isArray(run) || run.length === 0 || !run.every((word) => typeof word === 'string') || run[0] === '') throw fail(`"run" of source "${name}" in ${SOURCES_CODE} is the command as its words, the first the program: ['gh', 'release', 'list'].`)
-  const every = millis(given.every)
-  if (every === null || every < EVERY_MIN) throw fail(`"every" of source "${name}" in ${SOURCES_CODE} is how often it runs: '30s', '5m', '1h', or milliseconds, at least a second.`)
+  if (given.follow !== undefined && typeof given.follow !== 'boolean') throw fail(`"follow" of source "${name}" in ${SOURCES_CODE} is true or false.`)
+  const follow = given.follow === true
+  if (follow && (given.every !== undefined || given.timeout !== undefined)) throw fail(`Source "${name}" in ${SOURCES_CODE} follows its command, which runs until it ends: "every" and "timeout" are for a command run every so often.`)
+  const every = follow ? 0 : millis(given.every)
+  if (every === null || (!follow && every < EVERY_MIN)) throw fail(`"every" of source "${name}" in ${SOURCES_CODE} is how often it runs: '30s', '5m', '1h', or milliseconds, at least a second. Or follow: true, for a command that keeps running.`)
   const timeout = given.timeout === undefined ? EXEC_TIMEOUT : millis(given.timeout)
   if (timeout === null) throw fail(`"timeout" of source "${name}" in ${SOURCES_CODE} is how long one run may take: '30s', '5m', or milliseconds.`)
   const env = given.env ?? []
   if (!Array.isArray(env) || !env.every((each) => typeof each === 'string' && /^[A-Za-z_][A-Za-z0-9_]*$/.test(each))) throw fail(`"env" of source "${name}" in ${SOURCES_CODE} is a list of environment variable names to pass on.`)
-  return { name, run: Object.freeze([...(run as string[])]), every, timeout, env: Object.freeze([...(env as string[])]) }
+  return { name, run: Object.freeze([...(run as string[])]), follow, every, timeout, env: Object.freeze([...(env as string[])]) }
 }
 
 /** The idempotency key an item's key becomes: the source's name, and the key hashed, so a key of any length or shape is one key. */
