@@ -121,7 +121,7 @@ export async function look(spec: CheckedCalendar, api: SourceApi, from: NodeJS.P
   const feed = hash(spec.url)
   const valid = before !== null && typeof before === 'object' && typeof before.epoch === 'string' && Number.isInteger(before.looks) && before.entries !== null && typeof before.entries === 'object'
   const baseline = !valid || before.feed !== feed
-  const got = await fetchText(spec, api.signal, { accept: 'text/calendar, */*;q=0.5', max: BODY_MAX }, baseline ? {} : { etag: before.etag, modified: before.modified }, from)
+  const got = await fetchText(spec, api.signal, { accept: 'text/calendar, */*;q=0.5', max: BODY_MAX, hidePath: true }, baseline ? {} : { etag: before.etag, modified: before.modified }, from)
   if (got === null) return null
   if (got.unchanged) return { written: 0, baseline: false }
   const entries = entriesOf(readCalendar(got.body))

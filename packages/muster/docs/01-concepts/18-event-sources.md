@@ -264,9 +264,9 @@ calendar with more fails with `size`. Fetching works as for a feed:
 over 4 MiB fails with `size`, and the other failures are `status`,
 `network`, `timeout`, `redirect` and `env`. `headers` read `${NAME}` from the
 environment for the names `env` lists, redirects are followed within the
-calendar's own origin only, and `mu sources` shows the URL's origin and
-path, never its query. A calendar's secret address often keeps its key in
-the path: send it in a header if the calendar allows that.
+calendar's own origin only. A calendar's private address often keeps its
+key, and its owner's email, in the path, so `mu sources`, the log and
+failures show its host alone.
 
 A calendar source says what changed, not when something is about to start.
 For "ten minutes before", have the agent that reads a `New:` or `Moved:`

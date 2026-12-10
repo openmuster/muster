@@ -31,7 +31,8 @@ export function headersFor(spec: Pick<Target, 'headers'>, from: NodeJS.ProcessEn
 }
 
 /** A URL as the log says it: its host and path, never its query, which may hold a key. */
-const where = (url: URL) => `${url.host}${url.pathname}`
+/** Where a look went, as a failure says it: the host and path, or the host alone for a URL whose path may hold a key. */
+const where = (url: URL, hidePath?: boolean) => (hidePath ? url.host : `${url.host}${url.pathname}`)
 
 /** What a look got: the text and validators, or that it hasn't changed. */
 export type Got = { unchanged: true } | { unchanged: false; body: string; url: string; etag?: string; modified?: string }
@@ -52,7 +53,7 @@ function decode(bytes: Uint8Array, contentType: string | null): string {
  * this machine or its network, and what it answered would be written to the board. A body over `max` bytes is a
  * failed look, never a cut one. Null when `signal` stopped it.
  */
-export async function fetchText(spec: Target, signal: AbortSignal, how: { accept: string; max: number }, validators: { etag?: string; modified?: string } = {}, from: NodeJS.ProcessEnv = process.env): Promise<Got | null> {
+export async function fetchText(spec: Target, signal: AbortSignal, how: { accept: string; max: number; hidePath?: boolean }, validators: { etag?: string; modified?: string } = {}, from: NodeJS.ProcessEnv = process.env): Promise<Got | null> {
   if (signal.aborted) return null
   const own = headersFor(spec, from)
   const origin = new URL(spec.url).origin
@@ -61,15 +62,15 @@ export async function fetchText(spec: Target, signal: AbortSignal, how: { accept
   const sent: Record<string, string> = { accept: how.accept, 'user-agent': 'muster (event source)' }
   if (validators.etag) sent['if-none-match'] = validators.etag
   if (validators.modified) sent['if-modified-since'] = validators.modified
-  const tooBig = () => failed('size', `GET ${where(url)} is more than ${how.max / 1024 / 1024} MiB`)
+  const tooBig = () => failed('size', `GET ${where(url, how.hidePath)} is more than ${how.max / 1024 / 1024} MiB`)
   let url = new URL(spec.url)
   const trouble = (error: unknown): Error | null => {
     if (signal.aborted) return null
-    if (timeout.aborted) return failed('timeout', `GET ${where(url)} took longer than ${Math.round(spec.timeout / 1000)}s, and was stopped`)
+    if (timeout.aborted) return failed('timeout', `GET ${where(url, how.hidePath)} took longer than ${Math.round(spec.timeout / 1000)}s, and was stopped`)
     if ((error as { code?: unknown })?.code === 'size') return error as Error
     // fetch's own words may repeat a header: only the cause's code is said.
     const cause = (error as { cause?: { code?: unknown } })?.cause?.code
-    return failed('network', `GET ${where(url)} got no answer${typeof cause === 'string' && /^[A-Z0-9_]{1,40}$/.test(cause) ? ` (${cause})` : ''}`)
+    return failed('network', `GET ${where(url, how.hidePath)} got no answer${typeof cause === 'string' && /^[A-Z0-9_]{1,40}$/.test(cause) ? ` (${cause})` : ''}`)
   }
   try {
     for (let hops = 0; ; hops++) {
@@ -77,14 +78,14 @@ export async function fetchText(spec: Target, signal: AbortSignal, how: { accept
       const location = response.headers.get('location')
       if ([301, 302, 303, 307, 308].includes(response.status) && location) {
         await response.body?.cancel().catch(() => {})
-        if (hops >= REDIRECTS_MAX) throw failed('redirect', `GET ${where(url)} redirected more than ${REDIRECTS_MAX} times`)
+        if (hops >= REDIRECTS_MAX) throw failed('redirect', `GET ${where(url, how.hidePath)} redirected more than ${REDIRECTS_MAX} times`)
         let next: URL
         try {
           next = new URL(location, url)
         } catch {
-          throw failed('redirect', `GET ${where(url)} redirected to something that isn't a URL`)
+          throw failed('redirect', `GET ${where(url, how.hidePath)} redirected to something that isn't a URL`)
         }
-        if (next.origin !== origin) throw failed('redirect', `GET ${where(url)} redirected to another origin, which a source doesn't follow: give the URL it ends at`)
+        if (next.origin !== origin) throw failed('redirect', `GET ${where(url, how.hidePath)} redirected to another origin, which a source doesn't follow: give the URL it ends at`)
         url = next
         continue
       }
@@ -94,7 +95,7 @@ export async function fetchText(spec: Target, signal: AbortSignal, how: { accept
       }
       if (response.status < 200 || response.status > 299) {
         await response.body?.cancel().catch(() => {})
-        throw failed('status', `GET ${where(url)} answered ${response.status}`)
+        throw failed('status', `GET ${where(url, how.hidePath)} answered ${response.status}`)
       }
       const length = Number(response.headers.get('content-length'))
       if (length > how.max) {

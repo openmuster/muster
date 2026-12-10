@@ -341,7 +341,7 @@ export function checkSources(sources: unknown, taken: ReadonlySet<string>): Chec
     } else if (kind === 'calendar') {
       const spec = checkCalendar(name, given, fail)
       start = calendarStart(spec)
-      calendar = Object.freeze({ url: shownUrl(spec.url), every: spec.every, env: spec.env })
+      calendar = Object.freeze({ url: new URL(spec.url).origin, every: spec.every, env: spec.env })
     } else {
       if (typeof given.start !== 'function') throw fail(`Source "${name}" in ${SOURCES_CODE} needs "start": a function of the api, which calls api.emit for each thing it sees.`)
       start = given.start as CustomSourceOptions['start']

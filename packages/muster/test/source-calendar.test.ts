@@ -135,7 +135,7 @@ describe('source.calendar in the board module', () => {
     bad({ headers: { authorization: 'Bearer ${CAL_TOKEN}' } }, /reads \$\{CAL_TOKEN\}, which isn't in "env"/)
     bad({ path: 'a.b' }, /has "path", which it doesn't take/)
     const team = board({ memory: true, sources: { cal: source.calendar({ to: { channel: 'ops/cal' }, url: 'webcal://calendar.example.com/team.ics?key=hunter2', headers: { Authorization: 'Bearer ${CAL_TOKEN}' }, env: ['CAL_TOKEN'] }) } })
-    expect(team.sources).toEqual([{ name: 'cal', kind: 'calendar', channel: 'ops/cal', creates: 'message', ready: false, for: null, on: null, perMinute: 60, enabled: true, calendar: { url: 'https://calendar.example.com/team.ics', every: 900_000, env: ['CAL_TOKEN'] } }])
+    expect(team.sources).toEqual([{ name: 'cal', kind: 'calendar', channel: 'ops/cal', creates: 'message', ready: false, for: null, on: null, perMinute: 60, enabled: true, calendar: { url: 'https://calendar.example.com', every: 900_000, env: ['CAL_TOKEN'] } }])
     expect(JSON.stringify(team.sources)).not.toMatch(/Bearer|hunter2/)
   })
 })
@@ -369,12 +369,22 @@ describe('a look that fails', () => {
     const running = calendarStart({ ...s.spec, every: 1000 }, () => 0.5, {})(s.api(stop.signal))
     const types = async () => (await s.team.events({ after: 0, filter: { types: ['source.failing', 'source.recovered'] } })).events.map((event) => [event.type, event.data.error ?? null])
     await vi.waitFor(async () => expect(await types()).toEqual([['source.failing', 'status']]), { timeout: 8000 })
-    expect(s.logged.some((line) => /^failing +cal {2}GET .*\/team\.ics answered 503$/.test(line))).toBe(true)
+    // The host alone: a calendar's private address keeps its key, and often its owner's email, in the path.
+    expect(s.logged.some((line) => /^failing +cal {2}GET 127\.0\.0\.1:\d+ answered 503$/.test(line))).toBe(true)
+    expect(s.logged.join('\n')).not.toContain('team.ics')
     s.server.calendar(google([standup]))
     await vi.waitFor(async () => expect(await types()).toEqual([['source.failing', 'status'], ['source.recovered', null]]), { timeout: 8000 })
     stop.abort()
     await running
     s.team.close()
+  })
+
+  it("shows only a calendar URL's host: a private address keeps its key in the path", async () => {
+    const url = 'https://calendar.example.com/calendar/ical/ada%40example.com/private-0123456789abcdef/basic.ics'
+    const team = board({ memory: true, principal: 'local:user:ada', sources: { cal: source.calendar({ url, to: { channel: 'ops/cal' } }) } })
+    expect(team.sources[0]!.calendar!.url).toBe('https://calendar.example.com')
+    expect(JSON.stringify(team.sources)).not.toContain('private-0123456789abcdef')
+    team.close()
   })
 
   it('refuses a redirect to another origin, and sends it nothing', async () => {
