@@ -21,10 +21,10 @@ afterEach(async () => {
   }
 })
 
-async function serve(reply: () => Reply, seen: IncomingHttpHeaders[] = []) {
+async function serve(reply: (path: string) => Reply, seen: IncomingHttpHeaders[] = []) {
   const server = createServer((request, response) => {
     seen.push(request.headers)
-    const { status, body, delay = 0, chunked = false, location } = reply()
+    const { status, body, delay = 0, chunked = false, location } = reply(request.url ?? '/')
     setTimeout(() => {
       response.statusCode = status
       if (location) response.setHeader('location', location)
@@ -67,9 +67,11 @@ describe('source.page in the board module', () => {
     bad({ url: 'ftp://example.com/x' }, /an http or https URL/)
     bad({ url: 'file:///etc/passwd' }, /an http or https URL/)
     bad({ url: 'https://ada:hunter2@example.com/' }, /user name or password/)
-    bad({ every: '5s' }, /at least 10 seconds/)
+    bad({ every: '5s' }, /from 10 seconds to 7 days/)
     bad({ every: 'often' }, /how often the page is fetched/)
     bad({ timeout: 'long' }, /how long one fetch may take/)
+    bad({ timeout: '60d' }, /up to 10 minutes/)
+    bad({ every: '30d' }, /to 7 days/)
     bad({ path: 'status.indicator', match: 'v(\\d+)' }, /both "path" and "match"/)
     bad({ path: 'a..b' }, /dotted path/)
     bad({ match: 'v(' }, /isn't a regular expression/)
@@ -232,15 +234,57 @@ describe('a look at a page', () => {
     s.team.close()
   })
 
-  it('follows a redirect, and sends its headers only to the page’s own origin', async () => {
-    const elsewhere: IncomingHttpHeaders[] = []
-    const other = await serve(() => ({ status: 200, body: '{"v":"there"}' }), elsewhere)
+  it('follows a redirect within the page\u2019s own origin, with its headers', async () => {
+    const seen: IncomingHttpHeaders[] = []
+    const page = await serve((path) => (path === '/' ? { status: 301, body: '', location: '/moved' } : { status: 200, body: '{"v":"here"}' }), seen)
     const s = await setup({ TOKEN: 'tok' })
-    s.set({ status: 301, body: '', location: other.url })
-    await s.once({ path: 'v', headers: { authorization: 'Bearer ${TOKEN}', accept: 'application/json' }, env: ['TOKEN'] })
-    expect(s.seen.at(-1)!.authorization).toBe('Bearer tok')
-    expect(elsewhere.at(-1)!.authorization).toBeUndefined()
-    expect(elsewhere.at(-1)!.accept).not.toBe('application/json')
+    expect(await s.once({ url: page.url, path: 'v', headers: { authorization: 'Bearer ${TOKEN}' }, env: ['TOKEN'] })).toEqual({ written: 0, baseline: true })
+    expect(seen.map((headers) => headers.authorization)).toEqual(['Bearer tok', 'Bearer tok'])
+    s.team.close()
+  })
+
+  it('a redirect to another origin is a failed look: nothing is fetched there, and nothing written from it', async () => {
+    const elsewhere: IncomingHttpHeaders[] = []
+    // Another server on this machine: what a page could point a look at, such as a metadata or admin address.
+    const other = await serve(() => ({ status: 200, body: '{"v":"internal secret"}' }), elsewhere)
+    const s = await setup({ TOKEN: 'tok' })
+    s.json({ v: 'public' })
+    await s.once({ path: 'v', headers: { authorization: 'Bearer ${TOKEN}' }, env: ['TOKEN'] })
+    s.set({ status: 302, body: '', location: `${other.url}latest?key=abc` })
+    const api = s.api()
+    const error = await look(s.spec({ path: 'v', headers: { authorization: 'Bearer ${TOKEN}' }, env: ['TOKEN'] }), api, { TOKEN: 'tok' }).catch((caught: Error) => caught)
+    expect(error).toMatchObject({ code: 'redirect', message: `redirected to ${other.url.slice(0, -1)}, another origin, which a page source doesn't follow` })
+    await api.failing(error)
+    expect(elsewhere).toEqual([])
+    expect(await s.texts()).toEqual([])
+    expect((await s.team.backend.sourceState!.health('status'))!.error).toBe('redirect')
+    expect(JSON.stringify((await s.team.events({ after: 0 })).events)).not.toContain('internal secret')
+    s.team.close()
+  })
+})
+
+describe('a page source with a token in its URL', () => {
+  it('sends the query, and writes only the origin and path: in items, failures, the log and what mu sources reads', async () => {
+    const secret = 'qs-not-a-real-token-41ab'
+    const s = await setup()
+    const url = `${s.url}status.json?token=${secret}#frag-${secret}`
+    const requested: string[] = []
+    const page = await serve((path) => {
+      requested.push(path)
+      return requested.length === 3 ? { status: 503, body: '' } : { status: 200, body: JSON.stringify({ v: requested.length }) }
+    })
+    const at = `${page.url}status.json?token=${secret}`
+    const api = s.api()
+    await look(s.spec({ url: at, path: 'v' }), api, {})
+    await look(s.spec({ url: at, path: 'v' }), api, {})
+    await look(s.spec({ url: at, path: 'v' }), api, {}).catch((error) => api.failing(error))
+    expect(requested.at(-1)).toBe(`/status.json?token=${secret}`)
+    expect(await s.texts()).toEqual([`status: 1 → 2\n\n${page.url}status.json`])
+    const declared = board({ memory: true, sources: { status: source.page({ to: { channel: 'ops/status' }, url }) } }).sources
+    expect(declared[0]!.page!.url).toBe(`${s.url}status.json`)
+    const health = await s.team.backend.sourceState!.health('status')
+    expect(health!.error).toBe('status')
+    for (const said of [JSON.stringify((await s.team.events({ after: 0 })).events), JSON.stringify(health), JSON.stringify(declared), s.lines.join('\n')]) expect(said).not.toContain(secret)
     s.team.close()
   })
 })
@@ -270,6 +314,18 @@ describe('a page source with a secret in a header', () => {
   it('a variable that is not set is a failed look that names it', async () => {
     const s = await setup({})
     await expect(s.once({ headers: { authorization: 'Bearer ${STATUS_TOKEN}' }, env: ['STATUS_TOKEN'] })).rejects.toMatchObject({ code: 'env', message: "STATUS_TOKEN, which header authorization reads, isn't set" })
+    expect(s.seen).toEqual([])
+    s.team.close()
+  })
+
+  it('a value a header cannot carry is a failed look that never says it', async () => {
+    const odd = 'tok\u0100en-not-a-real-one'
+    const s = await setup({ STATUS_TOKEN: odd })
+    const api = s.api()
+    const error = await look(s.spec({ headers: { authorization: 'Bearer ${STATUS_TOKEN}' }, env: ['STATUS_TOKEN'] }), api, { STATUS_TOKEN: odd }).catch((caught: Error) => caught)
+    expect(error).toMatchObject({ code: 'env', message: "STATUS_TOKEN, which header authorization reads, has a character a header can't carry" })
+    await api.failing(error)
+    expect(JSON.stringify(await s.team.backend.sourceState!.health('status'))).not.toContain(odd)
     expect(s.seen).toEqual([])
     s.team.close()
   })

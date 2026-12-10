@@ -38,7 +38,9 @@ versions are affected.
   that isn't there writes nothing and says `source.failing` with `status`,
   `network`, `size`, `timeout`, `path`, `match`, `json`, `redirect` or
   `env`. A header value reads a variable `env` lists as `${NAME}`, at each
-  look, sent only to the URL's own origin and never written to the board.
+  look, and never written to the board. Redirects are followed only within
+  the URL's own origin; one elsewhere fails with `redirect`. Only the URL's
+  origin and path are written or shown, never its query.
   It uses Node's own `fetch`, and adds no dependency.
 - `source.exec({ to, run, follow: true })` runs a command that keeps running,
   such as `kubectl get events -w`, and writes each line as it comes, in

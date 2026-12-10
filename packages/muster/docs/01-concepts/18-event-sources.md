@@ -123,14 +123,20 @@ A look that answers anything but 2xx, gets no answer, outlasts `timeout`
 for `match` writes nothing and keeps the last value. Its
 `source.failing` code says which: `status`, `network`, `timeout`, `size`,
 `json`, `path`, `match`, `redirect` or `env`. `every` is at least 10
-seconds, and failing looks wait longer, as for a command.
+seconds and at most 7 days, and failing looks wait longer, as for a
+command.
 
 `headers` are sent with each fetch. A value reads an environment variable
 that `env` lists as `${NAME}`, in a plain string, not a template literal:
 `headers: { authorization: 'Bearer ${STATUS_TOKEN}' }` with
 `env: ['STATUS_TOKEN']`. The variable is read at each look, and its value
-is never written to the board or the log. Redirects are followed, up to 5,
-and headers go only to the URL's own origin.
+is never written to the board or the log.
+
+Redirects are followed, up to 5, only within the URL's own origin: the same
+scheme, host and port. A redirect anywhere else fails with `redirect`, so a
+page can't point a look at a loopback, private or metadata address. Only the
+URL's origin and path are written, in items, `mu sources` and the log: a
+token in its query is sent, never shown.
 
 ## Your own: `source.custom`
 

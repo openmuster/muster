@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import { Failure } from '../failure.ts'
 import { channelPath, labelKey, labelValue, LIMITS, messageText, profileName } from '../model.ts'
 import { execStart } from './exec.ts'
-import { HEADER_REF, pageStart } from './page.ts'
+import { HEADER_REF, pageStart, shownUrl } from './page.ts'
 
 /**
  * Event sources: what happens outside the board (a command's output, a feed, a folder, anything the owner's
@@ -133,7 +133,7 @@ export type PageSourceOptions = {
   enabled?: boolean
   /** The machine it runs on, by host name, as for `source.custom()`. */
   on?: string
-  /** The page: an http or https URL, with no user name or password in it. */
+  /** The page: an http or https URL, with no user name or password in it. Only its origin and path are written anywhere: its query is sent, never shown. */
   url: string
   /** How often it is fetched: milliseconds, or `'30s'`, `'5m'`, `'1h'`. At least 10 seconds. Default 5 minutes. */
   every?: number | string
@@ -167,7 +167,7 @@ export type CheckedSource = {
   enabled: boolean
   /** An exec source's command, how often, and what it is passed: for `mu doctor` and `mu sources` to read. */
   exec?: { run: readonly string[]; follow: boolean; every: number; env: readonly string[] }
-  /** A page source's URL, how often, and the variables its headers read: never the headers themselves. */
+  /** A page source's URL without its query or fragment, how often, and the variables its headers read: never the headers themselves. */
   page?: { url: string; every: number; env: readonly string[] }
   start: CustomSourceOptions['start']
 }
@@ -205,6 +205,10 @@ export const EVERY_MIN = 1000
 export const EXEC_TIMEOUT = 60_000
 /** The shortest wait between two fetches of a page: it is someone else's server. */
 export const PAGE_EVERY_MIN = 10_000
+/** The longest wait between two fetches of a page a source may ask for: past about 24 days, a timer goes off at once. */
+export const PAGE_EVERY_MAX = 7 * 86_400_000
+/** The longest one fetch of a page may take. */
+const PAGE_TIMEOUT_MAX = 10 * 60_000
 /** How often a page is fetched, unless it says. */
 export const PAGE_EVERY = 5 * 60_000
 /** How long a page's fetch may take, unless it says. */
@@ -251,7 +255,7 @@ export function checkSources(sources: unknown, taken: ReadonlySet<string>): Chec
     } else if (kind === 'page') {
       const spec = checkPage(name, given, fail)
       start = pageStart(spec)
-      page = Object.freeze({ url: spec.url, every: spec.every, env: spec.env })
+      page = Object.freeze({ url: shownUrl(spec.url), every: spec.every, env: spec.env })
     } else {
       if (typeof given.start !== 'function') throw fail(`Source "${name}" in ${SOURCES_CODE} needs "start": a function of the api, which calls api.emit for each thing it sees.`)
       start = given.start as CustomSourceOptions['start']
@@ -320,9 +324,9 @@ function checkPage(name: string, given: Record<string, unknown>, fail: (why: str
   if (url === null || (url.protocol !== 'http:' && url.protocol !== 'https:')) throw fail(`"url" ${where} is the page to fetch: an http or https URL, such as 'https://www.githubstatus.com/api/v2/status.json'.`)
   if (url.username !== '' || url.password !== '') throw fail(`"url" ${where} has a user name or password in it, which would be written with each item. Send it in a header instead, read from env.`)
   const every = given.every === undefined ? PAGE_EVERY : millis(given.every)
-  if (every === null || every < PAGE_EVERY_MIN) throw fail(`"every" ${where} is how often the page is fetched: '30s', '5m', '1h', or milliseconds, at least 10 seconds.`)
+  if (every === null || every < PAGE_EVERY_MIN || every > PAGE_EVERY_MAX) throw fail(`"every" ${where} is how often the page is fetched: '30s', '5m', '1h', or milliseconds, from 10 seconds to 7 days.`)
   const timeout = given.timeout === undefined ? PAGE_TIMEOUT : millis(given.timeout)
-  if (timeout === null) throw fail(`"timeout" ${where} is how long one fetch may take: '10s', '1m', or milliseconds.`)
+  if (timeout === null || timeout > PAGE_TIMEOUT_MAX) throw fail(`"timeout" ${where} is how long one fetch may take: '10s', '1m', or milliseconds, up to 10 minutes.`)
   if (given.path !== undefined && given.match !== undefined) throw fail(`Source "${name}" in ${SOURCES_CODE} has both "path" and "match": it watches one value, a field of the page's JSON or what a regular expression finds in its text.`)
   if (given.path !== undefined && (typeof given.path !== 'string' || !/^[^.]+(\.[^.]+)*$/.test(given.path))) throw fail(`"path" ${where} is a dotted path into the page's JSON: 'status.indicator', 'items.0.version'.`)
   if (given.match !== undefined) {

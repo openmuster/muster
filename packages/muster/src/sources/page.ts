@@ -26,6 +26,12 @@ const hash = (text: string) => createHash('sha256').update(text).digest('hex').s
 /** The page and value a cursor was made for: a cursor made for another is no baseline for this one. Headers aren't in it: they may hold a secret. */
 const pagePrint = (spec: Pick<CheckedPage, 'url' | 'path' | 'match'>) => hash(JSON.stringify([spec.url, spec.path, spec.match]))
 
+/** A page's URL as it is written anywhere: its origin and path, never its query or fragment, which may hold a token. */
+export const shownUrl = (url: string) => {
+  const parsed = new URL(url)
+  return `${parsed.origin}${parsed.pathname}`
+}
+
 /** A failure with a short code, which its `source.failing` event says: `status`, `network`, `timeout`, `size`, `json`, `path`, `match`, `redirect` or `env`. */
 const failed = (code: string, message: string) => Object.assign(new Error(message), { code })
 
@@ -40,7 +46,8 @@ function pageHeaders(spec: Pick<CheckedPage, 'headers'>, from: NodeJS.ProcessEnv
     headers[name] = template.replace(HEADER_REF, (_, variable: string) => {
       const value = from[variable]
       if (value === undefined || value === '') throw failed('env', `${variable}, which header ${name} reads, isn't set`)
-      if (/[\r\n\0]/.test(value)) throw failed('env', `${variable}, which header ${name} reads, has a line break or NUL, which a header can't carry`)
+      // A header carries tabs and bytes 0x20 to 0xFF, nothing else: said here, so fetch never quotes the value.
+      if (/[^\t\x20-\x7e\x80-\xff]/.test(value)) throw failed('env', `${variable}, which header ${name} reads, has a character a header can't carry`)
       secrets.push(value)
       return value
     })
@@ -73,8 +80,9 @@ async function bodyOf(response: Response): Promise<string> {
 }
 
 /**
- * Fetches the page once and answers with its body. Redirects are followed, up to 5, to http and https only, and the
- * module's headers go only to the page's own origin. A status other than 2xx, no answer, an answer slower than
+ * Fetches the page once and answers with its body. Redirects are followed, up to 5, within the page's own origin
+ * only: one to another host, port or scheme is a failure, so a page can't send a look to a loopback, private or
+ * metadata address and have what is there written on the board. A status other than 2xx, no answer, an answer slower than
  * `timeout`, or a body over `BODY_MAX` is a failure. Null when `signal` stopped it: there is nothing to look at.
  */
 async function fetchPage(spec: Pick<CheckedPage, 'url' | 'headers' | 'timeout'>, signal: AbortSignal, from: NodeJS.ProcessEnv = process.env): Promise<string | null> {
@@ -88,12 +96,13 @@ async function fetchPage(spec: Pick<CheckedPage, 'url' | 'headers' | 'timeout'>,
   try {
     let url = spec.url
     for (let hop = 0; ; hop++) {
-      const response = await fetch(url, { headers: new URL(url).origin === origin ? headers : {}, signal: both, redirect: 'manual' })
+      const response = await fetch(url, { headers, signal: both, redirect: 'manual' })
       if (response.status >= 300 && response.status < 400 && response.headers.has('location')) {
         await response.body?.cancel().catch(() => {})
         if (hop >= REDIRECTS_MAX) throw failed('redirect', `redirected more than ${REDIRECTS_MAX} times`)
         const next = new URL(response.headers.get('location')!, url)
-        if (next.protocol !== 'http:' && next.protocol !== 'https:') throw failed('redirect', `redirected to a ${next.protocol} URL, which a page source doesn't follow`)
+        // Only the origin is said: the rest of where it pointed may hold a token.
+        if (next.origin !== origin) throw failed('redirect', `redirected to ${next.protocol === 'http:' || next.protocol === 'https:' ? next.origin : `a ${next.protocol} URL`}, another origin, which a page source doesn't follow`)
         url = next.href
         continue
       }
@@ -190,7 +199,7 @@ export async function look(spec: CheckedPage, api: SourceApi, from: NodeJS.Proce
   const title = whole ? `${api.name}: the page changed` : `${api.name}: ${oneLine(before.kept, SHOWN_MAX) || '(empty)'} → ${oneLine(value, SHOWN_MAX) || '(empty)'}`
   // When the title had to cut or flatten either value, the body has both, as far as the cursor keeps them.
   const cut = !whole && (oneLine(before.kept, SHOWN_MAX) !== before.kept || oneLine(value, SHOWN_MAX) !== value)
-  const item = { key: `${before.epoch}.${changes}.${now}`, title, body: cut ? `${spec.url}\n\nWas: ${before.kept}\nNow: ${kept}` : spec.url }
+  const item = { key: `${before.epoch}.${changes}.${now}`, title, body: cut ? `${shownUrl(spec.url)}\n\nWas: ${before.kept}\nNow: ${kept}` : shownUrl(spec.url) }
   let written = 0
   try {
     if ((await api.emit(item)).id !== null) written = 1
