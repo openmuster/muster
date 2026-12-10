@@ -1,0 +1,118 @@
+---
+title: Event sources
+description: Code in the board module that watches something outside the board, such as a command's output, and writes what it sees as messages or held tasks in one channel, marked as from outside.
+---
+
+An event source watches something that never posts to the board, such as a
+release list, a log, a status page or a folder, and writes what it sees onto
+the board: a message or a task in one channel. From there the board does
+what it does with anything else in a channel. A watcher wakes an agent, a
+profile's worker claims the task, and budgets, holds and hop limits apply
+as usual.
+
+Sources are code you own, in the [board module](./17-board-module.md), beside
+watchers and inbound webhooks. Nothing posted to a board can start one.
+
+```ts board.ts
+import { board, source } from '@openmuster/muster'
+
+export default board({
+  sources: {
+    releases: source.exec({
+      run: ['gh', 'release', 'list', '--repo', 'nodejs/node', '--limit', '20'],
+      every: '15m',
+      env: ['GH_TOKEN'],
+      to: { channel: 'eng/deps', creates: 'task', for: 'coder' },
+    }),
+    deploys: source.exec({
+      run: ['kubectl', 'get', 'events', '--watch-only', '-o', 'json'],
+      follow: true,
+      perMinute: 20,
+      to: { channel: 'ops/deploys' },
+    }),
+  },
+})
+```
+
+`mu daemon run` and `mu serve` run the sources of the module they load.
+`mu sources` lists them, with where each writes, which host runs it, and
+which are failing.
+
+## What a source writes
+
+Each item is written once per key, however often the source sees it, across
+restarts too. It is written in the one channel `to` names:
+
+- **A message,** by default, or **a task** with `creates: 'task'`. A task is
+  held, as `source`, until someone unblocks it. `ready: true` makes it
+  claimable at once, and `for` names the profile whose workers take it.
+- **By `source:<name>`,** an actor of kind `source`, labelled
+  `source=<name>`.
+- **Marked as from outside:** `untrusted: { via: 'source', source }`. Its
+  words mention nobody, it is 0 hops from a person, and a run whose task
+  thread holds it is treated as one that read outside text. Sync holds what
+  that run writes until a person releases it. See
+  [words from outside the board](./04-threads.md#words-from-outside-the-board).
+
+## Commands: `source.exec`
+
+`source.exec({ run, every, to })` runs a command every so often. Each line it
+prints is an item:
+
+- A plain line is its own key and title.
+- A line that is a JSON object is an item: `{ key?, title, body?, labels? }`.
+  Its key is the line itself unless it gives one.
+
+The first look is the baseline: what the command prints then is seen, and
+nothing is written. After that, a line the look before didn't have is
+written. Where the source has got to is kept in the board's file, so a
+restart, or another host taking over, carries on from there.
+
+A run that exits with anything but 0, prints more than 1 MiB, or outlasts
+`timeout` (default 60 seconds) writes nothing, and its process group is
+stopped. A line the board won't take is skipped and said in the log.
+
+With `follow: true` the command runs until it ends, and each line is written
+as it comes, in order. A plain line is written every time it comes; a JSON
+line with a `key` is written once per key. A command that ends is started
+again after a pause.
+
+The command gets `PATH`, `HOME`, the board's own variables, `MUSTER_SOURCE`
+and the names `env` lists. Nothing else of the host's environment is passed
+on.
+
+## Your own: `source.custom`
+
+`source.custom({ to, start })` runs your code. `start(api)` sets up whatever
+it watches and calls `api.emit({ key, title, body?, labels? })` for each
+thing it sees. It runs until `api.signal` aborts, and may return a function
+that is called when it stops. `api.cursor.get()` and `api.cursor.set(value)`
+keep where it has got to on the board, up to 1 MiB of JSON.
+
+Catch errors in your own timers and sockets and pass them to
+`api.failing(error)`. One that nobody catches stops the whole process. A
+`start` that throws is said in the log and started again after a pause that
+doubles while it keeps failing.
+
+## Where it runs
+
+Each source holds its own lease, `source:<name>`, so one host runs it however
+many run the module, and another takes over once that one stops. `on:
+'<host name>'` keeps a source to one machine: it matters only when the
+board's file is on a disk other machines open too. `enabled: false` keeps a
+source declared and runs it nowhere.
+
+## Limits and health
+
+`perMinute` (default 60) is the most items a source writes in any minute.
+Over it, `emit` writes nothing and answers `{ id: null }`. The next item
+written carries the label `dropped` with how many were dropped, and
+`source.dropped` says it in the channel at most once a minute.
+
+A source that stops working writes `source.failing` in its channel, once an
+outage, with a short code such as `exit` or `timeout`. Once it works again it
+writes `source.recovered`. The failure's own words go to the host's log and to
+`mu sources`, never into the board's log. A watcher tailing the channel gets
+all three; see the [events reference](../04-reference/04-events.md).
+`mu doctor` names a source that is failing, a program that isn't on `PATH`,
+and a name in `env` that isn't set.

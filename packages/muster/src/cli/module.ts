@@ -40,10 +40,10 @@ export const LAUNCH = 'MUSTER_LAUNCH'
 export const SERVE_SPEC = { value: ['port', 'host', 'module'], many: ['allow-host', 'trust-proxy'], bool: ['no-token', 'print-token', 'allow-joins', 'no-module'] } as const satisfies Spec
 export const DAEMON_SPEC = { value: ['in', 'timeout', 'module'], many: ['env'], bool: ['no-module'] } as const satisfies Spec
 
-/** Whether a command line runs the board module: `mu serve`, and every `mu daemon` verb (bare `mu daemon` is status). */
+/** Whether a command line loads the board module: `mu serve`, every `mu daemon` verb (bare `mu daemon` is status), and `mu sources`. */
 export function loadsModule(name: string | undefined, _verb?: string): boolean {
   // `install`, `uninstall` and `reset` name the service by the board the module opens, so they load it too.
-  return name === 'serve' || name === 'daemon'
+  return name === 'serve' || name === 'daemon' || name === 'sources'
 }
 
 /** Where the module came from: the flag, the environment, or the default file that happens to exist. */

@@ -54,6 +54,12 @@ versions are affected.
   start that fails says it too, recovering only once a start stays up a
   minute. The words go to the host's log, kept bounded in the board's file
   for `mu sources`, never into the log.
+- `mu sources` lists the board module's event sources: kind, channel, what
+  each makes, which host runs it, and since when one is failing, with its
+  code and words. `--json` gives the same. `mu doctor` has a `sources` check:
+  an exec program that isn't on `PATH`, a name in `env` that isn't set, and
+  any source the board says is failing now. See
+  [Event sources](./packages/muster/docs/01-concepts/18-event-sources.md).
 - A source takes `enabled: false` to stay declared, cursor and all, and run
   nowhere. `mu daemon run` lists it as `<name> (disabled)`.
 - An exec source whose looks keep failing waits longer between them:
