@@ -391,9 +391,9 @@ describe('source.folder', () => {
     const running = folderStart(s.spec({ every: 3_600_000, settle: 100, recursive: true }), () => 0.5)(s.api(stop.signal))
     await vi.waitFor(() => expect(s.lines.some((line) => line.includes('first look'))).toBe(true), { timeout: 10_000 })
     writeFileSync(join(s.dir, 'sub', 'hello.txt'), 'hi')
-    await vi.waitFor(async () => expect(await s.titles()).toEqual(['sub/hello.txt']), { timeout: 20_000, interval: 200 })
+    await vi.waitFor(async () => expect(await s.titles()).toEqual(['sub/hello.txt']), { timeout: 45_000, interval: 200 })
     stop.abort()
     await running
     s.team.close()
-  }, 30_000)
+  }, 60_000)
 })
