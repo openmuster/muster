@@ -20,7 +20,8 @@ jobs:
   test:
     name: test (${{ matrix.os }}, node ${{ matrix.node }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 25
+    # The macOS runner takes 20 to 25 minutes for the suite and was being cut off at 25: room to grow, still a stop for a hang.
+    timeout-minutes: 35
     strategy:
       # One platform failing shouldn't hide whether the others pass.
       fail-fast: false
