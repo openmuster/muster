@@ -142,6 +142,25 @@ versions are affected.
   that read `${NAME}` from `env`. `mu doctor` names a calendar source's
   `env` name that isn't set. The reader is muster's own, with no new
   dependency.
+- `source.folder({ dir, to, mask?, ignore?, recursive?, settle?, attach?,
+  every? })` writes one item for each file that appears in a folder or
+  changes, its title the file's path in the folder and its body the size
+  and whether it is new or changed. A file is written once its size and
+  time have stayed the same for `settle` (default 2 seconds), so a download
+  or a scan still being written waits. Its key is the path, size and time:
+  a changed file is written again, an unchanged one never, restarts
+  included. The first look is the baseline. The whole folder is looked at
+  every minute, or every `every`, and that look decides; the system's word
+  that something changed (`fs.watch`) only brings it forward. Dotfiles,
+  `.part`, `.crdownload`, `.tmp` and `~$` files are always left out, `mask`
+  and `ignore` take globs (`*`, `?`, `**`), and a link is never followed.
+  `attach: true` puts the file on the board with its item, up to 25 MB; a
+  bigger one is written without it, and its body says so. A look fails
+  with `dir` for a folder that isn't there or can't be read, `size` past
+  10,000 files, and `attach` for a file the board wouldn't store, which is
+  tried again at the next look.
+- An item a source emits may carry a file, `file: { name, data, type? }`,
+  stored on the board as the source and attached to what it writes.
 
 - An actor can say which client it runs in, and the board's owner can
   confirm what it is. `mu` claims `claude-code` under Claude Code

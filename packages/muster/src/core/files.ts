@@ -240,9 +240,10 @@ export function fileAttachable(ctx: Context, caller: Caller, id: string): boolea
 
 /**
  * Whose upload a file is, in `file_puts`: the caller's token, or, for someone who signed in through the module's
- * `authenticate` and holds none, who they are (`sso:<id>`). A token's ID is base64url, with no ":", so the two never meet.
+ * `authenticate` and holds none, who they are (`sso:<id>`), or, for an event source, which one (`source:<name>`, a
+ * caller only the host running it makes). A token's ID is base64url, with no ":", so they never meet.
  */
-const putter = (caller: Caller) => caller.token ?? (caller.principal.startsWith('sso:') ? caller.principal : undefined)
+const putter = (caller: Caller) => caller.token ?? (caller.principal.startsWith('sso:') || caller.source !== undefined ? caller.principal : undefined)
 
 const storedBy = (ctx: Context, token: string | undefined, id: string) => {
   if (token === undefined) return false
