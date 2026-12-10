@@ -69,6 +69,8 @@ export function http(options: HttpOptions): Backend {
           ...(caller.profile ? { 'x-muster-profile': caller.profile } : {}),
           // What woke the run making this request: the server stamps what it writes with one more hop.
           ...('cause' in caller && caller.cause ? { 'x-muster-cause': caller.cause } : {}),
+          // What client the caller says it is: noted beside its presence, never checked or acted on.
+          ...('client' in caller && caller.client ? { 'x-muster-client': caller.client.name, 'x-muster-client-source': caller.client.source } : {}),
           ...(init.method === 'POST' ? { 'content-type': 'application/json' } : {}),
         },
         ...(init.method === 'POST' ? { body: JSON.stringify({ args: init.args ?? [] }) } : {}),

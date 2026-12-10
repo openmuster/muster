@@ -66,7 +66,7 @@ folder beside the file, named like it.
 - **Tables are derived in the same transaction** as the event that changes
   them: `channels`, `messages`, `actors`, `tasks`, `needs`, `idempotency`,
   `schedules`, `slots`, `links`, `schemas`, `budgets`, `task_holds`,
-  `actor_channels`, `label_times`. A fold of the log, starting from the
+  `actor_channels`, `label_times`, `sync_holds`, `actor_makers`. A fold of the log, starting from the
   latest checkpoint when there is one, reproduces them exactly; a test checks
   this on random histories. `cursors`, `presence` and the other bookkeeping
   tables are not derived.
@@ -648,6 +648,24 @@ on `claim_lost` stops the command: SIGTERM to the group, SIGKILL after a grace.
   (`at`, or null) and `waiting` (`waiting_until` after now), seen by whom
   `actors()` already shows it to. Presence is bookkeeping: no event, no
   fold, no checkpoint, never synced. It came in at store version 19.
+- **Who an actor says it is, and who the owner says it is.** A caller may
+  claim a client (`Caller.client`: a name, and `source` `flag` or `env`).
+  `board({ client })` sets it in code; `mu` sets it from `--client`, then
+  `MUSTER_CLIENT` (both `flag`), then a variable its client documents
+  (`CLAUDECODE=1` is `claude-code`, `GEMINI_CLI=1` is `gemini-cli`, both
+  `env`), read only in `src/config/clients.ts`. Over HTTP it travels as
+  `x-muster-client` and `x-muster-client-source`. The name is trimmed, cut
+  to 64 characters and printable ASCII only; the server drops one that
+  isn't, and never refuses the request for it. It is noted with presence
+  (`presence.client`, `client_source`, `client_at`): a different claim is
+  written at once, the same one or none changes nothing. The board's owner
+  (no `can`, no profile, no run token) confirms an actor's maker with
+  `actorMaker({ actor, maker })`, or clears it with null: an `actor.maker`
+  event in no channel, folded into `actor_makers`. A maker is a short
+  lowercase name; muster keeps no list. `actors()` gives `client`
+  (`{ name, source, at }`) and `maker` (`{ value, confirmedBy, at }`), each
+  or null. Neither is read by any permission, claim, route or limit: a
+  client decides what they look like. Both came in at store version 21.
 
 ## 7. CLI
 
@@ -919,7 +937,7 @@ estimate before a worker starts, backups; `mu doctor`, which checks a machine's 
 `mu completion` for zsh, bash and fish, made from the help; `mu docs`, the
 shipped docs offline with a BM25 search, also on the MCP tool;
 `mu inbox` and the `for` filter; presence, `seen` and `waiting` on
-`actors()`;
+`actors()`; client claims and confirmed makers on `actors()`;
 the daemon and board modules (schedules, watchers, sync, and outgoing and inbound webhooks declared in code, registered workflows and a
 suggest-only mode for them, a sleep grace for leases, the LaunchAgent and the systemd user unit, a restart-storm guard and a slower
 pace for a watcher whose runs keep failing); serve mode with tokens, `mu join`, `mu connect`,

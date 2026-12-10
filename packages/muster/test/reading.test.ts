@@ -223,8 +223,8 @@ describe('reading', () => {
     await team.post({ channel: 'dev', text: 'x' })
     await team.as('claude').post({ channel: 'dev', text: 'y' })
     expect((await team.actors()).actors).toEqual([
-      { id: 'local:user:ada', handle: 'ada', principal: 'local:user:ada', profile: null, kind: 'person', seen: '2026-01-01T00:00:00.000Z', waiting: false },
-      { id: 'local:user:ada+claude', handle: 'claude', principal: 'local:user:ada', profile: 'claude', kind: 'agent', seen: '2026-01-01T00:00:00.000Z', waiting: false },
+      { id: 'local:user:ada', handle: 'ada', principal: 'local:user:ada', profile: null, kind: 'person', seen: '2026-01-01T00:00:00.000Z', waiting: false, client: null, maker: null },
+      { id: 'local:user:ada+claude', handle: 'claude', principal: 'local:user:ada', profile: 'claude', kind: 'agent', seen: '2026-01-01T00:00:00.000Z', waiting: false, client: null, maker: null },
     ])
   })
 

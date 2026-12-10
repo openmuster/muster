@@ -41,7 +41,7 @@ async function atTwelve(path: string) {
   const team = board({ dir, principal: 'local:user:ada' })
   await team.scheduleCreate({ channel: 'dev', text: 'standup', every: 3600 })
   team.close()
-  released(join(dir, 'main.db'), 12, ['presence'])(path)
+  released(join(dir, 'main.db'), 12, ['presence', 'actor_makers'])(path)
   const raw = new DatabaseSync(path)
   raw.exec('alter table schedules drop column run; alter table schedules drop column cron; alter table schedules drop column tz; pragma user_version = 12')
   raw.close()
@@ -54,7 +54,7 @@ async function atSeventeen(path: string) {
   await team.scheduleCreate({ channel: 'dev', text: 'standup', every: 3600 })
   await team.backend.tokens.create({ profile: 'claude', can: { dev: ['read'] }, ttl: 600 })
   team.close()
-  released(join(dir, 'main.db'), 17, ['sync_holds', 'presence'])(path)
+  released(join(dir, 'main.db'), 17, ['sync_holds', 'presence', 'actor_makers'])(path)
   const raw = new DatabaseSync(path)
   raw.exec('alter table tokens drop column run; alter table schedules drop column run')
   raw.close()
@@ -67,7 +67,7 @@ async function atEighteen(path: string) {
   await team.post({ channel: 'dev', text: 'before presence' })
   await team.as('claude').post({ channel: 'dev', text: 'me too' })
   team.close()
-  released(join(dir, 'main.db'), 18, ['presence'])(path)
+  released(join(dir, 'main.db'), 18, ['presence', 'actor_makers'])(path)
   const raw = new DatabaseSync(path)
   raw.exec('alter table tasks drop column claim_alive')
   raw.close()
@@ -81,9 +81,23 @@ async function atNineteen(path: string) {
   await team.as('claude').taskClaim({ id: task.id, lease: 600 })
   await team.taskCreate({ channel: 'dev', text: 'ready' })
   team.close()
-  released(join(dir, 'main.db'), 19)(path)
+  released(join(dir, 'main.db'), 19, ['actor_makers'])(path)
   const raw = new DatabaseSync(path)
   raw.exec('alter table tasks drop column claim_alive')
+  raw.exec('alter table presence drop column client; alter table presence drop column client_source; alter table presence drop column client_at')
+  raw.close()
+}
+
+/** A board made by this muster, taken back to version 20's tables: presence without a client claim, and no confirmed makers. Ada and Claude have written on it. */
+async function atTwenty(path: string) {
+  const dir = join(path, '..', 'made20')
+  const team = board({ dir, principal: 'local:user:ada' })
+  await team.post({ channel: 'dev', text: 'before claims' })
+  await team.as('claude').post({ channel: 'dev', text: 'me too' })
+  team.close()
+  released(join(dir, 'main.db'), 20, ['actor_makers'])(path)
+  const raw = new DatabaseSync(path)
+  raw.exec('alter table presence drop column client; alter table presence drop column client_source; alter table presence drop column client_at')
   raw.close()
 }
 
@@ -93,7 +107,7 @@ async function atThirteen(path: string) {
   const team = board({ dir, principal: 'local:user:ada' })
   await team.head()
   team.close()
-  released(join(dir, 'main.db'), 13, ['sync_outages', 'presence'])(path)
+  released(join(dir, 'main.db'), 13, ['sync_outages', 'presence', 'actor_makers'])(path)
 }
 
 /**
@@ -130,7 +144,7 @@ const atSixteen = (compacted = false) => async (path: string) => {
     await team.backend.compact({ archive: false })
   }
   team.close()
-  released(join(dir, 'main.db'), 16, ['presence'])(path)
+  released(join(dir, 'main.db'), 16, ['presence', 'actor_makers'])(path)
   const raw = new DatabaseSync(path)
   const trigger = (raw.prepare("select sql from sqlite_master where name = 'events_no_update'").get() as { sql: string }).sql
   raw.exec('drop trigger events_no_update')
@@ -143,6 +157,7 @@ const atSixteen = (compacted = false) => async (path: string) => {
 
 /** Every board shape this muster upgrades, by the store version it says it is at. */
 const SHAPES: [string, (path: string) => void | Promise<void>][] = [
+  ['20, before client claims and confirmed makers', atTwenty],
   ['19, before while-alive claims', atNineteen],
   ['18, before presence', atEighteen],
   ['17, before run holds', atSeventeen],
@@ -295,6 +310,23 @@ describe('migrations', () => {
     expect(rows(rebuilt)).toEqual(rows(db))
     db.close()
     rebuilt.close()
+  })
+
+  it('a board at store version 20 opens with who was heard as it was, and takes a client claim and a confirmed maker from then on', async () => {
+    const dir = tempDir()
+    await atTwenty(join(dir, 'main.db'))
+    const time = clock()
+    const team = board({ dir, principal: 'local:user:ada', now: time.now })
+    const before = (await team.actors()).actors
+    expect(before.map((actor) => [actor.handle, actor.client, actor.maker])).toEqual([['ada', null, null], ['claude', null, null]])
+    expect(before[1]!.seen).not.toBeNull()
+    expect(version(join(dir, 'main.db'))).toBe(STORE_VERSION)
+    const claude = board({ dir, principal: 'local:user:ada', now: time.now, as: 'claude', client: { name: 'claude-code', source: 'env' } })
+    await claude.head()
+    await team.actorMaker({ actor: 'local:user:ada+claude', maker: 'claude' })
+    expect((await team.actors()).actors[1]).toMatchObject({ client: { name: 'claude-code', source: 'env' }, maker: { value: 'claude', confirmedBy: 'local:user:ada' } })
+    claude.close()
+    team.close()
   })
 
   /** A board written by this muster with labels, holds and a token's schedule, taken back to version 10's tables. */

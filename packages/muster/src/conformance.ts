@@ -206,6 +206,12 @@ export async function conformance(team: Board): Promise<Check[]> {
     const stamped = (await team.events({ after: asked.id, filter: { channel }, limit: 50 })).events.filter((event) => (event.data as { cause?: unknown }).cause !== undefined)
     return stamped.length === 0 || `stamped ${stamped.map((event) => event.type).join()}`
   })
+  await check("actors lists what each says it is and what the board's owner confirmed, and an agent's profile can't confirm its own maker", async () => {
+    const listed = (await team.actors()).actors.find((actor) => actor.handle === 'conformance-a')
+    if (!listed) return 'conformance-a is not listed'
+    if (!('client' in listed) || !('maker' in listed)) return 'actors() gives no client or maker'
+    return (await reasonOf(a.actorMaker({ actor: listed.id, maker: 'conformance' }))) === 'forbidden'
+  })
   await check('what does not exist is not found', async () => (await reasonOf(team.readThread({ id: 2_000_000_000 }))) === 'not_found')
   return out
 }

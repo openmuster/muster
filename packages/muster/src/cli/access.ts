@@ -44,13 +44,28 @@ export const accessCommands: Record<string, Command> = {
   },
 
   actors: {
-    spec: {},
-    async run(run) {
+    spec: { value: ['maker'] },
+    async run(run, parsed) {
+      const verb = parsed.positionals[0]
+      if (verb === 'confirm') {
+        // The owner's word on what an actor is: it wins over what the actor claims, and none clears it back to the claim.
+        const actor = parsed.positionals[1]
+        const maker = str(parsed.flags, 'maker')
+        if (!actor || maker === undefined) throw misuse('invalid_actor', 'Use: mu actors confirm <actor> --maker <name>, or --maker none to clear it.', 'mu actors confirm local:user:ada+fixer --maker codex')
+        const done = await run.team.actorMaker({ actor, maker: maker === 'none' ? null : maker })
+        return print(run, done, () => (done.maker === null ? `cleared    ${done.actor}  shows what it claims` : `confirmed  ${done.actor}  ${done.maker}`))
+      }
+      if (verb !== undefined) throw misuse('unknown_command', `Unknown mu actors command "${verb}".`, 'Use: mu actors, or mu actors confirm <actor> --maker <name>.')
       const found = await run.team.actors()
       // Whether each is listening, or when it was last heard from. A board from before presence says neither: nothing is shown.
       const heard = (actor: (typeof found.actors)[number]) => (actor.waiting ? 'listening' : actor.seen ? `heard ${span(run.now() - Date.parse(actor.seen))} ago` : '')
+      // What the owner confirmed it is, else what it says it is. Neither decides anything on the board.
+      const what = (actor: (typeof found.actors)[number]) => (actor.maker ? `is ${actor.maker.value}` : actor.client ? `says ${actor.client.name}` : '')
       const wide = Math.max(0, ...found.actors.map((actor) => actor.id.length))
-      print(run, found, () => (found.actors.length === 0 ? 'no one has written here yet' : found.actors.map((actor) => `@${actor.handle.padEnd(20)}  ${actor.id.padEnd(wide)}  ${actor.kind.padEnd(7)}  ${heard(actor)}`.trimEnd()).join('\n')))
+      const said = Math.max(0, ...found.actors.map((actor) => what(actor).length))
+      print(run, found, () =>
+        found.actors.length === 0 ? 'no one has written here yet' : found.actors.map((actor) => `@${actor.handle.padEnd(20)}  ${actor.id.padEnd(wide)}  ${actor.kind.padEnd(7)}  ${said ? `${what(actor).padEnd(said)}  ` : ''}${heard(actor)}`.trimEnd()).join('\n'),
+      )
     },
   },
 }
@@ -185,7 +200,7 @@ export const connectCommands: Record<string, Command> = {
       // A token made over HTTP lives a day at most; on the board's own machine, a week unless --ttl says.
       const asked = str(parsed.flags, 'ttl')
       const ttl = asked === undefined ? CONNECT_TTL[me.mode] : duration(asked, 'ttl')
-      const made = await connect(run.team, { channel, url: str(parsed.flags, 'url'), ttl, ...(Object.keys(can).length ? { can } : {}), insecure: run.io.env.MUSTER_INSECURE_HTTP === '1' })
+      const made = await connect(run.team, { channel, url: str(parsed.flags, 'url'), client: str(parsed.flags, 'client'), ttl, ...(Object.keys(can).length ? { can } : {}), insecure: run.io.env.MUSTER_INSECURE_HTTP === '1' })
       // The prompt alone goes to stdout, so it can be piped to the clipboard; what to revoke goes beside it, on stderr.
       if (!run.json) run.io.err(`connected  ${made.profile}  #${made.channel}  until ${until(made.exp)}\nrevoke     mu token revoke ${made.id}`)
       print(run, made, () => made.prompt.trimEnd())

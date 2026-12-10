@@ -6,7 +6,7 @@
 /** What a client may call. `scheduleTick` is the ticker's, never a client's. */
 export const ROUTES = [
   'post', 'reply', 'edit', 'remove', 'label', 'react', 'createChannel', 'workflowRequest',
-  'readChannel', 'readThread', 'events', 'channels', 'search', 'actors', 'presence', 'head', 'cursorGet', 'cursorSet',
+  'readChannel', 'readThread', 'events', 'channels', 'search', 'actors', 'actorMaker', 'presence', 'head', 'cursorGet', 'cursorSet',
   'taskCreate', 'taskPlan', 'taskPlanStages', 'taskClaim', 'taskRenew', 'taskRelease', 'taskComplete', 'taskFail', 'taskVerdict', 'taskBlock',
   'taskUnblock', 'taskAnswer', 'taskReopen', 'taskCancel', 'taskAssign', 'taskDropWorkspace', 'taskNeeds', 'taskList', 'task', 'taskReport',
   'scheduleCreate', 'scheduleCancel', 'scheduleList', 'schemaAdd', 'schemaList', 'filePut', 'fileGet', 'budgetSet', 'budgets',
@@ -33,6 +33,7 @@ export const SANDBOX_ROUTES = [
  * owner's to read: an agent doing a task has no need of it. A check's verdict is its runner's: an agent that
  * could answer its own task's check could pass its own work. Dropping a task's workspace mark lets it complete
  * without its branch: an agent that could drop it could skip the import of its own work. What sync holds is a
- * person's to read and release: an agent that could release it could send its own words out.
+ * person's to read and release: an agent that could release it could send its own words out. An actor's confirmed
+ * maker is the owner's word on what each agent is: an agent that could set it could vouch for itself.
  */
-export const SANDBOX_CLOSED = ['scheduleCreate', 'scheduleCancel', 'scheduleList', 'schemaAdd', 'budgetSet', 'cursorGet', 'cursorSet', 'workflowRequest', 'taskReport', 'taskVerdict', 'taskDropWorkspace', 'syncHeld', 'syncRelease'] as const satisfies readonly (typeof ROUTES)[number][]
+export const SANDBOX_CLOSED = ['scheduleCreate', 'scheduleCancel', 'scheduleList', 'schemaAdd', 'budgetSet', 'cursorGet', 'cursorSet', 'workflowRequest', 'taskReport', 'taskVerdict', 'taskDropWorkspace', 'syncHeld', 'syncRelease', 'actorMaker'] as const satisfies readonly (typeof ROUTES)[number][]

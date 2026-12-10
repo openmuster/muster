@@ -1,6 +1,6 @@
 import { file, type FileOptions } from './backend/file.ts'
 import type { Backend } from './backend/types.ts'
-import { CAUSE_HANDLE, HOP_LIMIT, parseCause, type Caller } from './model.ts'
+import { CAUSE_HANDLE, clientClaim, HOP_LIMIT, parseCause, type Caller, type ClientClaim } from './model.ts'
 import { mount, type MountOptions } from './serve/fetch.ts'
 import { deliver, start, type Delivered, type Host, type StartOptions, type WatchState } from './watch/host.ts'
 import { checkWatchers, type Watch } from './watch/watch.ts'
@@ -71,6 +71,12 @@ export type BoardOptions = FileOptions & {
    * workflow's workers are started with. Only a handle the board made counts.
    */
   cause?: string | null
+  /**
+   * What client this handle says it is, for `actors()` to show beside its actor: `{ name: 'my-bot', source: 'flag' }`.
+   * Self-declared and never checked: muster uses it for no permission, claim, route or limit. Default: none. `board()`
+   * reads no environment for it; `mu` does (`--client`, `MUSTER_CLIENT`, or a variable its agent sets).
+   */
+  client?: ClientClaim | null
 }
 
 type Bound<F> = F extends (caller: Caller, ...rest: infer A) => infer T ? (...rest: A) => T : never
@@ -134,7 +140,7 @@ function fromRun(name: string, args: unknown[]): unknown[] {
 
 const METHODS = [
   'post', 'reply', 'edit', 'remove', 'label', 'react', 'createChannel', 'workflowRequest',
-  'readChannel', 'readThread', 'events', 'channels', 'search', 'actors', 'presence', 'head', 'cursorGet', 'cursorSet',
+  'readChannel', 'readThread', 'events', 'channels', 'search', 'actors', 'actorMaker', 'presence', 'head', 'cursorGet', 'cursorSet',
   'taskCreate', 'taskPlan', 'taskPlanStages', 'taskClaim', 'taskRenew', 'taskRelease', 'taskComplete', 'taskFail', 'taskVerdict', 'taskBlock',
   'taskUnblock', 'taskAnswer', 'taskReopen', 'taskCancel', 'taskAssign', 'taskDropWorkspace', 'taskNeeds', 'taskList', 'task', 'taskReport',
   'scheduleCreate', 'scheduleCancel', 'scheduleList', 'scheduleTick', 'schemaAdd', 'schemaList', 'filePut', 'fileGet', 'budgetSet', 'budgets',
@@ -147,9 +153,18 @@ function checkCause(cause: string): string {
   return cause
 }
 
+/** A client claim given in code, kept as the board keeps it (`clientClaim`), or a misuse. */
+function checkClient(given: ClientClaim | null | undefined): ClientClaim | null {
+  if (given === undefined || given === null) return null
+  const claim = isObject(given) ? clientClaim(given.name, given.source) : null
+  if (!claim) throw misuse('invalid_client', 'A client is { name, source }: a name of printable characters, and a source of "flag" or "env".', "client: { name: 'my-bot', source: 'flag' }")
+  return claim
+}
+
 /** A handle on a board: `board()` is the default board in `~/.muster`, as you. */
 export function board(options: BoardOptions = {}): Board {
-  const { backend: given, as: profile, watch, hooks: hookOptions, inbound: inboundOptions, serve, hopLimit: limit, cause: givenCause, ...fileOptions } = options
+  const { backend: given, as: profile, watch, hooks: hookOptions, inbound: inboundOptions, serve, hopLimit: limit, cause: givenCause, client: givenClient, ...fileOptions } = options
+  const client = checkClient(givenClient)
   const hopLimit = limit ?? HOP_LIMIT
   if (!Number.isSafeInteger(hopLimit) || hopLimit < 0) throw misuse('invalid_hop_limit', '`hopLimit` is a whole number of hops, 0 or more: how far from a person an event may be and still wake something.')
   // Checked now, so a bad watcher is the module's mistake, said once. Nothing is opened or started.
@@ -179,7 +194,7 @@ export function board(options: BoardOptions = {}): Board {
   let root: Board
   const make = (as: string | null, cause: string | null): Board => {
     let caller: Promise<Caller> | null = null
-    const who = () => (caller ??= backend.self(as).then((me) => (cause ? { ...me, cause } : me)))
+    const who = () => (caller ??= backend.self(as).then((me) => ({ ...me, ...(cause ? { cause } : {}), ...(client ? { client } : {}) })))
     const handle = {
       backend,
       watchers: declared,

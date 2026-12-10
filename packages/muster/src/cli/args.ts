@@ -6,7 +6,7 @@ export type Parsed = { positionals: string[]; flags: Flags; rest: string[] }
 /** What a command takes: flags with a value, flags that repeat, and switches. Anything else is misuse. */
 export type Spec = { value?: readonly string[]; many?: readonly string[]; bool?: readonly string[] }
 
-export const GLOBAL: Required<Spec> = { value: ['as', 'dir', 'board', 'url'], many: [], bool: ['json', 'help'] }
+export const GLOBAL: Required<Spec> = { value: ['as', 'dir', 'board', 'url', 'client'], many: [], bool: ['json', 'help'] }
 
 /** Splits argv into positionals and flags. Everything after `--` is `rest`, untouched: a command to run. */
 export function parse(argv: readonly string[], spec: Spec): Parsed {

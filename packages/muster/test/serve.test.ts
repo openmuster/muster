@@ -128,6 +128,7 @@ describe('serve', () => {
       budgets: [],
       syncHeld: [],
       syncRelease: [{ id: secret.id, revision: 0 }],
+      actorMaker: [{ actor: 'local:user:nobody', maker: 'claude' }],
     }
     expect(Object.keys(cases).sort()).toEqual([...ROUTES].sort())
     const leaked: string[] = []
