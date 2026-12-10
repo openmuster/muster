@@ -39,9 +39,11 @@ versions are affected.
   it starts.
 - Every source takes `perMinute`, the most items it writes in any minute:
   1 to 10,000, default 60. Over it, `api.emit` writes nothing and answers
-  `{ id: null }` rather than throwing, the host's log says so once per burst,
-  and the next item written carries the label `dropped` with how many were
-  dropped. An exec source's line dropped this way counts as seen and isn't
+  `{ id: null }` rather than throwing, the host's log says so at most once a
+  minute, and the next item written carries the label `dropped` with how many
+  were dropped. `source.dropped { source, count, why: 'rate' }` says it in
+  the source's channel too, at most once a minute with the drops summed, and
+  once more when the source stops with drops not yet said. An exec source's line dropped this way counts as seen and isn't
   written later. Items can't set the `dropped` label themselves.
 - A source that stops working says so on the board: `source.failing` in its
   channel, once an outage, with a short code such as `exit` or `timeout` and

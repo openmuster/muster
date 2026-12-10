@@ -74,6 +74,8 @@ export type Backend = {
     failing(where: { name: string; channel: string }, error: string, message: string): Promise<boolean>
     /** Notes that it works: after failures, writes `source.recovered`. True when it did. */
     working(where: { name: string; channel: string }): Promise<boolean>
+    /** Writes `source.dropped`: how many items it dropped, and why. */
+    dropped(where: { name: string; channel: string }, count: number, why: 'rate'): Promise<void>
   }
   /**
    * Where each watcher declared in code stands: what it delivered above its cursor and what it is
