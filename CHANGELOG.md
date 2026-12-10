@@ -89,6 +89,24 @@ versions are affected.
 - A source's `api.cursor.get()` and `api.cursor.set(value)` keep where it has
   got to on the board, up to 1 MiB of JSON, across restarts and for whichever
   host runs it next.
+- `source.stream({ url, headers?, env?, path?, key?, title?, to })` holds a
+  connection open and writes each event as it comes: Server-Sent Events
+  from an http or https URL, or text messages from a ws or wss WebSocket,
+  with Node's own `fetch` and `WebSocket`. JSON data is read at `path`, its
+  key and title at `key` and `title` (`id` and `title` by default); any
+  other data is a plain line. An event's key is its SSE `id:`, else its
+  `key` field, else its data and place in the stream, so an event with
+  neither is written each time it comes. An event over 64 KiB, or a binary
+  message, is skipped and said in the log. A dropped connection writes
+  nothing and is opened again after a pause, 3 seconds or what the stream's
+  `retry:` asks within 1 second to 10 minutes, growing while connections
+  keep failing; an SSE stream is sent `Last-Event-ID`, kept on the board
+  across restarts. A failed connection says `source.failing` with `status`,
+  `network`, `protocol`, `redirect` or `env`, and one that then delivers or
+  stays up a minute says `source.recovered`. Headers read `${NAME}` from
+  `env` at each connection, are sent with a WebSocket's handshake too, and
+  are never written; an SSE connection follows redirects within its origin
+  only. Only the URL's origin and path are shown.
 - `source.rss({ url, every?, headers?, env?, timeout?, to })` looks at an
   RSS 2.0, RSS 1.0, Atom or JSON Feed URL every 15 minutes, or as often as
   `every` says, and writes each entry it hasn't seen, once, oldest first.

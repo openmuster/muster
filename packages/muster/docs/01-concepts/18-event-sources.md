@@ -273,6 +273,77 @@ For "ten minutes before", have the agent that reads a `New:` or `Moved:`
 item schedule a message with `mu schedule`, such as
 `mu schedule ops/calendar "Design review in ten minutes" --at 2026-12-15T13:50:00Z`.
 See [Schedules](./10-schedules.md).
+## Streams: `source.stream`
+
+`source.stream({ url, to })` holds a connection open to a server that sends
+events, and writes each event as it comes. An http or https `url` is read as
+Server-Sent Events (`text/event-stream`). A ws or wss `url` is a WebSocket,
+and each text message is an event. Both use Node's own `fetch` and
+`WebSocket`, and add no dependency.
+
+```ts board.ts
+import { board, source } from '@openmuster/muster'
+
+export default board({
+  sources: {
+    deploys: source.stream({
+      url: 'https://deploy.example.com/events',
+      headers: { authorization: 'Bearer ${DEPLOY_TOKEN}' },
+      env: ['DEPLOY_TOKEN'],
+      path: 'payload',
+      key: 'deployment.id',
+      title: 'summary',
+      to: { channel: 'ops/deploys' },
+    }),
+    builds: source.stream({
+      url: 'wss://ci.example.com/socket',
+      to: { channel: 'eng/builds', creates: 'task', for: 'coder' },
+    }),
+  },
+})
+```
+
+Each event is one item:
+
+- **JSON data** is read at `path`, a dotted path to the object, or the whole
+  of it when there is no `path`. `key` and `title` are dotted paths into that
+  object, `id` and `title` by default. The body is the object as JSON.
+- **Any other data** is a plain line: its first line is the title, and all of
+  it is the body when there is more.
+- **Its key** is the event's SSE `id:`, else its `key` field, else its data and
+  its place in the stream. An event with an ID or a key is written once,
+  however often it comes, restarts included. One with neither is written
+  every time it comes.
+
+An event over 64 KiB is skipped, and the host's log says so. So is a binary
+WebSocket message. An SSE `event:` type and comments are ignored.
+
+A connection that drops writes nothing. It is opened again after a pause:
+3 seconds, or what the stream's `retry:` asks, from 1 second to 10 minutes.
+An SSE stream is sent `Last-Event-ID`, the last ID it gave, which the source
+keeps on the board, so a restart carries on from there too. Connections that
+keep failing, or that keep dropping before they deliver anything or stay up
+a minute, wait longer each time, up to 15 minutes.
+
+A connection that fails writes `source.failing` once, with `status` for an
+answer that isn't 2xx, `network` for no answer (a refused WebSocket
+handshake included), `protocol` for an answer that isn't
+`text/event-stream`, `redirect` for a redirect elsewhere or more than five,
+and `env` for a name that isn't set. A later connection that delivers an
+event, or stays up a minute, writes `source.recovered`.
+
+Events are written one at a time, in order. An SSE stream isn't read further
+until what it sent is written, so a fast server waits. A WebSocket can't be
+made to wait: past 100 messages waiting, more are dropped and the log says
+how many.
+
+`headers` are sent with each connection, a WebSocket's handshake included. A
+`${NAME}` in one is read from the environment then, and every name it reads
+must be in `env`. Those values are kept out of the host's log, and nothing
+of a header is written to the board. An SSE connection follows redirects
+within the URL's own origin only; a WebSocket handshake follows none. A
+user name and password in `url` are refused. `mu sources` shows the URL's
+origin and path, never its query.
 
 ## Your own: `source.custom`
 

@@ -5,6 +5,7 @@ import { calendarStart } from './calendar.ts'
 import { execStart } from './exec.ts'
 import { HEADER_REF, pageStart, shownUrl } from './page.ts'
 import { rssStart } from './rss.ts'
+import { checkStream, declaredStream, streamStart, type StreamSourceOptions } from './stream.ts'
 
 /**
  * Event sources: what happens outside the board (a command's output, a feed, a folder, anything the owner's
@@ -203,7 +204,7 @@ export type CalendarSourceOptions = {
 const BUILT = Symbol.for('muster.source')
 
 /** A source as a builder made it: what the board module's `sources` takes. */
-export type Source = { readonly [BUILT]: true; readonly kind: string; readonly options: CustomSourceOptions | ExecSourceOptions | PageSourceOptions | RssSourceOptions | CalendarSourceOptions }
+export type Source = { readonly [BUILT]: true; readonly kind: string; readonly options: CustomSourceOptions | ExecSourceOptions | PageSourceOptions | RssSourceOptions | CalendarSourceOptions | StreamSourceOptions }
 
 /** A source as `board()` checked it. */
 export type CheckedSource = {
@@ -224,6 +225,8 @@ export type CheckedSource = {
   rss?: { url: string; every: number; env: readonly string[] }
   /** A calendar source's URL (its origin and path, `webcal://` read as `https://`), how often, and the names its headers read: never the headers themselves. */
   calendar?: { url: string; every: number; env: readonly string[] }
+  /** A stream source's URL (its origin and path only) and the names its headers read: never the headers themselves. */
+  stream?: { url: string; env: readonly string[] }
   start: CustomSourceOptions['start']
 }
 
@@ -260,6 +263,14 @@ export const source = {
    * nothing. A look that fails, or that would find most of a calendar gone at once, writes nothing.
    */
   calendar: (options: CalendarSourceOptions): Source => ({ [BUILT]: true, kind: 'calendar', options }),
+  /**
+   * A connection held open to a stream of events, Server-Sent Events over http(s) or text messages over a ws(s)
+   * WebSocket: each event is an item as it comes. Its key is the event's SSE `id`, else its JSON's `key` field (by
+   * default `id`), else the event's data and its place in the stream, so an event without one is written each time it
+   * comes. A connection that drops writes nothing and is opened again after a pause, an SSE stream with
+   * `Last-Event-ID` set to the last ID it gave.
+   */
+  stream: (options: StreamSourceOptions): Source => ({ [BUILT]: true, kind: 'stream', options }),
 }
 
 /** Where a module's sources are, as their errors say. */
@@ -267,7 +278,7 @@ export const SOURCES_CODE = 'board({ sources })'
 // No "." in a name: it is the last part of the principal `source:<name>`, a lease's name and a label's value.
 const NAME = /^[a-z0-9][a-z0-9_-]{0,63}$/
 const TO_KEYS = new Set(['channel', 'creates', 'ready', 'for'])
-const OPTION_KEYS: Record<string, Set<string>> = { custom: new Set(['to', 'on', 'perMinute', 'enabled', 'start']), exec: new Set(['to', 'on', 'perMinute', 'enabled', 'run', 'every', 'follow', 'timeout', 'env']), page: new Set(['to', 'on', 'perMinute', 'enabled', 'url', 'every', 'path', 'match', 'headers', 'env', 'timeout']), rss: new Set(['to', 'on', 'perMinute', 'enabled', 'url', 'every', 'headers', 'env', 'timeout']), calendar: new Set(['to', 'on', 'perMinute', 'enabled', 'url', 'every', 'headers', 'env', 'timeout']) }
+const OPTION_KEYS: Record<string, Set<string>> = { custom: new Set(['to', 'on', 'perMinute', 'enabled', 'start']), exec: new Set(['to', 'on', 'perMinute', 'enabled', 'run', 'every', 'follow', 'timeout', 'env']), page: new Set(['to', 'on', 'perMinute', 'enabled', 'url', 'every', 'path', 'match', 'headers', 'env', 'timeout']), rss: new Set(['to', 'on', 'perMinute', 'enabled', 'url', 'every', 'headers', 'env', 'timeout']), calendar: new Set(['to', 'on', 'perMinute', 'enabled', 'url', 'every', 'headers', 'env', 'timeout']), stream: new Set(['to', 'on', 'perMinute', 'enabled', 'url', 'headers', 'env', 'path', 'key', 'title']) }
 /** The shortest wait between two looks a source may ask for. */
 export const EVERY_MIN = 1000
 /** How long an exec source's run may take, unless it says. */
@@ -325,6 +336,7 @@ export function checkSources(sources: unknown, taken: ReadonlySet<string>): Chec
     let page: CheckedSource['page']
     let rss: CheckedSource['rss']
     let calendar: CheckedSource['calendar']
+    let stream: CheckedSource['stream']
     if (kind === 'exec') {
       const spec = checkExec(name, given, fail)
       start = execStart(spec)
@@ -342,6 +354,10 @@ export function checkSources(sources: unknown, taken: ReadonlySet<string>): Chec
       const spec = checkCalendar(name, given, fail)
       start = calendarStart(spec)
       calendar = Object.freeze({ url: new URL(spec.url).origin, every: spec.every, env: spec.env })
+    } else if (kind === 'stream') {
+      const spec = checkStream(name, given, fail, SOURCES_CODE)
+      start = streamStart(spec)
+      stream = declaredStream(spec)
     } else {
       if (typeof given.start !== 'function') throw fail(`Source "${name}" in ${SOURCES_CODE} needs "start": a function of the api, which calls api.emit for each thing it sees.`)
       start = given.start as CustomSourceOptions['start']
@@ -372,7 +388,7 @@ export function checkSources(sources: unknown, taken: ReadonlySet<string>): Chec
         throw fail(`"for" of source "${name}" in ${SOURCES_CODE} isn't a profile name: lowercase letters, numbers, ".", "_" and "-".`)
       }
     }
-    return { name, kind, channel, creates, ready: to.ready === true, for: assignee, on: typeof given.on === 'string' ? given.on.trim() : null, perMinute, enabled: given.enabled !== false, ...(exec ? { exec } : {}), ...(page ? { page } : {}), ...(rss ? { rss } : {}), ...(calendar ? { calendar } : {}), start }
+    return { name, kind, channel, creates, ready: to.ready === true, for: assignee, on: typeof given.on === 'string' ? given.on.trim() : null, perMinute, enabled: given.enabled !== false, ...(exec ? { exec } : {}), ...(page ? { page } : {}), ...(rss ? { rss } : {}), ...(calendar ? { calendar } : {}), ...(stream ? { stream } : {}), start }
   })
 }
 
