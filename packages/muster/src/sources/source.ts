@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import { Failure } from '../failure.ts'
 import { channelPath, labelKey, labelValue, LIMITS, messageText, profileName } from '../model.ts'
+import { calendarStart } from './calendar.ts'
 import { execStart } from './exec.ts'
 import { HEADER_REF, pageStart, shownUrl } from './page.ts'
 import { rssStart } from './rss.ts'
@@ -175,10 +176,34 @@ export type RssSourceOptions = {
   timeout?: number | string
 }
 
+/** What `source.calendar()` takes. */
+export type CalendarSourceOptions = {
+  to: SourceTo
+  /** The most items it writes in any minute, 1 to 10,000. Default 60. A change dropped over it is seen, and not written later. */
+  perMinute?: number
+  /** False keeps it declared and runs it nowhere. Default true. */
+  enabled?: boolean
+  /** The machine it runs on, by host name, as for `source.custom()`. */
+  on?: string
+  /** The calendar: an http, https or webcal URL of an iCalendar (.ics) document. `webcal://` is fetched as `https://`. */
+  url: string
+  /** How often it is looked at: milliseconds, or `'5m'`, `'1h'`. At least a second. Default 15 minutes. */
+  every?: number | string
+  /**
+   * Headers sent with each look, such as `{ authorization: 'Bearer ${CAL_TOKEN}' }`. A `${NAME}` is read from the
+   * environment at each look, and each name in one must be in `env`. They go to the calendar's own origin only.
+   */
+  headers?: Record<string, string>
+  /** The environment variables its headers may name with `${NAME}`. Nothing else is read. */
+  env?: string[]
+  /** How long one look may take, the whole body read included, before it counts as failed. Default 30 seconds. */
+  timeout?: number | string
+}
+
 const BUILT = Symbol.for('muster.source')
 
 /** A source as a builder made it: what the board module's `sources` takes. */
-export type Source = { readonly [BUILT]: true; readonly kind: string; readonly options: CustomSourceOptions | ExecSourceOptions | PageSourceOptions | RssSourceOptions }
+export type Source = { readonly [BUILT]: true; readonly kind: string; readonly options: CustomSourceOptions | ExecSourceOptions | PageSourceOptions | RssSourceOptions | CalendarSourceOptions }
 
 /** A source as `board()` checked it. */
 export type CheckedSource = {
@@ -197,6 +222,8 @@ export type CheckedSource = {
   page?: { url: string; every: number; env: readonly string[] }
   /** An rss source's URL (its origin and path: never its query or fragment, which may hold a key), how often, and the names its headers read: never the headers themselves. */
   rss?: { url: string; every: number; env: readonly string[] }
+  /** A calendar source's URL (its origin and path, `webcal://` read as `https://`), how often, and the names its headers read: never the headers themselves. */
+  calendar?: { url: string; every: number; env: readonly string[] }
   start: CustomSourceOptions['start']
 }
 
@@ -226,6 +253,13 @@ export const source = {
    * `timeout`, more than 4 MiB, or no feed) writes nothing and leaves the cursor as it was.
    */
   rss: (options: RssSourceOptions): Source => ({ [BUILT]: true, kind: 'rss', options }),
+  /**
+   * An iCalendar (.ics) URL looked at every so often: an entry that is new, moved (its start, end, summary, location
+   * or status changed) or gone (no longer there, or cancelled) is an item, labelled `change`. An entry is its UID and
+   * RECURRENCE-ID: a recurring entry is one entry, and isn't expanded. Its first look is the baseline and writes
+   * nothing. A look that fails, or that would find most of a calendar gone at once, writes nothing.
+   */
+  calendar: (options: CalendarSourceOptions): Source => ({ [BUILT]: true, kind: 'calendar', options }),
 }
 
 /** Where a module's sources are, as their errors say. */
@@ -233,7 +267,7 @@ export const SOURCES_CODE = 'board({ sources })'
 // No "." in a name: it is the last part of the principal `source:<name>`, a lease's name and a label's value.
 const NAME = /^[a-z0-9][a-z0-9_-]{0,63}$/
 const TO_KEYS = new Set(['channel', 'creates', 'ready', 'for'])
-const OPTION_KEYS: Record<string, Set<string>> = { custom: new Set(['to', 'on', 'perMinute', 'enabled', 'start']), exec: new Set(['to', 'on', 'perMinute', 'enabled', 'run', 'every', 'follow', 'timeout', 'env']), page: new Set(['to', 'on', 'perMinute', 'enabled', 'url', 'every', 'path', 'match', 'headers', 'env', 'timeout']), rss: new Set(['to', 'on', 'perMinute', 'enabled', 'url', 'every', 'headers', 'env', 'timeout']) }
+const OPTION_KEYS: Record<string, Set<string>> = { custom: new Set(['to', 'on', 'perMinute', 'enabled', 'start']), exec: new Set(['to', 'on', 'perMinute', 'enabled', 'run', 'every', 'follow', 'timeout', 'env']), page: new Set(['to', 'on', 'perMinute', 'enabled', 'url', 'every', 'path', 'match', 'headers', 'env', 'timeout']), rss: new Set(['to', 'on', 'perMinute', 'enabled', 'url', 'every', 'headers', 'env', 'timeout']), calendar: new Set(['to', 'on', 'perMinute', 'enabled', 'url', 'every', 'headers', 'env', 'timeout']) }
 /** The shortest wait between two looks a source may ask for. */
 export const EVERY_MIN = 1000
 /** How long an exec source's run may take, unless it says. */
@@ -252,6 +286,8 @@ export const PAGE_TIMEOUT = 30_000
 export const RSS_EVERY = 15 * 60_000
 /** How long an rss source's look may take, unless it says. */
 export const RSS_TIMEOUT = 30_000
+/** How often a calendar source looks, unless it says. */
+const CALENDAR_EVERY = 15 * 60_000
 
 /** Milliseconds, from a number of them or from `'30s'`, `'5m'`, `'1h'`, `'1d'`; null for anything else. */
 export function millis(value: unknown): number | null {
@@ -288,6 +324,7 @@ export function checkSources(sources: unknown, taken: ReadonlySet<string>): Chec
     let exec: CheckedSource['exec']
     let page: CheckedSource['page']
     let rss: CheckedSource['rss']
+    let calendar: CheckedSource['calendar']
     if (kind === 'exec') {
       const spec = checkExec(name, given, fail)
       start = execStart(spec)
@@ -301,6 +338,10 @@ export function checkSources(sources: unknown, taken: ReadonlySet<string>): Chec
       start = rssStart(spec)
       const url = new URL(spec.url)
       rss = Object.freeze({ url: `${url.origin}${url.pathname}`, every: spec.every, env: spec.env })
+    } else if (kind === 'calendar') {
+      const spec = checkCalendar(name, given, fail)
+      start = calendarStart(spec)
+      calendar = Object.freeze({ url: shownUrl(spec.url), every: spec.every, env: spec.env })
     } else {
       if (typeof given.start !== 'function') throw fail(`Source "${name}" in ${SOURCES_CODE} needs "start": a function of the api, which calls api.emit for each thing it sees.`)
       start = given.start as CustomSourceOptions['start']
@@ -331,7 +372,7 @@ export function checkSources(sources: unknown, taken: ReadonlySet<string>): Chec
         throw fail(`"for" of source "${name}" in ${SOURCES_CODE} isn't a profile name: lowercase letters, numbers, ".", "_" and "-".`)
       }
     }
-    return { name, kind, channel, creates, ready: to.ready === true, for: assignee, on: typeof given.on === 'string' ? given.on.trim() : null, perMinute, enabled: given.enabled !== false, ...(exec ? { exec } : {}), ...(page ? { page } : {}), ...(rss ? { rss } : {}), start }
+    return { name, kind, channel, creates, ready: to.ready === true, for: assignee, on: typeof given.on === 'string' ? given.on.trim() : null, perMinute, enabled: given.enabled !== false, ...(exec ? { exec } : {}), ...(page ? { page } : {}), ...(rss ? { rss } : {}), ...(calendar ? { calendar } : {}), start }
   })
 }
 
@@ -399,17 +440,18 @@ function checkPage(name: string, given: Record<string, unknown>, fail: (why: str
 export type CheckedRss = { name: string; url: string; every: number; timeout: number; headers: Readonly<Record<string, string>>; env: readonly string[] }
 
 
-function checkRss(name: string, given: Record<string, unknown>, fail: (why: string) => Failure): CheckedRss {
+function checkRss(name: string, given: Record<string, unknown>, fail: (why: string) => Failure, calendar = false): CheckedRss {
   const what = `of source "${name}" in ${SOURCES_CODE}`
   let url: URL | null = null
   try {
-    url = typeof given.url === 'string' ? new URL(given.url) : null
+    // A webcal URL is an https one that calendar apps open: it is fetched as https.
+    url = typeof given.url === 'string' ? new URL(calendar ? given.url.trim().replace(/^webcals?:\/\//i, 'https://') : given.url) : null
   } catch {
     url = null
   }
-  if (url === null || (url.protocol !== 'https:' && url.protocol !== 'http:')) throw fail(`"url" ${what} is the feed's http or https URL: 'https://github.com/nodejs/node/releases.atom'.`)
+  if (url === null || (url.protocol !== 'https:' && url.protocol !== 'http:')) throw fail(calendar ? `"url" ${what} is the calendar's http, https or webcal URL: 'https://calendar.example.com/team.ics'.` : `"url" ${what} is the feed's http or https URL: 'https://github.com/nodejs/node/releases.atom'.`)
   if (url.username || url.password) throw fail(`"url" ${what} has a user name or password in it: send them in "headers", with the secret named by \${NAME} and listed in "env".`)
-  const every = given.every === undefined ? RSS_EVERY : millis(given.every)
+  const every = given.every === undefined ? (calendar ? CALENDAR_EVERY : RSS_EVERY) : millis(given.every)
   if (every === null || every < EVERY_MIN) throw fail(`"every" ${what} is how often it looks: '15m', '1h', or milliseconds, at least a second.`)
   const timeout = given.timeout === undefined ? RSS_TIMEOUT : millis(given.timeout)
   if (timeout === null) throw fail(`"timeout" ${what} is how long one look may take: '30s', '1m', or milliseconds.`)
@@ -429,6 +471,11 @@ function checkRss(name: string, given: Record<string, unknown>, fail: (why: stri
   }
   return { name, url: url.href, every, timeout, headers: Object.freeze(kept), env: Object.freeze([...(env as string[])]) }
 }
+
+/** A calendar source's options, checked: as an rss source's, its URL https when it was given as webcal. */
+export type CheckedCalendar = CheckedRss
+
+const checkCalendar = (name: string, given: Record<string, unknown>, fail: (why: string) => Failure): CheckedCalendar => checkRss(name, given, fail, true)
 
 /** The idempotency key an item's key becomes: the source's name, and the key hashed, so a key of any length or shape is one key. */
 export const itemKey = (name: string, key: string) => `source:${name}:${createHash('sha256').update(key).digest('hex')}`

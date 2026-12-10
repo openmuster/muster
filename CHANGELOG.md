@@ -106,6 +106,23 @@ versions are affected.
   in `mu sources` or the log. The feed reader is muster's own, with no new
   dependency, and refuses a DOCTYPE, so no entity a feed declares is
   expanded.
+- `source.calendar({ url, every?, headers?, env?, timeout?, to })` looks at
+  an iCalendar (.ics) URL every 15 minutes, or as often as `every` says, and
+  writes an item when an entry is new, moved (its start, end, summary,
+  location or status changed) or gone (no longer there, or
+  `STATUS:CANCELLED`): `New: <summary> — <start>`, `Moved: <summary> — <old
+  start> → <new start>` or `Gone: <summary>`, labelled `change`. An entry is
+  its `UID` and `RECURRENCE-ID`; a recurring entry is one entry, not
+  expanded, and writes nothing while it doesn't change. Times are shown as
+  written, with no zone converted. The first look is the baseline. A look
+  that would find more than half the known entries gone, and more than 10,
+  is refused as `parse`, so a feed briefly empty or cut short writes
+  nothing. Over 5,000 entries fails with `size`. `webcal://` is fetched as
+  `https://`. It fetches as `source.rss` does, now through one shared
+  helper: 304, a 4 MiB cap, redirects within the origin only, and headers
+  that read `${NAME}` from `env`. `mu doctor` names a calendar source's
+  `env` name that isn't set. The reader is muster's own, with no new
+  dependency.
 
 - An actor can say which client it runs in, and the board's owner can
   confirm what it is. `mu` claims `claude-code` under Claude Code

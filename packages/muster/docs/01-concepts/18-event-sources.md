@@ -199,6 +199,81 @@ in a header. `mu sources` shows the URL's origin and path, never its query.
 The reader takes no DOCTYPE, so a feed can't declare entities of its own:
 nothing is expanded beyond XML's five and numeric references.
 
+## Calendars: `source.calendar`
+
+`source.calendar({ url, to })` looks at an iCalendar (`.ics`) URL every 15
+minutes, or as often as `every` says, and writes an item when an entry is
+new, moved or gone. A `webcal://` URL is fetched as `https://`.
+
+```ts board.ts
+import { board, source } from '@openmuster/muster'
+
+export default board({
+  sources: {
+    team: source.calendar({
+      url: 'webcal://calendar.example.com/team.ics',
+      every: '10m',
+      to: { channel: 'ops/calendar' },
+    }),
+    oncall: source.calendar({
+      url: 'https://calendar.example.com/oncall.ics',
+      headers: { authorization: 'Bearer ${CALENDAR_TOKEN}' },
+      env: ['CALENDAR_TOKEN'],
+      to: { channel: 'ops/oncall', creates: 'task', for: 'coordinator' },
+    }),
+  },
+})
+```
+
+An entry is its `UID`, with its `RECURRENCE-ID` when it has one. A recurring
+entry is one entry: its `RRULE` isn't expanded, so a weekly meeting that
+doesn't change writes nothing, look after look. One occurrence moved on its
+own is an entry of its own.
+
+The first look is the baseline: what the calendar has then is seen, and
+nothing is written. After that each look compares the entries with the last
+look's:
+
+- **New:** an entry it hasn't seen. `New: <summary> — <start>`.
+- **Moved:** its start, end, summary, location or status changed.
+  `Moved: <summary> — <old start> → <new start>`. A new `SEQUENCE` alone
+  isn't a change.
+- **Gone:** no longer in the calendar, or there with `STATUS:CANCELLED`.
+  `Gone: <summary>`.
+
+The body has where it is, when it ends and its URL. Each item is labelled
+`change=new`, `change=moved` or `change=gone`. An entry that is cancelled and
+restored, or moved and moved back, is written each time; a look taken again
+after one cut short writes nothing twice.
+
+A time is shown as the calendar wrote it: a day (`2026-12-14`), UTC
+(`2026-12-14 09:00 UTC`), floating (`2026-12-14 09:00`) or in its time zone
+(`2026-12-14 09:00 (Europe/Berlin)`). Nothing is converted between zones.
+
+A calendar that comes back empty or cut short would look like everything is
+gone. A look that would find more than half the entries it knew gone, and
+more than 10, writes nothing and fails with `parse`. So does a body that
+isn't a calendar, or ends with an entry still open. If that many entries
+really were deleted, every look after fails the same way: give the source a
+new `url`, or change the old one's query, to take a new baseline.
+
+The source keeps each entry's id and content hashed, with its start and
+summary cut short to say what moved or went, for up to 5,000 entries. A
+calendar with more fails with `size`. Fetching works as for a feed:
+`ETag` and `Last-Modified` are sent back and a 304 is a good look, a body
+over 4 MiB fails with `size`, and the other failures are `status`,
+`network`, `timeout`, `redirect` and `env`. `headers` read `${NAME}` from the
+environment for the names `env` lists, redirects are followed within the
+calendar's own origin only, and `mu sources` shows the URL's origin and
+path, never its query. A calendar's secret address often keeps its key in
+the path: send it in a header if the calendar allows that.
+
+A calendar source says what changed, not when something is about to start.
+For "ten minutes before", have the agent that reads a `New:` or `Moved:`
+item schedule a message with `mu schedule`, such as
+`mu schedule ops/calendar "Design review in ten minutes" --at 2026-12-15T13:50:00Z`.
+See [Schedules](./10-schedules.md).
+
 ## Your own: `source.custom`
 
 `source.custom({ to, start })` runs your code. `start(api)` sets up whatever

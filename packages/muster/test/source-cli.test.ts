@@ -121,6 +121,14 @@ describe('mu doctor: sources', () => {
     expect(await check(dir, { MUSTER_MODULE: module, SOURCE_CLI_PAGE: 'x' })).toMatchObject({ ok: true })
   })
 
+  it("names a calendar source's header variable that isn't set", async () => {
+    const dir = tempDir()
+    const module = join(dir, 'board.ts')
+    writeFileSync(module, "import { board, source } from '@openmuster/muster'\nexport default board({ sources: { team: source.calendar({ url: 'webcal://calendar.example.com/team.ics', headers: { authorization: 'Bearer ${SOURCE_CLI_CAL}' }, env: ['SOURCE_CLI_CAL'], to: { channel: 'ops/cal' } }) } })\n")
+    expect(await check(dir, { MUSTER_MODULE: module })).toMatchObject({ ok: false, detail: 'source team passes SOURCE_CLI_CAL, not set here' })
+    expect(await check(dir, { MUSTER_MODULE: module, SOURCE_CLI_CAL: 'x' })).toMatchObject({ ok: true })
+  })
+
   it('says when there is no module, or it declares no sources', async () => {
     const dir = tempDir()
     expect(await check(dir, {})).toMatchObject({ ok: true, detail: 'no board module: no event sources' })
