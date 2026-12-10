@@ -4,10 +4,12 @@ import { createRoot } from 'react-dom/client'
 import type { FeedEvent, ThreadSummary } from '../../core/reads.ts'
 import type { TaskListing } from '../../core/tasks.ts'
 import type { Message } from '../../model.ts'
+import { held, left } from './lease.ts'
 import type { JoinRecord } from '../../serve/joins.ts'
 import { ACTIONS, actionsFor, announcements, FIRST_RUN, firstRun, GLYPH, initial, isProfile, link,openCount, reduce, refusal, requestFor, shown, staleClaims, TABS, tasksFor, unchanged, who, type Kept, type Shown, type Tab, type TaskAction, type Viewer } from './store.ts'
 import { MARK_PATH } from '../mark.ts'
 import { useKeys, type Binding } from './keys.ts'
+import { Author } from './author.tsx'
 import { Connect } from './connect.tsx'
 import { paletteItems, said as sayCount, SEARCH_MIN, searchItems, type Item } from './palette.ts'
 import { notices, permission, show, type Permission } from './notify.ts'
@@ -88,12 +90,6 @@ const ago = (at: string) => {
 const when = (at: string) => new Date(at).toLocaleString()
 /** A time in a log: the clock today, the whole date before. */
 const clock = (at: string) => (new Date(at).toDateString() === new Date().toDateString() ? new Date(at).toLocaleTimeString() : when(at))
-/** How long a lease has left, as `m:ss left`. */
-const left = (until: string) => {
-  const s = Math.max(0, Math.round((Date.parse(until) - Date.now()) / 1000))
-  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')} left`
-}
-
 /**
  * A link to a view: a real address, so it takes the keyboard's focus and opens in a new tab when asked
  * to. A plain click stays on this page.
@@ -669,7 +665,7 @@ function App() {
                         <code key={key} title={`${key}=${value}`}>{key}={value}</code>
                       ))}
                       <span className="grow" />
-                      {task.claim && <span className="meta" title={who(task.claim.by)}>{task.claim.by.profile ?? who(task.claim.by)} · {left(task.claim.until)}</span>}
+                      {task.claim && <span className="meta" title={who(task.claim.by)}>{task.claim.by.profile ?? who(task.claim.by)} · {held(task.claim)}</span>}
                       {task.state === 'waiting' && <span className="meta">needs {task.needs.map((id) => `#${id}`).join(' ')}</span>}
                       {task.hold && <span className="meta">{task.hold.kind}</span>}
                       <span className="meta where">#{task.channel}</span>
@@ -688,7 +684,7 @@ function App() {
             {loadingThreads && <Skeleton kind="thread" />}
             {(state.threads[view.path] ?? []).map((item) => (
               <div key={item.message.id} className={thread === item.message.id ? 'thread on' : 'thread'} {...opens(`thread-${item.message.id}`, openRow(`thread-${item.message.id}`, item.message.id))}>
-                <div className="by" title={when(item.message.at)}>#{item.message.id} {who(item.message.by)} · {ago(item.message.at)} <Untrusted message={item.message} />{item.task && <code className="state"><State state={item.task.state} /></code>}</div>
+                <div className="by" title={when(item.message.at)}>#{item.message.id} <Author by={item.message.by} /> · {ago(item.message.at)} <Untrusted message={item.message} />{item.task && <code className="state"><State state={item.task.state} /></code>}</div>
                 <div className="text"><Said text={item.message.text} mentions={item.message.mentions} known={state.names} /></div>
                 {item.replies > 0 && <div className="meta">{item.replies} {item.replies === 1 ? 'reply' : 'replies'}</div>}
               </div>
@@ -770,7 +766,7 @@ function App() {
           <div className="messages">
             {[state.open.message, ...state.open.replies].map((message) => (
               <article key={message.id}>
-                <div className="by">{who(message.by)} · {when(message.at)}<Untrusted message={message} /></div>
+                <div className="by"><Author by={message.by} /> · {when(message.at)}<Untrusted message={message} /></div>
                 {/* A task's two lines are there from the first paint, so a claim arriving fills them rather than pushing the text. */}
                 {message.id === task?.id && (
                   <div className="by holder">
@@ -778,7 +774,7 @@ function App() {
                     <div>
                       <State state={shown(task)} />
                       {task.verifying && task.check && ` · check ${task.check.failed + 1} of ${task.check.attempts}`}
-                      {task.claim && ` · ${left(task.claim.until)}, until ${clock(task.claim.until)}`}
+                      {task.claim && (task.claim.whileAlive ? ` · ${held(task.claim)}, until ${clock(task.claim.whileAlive.until)} at the latest` : ` · ${left(task.claim.until)}, until ${clock(task.claim.until)}`)}
                       {task.hold && ` · ${task.hold.kind}`}
                     </div>
                   </div>

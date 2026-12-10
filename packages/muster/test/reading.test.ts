@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { memoryBoard, reason } from './helpers.ts'
+import { actorKind } from '../src/index.ts'
 
 describe('reading', () => {
   it('a channel read lists threads newest activity first, with reply counts and a cursor', async () => {
@@ -222,9 +223,22 @@ describe('reading', () => {
     await team.post({ channel: 'dev', text: 'x' })
     await team.as('claude').post({ channel: 'dev', text: 'y' })
     expect((await team.actors()).actors).toEqual([
-      { id: 'local:user:ada', handle: 'ada', principal: 'local:user:ada', profile: null, seen: '2026-01-01T00:00:00.000Z', waiting: false },
-      { id: 'local:user:ada+claude', handle: 'claude', principal: 'local:user:ada', profile: 'claude', seen: '2026-01-01T00:00:00.000Z', waiting: false },
+      { id: 'local:user:ada', handle: 'ada', principal: 'local:user:ada', profile: null, kind: 'person', seen: '2026-01-01T00:00:00.000Z', waiting: false },
+      { id: 'local:user:ada+claude', handle: 'claude', principal: 'local:user:ada', profile: 'claude', kind: 'agent', seen: '2026-01-01T00:00:00.000Z', waiting: false },
     ])
+  })
+
+  it('an actor with a profile is an agent, the board is the board, an inbound webhook a webhook, and any other principal a person', () => {
+    const kinds = [
+      { principal: 'local:user:ada', profile: 'claude' },
+      { principal: 'oidc:ci', profile: 'deploy' },
+      { principal: 'local:user:ada', profile: null },
+      { principal: 'sso:7f3a', profile: null },
+      { principal: 'gh:user:octo', profile: null },
+      { principal: 'inbound:stripe', profile: null },
+      { principal: 'board', profile: null },
+    ].map(actorKind)
+    expect(kinds).toEqual(['agent', 'agent', 'person', 'person', 'person', 'webhook', 'board'])
   })
 
   it('the feed refuses a limit that is not a whole number of at least 1, and holds a large one to 1,000', async () => {

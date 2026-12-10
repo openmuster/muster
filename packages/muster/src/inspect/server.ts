@@ -9,7 +9,7 @@ import { actorId, profileName, type Caller } from '../model.ts'
 import { readRunLog } from '../runner/transcripts.ts'
 import { connecting } from './connect.ts'
 import { ICON_SVG } from './mark.ts'
-import { ROUTES } from '../serve/server.ts'
+import { ROUTES, withoutPids } from '../serve/server.ts'
 
 const ALLOWED = new Set<string>(ROUTES)
 /** The page's own routes for connecting an agent: see `./connect.ts`. */
@@ -136,7 +136,10 @@ export function inspect(options: InspectOptions): Promise<{ url: string; link: s
         // What the page may do, so it offers only what the board would take: who it acts as, and what by channel.
         if (route === 'caller') return send(res, 200, { ok: { principal: caller.principal, profile: caller.profile, can: caller.can ?? null } })
         if (route === 'transcript') return send(res, 200, { ok: await transcript(caller, (body.args ?? [])[0]) })
-        const result = await (options.backend[route as (typeof ROUTES)[number]] as (caller: Caller, ...rest: unknown[]) => Promise<unknown>)(caller, ...(body.args ?? []))
+        // A page can't name a process to keep a claim by: the page isn't one, and any pid it sent would be one it guessed.
+        const args = Array.isArray(body.args) ? body.args : []
+        withoutPids(args)
+        const result = await (options.backend[route as (typeof ROUTES)[number]] as (caller: Caller, ...rest: unknown[]) => Promise<unknown>)(caller, ...args)
         return send(res, 200, { ok: result === undefined ? null : result })
       }
       if (req.method === 'GET') {

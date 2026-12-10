@@ -2,9 +2,13 @@ import { request } from 'node:http'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 import { inspect } from '../src/inspect/server.ts'
+import { processStart } from '../src/process.ts'
 import { ACTIONS, actionsFor, announcements, may, staleClaims, FIRST_RUN, firstRun, GLYPH, heldHere, initial, isProfile, link, openCount, reduce, refusal, requestFor, tasksFor, unchanged, type Kept, type State, type TaskAction, type Viewer } from '../src/inspect/app/store.ts'
 import { notices, show } from '../src/inspect/app/notify.ts'
 import { eventText, names, pieces, readable, Said, type Names } from '../src/inspect/app/mentions.tsx'
+import { Author, isAgent } from '../src/inspect/app/author.tsx'
+import { held, left } from '../src/inspect/app/lease.ts'
+import { actorKind } from '../src/index.ts'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { board as handle, file, http, listen, mint } from '../src/index.ts'
@@ -107,6 +111,22 @@ describe('the inspector', () => {
     expect(read.ok.threads).toHaveLength(1)
     const refused = await board('reply', { body: { args: [{ to: 999, text: 'x' }] } })
     expect([refused.status, (await refused.json()).error.reason]).toEqual([404, 'not_found'])
+    await serving.close()
+  })
+
+  it('drops any process a request names, so a claim held while a process lives is refused from the page', async () => {
+    const { serving, board, backend } = await page()
+    const owner = { principal: 'local:user:ada', profile: null }
+    const made = await backend.taskCreate(owner, { channel: 'dev', text: 'a build' })
+    // A real, running process, with its own start: the board would take it from anyone on this machine.
+    const named = { pid: process.pid, pidStart: processStart(process.pid)!, whileAlive: true }
+    const said = async (route: string, request: unknown) => {
+      const answer = await board(route, { body: { args: [request] } })
+      return [answer.status, (await answer.json()).error?.reason]
+    }
+    expect(await said('taskClaim', { id: made.task.id, ...named })).toEqual([400, 'invalid_pid'])
+    expect(await said('taskCreate', { channel: 'dev', text: 'made claimed', claim: named })).toEqual([400, 'invalid_pid'])
+    expect((await backend.task(owner, made.task.id))?.state).toBe('ready')
     await serving.close()
   })
 
@@ -410,6 +430,21 @@ describe('mentions in the inspector', () => {
   })
 })
 
+describe('who wrote a message, in the inspector', () => {
+  const html = (by: { principal: string; profile: string | null }) => renderToStaticMarkup(createElement(Author, { by }))
+
+  it('marks an agent, an actor with a profile, with "agent" beside its name, and a person with nothing', () => {
+    expect(html({ principal: 'local:user:ada', profile: 'claude' })).toBe('claude via ada <code class="kind">agent</code>')
+    expect(html({ principal: 'local:user:ada', profile: null })).toBe('ada')
+    expect(html({ principal: 'gh:user:octo', profile: null })).toBe('octo')
+  })
+
+  it("calls an actor an agent exactly when the board's rule does", () => {
+    const actors = ['local:user:ada', 'gh:user:octo', 'inbound:stripe', 'board', 'oidc:ci'].flatMap((principal) => [null, 'claude'].map((profile) => ({ principal, profile })))
+    expect(actors.map(isAgent)).toEqual(actors.map((by) => actorKind(by) === 'agent'))
+  })
+})
+
 describe("the actions in a task's thread", () => {
   type Setup = { state: string; make: (backend: ReturnType<typeof file>, viewer: Caller) => Promise<{ id: number; kept?: Kept } | null> }
   const lead: Caller = { principal: 'local:user:ada', profile: 'lead' }
@@ -634,4 +669,15 @@ describe('mu inspect on macOS', () => {
       await started.done
     }
   }, 30_000)
+})
+
+describe('a claim’s time left in the page', () => {
+  const now = Date.parse('2026-01-01T12:00:00Z')
+  it('counts a lease down in minutes and seconds', () => {
+    expect(held({ until: '2026-01-01T12:14:59Z' }, now)).toBe('14:59 left')
+    expect(left('2026-01-01T11:00:00Z', now)).toBe('0:00 left')
+  })
+  it('gives a while-alive claim its cap, not its lapsed lease', () => {
+    expect(held({ until: '2026-01-01T11:50:00Z', whileAlive: { until: '2026-01-01T23:00:00Z' } }, now)).toBe('while its process runs, up to 11h')
+  })
 })

@@ -84,9 +84,9 @@ Each carries the task's `id` and, where it moved, the state it came `from`.
 | --- | --- | --- |
 | `task.created` | `state`, `needs`, `for`; `check` when it has one | A thread became a task |
 | `task.ready`, `task.waiting` | | It moved to that state |
-| `task.claimed` | `epoch`, `until`, `workspace?` | Someone holds it; `workspace: true` for a task worktree, whose branch must come in before it completes |
+| `task.claimed` | `epoch`, `until`, `workspace?`, `whileAlive?` | Someone holds it; `workspace: true` for a task worktree, whose branch must come in before it completes; `whileAlive: true` for a claim kept while its process runs, up to 12 hours past its last renewal |
 | `task.renewed` | `until` | Its holder extended the lease |
-| `task.extended` | `until` | The board extended it: its process is alive, or the machine slept |
+| `task.extended` | `until`, `why?`, `renewed?` | The board extended it: its process is alive, or the machine slept (`why: 'asleep'`); `renewed` moves a while-alive claim's last renewal by the sleep, so it doesn't count toward the 12 hours |
 | `task.released` | | Its holder gave it back |
 | `task.expired` | | Its lease ran out |
 | `task.blocked` | `kind`, `reason` | Held for a person, or by the board |

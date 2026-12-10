@@ -10,6 +10,8 @@ export const LEASE_DEFAULT_S = 900
 export const LEASE_MAX_S = 3600
 /** How long past its last renewal a claim is kept for a holder whose process is still alive. */
 export const STALE_BACKSTOP_S = 3600
+/** The same, for a claim made `whileAlive`: its process is the agent's harness, which outlives each call it makes. */
+export const ALIVE_BACKSTOP_S = 12 * 3600
 /** How many claims may end without a result before the board holds the task. */
 export const MAX_ATTEMPTS = 2
 export const NEEDS_MAX = 20
@@ -55,7 +57,11 @@ export type Task = {
   hold: { kind: string; reason: string | null } | null
   result: string | null
   reason: string | null
-  claim: { by: By; until: string; epoch: number } | null
+  /**
+   * Who holds it and until when. `whileAlive` is there for a claim made `whileAlive`: kept past `until` while its
+   * process runs, up to `whileAlive.until`, 12 hours past its last renewal.
+   */
+  claim: { by: By; until: string; epoch: number; whileAlive?: { until: string } } | null
   attempts: number
   rounds: number
   /** The check it must pass before it counts as completed, or null for a task that has none. */
@@ -95,6 +101,7 @@ type TaskRow = {
   claim_renewed: string | null
   claim_pid: number | null
   claim_pid_start: string | null
+  claim_alive: number | null
   attempts: number
   rounds: number
   check_spec: string | null
@@ -120,10 +127,13 @@ const sameHash = (token: string, hash: string) => {
 /** Whether a claim's lease has run out. */
 const lapsed = (row: TaskRow, now: number) => row.state === 'claimed' && Date.parse(row.claim_until!) <= now
 
+/** How long past its last renewal a claim is kept while its process lives. */
+const backstopMs = (row: TaskRow) => (row.claim_alive === 1 ? ALIVE_BACKSTOP_S : STALE_BACKSTOP_S) * 1000
+
 /** Whether a lapsed claim is kept because the process that holds it is still the one running. */
 function kept(ctx: Context, row: TaskRow, now: number): boolean {
   if (row.claim_pid === null || row.claim_pid_start === null) return false
-  if (now - Date.parse(row.claim_renewed!) >= STALE_BACKSTOP_S * 1000) return false
+  if (now - Date.parse(row.claim_renewed!) >= backstopMs(row)) return false
   return ctx.alive(row.claim_pid, row.claim_pid_start)
 }
 
@@ -142,7 +152,15 @@ function toTask(ctx: Context, row: TaskRow, root: Message): Task {
     hold: row.state === 'blocked' ? { kind: row.hold_kind!, reason: row.hold_reason } : null,
     result: row.result,
     reason: row.reason,
-    claim: row.state === 'claimed' && !over ? { by: { principal: row.claim_principal!, profile: row.claim_profile }, until: row.claim_until!, epoch: row.epoch } : null,
+    claim:
+      row.state === 'claimed' && !over
+        ? {
+            by: { principal: row.claim_principal!, profile: row.claim_profile },
+            until: row.claim_until!,
+            epoch: row.epoch,
+            ...(row.claim_alive === 1 ? { whileAlive: { until: new Date(Date.parse(row.claim_renewed!) + ALIVE_BACKSTOP_S * 1000).toISOString() } } : {}),
+          }
+        : null,
     attempts: row.attempts,
     rounds: row.rounds,
     check: row.check_spec === null ? null : ({ ...(JSON.parse(row.check_spec) as object), failed: row.check_failed } as TaskCheck),
@@ -177,7 +195,7 @@ function settleLapse(ctx: Context, row: TaskRow, root: Message, emit: Emit): Tas
   if (!lapsed(row, now)) return row
   const board: By = { principal: 'board', profile: null }
   if (kept(ctx, row, now)) {
-    const until = Math.min(now + LEASE_DEFAULT_S * 1000, Date.parse(row.claim_renewed!) + STALE_BACKSTOP_S * 1000)
+    const until = Math.min(now + LEASE_DEFAULT_S * 1000, Date.parse(row.claim_renewed!) + backstopMs(row))
     emit({ type: 'task.extended', by: board, channel: root.channel, thread: root.id, data: { id: row.id, epoch: row.epoch, until: new Date(until).toISOString() } })
     return rowOf(ctx, row.id)!
   }
@@ -301,17 +319,22 @@ function readyDependents(ctx: Context, id: number, emit: Emit) {
 /**
  * Gives back the time a machine was asleep. A lease runs on the wall clock, which keeps going while
  * nothing on the machine can renew; every claim that was live when the gap began gets the gap added.
+ * A claim made `whileAlive` also gets it added to its last renewal, so the sleep doesn't use up its 12 hours,
+ * and it counts as live while it was within them, as its lease is extended only when someone looks.
  */
 export function grace(ctx: Context, gapMs: number, since: number): number[] {
   const extended: number[] = []
   ctx.db.write(() => {
     const rows = ctx.db.raw.prepare("select * from tasks where state = 'claimed'").all() as TaskRow[]
     for (const row of rows) {
-      if (Date.parse(row.claim_until!) <= since) continue
+      const alive = row.claim_alive === 1 && row.claim_renewed !== null
+      const live = Date.parse(row.claim_until!) > since || (alive && since - Date.parse(row.claim_renewed!) < ALIVE_BACKSTOP_S * 1000)
+      if (!live) continue
       const root = findMessage(ctx.db, row.id)
       if (!root) continue
       const until = new Date(Date.parse(row.claim_until!) + gapMs).toISOString()
-      append(ctx.db, { type: 'task.extended', by: { principal: 'board', profile: null }, channel: root.channel, thread: root.id, data: { id: row.id, epoch: row.epoch, until, why: 'asleep' } }, ctx.now().toISOString())
+      const renewed = alive ? { renewed: new Date(Date.parse(row.claim_renewed!) + gapMs).toISOString() } : {}
+      append(ctx.db, { type: 'task.extended', by: { principal: 'board', profile: null }, channel: root.channel, thread: root.id, data: { id: row.id, epoch: row.epoch, until, ...renewed, why: 'asleep' } }, ctx.now().toISOString())
       extended.push(row.id)
     }
   })
@@ -370,8 +393,8 @@ export type CreateRequest = (PostRequest | { thread: number; idempotencyKey?: st
   for?: string
   /** What it must pass before it counts as completed. */
   check?: CheckRequest
-  /** Claimed in the same write. A task with a check is claimed only with a `verifier`, as `claim` is. */
-  claim?: { lease?: number; pid?: number; pidStart?: string; token?: string; verifier?: string }
+  /** Claimed in the same write. A task with a check is claimed only with a `verifier`, as `claim` is; `whileAlive` as `claim` takes it. */
+  claim?: { lease?: number; pid?: number; pidStart?: string; whileAlive?: boolean; token?: string; verifier?: string }
   /** Made held, in the same write: no one can claim it between its making and its block. */
   hold?: { kind?: string; reason?: string }
 }
@@ -505,7 +528,8 @@ const workspaceRequired = (id: number) =>
     next: [`mu run ${id} --task-worktree --agent claude`, `mu tasks drop-workspace ${id}`],
   })
 
-function claimNow(ctx: Context, caller: Caller, row: TaskRow, root: Message, claim: { lease?: number; pid?: number; pidStart?: string; token?: string; verifier?: string; workspace?: boolean }, emit: Emit): string {
+function claimNow(ctx: Context, caller: Caller, row: TaskRow, root: Message, claim: { lease?: number; pid?: number; pidStart?: string; whileAlive?: boolean; token?: string; verifier?: string; workspace?: boolean }, emit: Emit): string {
+  const whileAlive = claim.whileAlive === true
   const token = chosenToken(claim.token) ?? randomBytes(16).toString('base64url')
   const verifier = chosenToken(claim.verifier, 'verifier')
   const workspace = claim.workspace === true
@@ -523,7 +547,7 @@ function claimNow(ctx: Context, caller: Caller, row: TaskRow, root: Message, cla
     thread: root.id,
     // Whether the claimer was a token held to channels, such as a sandbox's: a workflow trusts a step's
     // result only from a claim its own worker made, never from one an agent in the run's channel made.
-    data: { id: row.id, epoch: row.epoch + 1, until, token: hashOf(token), pid: claim.pid ?? null, pidStart: claim.pidStart ?? null, from: 'ready', ...(caller.can !== undefined ? { narrowed: true } : {}), ...(verifier ? { verifier: hashOf(verifier) } : {}), ...(workspace ? { workspace: true } : {}) },
+    data: { id: row.id, epoch: row.epoch + 1, until, token: hashOf(token), pid: claim.pid ?? null, pidStart: claim.pidStart ?? null, ...(whileAlive ? { whileAlive: true } : {}), from: 'ready', ...(caller.can !== undefined ? { narrowed: true } : {}), ...(verifier ? { verifier: hashOf(verifier) } : {}), ...(workspace ? { workspace: true } : {}) },
   })
   return token
 }
@@ -532,6 +556,7 @@ export function create(ctx: Context, caller: Caller, request: CreateRequest): { 
   const hold = request.hold ? holdOf(request.hold) : null
   const check = checkOf(caller, request.check)
   if (hold && request.claim) throw misuse('hold_and_claim', 'A task made held is not claimed: it is for later.', 'Make it held, or claim it, not both.')
+  if (request.claim) refuseAlive(request.claim)
   if ('thread' in request) {
     return once(
       ctx,
@@ -807,6 +832,11 @@ export type ClaimRequest = {
   lease?: number
   pid?: number
   pidStart?: string
+  /**
+   * Kept while the process `pid` and `pidStart` name lives, up to 12 hours past the last renewal rather than one:
+   * for a process that outlives the claimer, such as the agent's harness. Refused without both, and on Windows.
+   */
+  whileAlive?: boolean
   /** A token the caller chose, in place of one the board makes. Claiming a task already held under it answers that claim. */
   token?: string
   /**
@@ -821,7 +851,21 @@ export type ClaimRequest = {
   workspace?: boolean
 }
 
+/**
+ * Refuses a `whileAlive` claim the board can't keep: one that names no process and its start, as a board at a URL
+ * always gets it (`mu serve` and the inspector drop both: their machine can't see the claimer's), and any on
+ * Windows, where a pid alone can't tell a process from a later one given the same pid.
+ */
+function refuseAlive(claim: { whileAlive?: boolean; pid?: number; pidStart?: string }) {
+  if (claim.whileAlive !== true) return
+  if (process.platform === 'win32') throw misuse('invalid_pid', "A claim held while a process lives isn't kept on Windows, where a pid alone can't tell one process from a later one.", 'Claim with a lease, and renew it: mu tasks renew <id>.')
+  if (claim.pid === undefined || claim.pidStart === undefined) {
+    throw misuse('invalid_pid', 'A claim held while a process lives names that process: its pid and when it started.', 'Claim on a board in a file, on the machine the process runs on: mu tasks claim <id> --while-alive <pid>.')
+  }
+}
+
 export function claim(ctx: Context, caller: Caller, request: ClaimRequest): { task: Task; token: string } {
+  refuseAlive(request)
   // What a claim learns on the way (a lease that ran out, a task to hold) is kept even when it takes nothing:
   // a refusal after that is returned, and thrown once the write has landed.
   const outcome = claimOrRefusal(ctx, caller, request)

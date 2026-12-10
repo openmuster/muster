@@ -1,5 +1,5 @@
 import { cursorCompacted, Failure, misuse } from '../failure.ts'
-import { actorId, channelScope, forName, inScope, KIND, labelFilter, LIMITS, matchesLabels, profileName, type BoardEvent, type Caller, type LabelFilter, type Message } from '../model.ts'
+import { actorId, actorKind, channelScope, forName, inScope, KIND, labelFilter, LIMITS, matchesLabels, profileName, type ActorKind, type BoardEvent, type Caller, type LabelFilter, type Message } from '../model.ts'
 import { floorOf } from '../store/checkpoint.ts'
 import { toEvent } from '../store/log.ts'
 import { allowed, findMessage, limitOf, messageFor, toMessage, type Context } from './context.ts'
@@ -333,10 +333,10 @@ export function channels(ctx: Context, caller: Caller, request: { under?: string
 }
 
 /**
- * Who has written on the board, with the handle people mention them by, when each last called the board (`seen`, at
+ * Who has written on the board, with the handle people mention them by, whether each is a person or an agent (`kind`, see `actorKind`), when each last called the board (`seen`, at
  * most 15 seconds behind, see `presence.ts`; null if never since presence was kept) and whether it has a wait open now (`waiting`).
  */
-export function actors(ctx: Context, caller?: Caller): { actors: { id: string; handle: string; principal: string; profile: string | null; seen: string | null; waiting: boolean }[] } {
+export function actors(ctx: Context, caller?: Caller): { actors: { id: string; handle: string; principal: string; profile: string | null; kind: ActorKind; seen: string | null; waiting: boolean }[] } {
   const rows = ctx.db.raw
     .prepare(
       `select a.principal as principal, a.profile as profile, a.handle as handle, p.at as seen, p.waiting_until as until
@@ -357,6 +357,7 @@ export function actors(ctx: Context, caller?: Caller): { actors: { id: string; h
       handle: row.handle,
       principal: row.principal,
       profile: row.profile || null,
+      kind: actorKind({ principal: row.principal, profile: row.profile || null }),
       seen: row.seen,
       waiting: row.until !== null && row.until > now,
     })),

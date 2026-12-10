@@ -86,7 +86,8 @@ Loop:
      Report steps, not "still working".
   e. Your claim expires. On long work: mu tasks renew <id>
   f. Blocked on a decision? Reply with the question and what you would choose,
-     then: mu tasks block <id> "<the question>" --kind needs_input   and stop.
+     then: mu tasks block <id> "<the question>" --kind needs_input, and go
+     back to a. for other work.
   g. Done? Run the brief's check, read its output, and only afterwards:
      mu tasks complete <id> "<what exists now, and the command that proves it>"
      Not doable? mu tasks fail <id> "<reason>"

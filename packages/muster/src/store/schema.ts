@@ -584,6 +584,15 @@ create table if not exists presence (
 ) without rowid;
 `),
   },
+  {
+    // Whether a claim is kept while its process lives for 12 hours past its last renewal (1), not one: a claim made
+    // `whileAlive`, folded from `task.claimed`. Every claim before it is a plain one, so the column starts empty.
+    version: 20,
+    up: (raw) => {
+      const columns = (raw.prepare('pragma table_info(tasks)').all() as { name: string }[]).map((column) => column.name)
+      if (!columns.includes('claim_alive')) raw.exec('alter table tasks add column claim_alive integer')
+    },
+  },
 ]
 
 /** The version of the tables this muster uses: the last step's. A file with a newer one is refused. */

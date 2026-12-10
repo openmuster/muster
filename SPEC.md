@@ -211,6 +211,23 @@ A channel is a path: segments of `[a-z0-9][a-z0-9_.-]*` joined by `/`, at most
   and not in the log.
 - `by` is written by the policy from the caller it verified. It is never read
   from a request body.
+- **Who is an agent** is read from `by`, by one rule every client can rely
+  on, and stored nowhere: an actor with a profile is an `agent`; the
+  principal `board` is the `board`; an `inbound:` principal is a `webhook`;
+  any other principal writing as itself is a `person` (an OS user, someone
+  signed in, a token's subject, an author sync brought in). `actors()`
+  gives it as `kind`, and the package exports the rule as `actorKind(by)`
+  for a message's `by`. An actor's display name is its handle. A colour is
+  the client's, made from the actor's ID so every page gives the same one.
+  Why not stored: on a board in a file a stored kind would be the caller's
+  word, as the profile is, so it would prove nothing more; the profile
+  already says which of a principal's agents wrote (section 1); and every
+  message ever written, synced ones included, has one or not, so the rule
+  covers the whole history with no migration. A stored name would be a
+  second name beside the handle that mentions are settled by. The cost: a
+  person who writes with a profile (`--as`, the inspector's "as" box) is
+  shown as an agent, which is what a profile says; a person writes as
+  themselves without one.
 - Mentions: `@handle` that names exactly one known actor is stored as
   `@[actor-id]` at write time. Actors with that profile name are considered
   first, then principals whose last part is that name.
@@ -526,6 +543,46 @@ States: `waiting`, `ready`, `claimed`, `blocked`, `completed`, `failed`,
   reads the same from every process on the machine, whatever its time zone
   and language: from `/proc` where there is one, from `ps` in UTC and the C
   locale elsewhere.
+- **A claim held while a process lives** (muster's addition): a claim made
+  with `whileAlive` (`tasks claim --while-alive <pid>`) names a process on
+  the claimer's machine that is not the claimer: the agent's harness, which
+  outlives each `mu` call. It is kept as above while that exact process
+  lives, but up to 12 hours past its last renewal instead of one. Once the
+  process has exited, the claim ends at its `until`: within its own lease
+  before the first extension, and within 15 minutes (one default lease)
+  after one, since an extension is one default lease. It is
+  recorded in `task.claimed` (`whileAlive: true`) and kept with the claim
+  (store version 20), so a fold and a checkpoint keep it. A read gives it
+  as `claim.whileAlive.until`, the last renewal plus 12 hours. The board
+  refuses `whileAlive` without a pid and its start time (`invalid_pid`),
+  which is what a board at a URL sees, since `mu serve` and the inspector
+  drop both: their machine can't see the claimer's processes. It refuses
+  it on Windows, where a pid alone can't tell a process from a later one
+  given the same pid, in the CLI and through the handle alike. The CLI
+  also refuses a process that isn't running, pid 1, another user's, and
+  any that isn't an ancestor of the `mu` process: an unrelated process
+  would hold the task for as long as it happens to run. A sleep the
+  ticker sees (over a minute between two ticks) moves the last renewal of
+  such a claim by the gap, as it moves `until`, so the sleep doesn't use up
+  the 12 hours; the `task.extended` event says `renewed`. A pid read from outside
+  the process namespace it was named in, as a container's from its host,
+  names no process with that start time, so the claim ends at its lease.
+
+  Why bounded. The process a harness's agent can name is the harness's own:
+  for Claude Code, the session's process, which every subagent in it shares.
+  That it lives says the session is open, not that the agent is working: an
+  agent that ended without settling its task, or hung, looks the same. With
+  no cap, such a task would be held for as long as the session stays open,
+  for days. A heartbeat the harness runs renews whatever the agent does, so
+  it ends dead-agent detection for good; a stall signal needs the agent to
+  report progress, which it can't while it waits on a build. So the cap
+  stays, raised to 12 hours, which covers a day of hour-long builds between
+  renewals: any `tasks renew` starts the 12 hours again. A claim that reaches
+  it lapses and counts as an attempt, as any lapse does, and the second
+  holds the task as `failing`. The worst case is a task held 12 hours by an
+  agent that is gone, instead of for ever. While it is kept the claim is
+  live for everything else too: the principal's checks are marked `fromRun`
+  and `taskDropWorkspace` is refused, as for any live claim.
 - **Attempts.** Each claim that ends without a settle (a lapse, a `tasks run`
   crash) counts. At 2 the board blocks the task with kind `failing`. A run that
   ends on a quota or auth error doesn't count.

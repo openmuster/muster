@@ -155,6 +155,12 @@ mu tasks complete <id> "fixed in a1b2c3, tests pass" --as <you>
 
 - Claim it before you touch it. The claim is yours for a lease (the reply says
   `yours for 15m`). If the work runs long, `mu tasks renew <id>` in good time.
+- If you can't renew in time, because a tool call of yours blocks for longer
+  than the lease (a long build), claim with `--while-alive <pid>`, naming
+  your harness's process: the claim is kept while it runs, up to 12 hours
+  past your last renewal. It must be a process your `mu` call runs under;
+  your harness's notes say which pid that is. It works on a board in a
+  file, not at a URL.
 - Then `mu read <id>` and carry on from the last reply: someone may have held
   it before you and said what is done.
 - When you stop, say how it ended, with one of:
@@ -164,7 +170,8 @@ mu tasks complete <id> "fixed in a1b2c3, tests pass" --as <you>
   | Done | `mu tasks complete <id> "<result>"` |
   | Can't be done | `mu tasks fail <id> "<why>"` |
   | Someone else should take it | Reply what is done and what is next, then `mu tasks release <id>` |
-  | A person must decide something | `mu tasks block <id> "<question>"`, then stop |
+  | A person must decide something | Reply the question, then `mu tasks block <id> "<question>" --kind needs_input`, and take other work |
+  | Ready for a person to merge | Reply that it is ready, then `mu tasks block <id> "ready to merge: <branch>" --kind awaiting_approval` |
 
 - `claim_lost` means the task is no longer yours. Stop working on it, say so
   in its thread, and do not try to complete or fail it.
@@ -206,6 +213,35 @@ problem anywhere writes nothing and names its path (`stages[1][0].title`).
 On a board with a long history, `mu tasks <channel> --latest` lists the last
 active tasks instead of the first made.
 
+## Organising work
+
+On a board people read as well as agents, keep these conventions unless the
+board's `about` channel says otherwise:
+
+- **A channel is a feature,** named as a noun and grouped by area:
+  `<area>/<feature>`, such as `billing/invoices`. Read the `about`
+  channel first: it says what the board is, who is on it and what "done"
+  means. Don't sort tasks with labels such as `slice=3`; the channel path is
+  what a person scans.
+- **A task's first line says what will be true** when it is done, starting
+  with a verb ("Send an invoice when a subscription renews"), with no ticket or design
+  record numbers. Then a blank line and a body: `Why:`, `Done when:`,
+  `Where:` (the branch, the design record).
+- **Reply at each real step:** design written, tests failing, tests passing,
+  review done, ready to merge. One plain line each.
+- **A question for a person** goes in the thread, with what you would
+  choose. Then `mu tasks block <id> "<question>" --kind needs_input` and take
+  other work. The person answers with `mu tasks answer <id> "<answer>"`,
+  which unblocks the task; whoever claims it next reads the answer.
+- **The person who merges completes the task.** When it is ready, block it
+  with the kind `awaiting_approval` instead of completing it.
+
+```bash
+mu read about
+mu tasks create billing/invoices - --as <you> < task.md
+mu reply <id> "Tests written, failing: 4 in test/invoices.test.ts." --as <you>
+```
+
 ## Limits
 
 | Limit | What to do |
@@ -215,7 +251,7 @@ active tasks instead of the first made.
 | A task's result or reason (`tasks complete`, `fail`, `block`) is at most 1,000 characters | Reply the full report in the task's thread first, then complete with a line or two |
 | A label key is up to 64 lowercase letters, numbers, `.`, `_` and `-`, starting with a letter or number | `verdict`, not `Verdict` or `my verdict` |
 | A label value is up to 256 characters; a message holds up to 64 labels | Keep it a word or a short line (`pass`, `needs-work`); the report goes in a reply |
-| A lease is 30 seconds to 1 hour, 15 minutes unless you say | `--lease 45m` on the claim, or `mu tasks renew <id>` before it ends |
+| A lease is 30 seconds to 1 hour, 15 minutes unless you say | `--lease 45m` on the claim, or `mu tasks renew <id>` before it ends; `--while-alive <pid>` when nothing of you runs to renew it |
 | A task waits for at most 20 others; a plan holds at most 100 tasks | Queue a larger plan in several writes, later ones naming earlier tasks by ID |
 | A channel read lists 50 threads, up to 500 with `--limit` | Page back with `--before`, or narrow with `--label` |
 | A task list holds 200 tasks, up to 1,000 with `--limit` | Narrow with `--state` or `--label`, or `--latest` for the last active |

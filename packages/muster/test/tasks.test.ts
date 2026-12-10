@@ -1,6 +1,6 @@
 import { createHmac } from 'node:crypto'
 import { describe, expect, it } from 'vitest'
-import { memoryBoard, reason, HTTP } from './helpers.ts'
+import { memoryBoard, reason, HTTP, WINDOWS } from './helpers.ts'
 
 const MIN = 60_000
 
@@ -89,6 +89,142 @@ describe('tasks', () => {
     time.advance(51 * MIN)
     expect((await team.task(task.id))?.state).toBe('ready')
     expect((await team.as('b').taskClaim({ ready: 'work' })).task.claim?.by.profile).toBe('b')
+  })
+
+  // On a file only, as above, and not on Windows, which refuses it.
+  it.skipIf(HTTP || WINDOWS)('a claim held while its process lives is kept for 12 hours past its last renewal, not one, and a renewal starts them again', async () => {
+    const { team, time, alive } = memoryBoard()
+    const { task } = await team.taskCreate({ channel: 'work', text: 'waits on a long build' })
+    alive.add('4242@Mon Jan  1 00:00:00 2026')
+    const held = await team.as('a').taskClaim({ id: task.id, lease: 60, pid: 4242, pidStart: 'Mon Jan  1 00:00:00 2026', whileAlive: true })
+    // Whoever reads it sees it is held while its process runs, and the latest it is kept.
+    expect(held.task.claim?.whileAlive).toEqual({ until: '2026-01-01T12:00:00.000Z' })
+    time.advance(5 * 60 * MIN)
+    expect((await team.task(task.id))?.claim?.whileAlive).toEqual({ until: '2026-01-01T12:00:00.000Z' })
+    expect(await reason(team.as('b').taskClaim({ ready: 'work' }))).toBe('nothing_ready')
+    // A renewal after 5 hours starts the 12 again, and the claim is still the one its holder holds.
+    const renewed = await team.as('a').taskRenew({ id: task.id, token: held.token, lease: 60 })
+    expect(renewed.task.claim?.whileAlive).toEqual({ until: '2026-01-01T17:00:00.000Z' })
+    time.advance(11 * 60 * MIN)
+    expect((await team.task(task.id))?.state).toBe('claimed')
+    time.advance(61 * MIN)
+    expect((await team.task(task.id))?.state).toBe('ready')
+    const taken = await team.as('b').taskClaim({ ready: 'work' })
+    expect(taken.task).toMatchObject({ claim: { by: { profile: 'b' } }, attempts: 1 })
+    expect(taken.task.claim).not.toHaveProperty('whileAlive')
+    const claimed = (await team.events({ after: 0, filter: { types: ['task.claimed'] } })).events.map((event) => (event.data as { whileAlive?: boolean }).whileAlive)
+    expect(claimed).toEqual([true, undefined])
+  })
+
+  it.skipIf(HTTP || WINDOWS)('a claim held while its process lives ends at its lease once that process has exited', async () => {
+    const { team, time, alive } = memoryBoard()
+    const { task } = await team.taskCreate({ channel: 'work', text: 't' })
+    alive.add('4242@Mon Jan  1 00:00:00 2026')
+    await team.as('a').taskClaim({ id: task.id, lease: 60, pid: 4242, pidStart: 'Mon Jan  1 00:00:00 2026', whileAlive: true })
+    time.advance(3 * 60 * MIN)
+    // This claim finds it kept, and extends it by one default lease.
+    expect(await reason(team.as('b').taskClaim({ ready: 'work' }))).toBe('nothing_ready')
+    alive.delete('4242@Mon Jan  1 00:00:00 2026')
+    time.advance(14 * MIN)
+    expect((await team.task(task.id))?.state).toBe('claimed')
+    time.advance(1 * MIN)
+    expect((await team.task(task.id))?.state).toBe('ready')
+  })
+
+  it.skipIf(HTTP || WINDOWS)('after the 12 hours, its process still running, the task goes to the next claim, and its holder has lost it', async () => {
+    const { team, time, alive } = memoryBoard()
+    const { task } = await team.taskCreate({ channel: 'work', text: 'waits on a long build' })
+    alive.add('4242@Mon Jan  1 00:00:00 2026')
+    const held = await team.as('a').taskClaim({ id: task.id, lease: 60, pid: 4242, pidStart: 'Mon Jan  1 00:00:00 2026', whileAlive: true })
+    time.advance(12 * 60 * MIN + MIN)
+    expect(await team.task(task.id)).toMatchObject({ state: 'ready', claim: null })
+    const taken = await team.as('b').taskClaim({ ready: 'work' })
+    expect(taken.task).toMatchObject({ id: task.id, attempts: 1 })
+    // Late, and the task was looked at and taken since: as SPEC.md's fenced writes say, the token proves nothing now.
+    expect(await reason(team.as('a').taskComplete({ id: task.id, token: held.token, result: 'built' }))).toBe('claim_lost')
+    expect(await team.task(task.id)).toMatchObject({ state: 'claimed', claim: { by: { profile: 'b' } } })
+  })
+
+  it.skipIf(HTTP || WINDOWS)('a claim asked for again under the token it holds is the claim it is, held while its process lives or not', async () => {
+    const { team, alive } = memoryBoard()
+    const plain = (await team.taskCreate({ channel: 'work', text: 'held with a lease' })).task
+    const kept = (await team.taskCreate({ channel: 'work', text: 'held while its process lives' })).task
+    alive.add('4242@Mon Jan  1 00:00:00 2026')
+    const harness = { pid: 4242, pidStart: 'Mon Jan  1 00:00:00 2026' }
+    const token = 'a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6q7r8'
+    await team.as('a').taskClaim({ id: plain.id, token })
+    // Asked for again while alive: no mark is added to a claim that has none.
+    const again = await team.as('a').taskClaim({ id: plain.id, token, ...harness, whileAlive: true })
+    expect(again.task.claim).not.toHaveProperty('whileAlive')
+    await team.as('a').taskClaim({ id: kept.id, token, ...harness, whileAlive: true })
+    // Asked for again plainly: the mark it has stays, and says so.
+    expect((await team.as('a').taskClaim({ id: kept.id, token })).task.claim?.whileAlive).toEqual({ until: '2026-01-01T12:00:00.000Z' })
+    expect((await team.events({ after: 0, filter: { types: ['task.claimed'] } })).events).toHaveLength(2)
+  })
+
+  it.skipIf(HTTP || WINDOWS)('a machine that slept gives a claim held while its process lives the time back from its 12 hours, even one whose lease lapsed before', async () => {
+    const { team, time, alive } = memoryBoard()
+    const { task } = await team.taskCreate({ channel: 'work', text: 'waits on a long build' })
+    const plain = (await team.taskCreate({ channel: 'work', text: 'held by a run' })).task
+    alive.add('4242@Mon Jan  1 00:00:00 2026')
+    await team.as('a').taskClaim({ id: task.id, lease: 60, pid: 4242, pidStart: 'Mon Jan  1 00:00:00 2026', whileAlive: true })
+    await team.as('b').taskClaim({ id: plain.id, lease: 60, pid: 4242, pidStart: 'Mon Jan  1 00:00:00 2026' })
+    await team.scheduleTick()
+    // Awake for three minutes, ticking: both leases lapse, and nobody looks to extend them.
+    for (let i = 0; i < 4; i++) {
+      time.advance(50_000)
+      await team.scheduleTick()
+    }
+    // Asleep for 11 hours.
+    time.advance(11 * 60 * MIN)
+    await team.scheduleTick()
+    expect((await team.task(task.id))?.claim?.whileAlive).toEqual({ until: '2026-01-01T23:00:00.000Z' })
+    // Two hours awake: 13 hours after its claim, 2 of them awake, it is still held.
+    time.advance(2 * 60 * MIN)
+    expect((await team.task(task.id))?.state).toBe('claimed')
+    // A plain claim kept by its process gets no such time back: its hour was up.
+    expect((await team.task(plain.id))?.state).toBe('ready')
+    time.advance(10 * 60 * MIN)
+    expect((await team.task(task.id))?.state).toBe('ready')
+    // A fold of the log gives the same last renewal: the sleep's extension says it.
+    const extended = (await team.events({ after: 0, filter: { types: ['task.extended'] } })).events.map((event) => event.data as { renewed?: string; why?: string })
+    expect(extended.filter((data) => data.why === 'asleep')).toEqual([expect.objectContaining({ renewed: '2026-01-01T11:00:00.000Z' })])
+  })
+
+  it('refuses a claim held while a process lives on Windows, through the handle too, where a pid alone names no one process', async () => {
+    const { team } = memoryBoard()
+    const { task } = await team.taskCreate({ channel: 'work', text: 't' })
+    const was = Object.getOwnPropertyDescriptor(process, 'platform')!
+    Object.defineProperty(process, 'platform', { ...was, value: 'win32' })
+    try {
+      expect(await reason(team.taskClaim({ id: task.id, pid: 4242, pidStart: 'running', whileAlive: true }))).toBe('invalid_pid')
+      expect(await reason(team.taskCreate({ channel: 'work', text: 'made claimed', claim: { pid: 4242, pidStart: 'running', whileAlive: true } }))).toBe('invalid_pid')
+    } finally {
+      Object.defineProperty(process, 'platform', was)
+    }
+    expect((await team.task(task.id))?.state).toBe('ready')
+    expect((await team.taskList({ channel: 'work' })).tasks).toHaveLength(1)
+  })
+
+  it('a task made claimed while a process lives is refused without the process, and held by it with one', async () => {
+    const { team, alive } = memoryBoard()
+    expect(await reason(team.taskCreate({ channel: 'work', text: 'made claimed', claim: { whileAlive: true } }))).toBe('invalid_pid')
+    expect((await team.taskList({ channel: 'work' })).tasks).toHaveLength(0)
+    // Over HTTP the pid is dropped, and on Windows the board refuses it.
+    if (HTTP || WINDOWS) return
+    alive.add('4242@Mon Jan  1 00:00:00 2026')
+    const made = await team.taskCreate({ channel: 'work', text: 'made claimed', claim: { pid: 4242, pidStart: 'Mon Jan  1 00:00:00 2026', whileAlive: true } })
+    expect(made.task.claim?.whileAlive).toEqual({ until: '2026-01-01T12:00:00.000Z' })
+  })
+
+  it('refuses a claim held while a process lives that names no process, as a board at a URL always gets it', async () => {
+    const { team } = memoryBoard()
+    const { task } = await team.taskCreate({ channel: 'work', text: 't' })
+    expect(await reason(team.taskClaim({ id: task.id, whileAlive: true }))).toBe('invalid_pid')
+    expect(await reason(team.taskClaim({ ready: 'work', pid: 4242, whileAlive: true }))).toBe('invalid_pid')
+    // Over HTTP the server drops the pid and its start, so even a claim that names them is refused.
+    if (HTTP) expect(await reason(team.taskClaim({ id: task.id, pid: 4242, pidStart: 'Mon Jan  1 00:00:00 2026', whileAlive: true }))).toBe('invalid_pid')
+    expect((await team.task(task.id))?.state).toBe('ready')
   })
 
   it('a recycled pid is not the holder: the same pid with another start time keeps nothing', async () => {
