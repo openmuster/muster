@@ -100,8 +100,10 @@ versions are affected.
   304 as nothing new. A look that fails (`status`, `network`, `timeout`,
   `size` over 4 MiB, `redirect`, `env` or `parse`) writes nothing and keeps
   the cursor. `headers` may read `${NAME}` from the environment for the
-  names `env` lists, are never written to the board or the log, and go only
-  to the feed's own origin. The feed reader is muster's own, with no new
+  names `env` lists, and are never written to the board or the log. A look
+  follows redirects within the feed's origin only: one to another origin,
+  or https down to http, fails with `redirect`. The URL's query never shows
+  in `mu sources` or the log. The feed reader is muster's own, with no new
   dependency, and refuses a DOCTYPE, so no entity a feed declares is
   expanded.
 

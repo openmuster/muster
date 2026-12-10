@@ -165,8 +165,8 @@ export type RssSourceOptions = {
   every?: number | string
   /**
    * Headers sent with each look, such as `{ authorization: 'Bearer ${FEED_TOKEN}' }`. A `${NAME}` is read from the
-   * environment at each look, and each name in one must be in `env`. They go to the feed's own origin only: a
-   * redirect elsewhere gets none of them.
+   * environment at each look, and each name in one must be in `env`. They go to the feed's own origin only: a look
+   * follows no redirect to another.
    */
   headers?: Record<string, string>
   /** The environment variables its headers may name with `${NAME}`. Nothing else is read. */
@@ -195,7 +195,7 @@ export type CheckedSource = {
   exec?: { run: readonly string[]; follow: boolean; every: number; env: readonly string[] }
   /** A page source's URL without its query or fragment, how often, and the variables its headers read: never the headers themselves. */
   page?: { url: string; every: number; env: readonly string[] }
-  /** An rss source's URL, how often, and the names its headers read: never the headers themselves, which may hold a secret. */
+  /** An rss source's URL (its origin and path: never its query or fragment, which may hold a key), how often, and the names its headers read: never the headers themselves. */
   rss?: { url: string; every: number; env: readonly string[] }
   start: CustomSourceOptions['start']
 }
@@ -299,7 +299,8 @@ export function checkSources(sources: unknown, taken: ReadonlySet<string>): Chec
     } else if (kind === 'rss') {
       const spec = checkRss(name, given, fail)
       start = rssStart(spec)
-      rss = Object.freeze({ url: spec.url, every: spec.every, env: spec.env })
+      const url = new URL(spec.url)
+      rss = Object.freeze({ url: `${url.origin}${url.pathname}`, every: spec.every, env: spec.env })
     } else {
       if (typeof given.start !== 'function') throw fail(`Source "${name}" in ${SOURCES_CODE} needs "start": a function of the api, which calls api.emit for each thing it sees.`)
       start = given.start as CustomSourceOptions['start']

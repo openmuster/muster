@@ -1,7 +1,7 @@
 // The feed reader: a small XML reader that refuses a DOCTYPE, and what an RSS, Atom or JSON Feed entry becomes.
 import { describe, expect, it } from 'vitest'
 import { childNamed, decodeEntities, parseXml, textOf, XML_DEPTH_MAX } from '../src/sources/feed-xml.ts'
-import { entryItem, plainText, readFeed } from '../src/sources/rss.ts'
+import { entryItem, FIELD_MAX, plainText, readFeed } from '../src/sources/rss.ts'
 
 describe('the XML reader', () => {
   it('reads elements, attributes, text, CDATA, and skips comments and processing instructions', () => {
@@ -188,6 +188,21 @@ describe('what an entry becomes', () => {
     expect(entryItem({ id: 'y', title: '', summary: 'A summary' }).title).toBe('A summary')
     expect(entryItem({ id: 'y', title: '', link: 'https://e.com/b' })).toEqual({ key: 'y', title: 'https://e.com/b', body: 'https://e.com/b' })
     expect(entryItem({ id: 'z', title: '' })).toEqual({ key: 'z', title: 'An entry with no title' })
+  })
+
+  it('plain text takes linear time on hostile HTML: an unclosed script, comment or tag drops the rest', () => {
+    const started = performance.now()
+    for (const bad of ['<script'.repeat(200_000), '<!--'.repeat(200_000), '<a'.repeat(200_000), '<'.repeat(400_000), `${'<script>'.repeat(50_000)}x`, `${'<style>x</style'.repeat(50_000)}`]) plainText(`ok ${bad}`)
+    expect(performance.now() - started).toBeLessThan(1000)
+    expect(plainText('ok <script>alert(1) never closed')).toBe('ok')
+    expect(plainText('ok <!-- never closed')).toBe('ok')
+    expect(plainText('a < b and <b>c</b>')).toBe('a < b and c')
+    expect(plainText('x'.repeat(10_000))).toHaveLength(FIELD_MAX)
+  })
+
+  it('a parse error says a name from the feed only when it is plain', () => {
+    expect(() => parseXml('<a\u202Eevil></b>')).toThrow(/<\/b> closes no open element/)
+    expect(() => readFeed('<html\u200Bx/>', 'https://e.com/')).toThrow(/root element is <…>/)
   })
 
   it('plain text drops scripts, styles, comments and tags, and decodes what HTML escapes', () => {

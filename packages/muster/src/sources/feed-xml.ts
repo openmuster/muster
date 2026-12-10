@@ -14,6 +14,9 @@ export const XML_DEPTH_MAX = 256
 /** The most elements one document may have. */
 export const XML_ELEMENTS_MAX = 200_000
 
+/** A name from a document as an error may say it: plain ASCII and short, or not at all, since the words go to the log. */
+export const shown = (name: string) => (/^[A-Za-z0-9_.:-]{1,40}$/.test(name) ? name : '…')
+
 /** Why a document isn't one this reader takes. Its words say where, never what the document says. */
 export class XmlError extends Error {
   readonly code = 'parse'
@@ -104,9 +107,9 @@ export function parseXml(input: string): XmlElement {
       at += 2
       const closed = name()
       space()
-      if (text[at] !== '>') fail(`"</${closed}" not closed by ">"`)
+      if (text[at] !== '>') fail(`"</${shown(closed)}" not closed by ">"`)
       at += 1
-      if (stack.length === 1 || stack.at(-1)!.name !== closed) fail(`</${closed}> closes no open <${closed}>`)
+      if (stack.length === 1 || stack.at(-1)!.name !== closed) fail(`</${shown(closed)}> closes no open element of that name`)
       stack.pop()
     } else {
       at += 1
@@ -125,18 +128,18 @@ export function parseXml(input: string): XmlElement {
           at += 1
           break
         }
-        if (at >= text.length) fail(`<${element.name} that never ends`)
-        if (!spaced) fail(`<${element.name} has no space before an attribute`)
+        if (at >= text.length) fail(`<${shown(element.name)} that never ends`)
+        if (!spaced) fail(`<${shown(element.name)} has no space before an attribute`)
         const attr = name()
         space()
-        if (text[at] !== '=') fail(`attribute "${attr}" with no value`)
+        if (text[at] !== '=') fail(`attribute "${shown(attr)}" with no value`)
         at += 1
         space()
         const quote = text[at]
-        if (quote !== '"' && quote !== "'") fail(`attribute "${attr}" not in quotes`)
+        if (quote !== '"' && quote !== "'") fail(`attribute "${shown(attr)}" not in quotes`)
         at += 1
-        const value = skipTo(quote!, `attribute "${attr}"`)
-        if (value.includes('<')) fail(`attribute "${attr}" has "<" in it`)
+        const value = skipTo(quote!, `attribute "${shown(attr)}"`)
+        if (value.includes('<')) fail(`attribute "${shown(attr)}" has "<" in it`)
         element.attrs[attr] = decodeEntities(value)
       }
       stack.at(-1)!.children.push(element)
@@ -146,7 +149,7 @@ export function parseXml(input: string): XmlElement {
       }
     }
   }
-  if (stack.length > 1) fail(`<${stack.at(-1)!.name}> never closed`)
+  if (stack.length > 1) fail(`<${shown(stack.at(-1)!.name)}> never closed`)
   const root = top.children.find((child): child is XmlElement => typeof child !== 'string')
   if (!root) fail('no root element')
   return root!

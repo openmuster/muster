@@ -183,16 +183,18 @@ answers 304 hasn't changed: that is a good look with nothing new.
 A look that fails writes nothing and leaves the cursor as it was. It fails
 with `status` for an answer that isn't 2xx, `network` for no answer,
 `timeout` past `timeout` (default 30 seconds), `size` for a body over 4 MiB,
-`redirect` for more than five redirects, `env` for a name that isn't set,
+`redirect` for a redirect elsewhere or more than five, `env` for a name that isn't set,
 and `parse` for what isn't a feed. Looks that keep failing wait longer
 between them, as an exec source's do.
 
 `headers` are sent with each look. A `${NAME}` in one is read from the
 environment then, and every name it reads must be in `env`. Those values are
 kept out of the host's log, and nothing of a header is written to the board.
-Headers go only to the feed's own origin: a redirect to another host gets
-none of them. A user name and password in `url` are refused; send them in a
-header.
+A look follows redirects within the feed's own origin only. A redirect to
+another host, port or scheme, https down to http included, fails the look
+with `redirect`: it could point at this machine or its network. Give the URL
+the feed ends at. A user name and password in `url` are refused; send them
+in a header. `mu sources` shows the URL's origin and path, never its query.
 
 The reader takes no DOCTYPE, so a feed can't declare entities of its own:
 nothing is expanded beyond XML's five and numeric references.

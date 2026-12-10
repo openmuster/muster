@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import { keepSecret } from '../config/redact.ts'
 import { Failure } from '../failure.ts'
 import { lookAfter, sleep } from './exec.ts'
-import { childNamed, childrenNamed, decodeEntities, localName, markupOf, parseXml, textOf, type XmlElement } from './feed-xml.ts'
+import { childNamed, childrenNamed, decodeEntities, localName, markupOf, parseXml, shown, textOf, type XmlElement } from './feed-xml.ts'
 import type { CheckedRss, SourceApi, SourceItem } from './source.ts'
 
 /**
@@ -55,18 +55,62 @@ function clip(text: string, max: number): string {
   return chars.length <= max ? text : `${chars.slice(0, max - 1).join('').trimEnd()}…`
 }
 
-/** HTML as plain text on one line: scripts, styles, comments and tags gone, entities decoded, whitespace collapsed. */
+/** How much of an entry's text is read for its title or summary: only `SUMMARY_MAX` survives, so a hostile one costs little. */
+export const FIELD_MAX = 4 * SUMMARY_MAX
+// Tags that end a line of text: they become a space, any other tag nothing.
+const BLOCK = new Set(['p', 'div', 'br', 'hr', 'li', 'ul', 'ol', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'tr', 'td', 'th', 'table', 'blockquote', 'pre', 'section', 'article', 'figure', 'figcaption'])
+const TAG_NAME = /\/?([A-Za-z][A-Za-z0-9]*)/y
+
+/**
+ * HTML as plain text on one line: scripts, styles, comments and tags gone, entities decoded, whitespace collapsed.
+ * One forward pass, no backtracking: a tag, comment, script or style with no end drops the rest. A `<` that starts
+ * no tag is text.
+ */
 export function plainText(html: string): string {
-  const stripped = html
-    .replace(/<(script|style)\b[\s\S]*?<\/\1\s*>/gi, ' ')
-    .replace(/<!--[\s\S]*?-->/g, ' ')
-    .replace(/<\/?(?:p|div|br|hr|li|ul|ol|h[1-6]|tr|td|th|table|blockquote|pre|section|article|figure|figcaption)\b[^>]*>/gi, ' ')
-    .replace(/<[^>]*>/g, '')
-  return oneLine(decodeEntities(stripped, HTML_ENTITIES))
+  const input = html.slice(0, FIELD_MAX)
+  const lower = input.toLowerCase()
+  const out: string[] = []
+  let at = 0
+  while (at < input.length) {
+    const open = input.indexOf('<', at)
+    if (open === -1) {
+      out.push(input.slice(at))
+      break
+    }
+    out.push(input.slice(at, open))
+    if (input.startsWith('<!--', open)) {
+      const end = input.indexOf('-->', open + 4)
+      if (end === -1) break
+      out.push(' ')
+      at = end + 3
+      continue
+    }
+    TAG_NAME.lastIndex = open + 1
+    const name = TAG_NAME.exec(input)
+    if (!name) {
+      out.push('<')
+      at = open + 1
+      continue
+    }
+    const close = input.indexOf('>', TAG_NAME.lastIndex)
+    if (close === -1) break
+    const tag = name[1]!.toLowerCase()
+    if ((tag === 'script' || tag === 'style') && !name[0].startsWith('/')) {
+      const end = lower.indexOf(`</${tag}`, close + 1)
+      const ended = end === -1 ? -1 : input.indexOf('>', end)
+      if (ended === -1) break
+      out.push(' ')
+      at = ended + 1
+      continue
+    }
+    out.push(BLOCK.has(tag) ? ' ' : '')
+    at = close + 1
+  }
+  return oneLine(decodeEntities(out.join(''), HTML_ENTITIES))
 }
 
 /** Text that may still carry HTML entities, as plain text: a title, which feeds escape twice as often as not. */
-const plainTitle = (text: string) => oneLine(decodeEntities(text, HTML_ENTITIES))
+const plainTitle = (text: string) => oneLine(decodeEntities(text.slice(0, FIELD_MAX), HTML_ENTITIES))
 
 /** An absolute URL from a link and the URL it was found at, or the link as it is when it isn't one. */
 function absolute(link: string, base: string): string {
@@ -98,7 +142,7 @@ function atomText(element: XmlElement | undefined): string {
   const type = element.attrs.type
   if (type === 'html') return plainText(textOf(element))
   if (type === 'xhtml') return plainText(markupOf(element))
-  return oneLine(textOf(element))
+  return oneLine(textOf(element).slice(0, FIELD_MAX))
 }
 
 /** An Atom entry, its names under the prefix the feed's root has. */
@@ -139,7 +183,7 @@ function jsonFeed(body: string, base: string): FeedEntry[] {
         link: link ? absolute(link, base) : undefined,
         title: string(item.title) ? plainTitle(item.title as string) : '',
         date: string(item.date_published) ?? string(item.date_modified),
-        summary: summary ? oneLine(summary) : html ? plainText(html) : undefined,
+        summary: summary ? oneLine(summary.slice(0, FIELD_MAX)) : html ? plainText(html) : undefined,
       }
     })
 }
@@ -162,7 +206,7 @@ export function readFeed(body: string, base: string): FeedEntry[] {
   }
   if (local === 'RDF') return childrenNamed(root, 'item').map((item) => rssEntry(item, base))
   if (local === 'feed') return childrenNamed(root, `${prefix}entry`).map((entry) => atomEntry(entry, prefix, base))
-  throw failed('parse', `not a feed: its root element is <${root.name.slice(0, 40)}>, not <rss>, <feed> or <rdf:RDF>`)
+  throw failed('parse', `not a feed: its root element is <${shown(root.name)}>, not <rss>, <feed> or <rdf:RDF>`)
 }
 
 /**
@@ -211,8 +255,10 @@ function decode(bytes: Uint8Array, contentType: string | null): string {
 }
 
 /**
- * Fetches the feed once, following up to five redirects, and answers with its text. The module's headers go only
- * to the URL's own origin: a redirect elsewhere gets none of them. Null when `signal` stopped it.
+ * Fetches the feed once, following up to five redirects within the URL's own origin, and answers with its text. A
+ * redirect to another origin (another host, port or scheme, https down to http included) is a failed look: it could
+ * point at this machine or its network, and what it answered would be written to the board. Null when `signal`
+ * stopped it.
  */
 export async function fetchFeed(spec: CheckedRss, signal: AbortSignal, validators: { etag?: string; modified?: string } = {}, from: NodeJS.ProcessEnv = process.env): Promise<Got | null> {
   if (signal.aborted) return null
@@ -234,13 +280,18 @@ export async function fetchFeed(spec: CheckedRss, signal: AbortSignal, validator
   }
   try {
     for (let hops = 0; ; hops++) {
-      const response = await fetch(url, { headers: { ...sent, ...(url.origin === origin ? own : {}) }, redirect: 'manual', signal: both })
+      const response = await fetch(url, { headers: { ...sent, ...own }, redirect: 'manual', signal: both })
       const location = response.headers.get('location')
       if ([301, 302, 303, 307, 308].includes(response.status) && location) {
         await response.body?.cancel().catch(() => {})
         if (hops >= REDIRECTS_MAX) throw failed('redirect', `GET ${where(url)} redirected more than ${REDIRECTS_MAX} times`)
-        const next = new URL(location, url)
-        if (next.protocol !== 'https:' && next.protocol !== 'http:') throw failed('redirect', `GET ${where(url)} redirected to a ${next.protocol} URL`)
+        let next: URL
+        try {
+          next = new URL(location, url)
+        } catch {
+          throw failed('redirect', `GET ${where(url)} redirected to something that isn't a URL`)
+        }
+        if (next.origin !== origin) throw failed('redirect', `GET ${where(url)} redirected to another origin, which a feed source doesn't follow: give the URL it ends at`)
         url = next
         continue
       }

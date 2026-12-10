@@ -96,9 +96,9 @@ describe('source.rss in the board module', () => {
     bad({ run: ['true'] }, /has "run", which it doesn't take/)
     // A refusal never says a header's value: it may be a secret written out.
     expect(() => board({ memory: true, sources: { feed: source.rss({ to: { channel: 'ops/feed' }, url: 'https://example.com/', headers: { 'x-key': 'hunter2-secret\n' } }) } })).toThrow(expect.objectContaining({ message: expect.not.stringContaining('hunter2') }))
-    const team = board({ memory: true, sources: { feed: source.rss({ to: { channel: 'ops/feed' }, url: 'https://github.com/acme/widget/releases.atom', headers: { Authorization: 'Bearer ${FEED_TOKEN}' }, env: ['FEED_TOKEN'] }) } })
+    const team = board({ memory: true, sources: { feed: source.rss({ to: { channel: 'ops/feed' }, url: 'https://github.com/acme/widget/releases.atom?token=hunter2#frag', headers: { Authorization: 'Bearer ${FEED_TOKEN}' }, env: ['FEED_TOKEN'] }) } })
     expect(team.sources).toEqual([{ name: 'feed', kind: 'rss', channel: 'ops/feed', creates: 'message', ready: false, for: null, on: null, perMinute: 60, enabled: true, rss: { url: 'https://github.com/acme/widget/releases.atom', every: 900_000, env: ['FEED_TOKEN'] } }])
-    expect(JSON.stringify(team.sources)).not.toContain('Bearer')
+    expect(JSON.stringify(team.sources)).not.toMatch(/Bearer|hunter2|frag/)
   })
 })
 
@@ -291,7 +291,7 @@ describe('a look that fails', () => {
 
   it('no answer is network, a slow one is timeout, and a stopped source looks at nothing', async () => {
     const s = await setup({ timeout: 300 })
-    expect(await code(s.once(undefined, { url: 'http://127.0.0.1:1/feed' }))).toEqual(['network', expect.stringMatching(/^GET 127\.0\.0\.1:1\/feed got no answer/)])
+    expect(await code(s.once(undefined, { url: 'http://127.0.0.1:1/feed', timeout: 10_000 }))).toEqual(['network', expect.stringMatching(/^GET 127\.0\.0\.1:1\/feed got no answer/)])
     s.server.answer(() => {})
     expect(await code(s.once())).toEqual(['timeout', expect.stringMatching(/took longer than 0s/)])
     const stop = new AbortController()
@@ -351,17 +351,28 @@ describe('headers that read the environment', () => {
     s.team.close()
   })
 
-  it('goes to the feed\'s own origin only: a redirect elsewhere gets none of the headers', async () => {
+  it('follows a redirect within the feed\'s origin, headers and all, and refuses one to another origin', async () => {
     const s = await setup({ headers: { 'x-api-key': '${FEED_TOKEN}' }, env: ['FEED_TOKEN'] }, { FEED_TOKEN: SECRET })
-    // Another port is another origin.
-    const other = await serve()
-    other.feed(rss([]))
-    s.server.answer((res) => res.writeHead(302, { location: other.url }).end())
+    let first = true
+    s.server.answer((res) => {
+      if (first) {
+        first = false
+        return void res.writeHead(302, { location: '/moved' }).end()
+      }
+      res.writeHead(200).end(rss([]))
+    })
     expect(await s.once()).toEqual({ written: 0, baseline: true })
-    expect([s.server.seen.map((headers) => headers['x-api-key'] ?? null), other.seen.map((headers) => headers['x-api-key'] ?? null)]).toEqual([[SECRET], [null]])
-    // A redirect back to its own origin gets them again; one that never ends is a failed look.
+    expect(s.server.seen.map((headers) => headers['x-api-key'])).toEqual([SECRET, SECRET])
+    // Another port is another origin: a local server it must not read, nor send the key to.
+    const other = await serve()
+    other.feed(rss([{ id: 'internal', title: 'Internal' }]))
+    s.server.answer((res) => res.writeHead(302, { location: `${other.url}?token=abc` }).end())
+    await expect(s.once()).rejects.toMatchObject({ code: 'redirect', message: expect.stringMatching(/redirected to another origin/) })
+    expect(other.seen).toEqual([])
+    // A redirect that never ends is a failed look too.
     s.server.answer((res) => res.writeHead(301, { location: '/feed' }).end())
-    await expect(s.once()).rejects.toMatchObject({ code: 'redirect' })
+    await expect(s.once()).rejects.toMatchObject({ code: 'redirect', message: expect.stringMatching(/more than 5 times/) })
+    expect(await s.texts()).toEqual([])
     s.team.close()
   })
 })
