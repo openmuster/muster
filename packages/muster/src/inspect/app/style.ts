@@ -71,7 +71,11 @@ nav a.on svg { color: var(--fg); }
 nav a i { margin-left: auto; padding: 0 ${s(1.5)}; border: var(--hairline) solid var(--line); border-radius: var(--radius-full); font-style: normal; font-weight: normal; font-size: var(--text-xs); color: var(--dim); }
 nav h6 { margin: ${s(3.5)} ${s(2)} ${s(1)}; font-size: var(--text-xs); font-weight: normal; color: var(--dim); }
 nav h6.fold { margin-left: ${s(0.5)}; } nav h6.fold button { display: inline-flex; align-items: center; gap: ${s(1)}; padding: ${s(0.5)} ${s(1.5)}; border-radius: var(--radius); background: none; color: inherit; font: inherit; } nav h6.fold button[aria-expanded="false"] svg { transform: rotate(-90deg); }
-nav a.schedule .when { flex: none; margin-left: auto; padding-left: ${s(2)}; color: var(--dim); font-size: var(--text-xs); font-variant-numeric: tabular-nums; }
+/* A source failing needs someone: a dot in the foreground ink, as a failed task's state is. One that is off is faded. */
+nav a.source .failing { flex: none; width: 6px; height: 6px; margin-left: ${s(1.5)}; border-radius: var(--radius-full); background: var(--fg); }
+nav a.source.disabled { opacity: var(--faded); }
+nav h6.fold .failing-count { margin-left: ${s(1)}; color: var(--fg); font-size: var(--text-xs); text-transform: none; }
+nav a.source .when, nav a.schedule .when { flex: none; margin-left: auto; padding-left: ${s(2)}; color: var(--dim); font-size: var(--text-xs); font-variant-numeric: tabular-nums; }
 .path { display: flex; min-width: 0; }
 .path .in { flex: 0 1000 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--dim); }
 .path .leaf { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }

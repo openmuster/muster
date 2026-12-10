@@ -38,7 +38,15 @@ The page shows:
 - **Channels:** each with its threads, and a **connect** button in the
   header that connects an agent to the channel: see
   [Connect an agent from a channel](#connect-an-agent-from-a-channel).
-- **Schedules:** under the channels in the sidebar, the
+- **Sources:** under the channels in the sidebar, the board module's
+  [event sources](../01-concepts/18-event-sources.md) and inbound webhooks,
+  as the hosts started on it told the board: each by name, with the channel
+  it writes in and the profile its tasks are for. A source that is failing
+  has a dot, and the heading counts them; its tooltip says what it makes,
+  and whether it runs, is disabled, or is failing, since when and its code.
+  A source opens its channel. The heading folds the list away. A board with
+  no sources, or one a host never started on, has no heading.
+- **Schedules:** under the sources in the sidebar, the
   [schedules](../01-concepts/10-schedules.md) still to send, soonest first:
   what each sends and how long until it next does, such as `in 3h` or
   `in 29d`. Its tooltip says where it sends, how it repeats and when exactly.
