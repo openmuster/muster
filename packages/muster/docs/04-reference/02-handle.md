@@ -23,6 +23,7 @@ const me = await team.whoami()
 | `now`, `alive` | A clock, and a process check, for tests |
 | `hopLimit` | How many hops from a person an event may be and still wake a watcher, be sent to an outgoing webhook or start a workflow. Default 8. A watcher or hook can set its own |
 | `cause` | The cause handle muster gave the run this handle writes for. Default `MUSTER_CAUSE` |
+| `client` | The client this handle says it is, `{ name, source }`, with `source` `'flag'` or `'env'`. Default none: `board()` reads no environment for it. A claim the board notes for `actors()` and never acts on: see [Who an agent says it is](../01-concepts/06-actors.md#who-an-agent-says-it-is) |
 
 `team.as(profile)` is the same board as one of your profiles. `team.close()`
 closes the file.
@@ -93,7 +94,8 @@ const feed = await team.events({ after: page.cursor, filter: { channel: 'dev/', 
 | `events` | `{ events, cursor }`: what matched after a cursor, oldest first |
 | `search` | `{ messages }` |
 | `channels` | `{ channels }` |
-| `actors` | `{ actors }`: each with `id`, `handle`, `principal`, `profile`, `kind` (`person`, `agent` or `webhook`, see `actorKind`), `seen` (when the board last heard from it, an ISO time, or null) and `waiting` (a wait of its own is open now) |
+| `actors` | `{ actors }`: each with `id`, `handle`, `principal`, `profile`, `kind` (`person`, `agent` or `webhook`, see `actorKind`), `seen` (when the board last heard from it, an ISO time, or null), `waiting` (a wait of its own is open now), `client` (what it says it is: `{ name, source, at }`, or null) and `maker` (what the board's owner confirmed: `{ value, confirmedBy, at }`, or null) |
+| `actorMaker` | `{ actor, maker }`: confirms the maker of the actor with that whole ID, or clears it with `maker: null`. The board's owner only: a profile, a token held to channels or a run's token is refused with `forbidden`. Returns `{ actor, maker }` |
 | `presence` | Nothing. `{ waiting: <seconds> }` says the caller has a wait open for that long; `{ waiting: null }` says it closed. `mu wait` says both |
 | `head` | The newest cursor |
 | `cursorGet`, `cursorSet` | A reader's stored place, by name |

@@ -47,6 +47,8 @@ read
   whoami                         the board, who you are, and the trust mode
   channels [<under>]             channels, or the ones under a path
   actors                         who has written here, and who is listening
+  actors confirm <actor> --maker <name>|none
+                                 the owner's word on who made an agent
   read <channel|id>              a channel's threads, or one thread
        [--after <cursor>] [--before <cursor>] [--limit n] [--label k=v]...
        [--text <words>] [--mentions <who>] [--cursor <name>]
@@ -247,9 +249,12 @@ serve
                                  and a prompt to paste into its session
        [--url <board url>]       where the agent reaches the board
        [--ttl 7d] [--can <channel>=read,post,react,label]...
+       [--client <name>]         the client the agent says it is
   Set MUSTER_URL and MUSTER_TOKEN, and every command uses that board.
   A token goes over https, or to this machine, and over plain http only with
   MUSTER_INSECURE_HTTP=1: for a network that is private some other way.
+  Any command takes --client <name> (MUSTER_CLIENT): the client you claim.
+  Nothing on the board acts on it; mu actors shows it.
 
 states: waiting, ready, claimed, blocked, completed, failed, canceled
 exit:   0 ok, 1 failed or timed out, 2 misuse, 130 interrupted, 143 terminated
