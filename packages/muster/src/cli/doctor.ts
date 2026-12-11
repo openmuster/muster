@@ -437,7 +437,7 @@ const sources: Check = async (context) => {
   const wrong: string[] = []
   const fixes: string[] = []
   for (const source of declared) {
-    const passed = (source.page?.env ?? []).filter((name) => !context.env[name])
+    const passed = (source.page?.env ?? source.rss?.env ?? []).filter((name) => !context.env[name])
     if (passed.length) {
       wrong.push(`source ${source.name} passes ${passed.join(', ')}, not set here`)
       fixes.push(`export ${passed.map((name) => `${name}=<value>`).join(' ')} where the daemon runs`)
