@@ -277,6 +277,11 @@ const CONTROL = /[\u0000-\u001f\u007f]/
  */
 export const INVISIBLE = /[\p{Cf}\u2028\u2029]/gu
 
+const TYPES: Record<string, string> = { txt: 'text/plain', md: 'text/markdown', json: 'application/json', log: 'text/plain', png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', pdf: 'application/pdf', html: 'text/html', csv: 'text/csv', zip: 'application/zip', gz: 'application/gzip' }
+
+/** The type a file is stored as, from its name's extension: `application/octet-stream` for one not known. */
+export const fileType = (name: string) => TYPES[name.split('.').pop()!.toLowerCase()] ?? 'application/octet-stream'
+
 /** A file's name as the board keeps it: its last path segment, with no control characters, trimmed. */
 export function fileName(name: string): string {
   // eslint-disable-next-line no-control-regex

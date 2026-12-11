@@ -2,9 +2,9 @@ import { hostname } from 'node:os'
 import { Failure } from '../failure.ts'
 import type { Board } from '../handle.ts'
 import { holdLease, LEASE_TTL, type Held, type Leases } from '../daemon/lease.ts'
-import type { Caller } from '../model.ts'
+import { fileType, type Caller } from '../model.ts'
 import { jittered, rate, type Rate } from './rate.ts'
-import { DROPPED_LABEL, itemKey, itemText, type CheckedSource, type SourceApi } from './source.ts'
+import { DROPPED_LABEL, itemFile, itemKey, itemText, type CheckedSource, type SourceApi, type SourceItem } from './source.ts'
 
 /** The longest a source that keeps failing waits before it is started again. */
 export const SOURCE_PAUSE_MAX = 300_000
@@ -41,15 +41,25 @@ export const sourceCaller = (source: Pick<CheckedSource, 'name' | 'channel'>): C
 
 /**
  * Writes one item, once per key: a message, or a task (held unless the module said `ready`). `dropped` is how many
- * items were dropped over `perMinute` before this one, said on it as the label `dropped`.
+ * items were dropped over `perMinute` before this one, said on it as the label `dropped`. A file the item carries is
+ * stored first, as the source: one the board won't store is a failure with the code `attach`, and nothing is written.
  */
 export async function write(team: Board, source: CheckedSource, item: unknown, dropped = 0): Promise<{ id: number }> {
   const checked = itemText(source.name, item)
   const { key, text } = checked
   const labels = dropped > 0 ? { ...checked.labels, [DROPPED_LABEL]: String(dropped) } : checked.labels
   const caller = sourceCaller(source)
+  const file = itemFile(source.name, item as SourceItem)
+  let attachments = {}
+  if (file) {
+    try {
+      attachments = { attachments: [await team.backend.filePut(caller, { name: file.name, type: file.type ?? fileType(file.name), data: Buffer.from(file.data.buffer, file.data.byteOffset, file.data.byteLength).toString('base64') })] }
+    } catch (error) {
+      throw Object.assign(new Error(`couldn't put ${file.name} on the board: ${error instanceof Error ? error.message : String(error)}`), { code: 'attach' })
+    }
+  }
   // An item emitted again answers with what it wrote the first time, whatever its text says now: nothing is written twice.
-  const request = { channel: source.channel, text, labels, idempotencyKey: itemKey(source.name, key), idempotencyMatch: 'shape' as const }
+  const request = { channel: source.channel, text, labels, ...attachments, idempotencyKey: itemKey(source.name, key), idempotencyMatch: 'shape' as const }
   if (source.creates === 'message') return { id: (await team.backend.post(caller, request)).id }
   // Held unless the owner said otherwise: its brief is words from outside, and somebody looks before an agent works on it.
   const hold = source.ready ? {} : { hold: { kind: 'source', reason: `From the source "${source.name}".` } }
@@ -79,6 +89,7 @@ export function sourceApi(team: Board, source: CheckedSource, signal: AbortSigna
       if (signal.aborted) return { id: null }
       // A bad item is the source's mistake, said at once: it takes no slot and drops nothing.
       itemText(source.name, item)
+      itemFile(source.name, item)
       const slot = limit.take()
       if (slot === null) {
         if (limit.logNow()) log(`${'dropped'.padEnd(9)} ${source.name}  over ${source.perMinute} a minute: what it emits is dropped until there is room`)

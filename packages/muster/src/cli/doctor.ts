@@ -2,7 +2,7 @@
 // changes anything: a board it would have to open to check is checked by its file first, since opening one
 // makes it its owner's alone. A secret is said by the name of its variable, never by its value.
 import { existsSync, readdirSync, statSync } from 'node:fs'
-import { homedir } from 'node:os'
+import { homedir, hostname } from 'node:os'
 import { delimiter, isAbsolute, join } from 'node:path'
 import * as guard from '../daemon/guard.ts'
 import { managerFor, services } from '../daemon/service.ts'
@@ -427,6 +427,14 @@ const inbound: Check = async (context) => {
  * The module's event sources: an exec source whose program isn't found or whose `env` names aren't set here, which
  * the daemon would start and find failing, and any source the board says is failing now. Only names are read.
  */
+const isFolder = (path: string) => {
+  try {
+    return statSync(path).isDirectory()
+  } catch {
+    return false
+  }
+}
+
 const sources: Check = async (context) => {
   const found = await context.found()
   if ('error' in found) return ok('sources', 'not checked: the board module did not load, and the sync check says why')
@@ -441,6 +449,11 @@ const sources: Check = async (context) => {
     if (passed.length) {
       wrong.push(`source ${source.name} passes ${passed.join(', ')}, not set here`)
       fixes.push(`export ${passed.map((name) => `${name}=<value>`).join(' ')} where the daemon runs`)
+    }
+    // A folder is on the machine that runs the source: another machine's doctor has nothing to look at.
+    if (source.folder && (source.on === null || source.on === hostname()) && !isFolder(source.folder.dir)) {
+      wrong.push(`source ${source.name} watches ${source.folder.dir}, which isn't a folder here`)
+      fixes.push(`make ${source.folder.dir}, or point dir at a folder that is there`)
     }
     if (!source.exec) continue
     const program = source.exec.run[0]!

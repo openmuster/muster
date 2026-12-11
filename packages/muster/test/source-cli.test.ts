@@ -1,6 +1,6 @@
 // `mu sources` and the sources check of `mu doctor`: what the board module declares, read with the real mu.
 import { randomBytes } from 'node:crypto'
-import { writeFileSync } from 'node:fs'
+import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { sourceRows } from '../src/cli/sources-command.ts'
@@ -127,6 +127,16 @@ describe('mu doctor: sources', () => {
     writeFileSync(module, "import { board, source } from '@openmuster/muster'\nexport default board({ sources: { team: source.calendar({ url: 'webcal://calendar.example.com/team.ics', headers: { authorization: 'Bearer ${SOURCE_CLI_CAL}' }, env: ['SOURCE_CLI_CAL'], to: { channel: 'ops/cal' } }) } })\n")
     expect(await check(dir, { MUSTER_MODULE: module })).toMatchObject({ ok: false, detail: 'source team passes SOURCE_CLI_CAL, not set here' })
     expect(await check(dir, { MUSTER_MODULE: module, SOURCE_CLI_CAL: 'x' })).toMatchObject({ ok: true })
+  })
+
+  it("names a folder source's folder that isn't there, and not one that runs on another machine", async () => {
+    const dir = tempDir()
+    const module = join(dir, 'board.ts')
+    const inbox = join(dir, 'inbox')
+    writeFileSync(module, `import { board, source } from '@openmuster/muster'\nexport default board({ sources: { inbox: source.folder({ dir: ${JSON.stringify(inbox)}, to: { channel: 'ops/inbox' } }), away: source.folder({ dir: '/no/such/folder', on: 'another-machine', to: { channel: 'ops/away' } }) } })\n`)
+    expect(await check(dir, { MUSTER_MODULE: module })).toMatchObject({ ok: false, detail: `source inbox watches ${inbox}, which isn't a folder here`, fix: `make ${inbox}, or point dir at a folder that is there` })
+    mkdirSync(inbox)
+    expect(await check(dir, { MUSTER_MODULE: module })).toMatchObject({ ok: true })
   })
 
   it('says when there is no module, or it declares no sources', async () => {

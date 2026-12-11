@@ -1,6 +1,6 @@
 export { board, type Board, type BoardOptions, type DeclaredHook, type DeclaredInbound, type DeclaredSource, type DeclaredSync, type DeclaredWatcher } from './handle.ts'
 export type { InboundOptions } from './serve/inbound.ts'
-export { source, type CalendarSourceOptions, type CustomSourceOptions, type ExecSourceOptions, type PageSourceOptions, type RssSourceOptions, type Source, type SourceApi, type SourceItem, type SourceTo } from './sources/source.ts'
+export { source, type CalendarSourceOptions, type CustomSourceOptions, type ExecSourceOptions, type FolderSourceOptions, type PageSourceOptions, type RssSourceOptions, type Source, type SourceApi, type SourceItem, type SourceTo } from './sources/source.ts'
 export type { StreamSourceOptions } from './sources/stream.ts'
 export type { HookOptions } from './daemon/hooks.ts'
 export type { Batch, Duration, Triage, TriageDecision, Watch, WatchContext, WatchEvent } from './watch/watch.ts'
