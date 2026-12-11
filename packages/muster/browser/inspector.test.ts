@@ -715,6 +715,20 @@ describe('the inspector, in a browser', () => {
     expect(await page.locator('.welcome').count()).toBe(0)
   })
 
+  it('draws no placeholder for a board that answers at once, and draws it once a wait is long enough to notice', async () => {
+    const opacity = (page: Page) => page.locator('.rows .skeleton').first().evaluate((row) => getComputedStyle(row).opacity)
+    for (const [path, route] of [['/', 'taskList'], ['/c/general', 'readChannel']] as const) {
+      const { page, release, errors } = await open(path, { hold: [route] })
+      await page.locator('.rows .skeleton').first().waitFor({ state: 'attached' })
+      expect(await opacity(page), `${path}, at first`).toBe('0')
+      await expect.poll(() => opacity(page), { timeout: 2000 }).toBe('1')
+      release()
+      await page.locator('.rows .skeleton').first().waitFor({ state: 'detached' })
+      expect(await shifts(page), path).toEqual([])
+      expect(errors).toEqual([])
+    }
+  })
+
   it('answers a request to join once: approve and deny wait while the first answer is on its way', async () => {
     const { page, backend, release, errors } = await open('/joins', { hold: ['joinApprove'] })
     await backend.joins.ask({ profile: 'reviewer', note: 'the review bot' })

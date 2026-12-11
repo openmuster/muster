@@ -162,7 +162,9 @@ not push the rest.
 - **A list that hasn't heard from the board draws placeholder rows.** Until
   the board's first answer, the tasks, a channel and Activity show three
   rows of dim dots, each a real row's height, where the real rows will be.
-  They don't move, nothing presses them, and a screen reader hears the list
+  They hold that room from the first paint but are drawn only after
+  `--placeholder-delay` (300ms), so a board that answers at once flashes
+  nothing. They don't move, nothing presses them, and a screen reader hears the list
   is busy (`aria-busy`). A list says it is empty only once it knows. A count
   that isn't known yet, such as the open tasks in the sidebar, isn't drawn.
 - **A task's thread keeps one row for its actions,** one height whatever it
