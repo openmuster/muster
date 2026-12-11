@@ -3,7 +3,8 @@ import { Failure } from '../failure.ts'
 import type { Board } from '../handle.ts'
 import { holdLease, LEASE_TTL, type Held, type Leases } from '../daemon/lease.ts'
 import type { Caller } from '../model.ts'
-import { itemKey, itemText, type CheckedSource, type SourceApi } from './source.ts'
+import { rate, type Rate } from './rate.ts'
+import { DROPPED_LABEL, itemKey, itemText, type CheckedSource, type SourceApi } from './source.ts'
 
 /** The longest a source that keeps failing waits before it is started again. */
 export const SOURCE_PAUSE_MAX = 300_000
@@ -38,9 +39,14 @@ export const thisHost = () => hostname()
  */
 export const sourceCaller = (source: Pick<CheckedSource, 'name' | 'channel'>): Caller => ({ principal: `source:${source.name}`, profile: null, can: { [source.channel]: ['post'] }, meter: '', source: source.name })
 
-/** Writes one item, once per key: a message, or a task (held unless the module said `ready`). */
-export async function write(team: Board, source: CheckedSource, item: unknown): Promise<{ id: number }> {
-  const { key, text, labels } = itemText(source.name, item)
+/**
+ * Writes one item, once per key: a message, or a task (held unless the module said `ready`). `dropped` is how many
+ * items were dropped over `perMinute` before this one, said on it as the label `dropped`.
+ */
+export async function write(team: Board, source: CheckedSource, item: unknown, dropped = 0): Promise<{ id: number }> {
+  const checked = itemText(source.name, item)
+  const { key, text } = checked
+  const labels = dropped > 0 ? { ...checked.labels, [DROPPED_LABEL]: String(dropped) } : checked.labels
   const caller = sourceCaller(source)
   // An item emitted again answers with what it wrote the first time, whatever its text says now: nothing is written twice.
   const request = { channel: source.channel, text, labels, idempotencyKey: itemKey(source.name, key), idempotencyMatch: 'shape' as const }
@@ -51,7 +57,8 @@ export async function write(team: Board, source: CheckedSource, item: unknown): 
 }
 
 /** What a source's `start` is given: writes and a cursor, both refused once `signal` is aborted, and a log line with its name. */
-export function sourceApi(team: Board, source: CheckedSource, signal: AbortSignal, log: (line: string) => void): SourceApi {
+export function sourceApi(team: Board, source: CheckedSource, signal: AbortSignal, log: (line: string) => void, limit: Rate = rate(source.perMinute)): SourceApi {
+  let full = false
   const stoppedHere = (what: string) => new Failure('source_stopped', `Source "${source.name}" has stopped here: it ${what} nothing more until it is started again.`)
   const state = () => {
     if (!team.backend.sourceState) throw new Failure('source_stopped', `Source "${source.name}" keeps its cursor in the board's file, and this board is at a URL.`)
@@ -62,7 +69,21 @@ export function sourceApi(team: Board, source: CheckedSource, signal: AbortSigna
     signal,
     emit: async (item) => {
       if (signal.aborted) throw stoppedHere('emits')
-      return write(team, source, item)
+      // A bad item is the source's mistake, said at once: it takes no slot and drops nothing.
+      itemText(source.name, item)
+      const slot = limit.take()
+      if (slot === null) {
+        if (!full) log(`${'dropped'.padEnd(9)} ${source.name}  over ${source.perMinute} a minute: what it emits is dropped until the minute is up`)
+        full = true
+        return { id: null }
+      }
+      full = false
+      try {
+        return await write(team, source, item, slot.dropped)
+      } catch (error) {
+        slot.undo()
+        throw error
+      }
     },
     log: (line) => log(`${'source'.padEnd(9)} ${source.name}  ${line}`),
     cursor: {
@@ -88,6 +109,8 @@ export async function sourceLoop(team: Board, leases: Leases, source: CheckedSou
     return
   }
   const sleep = sleeper(stop)
+  // One minute's count for the source in this process, kept across its restarts here: a start that fails is no way round it.
+  const limit = rate(source.perMinute)
   const ttl = options.lease?.ttl ?? LEASE_TTL
   let failing = 0
   while (!stop.aborted) {
@@ -110,7 +133,7 @@ export async function sourceLoop(team: Board, leases: Leases, source: CheckedSou
       await sleep(ttl)
       continue
     }
-    const api = sourceApi(team, source, run.signal, log)
+    const api = sourceApi(team, source, run.signal, log, limit)
     try {
       log(`started   ${source.name}`)
       let cleanup: void | (() => void) = undefined

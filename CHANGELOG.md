@@ -37,6 +37,12 @@ versions are affected.
 - A source that ran for a minute before failing starts again after the
   shortest pause: the pause doubles only while it keeps failing soon after
   it starts.
+- Every source takes `perMinute`, the most items it writes in any minute:
+  1 to 10,000, default 60. Over it, `api.emit` writes nothing and answers
+  `{ id: null }` rather than throwing, the host's log says so once per burst,
+  and the next item written carries the label `dropped` with how many were
+  dropped. An exec source's line dropped this way counts as seen and isn't
+  written later. Items can't set the `dropped` label themselves.
 - A source's `api.cursor.get()` and `api.cursor.set(value)` keep where it has
   got to on the board, up to 1 MiB of JSON, across restarts and for whichever
   host runs it next.
