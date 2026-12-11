@@ -41,6 +41,25 @@ const sleep = (ms: number, signal: AbortSignal) =>
     signal.addEventListener('abort', done)
   })
 
+/** The command started in a process group of its own, and what stops that group: SIGTERM, then SIGKILL after a grace. */
+function started(spec: Pick<CheckedExec, 'name' | 'run' | 'env'>) {
+  const child = spawn(spec.run[0]!, spec.run.slice(1), { env: watcherEnv({ MUSTER_SOURCE: spec.name }, spec.env), stdio: ['ignore', 'pipe', 'pipe'], detached: true })
+  const group = (name: NodeJS.Signals) => {
+    try {
+      // Windows has no process groups: there the command itself is killed.
+      if (process.platform === 'win32') child.kill(name)
+      else if (child.pid !== undefined) process.kill(-child.pid, name)
+    } catch {
+      // Gone already.
+    }
+  }
+  const kill = () => {
+    group('SIGTERM')
+    setTimeout(() => group('SIGKILL'), GRACE).unref()
+  }
+  return { child, kill }
+}
+
 /**
  * Runs the command once, in a process group of its own, and answers with what it printed. A run that exits with
  * anything but 0, prints more than `OUTPUT_MAX`, or is still going at `timeout` is a failure. Null when `signal`
@@ -54,20 +73,10 @@ export function runOnce(spec: Pick<CheckedExec, 'name' | 'run' | 'timeout' | 'en
     let err = ''
     let why: string | null = null
     let settled = false
-    const child = spawn(spec.run[0]!, spec.run.slice(1), { env: watcherEnv({ MUSTER_SOURCE: spec.name }, spec.env), stdio: ['ignore', 'pipe', 'pipe'], detached: true })
-    const group = (name: NodeJS.Signals) => {
-      try {
-        // Windows has no process groups: there the command itself is killed.
-        if (process.platform === 'win32') child.kill(name)
-        else if (child.pid !== undefined) process.kill(-child.pid, name)
-      } catch {
-        // Gone already.
-      }
-    }
+    const { child, kill } = started(spec)
     const stop = (reason: string | null) => {
       if (why === null) why = reason
-      group('SIGTERM')
-      setTimeout(() => group('SIGKILL'), GRACE).unref()
+      kill()
     }
     const onAbort = () => stop('stopped')
     const timer = setTimeout(() => stop(`took longer than ${Math.round(spec.timeout / 1000)}s, and was stopped`), spec.timeout)
@@ -160,9 +169,117 @@ export async function look(spec: CheckedExec, api: SourceApi): Promise<{ written
   return { written, baseline }
 }
 
-/** What an exec source starts: a look, then a wait, until it is stopped. A look that fails is said, and the next one comes on time. */
+/** The longest line a followed command may print: past this, the line is dropped up to its end, and the log says so. */
+export const FOLLOW_LINE_MAX = 64 * 1024
+/** How many lines may wait to be written before the command's output is paused: it waits, rather than lines being lost. */
+const FOLLOW_QUEUE = 100
+
+/** One item for a followed line: a JSON line with a key keeps it, and any other line is new each time it comes. */
+export function followItem(line: string, at: string): SourceItem | null {
+  const item = lineItem(line)
+  if (item === null) return null
+  const keyed = line.trim().startsWith('{') && item.key !== line.trim()
+  return keyed ? item : { ...item, key: `${at}\n${item.key}` }
+}
+
+/**
+ * Runs a followed command until it ends or the source stops: each line is written as it comes, one at a time, in
+ * order. Resolves when stopped. Rejects when the command ends, however it ends, or a write fails: the host then
+ * starts it again after a pause. Its process group is stopped either way.
+ */
+export function follow(spec: CheckedExec, api: SourceApi): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (api.signal.aborted) return resolve()
+    const { child, kill } = started(spec)
+    // Each line's own arrival, so a plain line that comes twice is written twice, and one key never stands for two lines.
+    const run = `${Date.now().toString(36)}.${Math.random().toString(36).slice(2, 8)}`
+    let count = 0
+    let partial = ''
+    let dropping = false
+    let err = ''
+    let failure: Error | null = null
+    let exited: { code: number | null; signal: NodeJS.Signals | null } | null = null
+    let writing = false
+    const queue: string[] = []
+    let settled = false
+    const settle = () => {
+      if (settled || writing || queue.length > 0 || (exited === null && failure === null && !api.signal.aborted)) return
+      settled = true
+      api.signal.removeEventListener('abort', onAbort)
+      if (api.signal.aborted) return resolve()
+      if (failure) return reject(failure)
+      const said = err.trim() ? `: ${err.trim().split('\n').at(-1)}` : ''
+      reject(new Error(`${spec.run[0]} ended with ${exited!.code === null ? `killed by ${exited!.signal ?? 'a signal'}` : `exit ${exited!.code}`}${said}`))
+    }
+    const onAbort = () => {
+      queue.length = 0
+      kill()
+      settle()
+    }
+    const drain = async () => {
+      if (writing) return
+      writing = true
+      while (queue.length > 0 && failure === null && !api.signal.aborted) {
+        const item = followItem(queue.shift()!, `${run}.${++count}`)
+        if (queue.length < FOLLOW_QUEUE / 2) child.stdout.resume()
+        if (item === null) continue
+        try {
+          await api.emit(item)
+        } catch (error) {
+          if (api.signal.aborted) break
+          if (error instanceof Failure && error.reason === 'invalid_item') api.log(`skipped a line: ${error.message}`)
+          else {
+            failure = error as Error
+            queue.length = 0
+            kill()
+          }
+        }
+      }
+      writing = false
+      settle()
+    }
+    child.stdout.on('data', (chunk: Buffer) => {
+      const parts = (partial + chunk.toString('utf8')).split(/\r?\n/)
+      partial = parts.pop()!
+      for (const line of parts) {
+        if (dropping) dropping = false
+        else if (line.length > FOLLOW_LINE_MAX) api.log(`dropped a line longer than ${FOLLOW_LINE_MAX / 1024} KiB`)
+        else queue.push(line)
+      }
+      if (partial.length > FOLLOW_LINE_MAX) {
+        if (!dropping) api.log(`dropped a line longer than ${FOLLOW_LINE_MAX / 1024} KiB`)
+        dropping = true
+        partial = ''
+      }
+      if (queue.length >= FOLLOW_QUEUE) child.stdout.pause()
+      void drain()
+    })
+    child.stderr.on('data', (chunk: Buffer) => {
+      err = (err + chunk.toString()).slice(-ERR_KEPT)
+    })
+    child.on('error', (error) => {
+      failure ??= new Error(`${spec.run[0]} couldn't start: ${error.message}`)
+      exited ??= { code: null, signal: null }
+      settle()
+    })
+    child.on('close', (code, signal) => {
+      // What it printed last, without a newline, is a line too.
+      if (partial.trim() !== '' && !dropping && !api.signal.aborted) queue.push(partial)
+      partial = ''
+      exited = { code, signal }
+      void drain()
+    })
+    api.signal.addEventListener('abort', onAbort, { once: true })
+  })
+}
+
+/**
+ * What an exec source starts. A followed one runs its command until it ends, and the host starts it again. Any
+ * other takes a look, then waits, until it is stopped: a look that fails is said, and the next one comes on time.
+ */
 export function execStart(spec: CheckedExec) {
   return async (api: SourceApi): Promise<void> => {
+    if (spec.follow) return follow(spec, api)
     while (!api.signal.aborted) {
       try {
         await look(spec, api)
