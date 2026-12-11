@@ -48,6 +48,31 @@ export async function write(team: Board, source: CheckedSource, item: unknown): 
   return { id: (await team.backend.taskCreate(caller, { ...request, ...(source.for ? { for: source.for } : {}), ...hold })).message.id }
 }
 
+/** What a source's `start` is given: writes and a cursor, both refused once `signal` is aborted, and a log line with its name. */
+export function sourceApi(team: Board, source: CheckedSource, signal: AbortSignal, log: (line: string) => void): SourceApi {
+  const stoppedHere = (what: string) => new Failure('source_stopped', `Source "${source.name}" has stopped here: it ${what} nothing more until it is started again.`)
+  const state = () => {
+    if (!team.backend.sourceState) throw new Failure('source_stopped', `Source "${source.name}" keeps its cursor in the board's file, and this board is at a URL.`)
+    return team.backend.sourceState
+  }
+  return {
+    name: source.name,
+    signal,
+    emit: async (item) => {
+      if (signal.aborted) throw stoppedHere('emits')
+      return write(team, source, item)
+    },
+    log: (line) => log(`${'source'.padEnd(9)} ${source.name}  ${line}`),
+    cursor: {
+      get: () => state().get(source.name),
+      set: async (value) => {
+        if (signal.aborted) throw stoppedHere('keeps')
+        await state().set(source.name, value)
+      },
+    },
+  }
+}
+
 /**
  * Runs one source in this process, under its own lease, `source:<name>`, so one host runs it however many run the
  * module, and another takes over within a lease once this one stops renewing. A source with `on` runs only on that
@@ -83,15 +108,7 @@ export async function sourceLoop(team: Board, leases: Leases, source: CheckedSou
       await sleep(ttl)
       continue
     }
-    const api: SourceApi = {
-      name: source.name,
-      signal: run.signal,
-      emit: async (item) => {
-        if (run.signal.aborted) throw new Failure('source_stopped', `Source "${source.name}" has stopped here: it emits nothing more until it is started again.`)
-        return write(team, source, item)
-      },
-      log: (line) => log(`${'source'.padEnd(9)} ${source.name}  ${line}`),
-    }
+    const api = sourceApi(team, source, run.signal, log)
     try {
       log(`started   ${source.name}`)
       let cleanup: void | (() => void) = undefined

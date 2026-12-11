@@ -17,6 +17,7 @@ import * as presence from '../core/presence.ts'
 import * as reads from '../core/reads.ts'
 import * as report from '../core/report.ts'
 import * as schedules from '../core/schedules.ts'
+import * as sourceState from '../core/source-state.ts'
 import * as tasks from '../core/tasks.ts'
 import * as workflows from '../core/workflows.ts'
 import { Failure, misuse } from '../failure.ts'
@@ -235,6 +236,10 @@ export function file(options: FileOptions = {}): Backend {
       renew: async (request) => leases.renew(ctx(), request),
       release: async (request) => leases.release(ctx(), request),
       holder: async (name) => leases.holder(ctx(), name),
+    },
+    sourceState: {
+      get: async (name) => sourceState.get(ctx(), name),
+      set: async (name, value) => sourceState.set(ctx(), name, value, ctx().now().getTime()),
     },
     deliveries: {
       read: async (request) => deliveries.read(ctx(), request),
