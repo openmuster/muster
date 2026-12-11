@@ -39,7 +39,7 @@ const failed = (code: string, message: string) => Object.assign(new Error(messag
 export const HEADER_REF = /\$\{([A-Za-z_][A-Za-z0-9_]*)\}/g
 
 /** The headers a look sends, each `${NAME}` read from the environment now. An unset name, or one a header can't carry, is a failed look that names it and never says its value. */
-function pageHeaders(spec: Pick<CheckedPage, 'headers'>, from: NodeJS.ProcessEnv = process.env): { headers: Record<string, string>; secrets: string[] } {
+export function pageHeaders(spec: Pick<CheckedPage, 'headers'>, from: NodeJS.ProcessEnv = process.env): { headers: Record<string, string>; secrets: string[] } {
   const headers: Record<string, string> = {}
   const secrets: string[] = []
   for (const [name, template] of Object.entries(spec.headers)) {
@@ -125,7 +125,7 @@ async function fetchPage(spec: Pick<CheckedPage, 'url' | 'headers' | 'timeout'>,
 }
 
 /** The value a dotted path names in parsed JSON: `status.indicator`, `items.0.version`. Undefined when it isn't there. */
-function atPath(value: unknown, path: string): unknown {
+export function atPath(value: unknown, path: string): unknown {
   let here = value
   for (const step of path.split('.')) {
     if (here === null || typeof here !== 'object') return undefined
