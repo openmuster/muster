@@ -28,15 +28,16 @@ afterAll(async () => {
 })
 
 /** A board with a little on it, the real inspector server in front, and the built page open in a browser. */
-async function open(path = '/', options: { context?: BrowserContextOptions; channels?: string[]; hold?: string[]; down?: boolean; noTasks?: boolean; can?: Record<string, ('read' | 'post' | 'react' | 'label' | 'manage')[]>; transcript?: string } = {}) {
+async function open(path = '/', options: { context?: BrowserContextOptions; channels?: string[]; hold?: string[]; down?: boolean; noTasks?: boolean; empty?: boolean; can?: Record<string, ('read' | 'post' | 'react' | 'label' | 'manage')[]>; transcript?: string } = {}) {
   const backend = file({ memory: true, principal: 'local:user:ada' })
   const team = board({ backend })
-  const kickoff = await team.as('lead').post({ channel: 'general', text: 'kickoff: fix the login redirect' })
+  // With `empty`, a new board: no message, no channel and no task.
+  const kickoff = options.empty ? (undefined as never) : await team.as('lead').post({ channel: 'general', text: 'kickoff: fix the login redirect' })
   // With `noTasks`, a board that has a message and no task, as a new one does once someone has posted.
-  const make = (text: string) => (options.noTasks ? { task: undefined as never } : team.as('lead').taskCreate({ channel: 'work/api', text }))
+  const make = (text: string) => (options.noTasks || options.empty ? { task: undefined as never } : team.as('lead').taskCreate({ channel: 'work/api', text }))
   const { task: ready } = await make('Follow only same-origin paths')
   const { task: taken } = await make('Add a test for the redirect')
-  if (!options.noTasks) await team.as('claude').taskClaim({ id: taken.id })
+  if (!options.noTasks && !options.empty) await team.as('claude').taskClaim({ id: taken.id })
   for (const channel of options.channels ?? []) await team.as('lead').post({ channel, text: `first in ${channel}` })
   // With `can`, the inspector reaches the board as `mu inspect` does a served one: over HTTP, with a token held to those channels.
   let served: { close(): Promise<void> } | null = null
@@ -92,7 +93,7 @@ async function open(path = '/', options: { context?: BrowserContextOptions; chan
   // The link `mu inspect` prints, to the view asked for: the token rides after the #.
   await page.goto(`${serving.url}${path}#k=${serving.token}`)
   if (!hold.length && !options.down) await page.locator('header em.live').waitFor()
-  return { page, team, serving, errors, kickoff, ready, taken, release, failed: () => failed }
+  return { page, team, backend, serving, errors, kickoff, ready, taken, release, failed: () => failed }
 }
 
 const rows = (page: Page) => page.locator('.rows .row .text')
@@ -662,6 +663,23 @@ describe('the inspector, in a browser', () => {
       if (touch) for (const copy of await welcome.locator('button.copy').all()) expect((await copy.boundingBox())!.height, at).toBeGreaterThanOrEqual(40)
       expect(await page.locator('.rows .empty').count()).toBe(0)
       expect(await welcome.locator('.command').allTextContents()).toEqual(FIRST_RUN.map((step) => step.command))
+      // The copy buttons line up in one column, whatever the length of the command before each.
+      const lefts = await welcome.locator('button.copy').evaluateAll((copies) => copies.map((copy) => copy.getBoundingClientRect().left))
+      expect(new Set(lefts).size, at).toBe(1)
+      // Each beside its command, on the same line.
+      for (const step of await welcome.locator('li').all()) {
+        const [command, copy] = await Promise.all([step.locator('.command').boundingBox(), step.locator('button.copy').boundingBox()])
+        expect(copy!.x, at).toBeGreaterThan(command!.x + command!.width)
+        expect(Math.abs(copy!.y + copy!.height / 2 - (command!.y + command!.height / 2)), at).toBeLessThan(1)
+      }
+      // With no open task the count says nothing but keeps its room; with no channel, the sidebar says how to make one.
+      expect(await page.locator('nav a i').isVisible(), at).toBe(false)
+      expect(await page.locator('nav .hint').count(), 'a board with a channel needs no hint').toBe(0)
+      // On a screen with the sidebar beside the list, the hairline under the board's name runs on under the view's header.
+      if (context.viewport.width >= 640) {
+        const bottoms = await page.evaluate(() => ['aside .board', 'main > header'].map((at) => document.querySelector(at)!.getBoundingClientRect().bottom))
+        expect(bottoms[0], at).toBe(bottoms[1])
+      }
       // On every tab: the board has no tasks, whichever state you look at.
       await page.locator('.tabs a', { hasText: /^completed$/ }).click()
       await welcome.waitFor()
@@ -682,6 +700,8 @@ describe('the inspector, in a browser', () => {
       await page.locator('.tabs a', { hasText: /^open$/ }).click()
       await expect.poll(() => rows(page).allTextContents(), { timeout: 5000 }).toEqual(['fix the login redirect'])
       expect(await welcome.count()).toBe(0)
+      expect(await page.locator('nav a i').isVisible()).toBe(context.viewport.width >= 640)
+      expect(await page.locator('nav a i').textContent()).toBe('1')
       await page.locator('.tabs a', { hasText: /^completed$/ }).click()
       expect(await page.locator('.rows .empty').textContent()).toBe('no completed tasks')
       expect(errors).toEqual([])
@@ -693,6 +713,60 @@ describe('the inspector, in a browser', () => {
     release()
     await page.locator('.rows .empty').waitFor()
     expect(await page.locator('.welcome').count()).toBe(0)
+  })
+
+  it('draws no placeholder for a board that answers at once, and draws it once a wait is long enough to notice', async () => {
+    const shown = (page: Page) => page.locator('.rows .skeleton').first().evaluate((row) => getComputedStyle(row).visibility)
+    for (const [path, route] of [['/', 'taskList'], ['/c/general', 'readChannel']] as const) {
+      const { page, release, errors } = await open(path, { hold: [route] })
+      await page.locator('.rows .skeleton').first().waitFor({ state: 'attached' })
+      expect(await shown(page), `${path}, at first`).toBe('hidden')
+      await expect.poll(() => shown(page), { timeout: 2000 }).toBe('visible')
+      release()
+      await page.locator('.rows .skeleton').first().waitFor({ state: 'detached' })
+      expect(await shifts(page), path).toEqual([])
+      expect(errors).toEqual([])
+    }
+  })
+
+  it('keeps short words whole on a 320px screen: the name of the view, the expiry of a request and its permissions', async () => {
+    const narrow = { viewport: { width: 320, height: 640 } }
+    const tasks = await open('/', { context: narrow })
+    await tasks.page.locator('main > header b').waitFor()
+    const name = await tasks.page.locator('main > header b').evaluate((b) => { const range = document.createRange(); range.selectNodeContents(b); return range.getClientRects().length })
+    expect(name, 'tasks on one line').toBe(1)
+    const { page, backend, errors } = await open('/joins', { context: narrow })
+    await backend.joins.ask({ profile: 'northwind-industries-holdings-settlement-reconciler-bot.staging', note: 'the review bot' })
+    await page.reload()
+    await page.locator('.thread .until').waitFor()
+    const tops = (at: string) => page.locator(at).evaluateAll((all) => new Set(all.flatMap((el) => Array.from(el.getClientRects()).map((rect) => Math.round(rect.top)))).size)
+    expect(await tops('.thread .until'), 'the expiry on one line').toBe(1)
+    expect(await tops('.thread .bar label'), 'the permissions on one line').toBe(1)
+    expect([...tasks.errors, ...errors]).toEqual([])
+  })
+
+  it('answers a request to join once: approve and deny wait while the first answer is on its way', async () => {
+    const { page, backend, release, errors } = await open('/joins', { hold: ['joinApprove'] })
+    await backend.joins.ask({ profile: 'reviewer', note: 'the review bot' })
+    await page.reload()
+    const approve = page.getByRole('button', { name: 'approve' })
+    await approve.click()
+    expect(await approve.isDisabled()).toBe(true)
+    expect(await page.getByRole('button', { name: 'deny' }).isDisabled()).toBe(true)
+    release()
+    await expect.poll(() => page.locator('.thread .by').first().textContent(), { timeout: 5000 }).toContain('approved')
+    expect(errors).toEqual([])
+  })
+
+  it('says how to make a channel on a board with none, until the first one is made', async () => {
+    const { page, team, errors } = await open('/', { empty: true })
+    await page.locator('.rows .welcome').waitFor()
+    expect(await page.locator('nav .hint code').textContent()).toBe('mu post <channel> <text>')
+    await team.as('lead').post({ channel: 'general', text: 'kickoff' })
+    await expect.poll(() => page.locator('nav a[title="general"]').count(), { timeout: 5000 }).toBe(1)
+    expect(await page.locator('nav .hint').count()).toBe(0)
+    expect(await shifts(page)).toEqual([])
+    expect(errors).toEqual([])
   })
 
   it('tells a screen reader what changes under the open view, marks the row the keys are on as selected, and names every box you type in', async () => {
