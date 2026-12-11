@@ -33,7 +33,7 @@ function setup(more: { creates?: 'task' } = {}) {
   let team = open()
   const lines: string[] = []
   const spec = (run: string[] = [process.execPath, script, file], timeout = 10_000): CheckedExec => ({ name: 'feed', run, follow: false, every: 1000, timeout, env: [] })
-  const checked: CheckedSource = { name: 'feed', kind: 'exec', channel: 'ops/feed', creates: more.creates ?? 'message', ready: false, for: null, on: null, start: () => {} }
+  const checked: CheckedSource = { name: 'feed', kind: 'exec', channel: 'ops/feed', creates: more.creates ?? 'message', ready: false, for: null, on: null, perMinute: 60, start: () => {} }
   const once = async (run?: string[], timeout?: number, signal = new AbortController().signal) => look(spec(run, timeout), sourceApi(team, checked, signal, (line) => lines.push(line)))
   const texts = async () => (await team.readChannel({ channel: 'ops/feed' })).threads.map((thread) => thread.message.text).reverse()
   const reopen = () => {
@@ -57,7 +57,7 @@ describe('source.exec in the board module', () => {
     bad({ start: () => {} }, /has "start", which it doesn't take/)
     expect(() => board({ memory: true, sources: { feed: { [Symbol.for('muster.source')]: true, kind: 'rss', options: {} } as never } })).toThrow(/kind "rss", which this muster doesn't run/)
     const team = board({ memory: true, sources: { feed: source.exec({ to: { channel: 'ops/feed' }, run: ['gh', 'release', 'list'], every: '5m' }) } })
-    expect(team.sources).toEqual([{ name: 'feed', kind: 'exec', channel: 'ops/feed', creates: 'message', ready: false, for: null, on: null }])
+    expect(team.sources).toEqual([{ name: 'feed', kind: 'exec', channel: 'ops/feed', creates: 'message', ready: false, for: null, on: null, perMinute: 60 }])
   })
 })
 
@@ -240,7 +240,7 @@ function following() {
   const team = board({ dir: join(dir, 'board'), principal: 'local:user:ada' })
   const lines: string[] = []
   const spec: CheckedExec = { name: 'feed', run: [process.execPath, script, file], follow: true, every: 0, timeout: 0, env: [] }
-  const checked: CheckedSource = { name: 'feed', kind: 'exec', channel: 'ops/feed', creates: 'message', ready: false, for: null, on: null, start: () => {} }
+  const checked: CheckedSource = { name: 'feed', kind: 'exec', channel: 'ops/feed', creates: 'message', ready: false, for: null, on: null, perMinute: 60, start: () => {} }
   const stop = new AbortController()
   const api = sourceApi(team, checked, stop.signal, (line) => lines.push(line))
   const texts = async () => (await team.readChannel({ channel: 'ops/feed' })).threads.map((thread) => thread.message.text).reverse()

@@ -32,8 +32,13 @@ export type SourceApi = {
   readonly name: string
   /** Aborted when the source is to stop: the host stops, or another host took its lease. Stop looking then. */
   readonly signal: AbortSignal
-  /** Writes an item onto the board, once per key, and answers with the ID of the message or task it is. Refused once `signal` is aborted. */
-  emit(item: SourceItem): Promise<{ id: number }>
+  /**
+   * Writes an item onto the board, once per key, and answers with the ID of the message or task it is. Over the
+   * source's `perMinute` it writes nothing and answers `{ id: null }`: never a throw, so a source in a burst keeps
+   * going, and the next item written carries how many were dropped (the label `dropped`). Refused once `signal`
+   * is aborted.
+   */
+  emit(item: SourceItem): Promise<{ id: number | null }>
   /** A line for the host's log, with the source's name before it. */
   log(line: string): void
   /**
@@ -56,9 +61,18 @@ export type SourceTo = {
   for?: string
 }
 
+/**
+ * The most items a source writes in any minute: past it, what it emits is dropped, and the next item written
+ * says how many were. 60 unless it says. Every emit counts, one of a key already written too.
+ */
+export const PER_MINUTE = 60
+const PER_MINUTE_MAX = 10_000
+
 /** What `source.custom()` takes. */
 export type CustomSourceOptions = {
   to: SourceTo
+  /** The most items it writes in any minute, 1 to 10,000. Default 60. */
+  perMinute?: number
   /**
    * The machine it runs on, by host name. Another host running the same module never runs it. For a source that
    * needs this machine's folder or programs, on a board whose file other machines open too.
@@ -75,6 +89,8 @@ export type CustomSourceOptions = {
 /** What `source.exec()` takes. */
 export type ExecSourceOptions = {
   to: SourceTo
+  /** The most items it writes in any minute, 1 to 10,000. Default 60. A line dropped over it is seen, and not written later. */
+  perMinute?: number
   /** The machine it runs on, by host name, as for `source.custom()`. */
   on?: string
   /** The command, as its words, the first the program: never a string a shell splits. */
@@ -108,6 +124,7 @@ export type CheckedSource = {
   ready: boolean
   for: string | null
   on: string | null
+  perMinute: number
   start: CustomSourceOptions['start']
 }
 
@@ -130,7 +147,7 @@ export const SOURCES_CODE = 'board({ sources })'
 // No "." in a name: it is the last part of the principal `source:<name>`, a lease's name and a label's value.
 const NAME = /^[a-z0-9][a-z0-9_-]{0,63}$/
 const TO_KEYS = new Set(['channel', 'creates', 'ready', 'for'])
-const OPTION_KEYS: Record<string, Set<string>> = { custom: new Set(['to', 'on', 'start']), exec: new Set(['to', 'on', 'run', 'every', 'follow', 'timeout', 'env']) }
+const OPTION_KEYS: Record<string, Set<string>> = { custom: new Set(['to', 'on', 'perMinute', 'start']), exec: new Set(['to', 'on', 'perMinute', 'run', 'every', 'follow', 'timeout', 'env']) }
 /** The shortest wait between two looks a source may ask for. */
 export const EVERY_MIN = 1000
 /** How long an exec source's run may take, unless it says. */
@@ -145,6 +162,8 @@ export function millis(value: unknown): number | null {
 }
 /** The label every item carries, with the source's name: set by the board, after the item's own. */
 export const SOURCE_LABEL = 'source'
+/** The label the first item written after some were dropped carries: how many. */
+export const DROPPED_LABEL = 'dropped'
 
 /**
  * Checks the sources given to `board()` when it is called, so a bad one is the module's mistake, said once
@@ -172,6 +191,8 @@ export function checkSources(sources: unknown, taken: ReadonlySet<string>): Chec
       start = given.start as CustomSourceOptions['start']
     }
     if (given.on !== undefined && (typeof given.on !== 'string' || given.on.trim() === '')) throw fail(`"on" of source "${name}" in ${SOURCES_CODE} is a host name.`)
+    const perMinute = given.perMinute ?? PER_MINUTE
+    if (typeof perMinute !== 'number' || !Number.isInteger(perMinute) || perMinute < 1 || perMinute > PER_MINUTE_MAX) throw fail(`"perMinute" of source "${name}" in ${SOURCES_CODE} is how many items it writes in a minute at most: a whole number from 1 to ${PER_MINUTE_MAX.toLocaleString('en-US')}.`)
     const to = given.to as Record<string, unknown> | undefined
     if (to === null || typeof to !== 'object' || Array.isArray(to)) throw fail(`Source "${name}" in ${SOURCES_CODE} needs "to": { channel }, the one channel it writes to.`)
     for (const key of Object.keys(to)) if (!TO_KEYS.has(key)) throw fail(`"to" of source "${name}" in ${SOURCES_CODE} has "${key}", which it doesn't take. It takes ${[...TO_KEYS].join(', ')}.`)
@@ -194,7 +215,7 @@ export function checkSources(sources: unknown, taken: ReadonlySet<string>): Chec
         throw fail(`"for" of source "${name}" in ${SOURCES_CODE} isn't a profile name: lowercase letters, numbers, ".", "_" and "-".`)
       }
     }
-    return { name, kind, channel, creates, ready: to.ready === true, for: assignee, on: typeof given.on === 'string' ? given.on.trim() : null, start }
+    return { name, kind, channel, creates, ready: to.ready === true, for: assignee, on: typeof given.on === 'string' ? given.on.trim() : null, perMinute, start }
   })
 }
 
@@ -235,6 +256,7 @@ export function itemText(name: string, item: unknown): { key: string; text: stri
     if (labels === null || typeof labels !== 'object' || Array.isArray(labels)) throw fail('an item whose labels are not an object of text.')
     for (const [label, value] of Object.entries(labels)) {
       if (label === SOURCE_LABEL) throw fail(`an item labelled "${SOURCE_LABEL}", which the board sets to the source's name.`)
+      if (label === DROPPED_LABEL) throw fail(`an item labelled "${DROPPED_LABEL}", which the board sets on the first item after some were dropped.`)
       try {
         labelKey(label)
       } catch {
@@ -248,7 +270,7 @@ export function itemText(name: string, item: unknown): { key: string; text: stri
       }
       kept[label] = value
     }
-    if (Object.keys(kept).length >= LIMITS.labels) throw fail(`an item with ${Object.keys(kept).length} labels: a message carries at most ${LIMITS.labels}, one of them "${SOURCE_LABEL}".`)
+    if (Object.keys(kept).length > LIMITS.labels - 2) throw fail(`an item with ${Object.keys(kept).length} labels: a message carries at most ${LIMITS.labels}, and the board keeps two for "${SOURCE_LABEL}" and "${DROPPED_LABEL}".`)
   }
   const more = typeof body === 'string' ? body.trim() : ''
   const text = more ? `${title.trim()}\n\n${more}` : title.trim()
