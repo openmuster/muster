@@ -574,7 +574,7 @@ function App() {
         </div>
         <nav>
           <Link href="/activity" go={go} on={view.kind === 'activity'}><Activity size={ICON} /> activity</Link>
-          <Link href="/" go={go} on={view.kind === 'tasks'}><ListTodo size={ICON} /> tasks {state.loaded && <i className={openCount(state) === 0 ? 'none' : undefined}>{openCount(state)}</i>}</Link>
+          <Link href="/" go={go} on={view.kind === 'tasks'}><ListTodo size={ICON} /> tasks {state.loaded && <i className={openCount(state) === 0 ? 'none' : undefined}>{openCount(state).toLocaleString()}</i>}</Link>
           <h6>channels</h6>
           {state.loaded && state.channels.length === 0 && <p className="hint">none yet. Post to start one:<br /><code>mu post &lt;channel&gt; &lt;text&gt;</code></p>}
           {state.channels.map((channel) => {
@@ -900,6 +900,9 @@ function Joins() {
   )
 }
 
+/** When a request to join runs out: the time today, and the date as well on any other day. */
+const until = (at: number) => (new Date(at).toDateString() === new Date().toDateString() ? new Date(at).toLocaleTimeString() : new Date(at).toLocaleString())
+
 function JoinRow(props: { join: JoinRecord; onAnswered: () => void; onError: (message: string) => void }) {
   const { join } = props
   const [channel, setChannel] = useState('work/')
@@ -917,12 +920,13 @@ function JoinRow(props: { join: JoinRecord; onAnswered: () => void; onError: (me
   return (
     <div className="thread">
       <div className="by">
-        <code>{join.code}</code> {join.profile} · {join.state} · until {new Date(join.expires * 1000).toLocaleTimeString()}
+        <code>{join.code}</code> {join.profile} · {join.state} · <span className="until">until {until(join.expires * 1000)}</span>
       </div>
       {join.note && <div className="text">{join.note}</div>}
       {join.state === 'pending' && (
         <div className="bar wrap">
           <input aria-label="channel" value={channel} onChange={(event) => setChannel(event.target.value.trim())} />
+          <span className="perms">
           {PERMISSIONS.map((permission) => (
             <label key={permission}>
               <input
@@ -933,6 +937,7 @@ function JoinRow(props: { join: JoinRecord; onAnswered: () => void; onError: (me
               {permission}
             </label>
           ))}
+          </span>
           <select aria-label="for how long" value={ttl} onChange={(event) => setTtl(Number(event.target.value))}>
             {TTLS.map(([name, seconds]) => (
               <option key={seconds} value={seconds}>{name}</option>

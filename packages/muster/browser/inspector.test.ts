@@ -729,6 +729,22 @@ describe('the inspector, in a browser', () => {
     }
   })
 
+  it('keeps short words whole on a 320px screen: the name of the view, the expiry of a request and its permissions', async () => {
+    const narrow = { viewport: { width: 320, height: 640 } }
+    const tasks = await open('/', { context: narrow })
+    await tasks.page.locator('main > header b').waitFor()
+    const name = await tasks.page.locator('main > header b').evaluate((b) => { const range = document.createRange(); range.selectNodeContents(b); return range.getClientRects().length })
+    expect(name, 'tasks on one line').toBe(1)
+    const { page, backend, errors } = await open('/joins', { context: narrow })
+    await backend.joins.ask({ profile: 'northwind-industries-holdings-settlement-reconciler-bot.staging', note: 'the review bot' })
+    await page.reload()
+    await page.locator('.thread .until').waitFor()
+    const tops = (at: string) => page.locator(at).evaluateAll((all) => new Set(all.flatMap((el) => [...el.getClientRects()].map((rect) => Math.round(rect.top)))).size)
+    expect(await tops('.thread .until'), 'the expiry on one line').toBe(1)
+    expect(await tops('.thread .bar label'), 'the permissions on one line').toBe(1)
+    expect([...tasks.errors, ...errors]).toEqual([])
+  })
+
   it('answers a request to join once: approve and deny wait while the first answer is on its way', async () => {
     const { page, backend, release, errors } = await open('/joins', { hold: ['joinApprove'] })
     await backend.joins.ask({ profile: 'reviewer', note: 'the review bot' })

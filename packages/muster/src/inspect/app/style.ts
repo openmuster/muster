@@ -88,7 +88,8 @@ main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 header { position: relative; display: flex; align-items: center; gap: ${s(3)}; flex: none; min-height: var(--header-h); padding: 0 ${s(4)}; border-bottom: var(--hairline) solid var(--line); user-select: none; }
 /* A view's name is shown whole, on a second line if it must: the sidebar cuts a long channel short. */
 header b { min-width: 0; padding-block: ${s(1)}; overflow-wrap: anywhere; font-weight: var(--weight-strong); }
-header span { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--dim); }
+/* What a view says beside its name gives way first: a short name is never broken mid-word to make room for it. */
+header span { flex: 0 1000 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--dim); }
 /* Wider than "● reconnecting" (14 characters) from the first paint, with room for a font a little
    wider than the ch, and the word after the dot always starts in one place: the word changing moves
    nothing. */
@@ -175,6 +176,9 @@ input[type="checkbox"] { accent-color: var(--fg); cursor: default; }
 textarea { resize: none; border: none; background: none; padding: ${s(1)} 0; outline: none; }
 .bar { display: flex; align-items: center; gap: ${s(3)}; color: var(--dim); font-size: var(--text-xs); user-select: none; }
 .bar.wrap { flex-wrap: wrap; }
+/* A request's permissions stay one group on one line, and its expiry is never split from its AM or PM. */
+.bar .perms { display: inline-flex; gap: ${s(3)}; white-space: nowrap; }
+.by .until { white-space: nowrap; }
 /* A hint is one line whatever the buttons beside it, so a box that answers is the height of one that replies. */
 .bar .hint { display: none; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 button.quiet { margin-left: 0; background: none; color: var(--dim); border: var(--hairline) solid var(--line); }
