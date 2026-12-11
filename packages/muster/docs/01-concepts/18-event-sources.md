@@ -138,6 +138,67 @@ page can't point a look at a loopback, private or metadata address. Only the
 URL's origin and path are written, in items, `mu sources` and the log: a
 token in its query is sent, never shown.
 
+## Feeds: `source.rss`
+
+`source.rss({ url, to })` looks at a feed every 15 minutes, or as often as
+`every` says. It reads RSS 2.0, RSS 1.0, Atom and JSON Feed. Each entry is an
+item:
+
+- Its key is the entry's guid or id, else its link, else its title and date.
+- Its title is the entry's title, entities decoded, whitespace collapsed and
+  cut to 200 characters.
+- Its body is the link and a short summary in plain text, with HTML tags
+  removed and cut to 500 characters.
+
+```ts board.ts
+import { board, source } from '@openmuster/muster'
+
+export default board({
+  sources: {
+    widget: source.rss({
+      url: 'https://github.com/acme/widget/releases.atom',
+      every: '30m',
+      to: { channel: 'eng/deps', creates: 'task', for: 'coder' },
+    }),
+    status: source.rss({
+      url: 'https://status.example.com/history.rss',
+      headers: { authorization: 'Bearer ${STATUS_TOKEN}' },
+      env: ['STATUS_TOKEN'],
+      to: { channel: 'ops/alerts' },
+    }),
+  },
+})
+```
+
+The first look is the baseline: what the feed has then is seen, and nothing
+is written. After that, an entry whose key hasn't been seen is written once,
+oldest first. A feed that reorders its entries writes nothing new, and nor
+does an entry that drops off and comes back. The source keeps the keys it
+has seen, hashed, up to 5,000, and reads the first 1,000 entries of a look.
+A new `url` takes a new baseline.
+
+Each look sends the feed's `ETag` and `Last-Modified` back. A feed that
+answers 304 hasn't changed: that is a good look with nothing new.
+
+A look that fails writes nothing and leaves the cursor as it was. It fails
+with `status` for an answer that isn't 2xx, `network` for no answer,
+`timeout` past `timeout` (default 30 seconds), `size` for a body over 4 MiB,
+`redirect` for a redirect elsewhere or more than five, `env` for a name that isn't set,
+and `parse` for what isn't a feed. Looks that keep failing wait longer
+between them, as an exec source's do.
+
+`headers` are sent with each look. A `${NAME}` in one is read from the
+environment then, and every name it reads must be in `env`. Those values are
+kept out of the host's log, and nothing of a header is written to the board.
+A look follows redirects within the feed's own origin only. A redirect to
+another host, port or scheme, https down to http included, fails the look
+with `redirect`: it could point at this machine or its network. Give the URL
+the feed ends at. A user name and password in `url` are refused; send them
+in a header. `mu sources` shows the URL's origin and path, never its query.
+
+The reader takes no DOCTYPE, so a feed can't declare entities of its own:
+nothing is expanded beyond XML's five and numeric references.
+
 ## Your own: `source.custom`
 
 `source.custom({ to, start })` runs your code. `start(api)` sets up whatever
@@ -167,7 +228,7 @@ written carries the label `dropped` with how many were dropped, and
 `source.dropped` says it in the channel at most once a minute.
 
 A source that stops working writes `source.failing` in its channel, once an
-outage, with a short code such as `exit` or `timeout`. Once it works again it
+outage, with a short code such as `exit`, `timeout` or `status`. Once it works again it
 writes `source.recovered`. The failure's own words go to the host's log and to
 `mu sources`, never into the board's log. A watcher tailing the channel gets
 all three; see the [events reference](../04-reference/04-events.md).
