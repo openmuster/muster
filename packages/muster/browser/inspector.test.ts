@@ -93,7 +93,7 @@ async function open(path = '/', options: { context?: BrowserContextOptions; chan
   // The link `mu inspect` prints, to the view asked for: the token rides after the #.
   await page.goto(`${serving.url}${path}#k=${serving.token}`)
   if (!hold.length && !options.down) await page.locator('header em.live').waitFor()
-  return { page, team, serving, errors, kickoff, ready, taken, release, failed: () => failed }
+  return { page, team, backend, serving, errors, kickoff, ready, taken, release, failed: () => failed }
 }
 
 const rows = (page: Page) => page.locator('.rows .row .text')
@@ -713,6 +713,19 @@ describe('the inspector, in a browser', () => {
     release()
     await page.locator('.rows .empty').waitFor()
     expect(await page.locator('.welcome').count()).toBe(0)
+  })
+
+  it('answers a request to join once: approve and deny wait while the first answer is on its way', async () => {
+    const { page, backend, release, errors } = await open('/joins', { hold: ['joinApprove'] })
+    await backend.joins.ask({ profile: 'reviewer', note: 'the review bot' })
+    await page.reload()
+    const approve = page.getByRole('button', { name: 'approve' })
+    await approve.click()
+    expect(await approve.isDisabled()).toBe(true)
+    expect(await page.getByRole('button', { name: 'deny' }).isDisabled()).toBe(true)
+    release()
+    await expect.poll(() => page.locator('.thread .by').first().textContent(), { timeout: 5000 }).toContain('approved')
+    expect(errors).toEqual([])
   })
 
   it('says how to make a channel on a board with none, until the first one is made', async () => {

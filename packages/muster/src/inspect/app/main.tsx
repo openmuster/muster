@@ -898,10 +898,15 @@ function JoinRow(props: { join: JoinRecord; onAnswered: () => void; onError: (me
   const [channel, setChannel] = useState('work/')
   const [allowed, setAllowed] = useState<string[]>(['read', 'post'])
   const [ttl, setTtl] = useState<number>(7 * 86_400)
-  const answer = (route: 'joinApprove' | 'joinDeny', request: object) =>
-    call(route, [{ code: join.code, ...request }])
+  // One answer at a time: a second click while the first is on its way would answer twice.
+  const [busy, setBusy] = useState(false)
+  const answer = (route: 'joinApprove' | 'joinDeny', request: object) => {
+    setBusy(true)
+    return call(route, [{ code: join.code, ...request }])
       .then(props.onAnswered)
       .catch((failure: Error) => props.onError(failure.message))
+      .finally(() => setBusy(false))
+  }
   return (
     <div className="thread">
       <div className="by">
@@ -926,8 +931,8 @@ function JoinRow(props: { join: JoinRecord; onAnswered: () => void; onError: (me
               <option key={seconds} value={seconds}>{name}</option>
             ))}
           </select>
-          <button disabled={!channel || allowed.length === 0} onClick={() => void answer('joinApprove', { can: { [channel]: allowed }, ttl })}>approve</button>
-          <button className="quiet" onClick={() => void answer('joinDeny', {})}>deny</button>
+          <button disabled={busy || !channel || allowed.length === 0} onClick={() => void answer('joinApprove', { can: { [channel]: allowed }, ttl })}>approve</button>
+          <button className="quiet" disabled={busy} onClick={() => void answer('joinDeny', {})}>deny</button>
         </div>
       )}
     </div>

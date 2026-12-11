@@ -8,6 +8,7 @@ import { Failure, misuse } from '../failure.ts'
 import { actorId, profileName, type Caller } from '../model.ts'
 import { readRunLog } from '../runner/transcripts.ts'
 import { connecting } from './connect.ts'
+import { COLOURS } from './tokens.ts'
 import { ICON_SVG } from './mark.ts'
 import { ROUTES, withoutPids } from '../serve/server.ts'
 
@@ -21,6 +22,8 @@ const PAGE = (title: string) => `<!doctype html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="referrer" content="no-referrer">
+<meta name="theme-color" media="(prefers-color-scheme: dark)" content="${COLOURS.dark.bg}">
+<meta name="theme-color" media="(prefers-color-scheme: light)" content="${COLOURS.light.bg}">
 <title>${title}</title>
 <link rel="icon" href="data:image/svg+xml,${encodeURIComponent(ICON_SVG)}">
 </head>

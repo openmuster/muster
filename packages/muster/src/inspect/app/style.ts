@@ -38,7 +38,7 @@ export const STYLE = `
 @media (prefers-color-scheme: light) { :root:not([data-theme="dark"]) { ${declarations(COLOURS.light)} --scrim: rgb(0 0 0 / 0.3); --shade: rgb(0 0 0 / 0.1); color-scheme: light; } }
 * { box-sizing: border-box; }
 html, body, #root { height: 100%; margin: 0; }
-body { background: var(--bg); color: var(--fg); font: var(--text-sm)/var(--leading) var(--font-mono); cursor: default; -webkit-font-smoothing: antialiased; }
+body { background: var(--bg); color: var(--fg); font: var(--text-sm)/var(--leading) var(--font-mono); cursor: default; -webkit-font-smoothing: antialiased; -webkit-tap-highlight-color: transparent; }
 ::selection { background: var(--fg); color: var(--bg); }
 ::placeholder { color: var(--dim); opacity: 1; }
 a { color: inherit; text-decoration: none; }
