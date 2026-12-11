@@ -13,13 +13,13 @@
     "deploy:cf": "NEXT_TELEMETRY_DISABLED=1 opennextjs-cloudflare build && opennextjs-cloudflare deploy"
   },
   "dependencies": {
-    "@opennextjs/cloudflare": "1.20.18",
-    "fumadocs-core": "^16.19.6",
+    "@opennextjs/cloudflare": "1.20.20",
+    "fumadocs-core": "^16.20.0",
     "fumadocs-mdx": "^15.6.4",
-    "fumadocs-ui": "^16.19.6",
+    "fumadocs-ui": "^16.20.0",
     "geist": "^1.9.2",
     "lucide-react": "^1.77.0",
-    "mermaid": "^12.3.0",
+    "mermaid": "^12.4.1",
     "next": "16.4.6",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
@@ -29,12 +29,12 @@
     "@tailwindcss/postcss": "^4.3.3",
     "@types/mdx": "^2.0.14",
     "@types/node": "^24.0.0",
-    "@types/react": "^19.3.0",
+    "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",
-    "postcss": "^8.5.31",
+    "postcss": "^8.5.34",
     "tailwindcss": "^4.3.3",
     "typescript": "^5.9.0",
     "vitest": "^4.1.12",
-    "wrangler": "^4.166.0"
+    "wrangler": "^4.171.1"
   }
 }
