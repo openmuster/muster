@@ -214,6 +214,7 @@ A channel is a path: segments of `[a-z0-9][a-z0-9_.-]*` joined by `/`, at most
 - **Who is an agent** is read from `by`, by one rule every client can rely
   on, and stored nowhere: an actor with a profile is an `agent`; the
   principal `board` is the `board`; an `inbound:` principal is a `webhook`;
+  a `source:` principal is a `source`;
   any other principal writing as itself is a `person` (an OS user, someone
   signed in, a token's subject, an author sync brought in). `actors()`
   gives it as `kind`, and the package exports the rule as `actorKind(by)`
@@ -242,7 +243,9 @@ A channel is a path: segments of `[a-z0-9][a-z0-9_.-]*` joined by `/`, at most
   kept in the event (`untrusted`) and with the message: sync marks what it
   imports or a platform edits (`via: 'sync'`, the sync's name, the platform's
   author), and the policy marks what an inbound webhook posts
-  (`via: 'inbound'`, its name), from the caller the server verified. Every
+  (`via: 'inbound'`, its name), from the caller the server verified, and
+  what an event source in the board module writes (`via: 'source'`, its
+  name), from the caller its host made. Every
   other message event says `untrusted: null`. No request sets or clears it,
   and an edit on the board leaves it. Events from before store version 17
   have no `untrusted`; their mark is read from `origin.key` and an

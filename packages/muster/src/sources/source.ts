@@ -1,0 +1,176 @@
+import { createHash } from 'node:crypto'
+import { Failure } from '../failure.ts'
+import { channelPath, labelKey, LIMITS, profileName } from '../model.ts'
+
+/**
+ * Event sources: what happens outside the board (a command's output, a feed, a folder, anything the owner's
+ * code watches) written onto it as messages or held tasks in one channel. A source is the owner's code in the
+ * board module, like a watcher, never read from a board, so nothing anyone posts can start one. What it writes
+ * is fixed by the module: the channel, a message or a task, and for whom. Its words are marked as from outside
+ * (`untrusted: { via: 'source', source }`), mention nobody, and are 0 hops from a person.
+ */
+
+/** One thing a source saw, as it goes onto the board. */
+export type SourceItem = {
+  /**
+   * What tells this item apart from every other the source will ever see: a feed entry's ID, a file's path with
+   * its size and time. The board writes an item once per key, however often it is emitted, across restarts too.
+   */
+  key: string
+  /** The first line of what is written: a message's first line, or a task's title. */
+  title: string
+  /** More text, after a blank line. */
+  body?: string
+  /** Labels it carries, besides `source`, which the board sets to the source's name. */
+  labels?: Record<string, string>
+}
+
+/** What a source's `start` is given. */
+export type SourceApi = {
+  /** The source's name, as the module gives it. */
+  readonly name: string
+  /** Aborted when the source is to stop: the host stops, or another host took its lease. Stop looking then. */
+  readonly signal: AbortSignal
+  /** Writes an item onto the board, once per key, and answers with the ID of the message or task it is. Refused once `signal` is aborted. */
+  emit(item: SourceItem): Promise<{ id: number }>
+  /** A line for the host's log, with the source's name before it. */
+  log(line: string): void
+}
+
+/** Where a source's items go, and what they make there. */
+export type SourceTo = {
+  /** One channel, by its full name. */
+  channel: string
+  /** What an item makes: a message (the default) or a task. */
+  creates?: 'message' | 'task'
+  /** A task it makes is held, as `source`, until someone unblocks it. `ready: true` makes it claimable at once. */
+  ready?: boolean
+  /** The profile a task it makes is for, so that profile's workers take it. */
+  for?: string
+}
+
+/** What `source.custom()` takes. */
+export type CustomSourceOptions = {
+  to: SourceTo
+  /**
+   * The machine it runs on, by host name. Another host running the same module never runs it. For a source that
+   * needs this machine's folder or programs, on a board whose file other machines open too.
+   */
+  on?: string
+  /**
+   * Starts looking, and returns once it is set up, or when it is done: the source runs until `api.signal` is
+   * aborted. It may return a function, called once it stops. A throw is a failure: the host says so, waits, and
+   * starts it again.
+   */
+  start: (api: SourceApi) => void | (() => void) | Promise<void | (() => void)>
+}
+
+const BUILT = Symbol.for('muster.source')
+
+/** A source as a builder made it: what the board module's `sources` takes. */
+export type Source = { readonly [BUILT]: true; readonly kind: string; readonly options: CustomSourceOptions }
+
+/** A source as `board()` checked it. */
+export type CheckedSource = {
+  name: string
+  kind: string
+  channel: string
+  creates: 'message' | 'task'
+  ready: boolean
+  for: string | null
+  on: string | null
+  start: CustomSourceOptions['start']
+}
+
+/** The builders a board module's `sources` takes. */
+export const source = {
+  /** A source of your own: `start` watches whatever it likes and calls `api.emit` for each thing it sees. */
+  custom: (options: CustomSourceOptions): Source => ({ [BUILT]: true, kind: 'custom', options }),
+}
+
+/** Where a module's sources are, as their errors say. */
+export const SOURCES_CODE = 'board({ sources })'
+// No "." in a name: it is the last part of the principal `source:<name>`, a lease's name and a label's value.
+const NAME = /^[a-z0-9][a-z0-9_-]{0,63}$/
+const TO_KEYS = new Set(['channel', 'creates', 'ready', 'for'])
+const OPTION_KEYS = new Set(['to', 'on', 'start'])
+/** The label every item carries, with the source's name: set by the board, after the item's own. */
+export const SOURCE_LABEL = 'source'
+
+/**
+ * Checks the sources given to `board()` when it is called, so a bad one is the module's mistake, said once
+ * with its name. `taken` is every other name the module gives (watchers, hooks, syncs, inbound webhooks):
+ * one name is one thing, and an inbound webhook's name is on the same `source` label.
+ */
+export function checkSources(sources: unknown, taken: ReadonlySet<string>): CheckedSource[] {
+  if (sources === undefined) return []
+  const fail = (why: string) => new Failure('invalid_source', why, { exit: 2 })
+  if (sources === null || typeof sources !== 'object' || Array.isArray(sources)) throw fail(`\`sources\` is an object of sources by name: { releases: source.custom({ to: { channel }, start }) }.`)
+  return Object.entries(sources).map(([name, entry]: [string, unknown]) => {
+    if (!NAME.test(name)) throw fail(`"${name}" in ${SOURCES_CODE} isn't a source name: lowercase letters, numbers, "_" and "-", up to 64, starting with a letter or number.`)
+    if (taken.has(name)) throw fail(`"${name}" in ${SOURCES_CODE} is also the name of a watcher, a hook, a sync or an inbound webhook. Rename one: a name is one thing.`)
+    if (entry === null || typeof entry !== 'object' || !(entry as Record<symbol, unknown>)[BUILT]) throw fail(`Source "${name}" in ${SOURCES_CODE} isn't made by a builder: write source.custom({ to, start }).`)
+    const { kind, options } = entry as Source
+    const given = options as unknown as Record<string, unknown>
+    if (given === null || typeof given !== 'object') throw fail(`Source "${name}" in ${SOURCES_CODE} has no options: { to, start }.`)
+    for (const key of Object.keys(given)) if (!OPTION_KEYS.has(key)) throw fail(`Source "${name}" in ${SOURCES_CODE} has "${key}", which it doesn't take. It takes ${[...OPTION_KEYS].join(', ')}.`)
+    if (typeof given.start !== 'function') throw fail(`Source "${name}" in ${SOURCES_CODE} needs "start": a function of the api, which calls api.emit for each thing it sees.`)
+    if (given.on !== undefined && (typeof given.on !== 'string' || given.on.trim() === '')) throw fail(`"on" of source "${name}" in ${SOURCES_CODE} is a host name.`)
+    const to = given.to as Record<string, unknown> | undefined
+    if (to === null || typeof to !== 'object' || Array.isArray(to)) throw fail(`Source "${name}" in ${SOURCES_CODE} needs "to": { channel }, the one channel it writes to.`)
+    for (const key of Object.keys(to)) if (!TO_KEYS.has(key)) throw fail(`"to" of source "${name}" in ${SOURCES_CODE} has "${key}", which it doesn't take. It takes ${[...TO_KEYS].join(', ')}.`)
+    if (typeof to.channel !== 'string' || to.channel.endsWith('/')) throw fail(`Source "${name}" in ${SOURCES_CODE} needs a channel: one channel by its full name, such as "ops/alerts".`)
+    let channel: string
+    try {
+      channel = channelPath(to.channel)
+    } catch {
+      throw fail(`"${to.channel}" of source "${name}" in ${SOURCES_CODE} isn't a channel name.`)
+    }
+    const creates = to.creates ?? 'message'
+    if (creates !== 'message' && creates !== 'task') throw fail(`"creates" of source "${name}" in ${SOURCES_CODE} is "message" or "task".`)
+    if (to.ready !== undefined && (typeof to.ready !== 'boolean' || creates !== 'task')) throw fail(`"ready" of source "${name}" in ${SOURCES_CODE} is true or false, and only for creates: 'task'.`)
+    let assignee: string | null = null
+    if (to.for !== undefined) {
+      if (creates !== 'task' || typeof to.for !== 'string') throw fail(`"for" of source "${name}" in ${SOURCES_CODE} is a profile name, and only for creates: 'task'.`)
+      try {
+        assignee = profileName(to.for)
+      } catch {
+        throw fail(`"for" of source "${name}" in ${SOURCES_CODE} isn't a profile name: lowercase letters, numbers, ".", "_" and "-".`)
+      }
+    }
+    return { name, kind, channel, creates, ready: to.ready === true, for: assignee, on: typeof given.on === 'string' ? given.on.trim() : null, start: given.start as CustomSourceOptions['start'] }
+  })
+}
+
+/** The idempotency key an item's key becomes: the source's name, and the key hashed, so a key of any length or shape is one key. */
+export const itemKey = (name: string, key: string) => `source:${name}:${createHash('sha256').update(key).digest('hex')}`
+
+/**
+ * What an item writes: its title, a blank line and its body, and its labels with the source's name last. A bad item
+ * is the source code's mistake, refused before anything is written.
+ */
+export function itemText(name: string, item: unknown): { key: string; text: string; labels: Record<string, string> } {
+  const fail = (why: string) => new Failure('invalid_item', `Source "${name}" emitted ${why}`, { exit: 2 })
+  if (item === null || typeof item !== 'object' || Array.isArray(item)) throw fail('something that is not an item: { key, title, body?, labels? }.')
+  const { key, title, body, labels } = item as Record<string, unknown>
+  if (typeof key !== 'string' || key === '') throw fail('an item with no key: each needs one, so the board writes it once.')
+  if (typeof title !== 'string' || title.trim() === '') throw fail(`an item with no title (key ${JSON.stringify(key.slice(0, 80))}).`)
+  if (body !== undefined && typeof body !== 'string') throw fail('an item whose body is not text.')
+  const kept: Record<string, string> = {}
+  if (labels !== undefined) {
+    if (labels === null || typeof labels !== 'object' || Array.isArray(labels)) throw fail('an item whose labels are not an object of text.')
+    for (const [label, value] of Object.entries(labels)) {
+      if (label === SOURCE_LABEL) throw fail(`an item labelled "${SOURCE_LABEL}", which the board sets to the source's name.`)
+      try {
+        labelKey(label)
+      } catch {
+        throw fail(`an item labelled "${label}", which isn't a label key it can set.`)
+      }
+      if (typeof value !== 'string') throw fail(`an item whose label "${label}" is not text.`)
+      kept[label] = value
+    }
+    if (Object.keys(kept).length >= LIMITS.labels) throw fail(`an item with ${Object.keys(kept).length} labels: a message carries at most ${LIMITS.labels}, one of them "${SOURCE_LABEL}".`)
+  }
+  const more = typeof body === 'string' ? body.trim() : ''
+  return { key, text: more ? `${title.trim()}\n\n${more}` : title.trim(), labels: { ...kept, [SOURCE_LABEL]: name } }
+}

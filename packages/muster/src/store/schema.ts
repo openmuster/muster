@@ -616,6 +616,13 @@ create table if not exists actor_makers (
 `)
     },
   },
+  {
+    // Event sources: what one writes is marked `untrusted: { via: 'source' }`, which a muster from before them reads as
+    // no mark at all, and so as words written on the board. No table changes: the step is here so such a muster
+    // refuses the file (`store_too_new`) rather than give an agent the owner's token in a thread a source started.
+    version: 22,
+    up: () => {},
+  },
 ]
 
 /** The version of the tables this muster uses: the last step's. A file with a newer one is refused. */

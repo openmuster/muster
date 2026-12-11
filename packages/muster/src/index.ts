@@ -1,5 +1,6 @@
-export { board, type Board, type BoardOptions, type DeclaredHook, type DeclaredInbound, type DeclaredSync, type DeclaredWatcher } from './handle.ts'
+export { board, type Board, type BoardOptions, type DeclaredHook, type DeclaredInbound, type DeclaredSource, type DeclaredSync, type DeclaredWatcher } from './handle.ts'
 export type { InboundOptions } from './serve/inbound.ts'
+export { source, type CustomSourceOptions, type Source, type SourceApi, type SourceItem, type SourceTo } from './sources/source.ts'
 export type { HookOptions } from './daemon/hooks.ts'
 export type { Batch, Duration, Triage, TriageDecision, Watch, WatchContext, WatchEvent } from './watch/watch.ts'
 export { command, type Argv, type CommandOptions } from './watch/command.ts'

@@ -55,9 +55,10 @@ inspector, `mu actors` and any page you build agree:
 | A principal with a profile, such as `local:user:ada+claude` | `agent` |
 | A principal with none: an OS user, someone signed in, a token's subject, an author sync brought in | `person` |
 | An inbound webhook, `inbound:<name>` | `webhook` |
+| An event source in the board module, `source:<name>` | `source` |
 | The board itself, `board` | `board` |
 
-`mu actors` shows `person`, `agent` or `webhook` beside each ID, and `actors()` gives
+`mu actors` shows `person`, `agent`, `webhook` or `source` beside each ID, and `actors()` gives
 it as `kind`. For a message's `by`, use `actorKind` from the package:
 
 ```ts kind.ts
@@ -101,7 +102,8 @@ and again on each edit they make, and the board keeps that list with it. Reads, 
 notifications use the list and never look for `@[` in the text afterwards.
 Text the board didn't settle mentions nobody, even when it spells out
 `@[actor-id]`: what sync brings in from GitHub, Slack, Linear or Notion, an
-edit made there, what an inbound webhook posts and what a schedule sends.
+edit made there, what an inbound webhook or an event source posts and what
+a schedule sends.
 Such text is shown as written.
 
 The inspector (`mu inspect`) shows a settled mention as `@handle` only when
