@@ -739,7 +739,7 @@ describe('the inspector, in a browser', () => {
     await backend.joins.ask({ profile: 'northwind-industries-holdings-settlement-reconciler-bot.staging', note: 'the review bot' })
     await page.reload()
     await page.locator('.thread .until').waitFor()
-    const tops = (at: string) => page.locator(at).evaluateAll((all) => new Set(all.flatMap((el) => [...el.getClientRects()].map((rect) => Math.round(rect.top)))).size)
+    const tops = (at: string) => page.locator(at).evaluateAll((all) => new Set(all.flatMap((el) => Array.from(el.getClientRects()).map((rect) => Math.round(rect.top)))).size)
     expect(await tops('.thread .until'), 'the expiry on one line').toBe(1)
     expect(await tops('.thread .bar label'), 'the permissions on one line').toBe(1)
     expect([...tasks.errors, ...errors]).toEqual([])
