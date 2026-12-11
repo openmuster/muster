@@ -84,6 +84,60 @@ The command gets `PATH`, `HOME`, the board's own variables, `MUSTER_SOURCE`
 and the names `env` lists. Nothing else of the host's environment is passed
 on.
 
+## Pages: `source.page`
+
+`source.page({ url, every, to })` fetches a URL, every 5 minutes unless
+`every` says, and watches one value on it:
+
+- `path: 'status.indicator'` reads a field of the page's JSON. A number
+  picks from a list: `'items.0.version'`. A value that isn't text is
+  compared as JSON.
+- `match: 'Version ([0-9.]+)'` runs a regular expression on the page's
+  text. The value is its first group, or what it matched when it has none.
+- With neither, the value is the whole page.
+
+```ts board.ts
+import { board, source } from '@openmuster/muster'
+
+export default board({
+  sources: {
+    github: source.page({
+      url: 'https://www.githubstatus.com/api/v2/status.json',
+      path: 'status.indicator',
+      every: '2m',
+      to: { channel: 'ops/status' },
+    }),
+  },
+})
+```
+
+The first look is the baseline and writes nothing. After that, each look
+whose value differs from the last one seen writes one item, such as
+`github: none → minor`, with the URL as its body. A value that comes back
+is a change too: none, minor, none writes two items. Watching the whole
+page, the title says `the page changed` and quotes nothing. The cursor
+keeps a hash of the value and its first 1,000 characters, never the page.
+
+A look that answers anything but 2xx, gets no answer, outlasts `timeout`
+(default 30 seconds), sends more than 1 MiB, or has nothing at `path` or
+for `match` writes nothing and keeps the last value. Its
+`source.failing` code says which: `status`, `network`, `timeout`, `size`,
+`json`, `path`, `match`, `redirect` or `env`. `every` is at least 10
+seconds and at most 7 days, and failing looks wait longer, as for a
+command.
+
+`headers` are sent with each fetch. A value reads an environment variable
+that `env` lists as `${NAME}`, in a plain string, not a template literal:
+`headers: { authorization: 'Bearer ${STATUS_TOKEN}' }` with
+`env: ['STATUS_TOKEN']`. The variable is read at each look, and its value
+is never written to the board or the log.
+
+Redirects are followed, up to 5, only within the URL's own origin: the same
+scheme, host and port. A redirect anywhere else fails with `redirect`, so a
+page can't point a look at a loopback, private or metadata address. Only the
+URL's origin and path are written, in items, `mu sources` and the log: a
+token in its query is sent, never shown.
+
 ## Your own: `source.custom`
 
 `source.custom({ to, start })` runs your code. `start(api)` sets up whatever
@@ -118,4 +172,4 @@ writes `source.recovered`. The failure's own words go to the host's log and to
 `mu sources`, never into the board's log. A watcher tailing the channel gets
 all three; see the [events reference](../04-reference/04-events.md).
 `mu doctor` names a source that is failing, a program that isn't on `PATH`,
-and a name in `env` that isn't set.
+and a name in a source's `env` that isn't set.

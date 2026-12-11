@@ -33,7 +33,7 @@ export const runPrint = (run: readonly string[]) => hash(JSON.stringify(run))
 const failed = (code: string, message: string) => Object.assign(new Error(message), { code })
 
 /** A sleep that `signal` cuts short. */
-const sleep = (ms: number, signal: AbortSignal) =>
+export const sleep = (ms: number, signal: AbortSignal) =>
   new Promise<void>((resolve) => {
     if (signal.aborted) return resolve()
     const timer = setTimeout(done, ms)

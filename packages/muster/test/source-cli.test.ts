@@ -113,6 +113,14 @@ describe('mu doctor: sources', () => {
     expect(found.fix).toBe('mu sources shows why')
   })
 
+  it("names a page source's header variable that isn't set", async () => {
+    const dir = tempDir()
+    const module = join(dir, 'board.ts')
+    writeFileSync(module, "import { board, source } from '@openmuster/muster'\nexport default board({ sources: { status: source.page({ url: 'https://status.example.com/api', headers: { authorization: 'Bearer ${SOURCE_CLI_PAGE}' }, env: ['SOURCE_CLI_PAGE'], to: { channel: 'ops/status' } }) } })\n")
+    expect(await check(dir, { MUSTER_MODULE: module })).toMatchObject({ ok: false, detail: 'source status passes SOURCE_CLI_PAGE, not set here' })
+    expect(await check(dir, { MUSTER_MODULE: module, SOURCE_CLI_PAGE: 'x' })).toMatchObject({ ok: true })
+  })
+
   it('says when there is no module, or it declares no sources', async () => {
     const dir = tempDir()
     expect(await check(dir, {})).toMatchObject({ ok: true, detail: 'no board module: no event sources' })
