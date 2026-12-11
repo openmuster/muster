@@ -191,16 +191,14 @@ versions are affected.
 
 ### Changed
 
-- Opening a board upgrades it to store version 25, which keeps where each
+- Opening a board upgrades it to store version 22, which keeps where each
   event source has got to (`source_state`), which are failing now
   (`source_health`), and which sources and inbound webhooks the board module
-  declares (`source_declared`), as the last host started on it said. As with version 22, back up and
-  update every `mu` that opens the board's file first.
-- Opening a board upgrades it to store version 22. It changes no table: a
-  `mu` from before event sources would read their trust mark as none, and so
-  treat a source's words as the board's own, so such a `mu` now refuses the
-  file with `store_too_new`. As with version 21, run `mu backup` first, then
-  update every `mu` that opens the board's file, and restart `mu daemon run`,
+  declares (`source_declared`), as the last host started on it said. A `mu`
+  from before event sources would read their trust mark as none, and so treat
+  a source's words as the board's own, so such a `mu` refuses the file with
+  `store_too_new`. As with version 21, run `mu backup` first, then update
+  every `mu` that opens the board's file, and restart `mu daemon run`,
   `mu inspect` and `mu serve`.
 - Opening a board upgrades it to store version 21, which keeps an actor's
   client claim and confirmed maker. A board at version 21 can't be opened by
