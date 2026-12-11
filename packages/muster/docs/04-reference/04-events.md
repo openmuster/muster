@@ -120,6 +120,7 @@ A claim's token and its verifier never appear in an event a reader gets.
 | `sync.released` | `id`, `revision`: a person let what sync holds of message `id` go out, at that revision. If the message changed before it went, sync holds it again |
 | `sync.unheld` | `key`, `seq`, `id`: a released hold ended, once its message went out to `key`, or had nowhere left to go |
 | `source.failing` | `source`, `error`, `since`: the event source `source` in the board module stopped working: `error` is a short code (`exit`, `timeout`, `start`, `output`, `lines`, a muster error's reason, or `error`), never the failure's own words, and `since` when it started. Once an outage, however many failures follow. By `source:<name>`, in its channel, on no thread |
+| `source.dropped` | `source`, `count`, `why`: the source dropped `count` items it emitted over its `perMinute` (`why`: `rate`) since the last `source.dropped`. At most one a minute, and once more when the source stops on a host with drops not yet said. By `source:<name>`, in its channel, on no thread |
 | `source.recovered` | `source`, `looks`, `since`, `down`: the source works again after `looks` failures in a row, `down` milliseconds after `since`. By `source:<name>`, in its channel, on no thread |
 | `sync.dropped` | `key`, `id`, `error`: an event from a platform given up before it was imported, on the thread it was about |
 | `schema.registered` | `name`, `version`, `schema` |
