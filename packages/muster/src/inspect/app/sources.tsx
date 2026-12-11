@@ -65,7 +65,8 @@ export function Sources(props: { sources: readonly Listed[]; go: (href: string) 
               <Link key={source.name} href={hrefOf(source)} go={props.go} className={`source${source.enabled ? '' : ' disabled'}`} title={`${source.name} (${source.kind}) → #${source.channel}, ${makes(source)}\n${stands(source)}`}>
                 <Icon size={ICON} />
                 <span className="path">
-                  <span className="leaf">{source.name}</span> <span className="in">→ {leaf}</span>
+                  <span className="leaf">{source.name}</span>
+                  <span className="in">→ {leaf}</span>
                 </span>
                 {source.for && <span className="when">{source.for}</span>}
                 {source.failing && <span className="failing" aria-label="failing" />}

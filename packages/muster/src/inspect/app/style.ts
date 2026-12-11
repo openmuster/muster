@@ -74,6 +74,8 @@ nav h6.fold { margin-left: ${s(0.5)}; } nav h6.fold button { display: inline-fle
 /* A source failing needs someone: a dot in the foreground ink, as a failed task's state is. One that is off is faded. */
 nav a.source .failing { flex: none; width: 6px; height: 6px; margin-left: ${s(1.5)}; border-radius: var(--radius-full); background: var(--fg); }
 nav a.source.disabled { opacity: var(--faded); }
+/* The row is flex, which drops a space between its parts: the channel after a source's name is set off by a margin. */
+nav a.source .path .in { margin-left: ${s(1)}; }
 nav h6.fold .failing-count { margin-left: ${s(1)}; color: var(--fg); font-size: var(--text-xs); text-transform: none; }
 nav a.source .when, nav a.schedule .when { flex: none; margin-left: auto; padding-left: ${s(2)}; color: var(--dim); font-size: var(--text-xs); font-variant-numeric: tabular-nums; }
 .path { display: flex; min-width: 0; }
