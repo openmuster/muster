@@ -27,6 +27,16 @@ versions are affected.
   process group is stopped. A line the board won't take is skipped and said
   in the log. The command gets PATH, HOME and the board's own variables, the
   names `env` lists and `MUSTER_SOURCE`, nothing else.
+- `source.exec({ to, run, follow: true })` runs a command that keeps running,
+  such as `kubectl get events -w`, and writes each line as it comes, in
+  order. A plain line is written every time it comes; a JSON line with a
+  `key` is written once per key, restarts included. A command that ends,
+  however it ends, is started again after a pause. Its output is paused
+  while lines wait to be written, and a line over 64 KiB is dropped and said
+  in the log.
+- A source that ran for a minute before failing starts again after the
+  shortest pause: the pause doubles only while it keeps failing soon after
+  it starts.
 - A source's `api.cursor.get()` and `api.cursor.set(value)` keep where it has
   got to on the board, up to 1 MiB of JSON, across restarts and for whichever
   host runs it next.

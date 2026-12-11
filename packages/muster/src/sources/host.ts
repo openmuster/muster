@@ -7,6 +7,8 @@ import { itemKey, itemText, type CheckedSource, type SourceApi } from './source.
 
 /** The longest a source that keeps failing waits before it is started again. */
 export const SOURCE_PAUSE_MAX = 300_000
+/** How long a source must have run before it fails for a failure in a row to start over: one that ran this long was working. */
+export const SOURCE_STEADY = 60_000
 /** How long a source that failed once waits before it is started again; each failure in a row doubles it. */
 export const SOURCE_PAUSE = 1000
 
@@ -79,7 +81,7 @@ export function sourceApi(team: Board, source: CheckedSource, signal: AbortSigna
  * machine. A start that throws is said in the log and started again after a pause that doubles with each failure
  * in a row. Nothing it meets ends this but a stop.
  */
-export async function sourceLoop(team: Board, leases: Leases, source: CheckedSource, stop: AbortSignal, options: { lease?: { ttl?: number; every?: number; wait?: number }; host?: string }, log: (line: string) => void): Promise<void> {
+export async function sourceLoop(team: Board, leases: Leases, source: CheckedSource, stop: AbortSignal, options: { lease?: { ttl?: number; every?: number; wait?: number }; host?: string; steady?: number }, log: (line: string) => void): Promise<void> {
   const here = options.host ?? thisHost()
   if (source.on !== null && source.on !== here) {
     log(`elsewhere ${source.name}  runs on ${source.on}, not ${here}`)
@@ -112,11 +114,14 @@ export async function sourceLoop(team: Board, leases: Leases, source: CheckedSou
     try {
       log(`started   ${source.name}`)
       let cleanup: void | (() => void) = undefined
+      const began = Date.now()
       try {
         cleanup = await source.start(api)
         failing = 0
         await stopped(run.signal)
       } catch (error) {
+        // A source that ran a good while and then failed (a followed command that ended) was working: it starts over at the shortest pause.
+        if (Date.now() - began >= (options.steady ?? SOURCE_STEADY)) failing = 0
         failing += 1
         const pause = Math.min(SOURCE_PAUSE_MAX, SOURCE_PAUSE * 2 ** (failing - 1))
         log(`error     ${source.name}  ${(error as Error).message}  (starts again in ${Math.round(pause / 1000)}s)`)
