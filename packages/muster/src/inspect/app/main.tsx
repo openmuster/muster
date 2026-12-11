@@ -8,7 +8,7 @@ import type { Schedule } from '../../core/schedules.ts'
 import type { Listed } from '../../core/source-state.ts'
 import { held, left } from './lease.ts'
 import type { JoinRecord } from '../../serve/joins.ts'
-import { ACTIONS, actionsFor, announcements, FIRST_RUN, firstRun, GLYPH, initial, isProfile, link,openCount, reduce, refusal, requestFor, shown, staleClaims, TABS, tasksFor, unchanged, who, type Kept, type Shown, type Tab, type TaskAction, type Viewer } from './store.ts'
+import { ACTIONS, actionsFor, announcements, FIRST_RUN, firstRun, GLYPH, initial, isProfile, link, missing, openCount, reduce, refusal, requestFor, shown, staleClaims, TABS, tasksFor, unchanged, who, type Kept, type Shown, type Tab, type TaskAction, type Viewer } from './store.ts'
 import { MARK_PATH } from '../mark.ts'
 import { useKeys, type Binding } from './keys.ts'
 import { Author } from './author.tsx'
@@ -268,8 +268,8 @@ function App() {
 
   const refresh = async () => {
     // A name in the "as" box that the board wouldn't take, as one half typed can be, is no one: it isn't asked about.
-    const [viewer, channels, tasks, head, known, schedules, sources] = await Promise.all([me === null || isProfile(me) ? call<Viewer>('caller', [], me).catch(() => null) : null,call<{ channels: { path: string; threads: number }[] }>('channels'), Promise.all([call<{ tasks: TaskListing[] }>('taskList', [{ state: 'open', limit: 1000 }]), call<{ tasks: TaskListing[] }>('taskList', [{ state: 'all', latest: true, limit: 1000 }])]).then(([open, latest]) => ({ tasks: [...new Map([...open.tasks, ...latest.tasks].map((task) => [task.id, task])).values()].sort((a, b) => a.id - b.id) })), call<number>('head'), call<{ actors: { id: string; handle: string }[] }>('actors').then((known) => names(known.actors), () => undefined), call<{ schedules: Schedule[] }>('scheduleList').then((listed) => listed.schedules, () => undefined), call<{ sources: Listed[] }>('sourceList').then((listed) => listed.sources, () => undefined)])
-    dispatch({ type: 'snapshot', channels: channels.channels, tasks: tasks.tasks, cursor: head, viewer, names: known, schedules, sources })
+    const [viewer, channels, tasks, head, known, schedules, sources] = await Promise.all([me === null || isProfile(me) ? call<Viewer>('caller', [], me).catch(() => null) : null,call<{ channels: { path: string; threads: number }[] }>('channels'), Promise.all([call<{ tasks: TaskListing[]; more?: boolean }>('taskList', [{ state: 'open', limit: 1000 }]), call<{ tasks: TaskListing[]; more?: boolean }>('taskList', [{ state: 'all', latest: true, limit: 1000 }])]).then(([open, latest]) => ({ more: { open: open.more === true, latest: latest.more === true }, tasks: [...new Map([...open.tasks, ...latest.tasks].map((task) => [task.id, task])).values()].sort((a, b) => a.id - b.id) })), call<number>('head'), call<{ actors: { id: string; handle: string }[] }>('actors').then((known) => names(known.actors), () => undefined), call<{ schedules: Schedule[] }>('scheduleList').then((listed) => listed.schedules, () => undefined), call<{ sources: Listed[] }>('sourceList').then((listed) => listed.sources, () => undefined)])
+    dispatch({ type: 'snapshot', channels: channels.channels, tasks: tasks.tasks, more: tasks.more, cursor: head, viewer, names: known, schedules, sources })
     if (view.kind === 'channel') dispatch({ type: 'threads', channel: view.path, threads: (await call<{ threads: ThreadSummary[] }>('readChannel', [{ channel: view.path, limit: 100 }])).threads })
     if (thread) {
       const open = await call<{ message: Message; replies: Message[] }>('readThread', [{ id: thread }])
@@ -576,7 +576,7 @@ function App() {
         </div>
         <nav>
           <Link href="/activity" go={go} on={view.kind === 'activity'}><Activity size={ICON} /> activity</Link>
-          <Link href="/" go={go} on={view.kind === 'tasks'}><ListTodo size={ICON} /> tasks {state.loaded && <i className={openCount(state) === 0 ? 'none' : undefined}>{openCount(state).toLocaleString()}</i>}</Link>
+          <Link href="/" go={go} on={view.kind === 'tasks'}><ListTodo size={ICON} /> tasks {state.loaded && <i className={openCount(state) === 0 ? 'none' : undefined}>{openCount(state).toLocaleString()}{state.more.open ? '+' : ''}</i>}</Link>
           <h6>channels</h6>
           {state.loaded && state.channels.length === 0 && <p className="hint">none yet. Post to start one:<br /><code>mu post &lt;channel&gt; &lt;text&gt;</code></p>}
           {state.channels.map((channel) => {
@@ -673,7 +673,9 @@ function App() {
                 </div>
               )}
               {firstRun(state) && <Welcome />}
-              {state.loaded && !firstRun(state) && tasksFor(state, view.tab).length === 0 && <p className="empty">no {view.tab === 'all' ? '' : view.tab} tasks</p>}
+              {state.loaded && !firstRun(state) && !missing(state, view.tab) && tasksFor(state, view.tab).length === 0 && <p className="empty">no {view.tab === 'all' ? '' : view.tab} tasks</p>}
+              {/* Said under the list, so it grows downward and pushes nothing. */}
+              {state.loaded && missing(state, view.tab) && <p className="empty">This page reads at most 1,000 open tasks and the 1,000 last active, so some {view.tab === 'all' ? '' : `${view.tab} `}tasks may be missing here. <code>mu tasks &lt;channel&gt; --state {view.tab}</code> lists one channel's.</p>}
             </div>
           </>
         )}
