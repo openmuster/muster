@@ -69,6 +69,8 @@ describe('serve', () => {
     const task = (await owner.taskCreate({ channel: 'security', text: 'patch it' })).task
     const dump = await owner.filePut({ name: 'dump.txt', data: Buffer.from('secret bytes').toString('base64') })
     const filed = await owner.post({ channel: 'security', text: 'the dump', attachments: [dump] })
+    // A source the module declares there: listed only to a caller who can read its channel.
+    await owner.backend.sourceState!.declare([{ name: 'cve-feed', kind: 'rss', channel: 'security', creates: 'task', ready: false, for: null, enabled: true, auth: null }])
     const before = await owner.head()
     // Everything a token may be given, on another channel: never this one.
     const agent = as({ profile: 'fixer', can: { 'factory/': ['read', 'post', 'react', 'label', 'manage'] } })
@@ -120,6 +122,7 @@ describe('serve', () => {
       scheduleCreate: [{ channel: 'security', text: 'x', first: time.now().toISOString() }],
       scheduleCancel: [{ id: 1 }],
       scheduleList: [],
+      sourceList: [],
       schemaAdd: [{ name: 'x@1', schema: {} }],
       schemaList: [],
       filePut: [{ name: 'x.txt', data: 'eA==' }],

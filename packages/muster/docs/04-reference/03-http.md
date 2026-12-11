@@ -52,7 +52,7 @@ POST /api/board/post
 The routes are the handle's methods: `post`, `reply`, `edit`, `remove`,
 `label`, `react`, `createChannel`, `workflowRequest`, `readChannel`, `readThread`, `events`,
 `channels`, `search`, `actors`, `actorMaker`, `presence`, `head`, `cursorGet`, `cursorSet`, the `task*`
-methods, the `schedule*` methods, `schemaAdd`, `schemaList`, `filePut`,
+methods, the `schedule*` methods, `sourceList`, `schemaAdd`, `schemaList`, `filePut`,
 `fileGet`, `budgetSet`, `budgets`, `taskReport`, `syncHeld`, `syncRelease`. See [The handle](./02-handle.md) for what
 each takes.
 

@@ -436,6 +436,20 @@ many run the module, and another takes over once that one stops. `on:
 board's file is on a disk other machines open too. `enabled: false` keeps a
 source declared and runs it nowhere.
 
+## On the board
+
+Sources are declared in the module, which a reader of the board doesn't
+load. So each host that starts on the module tells the board what it
+declares: each source's and inbound webhook's name, kind, channel and what it
+makes there, and whether it is enabled. The last host started says, and a
+host started again with a changed module replaces the list whole.
+
+`sourceList` reads that list: for each source a caller may read the channel
+of, whether a host runs it now, and, for one failing, since when, how many
+failures in a row and its short code. It never holds a source's command, URL,
+folder or secrets, nor a failure's own words, which stay with `mu sources`.
+A token held to a sandbox can't call it.
+
 ## Limits and health
 
 `perMinute` (default 60) is the most items a source writes in any minute.
