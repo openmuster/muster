@@ -4,7 +4,7 @@ import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import { board, source } from '../src/index.ts'
-import { follow, look, OUTPUT_MAX } from '../src/sources/exec.ts'
+import { follow, look, lookAfter, LOOK_BACKOFF_MAX, OUTPUT_MAX } from '../src/sources/exec.ts'
 import { sourceApi } from '../src/sources/host.ts'
 import type { CheckedExec, CheckedSource } from '../src/sources/source.ts'
 import { tempDir } from './helpers.ts'
@@ -33,7 +33,7 @@ function setup(more: { creates?: 'task' } = {}) {
   let team = open()
   const lines: string[] = []
   const spec = (run: string[] = [process.execPath, script, file], timeout = 10_000): CheckedExec => ({ name: 'feed', run, follow: false, every: 1000, timeout, env: [] })
-  const checked: CheckedSource = { name: 'feed', kind: 'exec', channel: 'ops/feed', creates: more.creates ?? 'message', ready: false, for: null, on: null, perMinute: 60, start: () => {} }
+  const checked: CheckedSource = { name: 'feed', kind: 'exec', channel: 'ops/feed', creates: more.creates ?? 'message', ready: false, for: null, on: null, perMinute: 60, enabled: true, start: () => {} }
   const once = async (run?: string[], timeout?: number, signal = new AbortController().signal) => look(spec(run, timeout), sourceApi(team, checked, signal, (line) => lines.push(line)))
   const texts = async () => (await team.readChannel({ channel: 'ops/feed' })).threads.map((thread) => thread.message.text).reverse()
   const reopen = () => {
@@ -57,7 +57,7 @@ describe('source.exec in the board module', () => {
     bad({ start: () => {} }, /has "start", which it doesn't take/)
     expect(() => board({ memory: true, sources: { feed: { [Symbol.for('muster.source')]: true, kind: 'rss', options: {} } as never } })).toThrow(/kind "rss", which this muster doesn't run/)
     const team = board({ memory: true, sources: { feed: source.exec({ to: { channel: 'ops/feed' }, run: ['gh', 'release', 'list'], every: '5m' }) } })
-    expect(team.sources).toEqual([{ name: 'feed', kind: 'exec', channel: 'ops/feed', creates: 'message', ready: false, for: null, on: null, perMinute: 60 }])
+    expect(team.sources).toEqual([{ name: 'feed', kind: 'exec', channel: 'ops/feed', creates: 'message', ready: false, for: null, on: null, perMinute: 60, enabled: true }])
   })
 })
 
@@ -189,6 +189,18 @@ describe('a look', () => {
   })
 })
 
+describe('how long an exec source waits between looks', () => {
+  it('waits every; after failures in a row, every doubled with each, up to 15 minutes, give or take a tenth', () => {
+    const mid = () => 0.5
+    expect(lookAfter(60_000, 0, mid)).toBe(60_000)
+    expect([1, 2, 3].map((failures) => lookAfter(60_000, failures, mid))).toEqual([120_000, 240_000, 480_000])
+    expect(lookAfter(60_000, 10, mid)).toBe(LOOK_BACKOFF_MAX)
+    expect([lookAfter(60_000, 1, () => 0), lookAfter(60_000, 1, () => 0.999999)]).toEqual([108_000, 132_000])
+    // A source that looks less often than that waits its every, never less.
+    expect(lookAfter(3_600_000, 1, mid)).toBe(3_600_000)
+  })
+})
+
 describe('an exec source the host runs', () => {
   it('looks every so often under its lease, and writes what is new', async () => {
     const dir = tempDir()
@@ -240,7 +252,7 @@ function following() {
   const team = board({ dir: join(dir, 'board'), principal: 'local:user:ada' })
   const lines: string[] = []
   const spec: CheckedExec = { name: 'feed', run: [process.execPath, script, file], follow: true, every: 0, timeout: 0, env: [] }
-  const checked: CheckedSource = { name: 'feed', kind: 'exec', channel: 'ops/feed', creates: 'message', ready: false, for: null, on: null, perMinute: 60, start: () => {} }
+  const checked: CheckedSource = { name: 'feed', kind: 'exec', channel: 'ops/feed', creates: 'message', ready: false, for: null, on: null, perMinute: 60, enabled: true, start: () => {} }
   const stop = new AbortController()
   const api = sourceApi(team, checked, stop.signal, (line) => lines.push(line))
   const texts = async () => (await team.readChannel({ channel: 'ops/feed' })).threads.map((thread) => thread.message.text).reverse()

@@ -299,7 +299,7 @@ export const daemonCommands: Record<string, Command> = {
         if (run.module) run.io.out(`watching  ${run.team.watchers.length ? run.team.watchers.map((watcher) => watcher.name).join(' ') : 'none'}`)
         if (run.team.sync.length) run.io.out(`syncing   ${run.team.sync.map((each) => each.key).join(' ')}`)
         if (run.team.hooks.length) run.io.out(`hooks     ${run.team.hooks.length}`)
-        if (run.team.sources.length) run.io.out(`sources   ${run.team.sources.map((each) => each.name).join(' ')}`)
+        if (run.team.sources.length) run.io.out(`sources   ${run.team.sources.map((each) => (each.enabled ? each.name : `${each.name} (disabled)`)).join(' ')}`)
         if (workflows.length) run.io.out(`workflows ${workflows.length}`)
         // The module's watchers, each on its own lease, its sync on `sync` and its hooks on `hooks`: another host running one leaves this one standing by.
         let host: Host | null = null

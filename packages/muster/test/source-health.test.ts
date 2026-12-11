@@ -10,7 +10,7 @@ import { failureCode, sourceApi, sourceLoop } from '../src/sources/host.ts'
 import type { CheckedSource } from '../src/sources/source.ts'
 import { clock, tempDir } from './helpers.ts'
 
-const source = (more: Partial<CheckedSource> = {}): CheckedSource => ({ name: 'feed', kind: 'custom', channel: 'ops/feed', creates: 'message', ready: false, for: null, on: null, perMinute: 60, start: () => {}, ...more })
+const source = (more: Partial<CheckedSource> = {}): CheckedSource => ({ name: 'feed', kind: 'custom', channel: 'ops/feed', creates: 'message', ready: false, for: null, on: null, perMinute: 60, enabled: true, start: () => {}, ...more })
 
 function setup() {
   const dir = join(tempDir(), 'board')

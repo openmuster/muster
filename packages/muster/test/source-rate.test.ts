@@ -10,7 +10,7 @@ import { rate } from '../src/sources/rate.ts'
 import type { CheckedSource } from '../src/sources/source.ts'
 import { clock, tempDir } from './helpers.ts'
 
-const checked = (perMinute: number): CheckedSource => ({ name: 'feed', kind: 'custom', channel: 'ops/feed', creates: 'message', ready: false, for: null, on: null, perMinute, start: () => {} })
+const checked = (perMinute: number): CheckedSource => ({ name: 'feed', kind: 'custom', channel: 'ops/feed', creates: 'message', ready: false, for: null, on: null, perMinute, enabled: true, start: () => {} })
 
 describe('rate', () => {
   it('lets perMinute through in any 60 seconds, counts what it turns away, and hands the count to the next', () => {
