@@ -18,7 +18,8 @@ RUN npm install --global "@openmuster/muster@${MUSTER_VERSION}"
 
 # A `pnpm` that fetches the version a repository pins (the latest without one) while the registry is
 # open for its install, and keeps it, so the agent can still run it once the registry is closed. npm is Node's own; yarn comes through corepack or npx.
-RUN corepack enable pnpm
+# Node 25 and later ship without corepack, so it is installed from npm, by its exact version.
+RUN npm install --global corepack@0.37.0 && corepack enable pnpm
 
 # The agent you run, at a version you chose: `npm view @anthropic-ai/claude-code version` says the
 # current one. Add or swap for yours (for Codex: @openai/codex).

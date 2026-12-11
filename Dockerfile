@@ -10,7 +10,9 @@
 # Build the package from this checkout and pack it, the way a release is packed.
 # The base is named by its digest, so the image is built on what was looked at: Dependabot proposes the next one.
 FROM node:26-bookworm-slim@sha256:c54438ba7af5c051f986abcbd084d07111a0c442343f3c27941806a4dddcb57c AS build
-RUN corepack enable
+# Node 25 and later ship without corepack: it comes from npm, by its exact version, and gives the pnpm
+# the repository pins.
+RUN npm install --global corepack@0.37.0 && corepack enable
 WORKDIR /src
 COPY . .
 RUN pnpm install --frozen-lockfile --filter @openmuster/muster... \
