@@ -28,6 +28,9 @@ const hash = (text: string) => createHash('sha256').update(text).digest('hex').s
 /** The command a cursor was made by: a cursor made by another one is no baseline for this one. */
 export const runPrint = (run: readonly string[]) => hash(JSON.stringify(run))
 
+/** A failure with a short code, which its `source.failing` event says: `start`, `timeout`, `output`, `lines` or `exit`. */
+const failed = (code: string, message: string) => Object.assign(new Error(message), { code })
+
 /** A sleep that `signal` cuts short. */
 const sleep = (ms: number, signal: AbortSignal) =>
   new Promise<void>((resolve) => {
@@ -96,13 +99,13 @@ export function runOnce(spec: Pick<CheckedExec, 'name' | 'run' | 'timeout' | 'en
     child.stderr.on('data', (chunk: Buffer) => {
       err = (err + chunk.toString()).slice(-ERR_KEPT)
     })
-    child.on('error', (error) => settle(() => reject(new Error(`${spec.run[0]} couldn't start: ${error.message}`))))
+    child.on('error', (error) => settle(() => reject(failed('start', `${spec.run[0]} couldn't start: ${error.message}`))))
     child.on('close', (code, killed) =>
       settle(() => {
         if (why === 'stopped') return resolve(null)
         const said = err.trim() ? `: ${err.trim().split('\n').at(-1)}` : ''
-        if (why !== null) return reject(new Error(`${spec.run[0]} ${why}`))
-        if (code !== 0) return reject(new Error(`${spec.run[0]} ended with ${code === null ? `killed by ${killed ?? 'a signal'}` : `exit ${code}`}${said}`))
+        if (why !== null) return reject(failed(why.startsWith('took') ? 'timeout' : 'output', `${spec.run[0]} ${why}`))
+        if (code !== 0) return reject(failed('exit', `${spec.run[0]} ended with ${code === null ? `killed by ${killed ?? 'a signal'}` : `exit ${code}`}${said}`))
         resolve(Buffer.concat(out).toString('utf8'))
       }),
     )
@@ -143,7 +146,7 @@ export async function look(spec: CheckedExec, api: SourceApi): Promise<{ written
   if (printed === null) return null
   const lines = printed.split(/\r?\n/)
   const items = lines.map(lineItem).filter((item): item is SourceItem => item !== null)
-  if (items.length > LINES_MAX) throw new Error(`${spec.run[0]} printed ${items.length} lines: a look takes at most ${LINES_MAX}.`)
+  if (items.length > LINES_MAX) throw failed('lines', `${spec.run[0]} printed ${items.length} lines: a look takes at most ${LINES_MAX}.`)
   const run = runPrint(spec.run)
   const before = (await api.cursor.get()) as Cursor | null
   const keys = [...new Set(items.map((item) => hash(item.key)))]
@@ -208,7 +211,7 @@ export function follow(spec: CheckedExec, api: SourceApi): Promise<void> {
       if (api.signal.aborted) return resolve()
       if (failure) return reject(failure)
       const said = err.trim() ? `: ${err.trim().split('\n').at(-1)}` : ''
-      reject(new Error(`${spec.run[0]} ended with ${exited!.code === null ? `killed by ${exited!.signal ?? 'a signal'}` : `exit ${exited!.code}`}${said}`))
+      reject(failed('exit', `${spec.run[0]} ended with ${exited!.code === null ? `killed by ${exited!.signal ?? 'a signal'}` : `exit ${exited!.code}`}${said}`))
     }
     const onAbort = () => {
       queue.length = 0
@@ -257,7 +260,7 @@ export function follow(spec: CheckedExec, api: SourceApi): Promise<void> {
       err = (err + chunk.toString()).slice(-ERR_KEPT)
     })
     child.on('error', (error) => {
-      failure ??= new Error(`${spec.run[0]} couldn't start: ${error.message}`)
+      failure ??= failed('start', `${spec.run[0]} couldn't start: ${error.message}`)
       exited ??= { code: null, signal: null }
       settle()
     })
@@ -280,11 +283,12 @@ export function execStart(spec: CheckedExec) {
   return async (api: SourceApi): Promise<void> => {
     if (spec.follow) return follow(spec, api)
     while (!api.signal.aborted) {
+      // A look that fails says so once an outage, and the first good one after says it works again.
       try {
-        await look(spec, api)
+        if ((await look(spec, api)) !== null) await api.working()
       } catch (error) {
         if (api.signal.aborted) break
-        api.log(`look failed: ${(error as Error).message}`)
+        await api.failing(error)
       }
       await sleep(spec.every, api.signal)
     }

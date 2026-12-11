@@ -5,6 +5,7 @@ import type { JoinRecord, Joins } from '../serve/joins.ts'
 import type * as deliveries from '../core/deliveries.ts'
 import type * as files from '../core/files.ts'
 import type * as leases from '../core/leases.ts'
+import type * as sourceState from '../core/source-state.ts'
 import type * as makers from '../core/makers.ts'
 import type * as messages from '../core/messages.ts'
 import type * as presence from '../core/presence.ts'
@@ -67,6 +68,12 @@ export type Backend = {
   sourceState?: {
     get(name: string): Promise<unknown>
     set(name: string, value: unknown): Promise<void>
+    /** Whether the source is failing now, and how; null while it works. */
+    health(name: string): Promise<ReturnType<typeof sourceState.health>>
+    /** Notes a failure: the first in a row writes `source.failing` in its channel. True when it did. */
+    failing(where: { name: string; channel: string }, error: string, message: string): Promise<boolean>
+    /** Notes that it works: after failures, writes `source.recovered`. True when it did. */
+    working(where: { name: string; channel: string }): Promise<boolean>
   }
   /**
    * Where each watcher declared in code stands: what it delivered above its cursor and what it is

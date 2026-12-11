@@ -143,7 +143,7 @@ describe('what a source writes', () => {
 })
 
 describe('running sources', () => {
-  it('start() runs a module that has only sources; an emit writes, and once stopped the lease is let go and emits are refused', async () => {
+  it('start() runs a module that has only sources; an emit writes, and once stopped the lease is let go and emits write nothing', async () => {
     const { made, api } = handed()
     const team = boardAt({ releases: made() })
     const lines: string[] = []
@@ -155,7 +155,9 @@ describe('running sources', () => {
     host.stop()
     await host.done
     expect(api()!.signal.aborted).toBe(true)
-    await expect(api()!.emit({ key: 'v2', title: 'v2' })).rejects.toThrow(/has stopped here/)
+    // Stopped: a timer it left behind writes nothing, and nothing throws where nobody catches it.
+    expect(await api()!.emit({ key: 'v2', title: 'v2' })).toEqual({ id: null })
+    expect((await team.readChannel({ channel: 'ops/feed' })).threads).toHaveLength(1)
     expect(await team.backend.leases!.holder('source:releases')).toBeNull()
     expect(lines.some((line) => /^started +releases/.test(line))).toBe(true)
     team.close()
@@ -177,7 +179,7 @@ describe('running sources', () => {
     const lines: string[] = []
     const host = team.start({ log: (line) => lines.push(line) })
     await vi.waitFor(() => expect(tries).toBe(2), { timeout: 5000 })
-    expect(lines.find((line) => line.includes('could not connect'))).toMatch(/^error +flaky {2}could not connect {2}\(starts again in 1s\)$/)
+    expect(lines.find((line) => line.startsWith('error') && line.includes('could not connect'))).toMatch(/^error +flaky {2}could not connect {2}\(starts again in 1s\)$/)
     host.stop()
     await host.done
     expect(cleaned).toBe(1)

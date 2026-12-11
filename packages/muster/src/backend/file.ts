@@ -240,6 +240,9 @@ export function file(options: FileOptions = {}): Backend {
     sourceState: {
       get: async (name) => sourceState.get(ctx(), name),
       set: async (name, value) => sourceState.set(ctx(), name, value, ctx().now().getTime()),
+      health: async (name) => sourceState.health(ctx(), name),
+      failing: async (where, error, message) => sourceState.failing(ctx(), where, error, message),
+      working: async (where) => sourceState.working(ctx(), where),
     },
     deliveries: {
       read: async (request) => deliveries.read(ctx(), request),

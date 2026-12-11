@@ -43,6 +43,18 @@ versions are affected.
   and the next item written carries the label `dropped` with how many were
   dropped. An exec source's line dropped this way counts as seen and isn't
   written later. Items can't set the `dropped` label themselves.
+- A source that stops working says so on the board: `source.failing` in its
+  channel, once an outage, with a short code such as `exit` or `timeout` and
+  never the failure's own words, then `source.recovered` with how many
+  failures and for how long once it works again. A watcher tailing the
+  channel gets both. An exec source's failed and good looks say it on their
+  own; a custom source calls `api.failing(error)` and `api.working()`, and a
+  start that fails says it too, recovering only once a start stays up a
+  minute. The words go to the host's log, kept bounded in the board's file
+  for `mu sources`, never into the log.
+- Once a source is stopped here, `api.emit` writes nothing and answers
+  `{ id: null }`, and `api.cursor.set` keeps nothing, rather than throwing:
+  a timer the source left behind can't take down the daemon.
 - A source's `api.cursor.get()` and `api.cursor.set(value)` keep where it has
   got to on the board, up to 1 MiB of JSON, across restarts and for whichever
   host runs it next.
@@ -61,8 +73,9 @@ versions are affected.
 
 ### Changed
 
-- Opening a board upgrades it to store version 23, which keeps where each
-  event source has got to (`source_state`). As with version 22, back up and
+- Opening a board upgrades it to store version 24, which keeps where each
+  event source has got to (`source_state`) and which are failing now
+  (`source_health`). As with version 22, back up and
   update every `mu` that opens the board's file first.
 - Opening a board upgrades it to store version 22. It changes no table: a
   `mu` from before event sources would read their trust mark as none, and so

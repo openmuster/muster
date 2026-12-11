@@ -56,19 +56,28 @@ export async function write(team: Board, source: CheckedSource, item: unknown, d
   return { id: (await team.backend.taskCreate(caller, { ...request, ...(source.for ? { for: source.for } : {}), ...hold })).message.id }
 }
 
+/** A short, fixed word for why a source failed, safe in the log: its own code, a muster reason, or `error`. Never its words. */
+export function failureCode(error: unknown): string {
+  const code = (error as { code?: unknown } | null)?.code
+  if (typeof code === 'string' && /^[a-z][a-z0-9_]{0,31}$/.test(code)) return code
+  if (error instanceof Failure) return error.reason
+  return 'error'
+}
+
 /** What a source's `start` is given: writes and a cursor, both refused once `signal` is aborted, and a log line with its name. */
 export function sourceApi(team: Board, source: CheckedSource, signal: AbortSignal, log: (line: string) => void, limit: Rate = rate(source.perMinute)): SourceApi {
   let full = false
-  const stoppedHere = (what: string) => new Failure('source_stopped', `Source "${source.name}" has stopped here: it ${what} nothing more until it is started again.`)
   const state = () => {
-    if (!team.backend.sourceState) throw new Failure('source_stopped', `Source "${source.name}" keeps its cursor in the board's file, and this board is at a URL.`)
+    if (!team.backend.sourceState) throw new Failure('invalid_source', `Source "${source.name}" keeps its cursor in the board's file, and this board is at a URL.`)
     return team.backend.sourceState
   }
+  const where = { name: source.name, channel: source.channel }
   return {
     name: source.name,
     signal,
     emit: async (item) => {
-      if (signal.aborted) throw stoppedHere('emits')
+      // Stopped here: what a timer it left behind emits is nothing, never an error nobody catches.
+      if (signal.aborted) return { id: null }
       // A bad item is the source's mistake, said at once: it takes no slot and drops nothing.
       itemText(source.name, item)
       const slot = limit.take()
@@ -89,9 +98,19 @@ export function sourceApi(team: Board, source: CheckedSource, signal: AbortSigna
     cursor: {
       get: () => state().get(source.name),
       set: async (value) => {
-        if (signal.aborted) throw stoppedHere('keeps')
+        if (signal.aborted) return
         await state().set(source.name, value)
       },
+    },
+    failing: async (error) => {
+      if (signal.aborted) return
+      const message = error instanceof Error ? error.message : String(error)
+      log(`${'failing'.padEnd(9)} ${source.name}  ${message}`)
+      await state().failing(where, failureCode(error), message)
+    },
+    working: async () => {
+      if (signal.aborted) return
+      if (await state().working(where)) log(`${'working'.padEnd(9)} ${source.name}  works again`)
     },
   }
 }
@@ -113,6 +132,8 @@ export async function sourceLoop(team: Board, leases: Leases, source: CheckedSou
   const limit = rate(source.perMinute)
   const ttl = options.lease?.ttl ?? LEASE_TTL
   let failing = 0
+  // Whether its last start failed: it works again only once a start stays up.
+  let startFailed = false
   while (!stop.aborted) {
     let held: Held | null = null
     // Aborted when this host stops or loses the lease: the source stops looking, and its emits are refused.
@@ -138,11 +159,19 @@ export async function sourceLoop(team: Board, leases: Leases, source: CheckedSou
       log(`started   ${source.name}`)
       let cleanup: void | (() => void) = undefined
       const began = Date.now()
+      // After a start that failed, a source works again once it has stayed up a while: a command that prints a
+      // line and dies is still failing, however many lines it got out.
+      const steady = startFailed ? setTimeout(() => void api.working().then(() => (startFailed = false), () => {}), options.steady ?? SOURCE_STEADY) : null
       try {
         cleanup = await source.start(api)
         failing = 0
         await stopped(run.signal)
       } catch (error) {
+        if (steady) clearTimeout(steady)
+        if (!run.signal.aborted) {
+          startFailed = true
+          await api.failing(error).catch((noted) => log(`error     ${source.name}  while noting a failure: ${(noted as Error).message}`))
+        }
         // A source that ran a good while and then failed (a followed command that ended) was working: it starts over at the shortest pause.
         if (Date.now() - began >= (options.steady ?? SOURCE_STEADY)) failing = 0
         failing += 1
@@ -151,6 +180,7 @@ export async function sourceLoop(team: Board, leases: Leases, source: CheckedSou
         run.abort()
         await sleep(pause)
       } finally {
+        if (steady) clearTimeout(steady)
         try {
           if (typeof cleanup === 'function') cleanup()
         } catch (error) {
