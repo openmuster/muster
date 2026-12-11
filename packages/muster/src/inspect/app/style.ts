@@ -173,6 +173,9 @@ code { border: var(--hairline) solid var(--line); border-radius: var(--radius-sm
 /* What went wrong with a read or a write lies over the top of the list, hung under the header, rather
    than pushing the list down: nothing moves after it is drawn. A click takes it away. */
 .error.banner { position: absolute; top: 100%; inset-inline: 0; z-index: var(--z-banner); margin-top: var(--hairline); background: var(--bg); user-select: text; }
+/* Laid over the tabs so nothing moves when it comes, it is at least the tab row's height: its line on the row's line, and
+   no tab's underline showing under it. The row: its top padding, a tab's line, its padding and underline, its border. */
+header .error.banner { min-height: calc(${s(2.5)} + var(--text-sm) * var(--leading) + ${s(2)} + 2 * var(--hairline)); }
 @starting-style { .error { opacity: 0; transform: translateY(calc(var(--spacing) * -1)); } }
 .composer { border-top: var(--hairline) dashed var(--line); padding: ${s(2.5)} ${s(4)}; display: flex; flex-direction: column; gap: ${s(1.5)}; }
 .composer:focus-within { border-top-style: solid; }
