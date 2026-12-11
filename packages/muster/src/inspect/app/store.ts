@@ -15,6 +15,11 @@ export type State = {
   heard: boolean
   channels: { path: string; threads: number }[]
   tasks: TaskListing[]
+  /**
+   * Whether the page's two reads left tasks out: `open` when the board has more than 1,000 open tasks, `latest` when
+   * it has more than 1,000 tasks in all, so the ones least recently active are missing from the closed tabs.
+   */
+  more: { open: boolean; latest: boolean }
   threads: Record<string, ThreadSummary[]>
   open: { message: Message; replies: Message[] } | null
   activity: FeedEvent[]
@@ -31,7 +36,7 @@ export type State = {
   sources: Listed[]
 }
 
-export const initial: State = { cursor: 0, connected: false, loaded: false, heard: false, channels: [], tasks: [], threads: {}, open: null, activity: [], pending: [], error: null, viewer: null, names: new Map(), schedules: [], sources: [] }
+export const initial: State = { cursor: 0, connected: false, loaded: false, heard: false, channels: [], tasks: [], more: { open: false, latest: false }, threads: {}, open: null, activity: [], pending: [], error: null, viewer: null, names: new Map(), schedules: [], sources: [] }
 
 export const TABS = ['open', 'waiting', 'ready', 'claimed', 'blocked', 'completed', 'failed', 'canceled', 'all'] as const
 export type Tab = (typeof TABS)[number]
@@ -61,6 +66,9 @@ export const shown = (task: Pick<TaskListing, 'state' | 'verifying'>): Shown => 
 export const tasksFor = (state: State, tab: Tab): TaskListing[] => state.tasks.filter((task) => (tab === 'all' ? true : tab === 'open' ? OPEN.includes(task.state) : task.state === tab))
 
 export const openCount = (state: State) => tasksFor(state, 'open').length
+
+/** Whether a tab may be missing tasks the page didn't read. Every open task comes in when `open` is false; a closed one comes in only among the latest. */
+export const missing = (state: State, tab: Tab) => (tab === 'open' || OPEN.includes(tab as never) ? state.more.open : state.more.latest)
 
 /**
  * What a board with no tasks yet shows in place of an empty list: three commands to start with, each
@@ -280,7 +288,7 @@ export function announcements(before: State, after: State, watching: Watching, m
 export const newer = (have: Message | undefined, next: Message) => !have || next.revision >= have.revision
 
 export type Action =
-  | { type: 'snapshot'; channels: State['channels']; tasks: TaskListing[]; cursor: number; viewer?: Viewer | null; names?: Names; schedules?: Schedule[]; sources?: Listed[] }
+  | { type: 'snapshot'; channels: State['channels']; tasks: TaskListing[]; more?: State['more']; cursor: number; viewer?: Viewer | null; names?: Names; schedules?: Schedule[]; sources?: Listed[] }
   | { type: 'threads'; channel: string; threads: ThreadSummary[] }
   | { type: 'thread'; message: Message; replies: Message[] }
   | { type: 'close' }
@@ -296,7 +304,7 @@ export function reduce(state: State, action: Action): State {
     case 'snapshot':
       // An older snapshot never replaces a newer one.
       if (action.cursor < state.cursor) return state
-      return { ...state, channels: action.channels, tasks: action.tasks, cursor: action.cursor, connected: true, loaded: true, viewer: action.viewer === undefined ? state.viewer : action.viewer, names: action.names ?? state.names, schedules: action.schedules ?? state.schedules, sources: action.sources ?? state.sources }
+      return { ...state, channels: action.channels, tasks: action.tasks, more: action.more ?? { open: false, latest: false }, cursor: action.cursor, connected: true, loaded: true, viewer: action.viewer === undefined ? state.viewer : action.viewer, names: action.names ?? state.names, schedules: action.schedules ?? state.schedules, sources: action.sources ?? state.sources }
     case 'threads':
       return { ...state, threads: { ...state.threads, [action.channel]: action.threads } }
     case 'thread': {
