@@ -1,17 +1,20 @@
 // `mu sources` and the sources check of `mu doctor`: what the board module declares, read with the real mu.
+import { randomBytes } from 'node:crypto'
 import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { board } from '../src/index.ts'
+import { sourceRows } from '../src/cli/sources-command.ts'
+import { board, env, listen } from '../src/index.ts'
 import { cli, tempDir } from './helpers.ts'
 
-const MODULE = (program: string) => `import { board, source } from '@openmuster/muster'
+const MODULE = (program: string) => `import { board, env, source } from '@openmuster/muster'
 export default board({
   sources: {
     releases: source.exec({ to: { channel: 'eng/deps', creates: 'task', for: 'coder' }, run: [${JSON.stringify(program)}, 'release', 'list'], every: '15m', env: ['SOURCE_CLI_TOKEN'] }),
     status: source.custom({ to: { channel: 'ops/status' }, start: () => {} }),
     old: source.custom({ to: { channel: 'ops/old' }, enabled: false, start: () => {} }),
   },
+  inbound: { alerts: { secret: env('SOURCE_CLI_ALERTS'), channel: 'ops/alerts', creates: 'task', map: { title: 'title' } } },
 })
 `
 
@@ -38,6 +41,7 @@ describe('mu sources', () => {
       'source    releases  exec  → eng/deps  held task for coder  not running',
       'source    status  custom  → ops/status  message  not running',
       'source    old  custom  → ops/old  message  disabled',
+      'source    alerts  webhook  → ops/alerts  held task  signature  no delivery yet',
     ])
   })
 
@@ -54,7 +58,28 @@ describe('mu sources', () => {
       ['releases', true, null, null, 60],
       ['status', true, null, 'unreachable', 60],
       ['old', false, null, null, 60],
+      ['alerts', true, null, null, null],
     ])
+  })
+
+  it("gives an inbound webhook's latest delivery, by its label in its channel", async () => {
+    const SECRET = 'source-cli-bearer-0123456789abcdef'
+    const team = board({ memory: true, principal: 'local:user:ada', inbound: { alerts: { secret: env('SOURCE_CLI_BEARER'), channel: 'ops/alerts', auth: 'bearer', map: { title: 'title' } } } })
+    const serving = await listen({ backend: team.backend, key: randomBytes(32), inbound: team.inbound, env: { SOURCE_CLI_BEARER: SECRET }, log: () => {} })
+    try {
+      expect((await sourceRows(team))[0]).toMatchObject({ name: 'alerts', kind: 'webhook', perMinute: null, webhook: { auth: 'bearer', delivered: null } })
+      // Something else in the channel, written later, is not a delivery.
+      for (const title of ['first', 'second']) {
+        const res = await fetch(`${serving.url}/inbound/alerts`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${SECRET}`, 'muster-delivery': title }, body: JSON.stringify({ title }) })
+        expect(res.status).toBe(200)
+      }
+      const latest = (await team.readChannel({ channel: 'ops/alerts' })).threads.map((thread) => thread.message).find((message) => message.text.startsWith('second'))!
+      await team.post({ channel: 'ops/alerts', text: 'a person writes after' })
+      expect((await sourceRows(team))[0]!.webhook).toEqual({ auth: 'bearer', delivered: latest.at })
+    } finally {
+      await serving.close()
+      team.close()
+    }
   })
 })
 

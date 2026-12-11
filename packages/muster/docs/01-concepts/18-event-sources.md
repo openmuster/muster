@@ -36,7 +36,10 @@ export default board({
 
 `mu daemon run` and `mu serve` run the sources of the module they load.
 `mu sources` lists them, with where each writes, which host runs it, and
-which are failing.
+which are failing. It lists the module's
+[inbound webhooks](../04-reference/03-http.md#inbound-webhooks) too, as kind
+`webhook`, with how a sender proves it holds the secret and when the latest
+delivery came.
 
 ## What a source writes
 

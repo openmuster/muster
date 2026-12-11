@@ -56,7 +56,8 @@ versions are affected.
   for `mu sources`, never into the log.
 - `mu sources` lists the board module's event sources: kind, channel, what
   each makes, which host runs it, and since when one is failing, with its
-  code and words. `--json` gives the same. `mu doctor` has a `sources` check:
+  code and words. Inbound webhooks are listed too, as kind `webhook`, with
+  their `auth` and when the latest delivery came. `--json` gives the same. `mu doctor` has a `sources` check:
   an exec program that isn't on `PATH`, a name in `env` that isn't set, and
   any source the board says is failing now. See
   [Event sources](./packages/muster/docs/01-concepts/18-event-sources.md).
