@@ -54,6 +54,13 @@ versions are affected.
   start that fails says it too, recovering only once a start stays up a
   minute. The words go to the host's log, kept bounded in the board's file
   for `mu sources`, never into the log.
+- A source takes `enabled: false` to stay declared, cursor and all, and run
+  nowhere. `mu daemon run` lists it as `<name> (disabled)`.
+- An exec source whose looks keep failing waits longer between them:
+  `every`, doubled with each failure in a row, up to 15 minutes (or `every`,
+  if that is longer). That pause and the pause before a source starts again
+  vary by up to a tenth either way, so sources and hosts that failed
+  together don't all come back at once.
 - Once a source is stopped here, `api.emit` writes nothing and answers
   `{ id: null }`, and `api.cursor.set` keeps nothing, rather than throwing:
   a timer the source left behind can't take down the daemon.

@@ -82,6 +82,8 @@ export type CustomSourceOptions = {
   to: SourceTo
   /** The most items it writes in any minute, 1 to 10,000. Default 60. */
   perMinute?: number
+  /** False keeps it declared and runs it nowhere: for a source that is down for a while, without losing its cursor. Default true. */
+  enabled?: boolean
   /**
    * The machine it runs on, by host name. Another host running the same module never runs it. For a source that
    * needs this machine's folder or programs, on a board whose file other machines open too.
@@ -100,6 +102,8 @@ export type ExecSourceOptions = {
   to: SourceTo
   /** The most items it writes in any minute, 1 to 10,000. Default 60. A line dropped over it is seen, and not written later. */
   perMinute?: number
+  /** False keeps it declared and runs it nowhere. Default true. */
+  enabled?: boolean
   /** The machine it runs on, by host name, as for `source.custom()`. */
   on?: string
   /** The command, as its words, the first the program: never a string a shell splits. */
@@ -134,6 +138,7 @@ export type CheckedSource = {
   for: string | null
   on: string | null
   perMinute: number
+  enabled: boolean
   start: CustomSourceOptions['start']
 }
 
@@ -156,7 +161,7 @@ export const SOURCES_CODE = 'board({ sources })'
 // No "." in a name: it is the last part of the principal `source:<name>`, a lease's name and a label's value.
 const NAME = /^[a-z0-9][a-z0-9_-]{0,63}$/
 const TO_KEYS = new Set(['channel', 'creates', 'ready', 'for'])
-const OPTION_KEYS: Record<string, Set<string>> = { custom: new Set(['to', 'on', 'perMinute', 'start']), exec: new Set(['to', 'on', 'perMinute', 'run', 'every', 'follow', 'timeout', 'env']) }
+const OPTION_KEYS: Record<string, Set<string>> = { custom: new Set(['to', 'on', 'perMinute', 'enabled', 'start']), exec: new Set(['to', 'on', 'perMinute', 'enabled', 'run', 'every', 'follow', 'timeout', 'env']) }
 /** The shortest wait between two looks a source may ask for. */
 export const EVERY_MIN = 1000
 /** How long an exec source's run may take, unless it says. */
@@ -200,6 +205,7 @@ export function checkSources(sources: unknown, taken: ReadonlySet<string>): Chec
       start = given.start as CustomSourceOptions['start']
     }
     if (given.on !== undefined && (typeof given.on !== 'string' || given.on.trim() === '')) throw fail(`"on" of source "${name}" in ${SOURCES_CODE} is a host name.`)
+    if (given.enabled !== undefined && typeof given.enabled !== 'boolean') throw fail(`"enabled" of source "${name}" in ${SOURCES_CODE} is true or false.`)
     const perMinute = given.perMinute ?? PER_MINUTE
     if (typeof perMinute !== 'number' || !Number.isInteger(perMinute) || perMinute < 1 || perMinute > PER_MINUTE_MAX) throw fail(`"perMinute" of source "${name}" in ${SOURCES_CODE} is how many items it writes in a minute at most: a whole number from 1 to ${PER_MINUTE_MAX.toLocaleString('en-US')}.`)
     const to = given.to as Record<string, unknown> | undefined
@@ -224,7 +230,7 @@ export function checkSources(sources: unknown, taken: ReadonlySet<string>): Chec
         throw fail(`"for" of source "${name}" in ${SOURCES_CODE} isn't a profile name: lowercase letters, numbers, ".", "_" and "-".`)
       }
     }
-    return { name, kind, channel, creates, ready: to.ready === true, for: assignee, on: typeof given.on === 'string' ? given.on.trim() : null, perMinute, start }
+    return { name, kind, channel, creates, ready: to.ready === true, for: assignee, on: typeof given.on === 'string' ? given.on.trim() : null, perMinute, enabled: given.enabled !== false, start }
   })
 }
 

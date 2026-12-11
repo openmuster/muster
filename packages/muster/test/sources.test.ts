@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { actorKind, board, env, Failure, hopsOf, source, untrustedOf, type SourceApi } from '../src/index.ts'
 import { outsideAuthors } from '../src/runner/outside.ts'
 import { sourceLoop, thisHost, write } from '../src/sources/host.ts'
+import { jittered } from '../src/sources/rate.ts'
 import { checkSources, itemKey, type CheckedSource } from '../src/sources/source.ts'
 import { STORE_VERSION } from '../src/store/schema.ts'
 import { clock, tempDir } from './helpers.ts'
@@ -56,7 +57,7 @@ describe('event sources in the board module', () => {
 
   it('are declared on the handle without their code: name, kind, channel, what they make and for whom', () => {
     const team = board({ memory: true, sources: { scans: source.custom({ to: { channel: 'finance/inbox', creates: 'task', for: 'finance' }, on: 'mac-mini', start: () => {} }) } })
-    expect(team.sources).toEqual([{ name: 'scans', kind: 'custom', channel: 'finance/inbox', creates: 'task', ready: false, for: 'finance', on: 'mac-mini', perMinute: 60 }])
+    expect(team.sources).toEqual([{ name: 'scans', kind: 'custom', channel: 'finance/inbox', creates: 'task', ready: false, for: 'finance', on: 'mac-mini', perMinute: 60, enabled: true }])
     expect(Object.isFrozen(team.sources[0])).toBe(true)
   })
 })
@@ -191,7 +192,7 @@ describe('running sources', () => {
     const lines: string[] = []
     let quick = true
     const flaky: CheckedSource = {
-      name: 'flaky', kind: 'custom', channel: 'ops/feed', creates: 'message', ready: false, for: null, on: null, perMinute: 60,
+      name: 'flaky', kind: 'custom', channel: 'ops/feed', creates: 'message', ready: false, for: null, on: null, perMinute: 60, enabled: true,
       start: async () => {
         if (!quick) await new Promise((resolve) => setTimeout(resolve, 400))
         throw new Error('ended')
@@ -207,6 +208,26 @@ describe('running sources', () => {
     stop.abort()
     await loop
     team.close()
+  })
+
+  it('enabled: false keeps a source declared and runs it nowhere', async () => {
+    expect(() => board({ memory: true, sources: { feed: source.custom({ to: { channel: 'ops/feed' }, enabled: 'no', start: () => {} } as never) } })).toThrow(/"enabled" of source "feed" .* is true or false/)
+    let started = 0
+    const team = boardAt({ off: source.custom({ to: { channel: 'ops/feed' }, enabled: false, start: () => void (started += 1) }), on: handed().made() })
+    expect(team.sources.map((each) => [each.name, each.enabled])).toEqual([['off', false], ['on', true]])
+    const lines: string[] = []
+    const host = team.start({ log: (line) => lines.push(line) })
+    await vi.waitFor(() => expect(lines.some((line) => /^started +on/.test(line))).toBe(true), { timeout: 5000 })
+    expect(lines).toContain('disabled  off  enabled: false in the board module')
+    expect(started).toBe(0)
+    expect(await team.backend.leases!.holder('source:off')).toBeNull()
+    host.stop()
+    await host.done
+    team.close()
+  })
+
+  it('pauses before a restart give or take a tenth: hosts that failed together come back apart', () => {
+    expect([jittered(1000, () => 0), jittered(1000, () => 0.5), jittered(1000, () => 0.999999)]).toEqual([900, 1000, 1100])
   })
 
   it('a source pinned to another machine never runs here; pinned to this one, it does', async () => {
@@ -225,7 +246,7 @@ describe('running sources', () => {
     const team = boardAt({})
     await team.post({ channel: 'general', text: 'board exists' })
     const runs: string[] = []
-    const make = (who: string): CheckedSource => ({ name: 'feed', kind: 'custom', channel: 'ops/feed', creates: 'message', ready: false, for: null, on: null, perMinute: 60, start: () => void runs.push(who) })
+    const make = (who: string): CheckedSource => ({ name: 'feed', kind: 'custom', channel: 'ops/feed', creates: 'message', ready: false, for: null, on: null, perMinute: 60, enabled: true, start: () => void runs.push(who) })
     const lease = { ttl: 2000, every: 100, wait: 50 }
     const a = stopFor()
     const b = stopFor()

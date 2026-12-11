@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { Failure } from '../failure.ts'
 import { watcherEnv } from '../watch/command.ts'
+import { jittered } from './rate.ts'
 import type { CheckedExec, SourceApi, SourceItem } from './source.ts'
 
 /**
@@ -279,18 +280,33 @@ export function follow(spec: CheckedExec, api: SourceApi): Promise<void> {
  * What an exec source starts. A followed one runs its command until it ends, and the host starts it again. Any
  * other takes a look, then waits, until it is stopped: a look that fails is said, and the next one comes on time.
  */
-export function execStart(spec: CheckedExec) {
+export function execStart(spec: CheckedExec, random: () => number = Math.random) {
   return async (api: SourceApi): Promise<void> => {
     if (spec.follow) return follow(spec, api)
+    let failures = 0
     while (!api.signal.aborted) {
       // A look that fails says so once an outage, and the first good one after says it works again.
       try {
         if ((await look(spec, api)) !== null) await api.working()
+        failures = 0
       } catch (error) {
         if (api.signal.aborted) break
+        failures += 1
         await api.failing(error)
       }
-      await sleep(spec.every, api.signal)
+      await sleep(lookAfter(spec.every, failures, random), api.signal)
     }
   }
+}
+
+/** The longest a failing source waits between looks, unless its `every` is longer still. */
+export const LOOK_BACKOFF_MAX = 15 * 60_000
+
+/**
+ * How long to wait before the next look: `every`, and after failures in a row, `every` doubled with each, up to 15
+ * minutes or `every` if that is longer, give or take a tenth, so what failed together doesn't all look again at once.
+ */
+export function lookAfter(every: number, failures: number, random: () => number = Math.random): number {
+  if (failures === 0) return every
+  return jittered(Math.min(every * 2 ** failures, Math.max(every, LOOK_BACKOFF_MAX)), random)
 }

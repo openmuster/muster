@@ -3,7 +3,7 @@ import { Failure } from '../failure.ts'
 import type { Board } from '../handle.ts'
 import { holdLease, LEASE_TTL, type Held, type Leases } from '../daemon/lease.ts'
 import type { Caller } from '../model.ts'
-import { rate, type Rate } from './rate.ts'
+import { jittered, rate, type Rate } from './rate.ts'
 import { DROPPED_LABEL, itemKey, itemText, type CheckedSource, type SourceApi } from './source.ts'
 
 /** The longest a source that keeps failing waits before it is started again. */
@@ -123,7 +123,11 @@ export function sourceApi(team: Board, source: CheckedSource, signal: AbortSigna
  * machine. A start that throws is said in the log and started again after a pause that doubles with each failure
  * in a row. Nothing it meets ends this but a stop.
  */
-export async function sourceLoop(team: Board, leases: Leases, source: CheckedSource, stop: AbortSignal, options: { lease?: { ttl?: number; every?: number; wait?: number }; host?: string; steady?: number }, log: (line: string) => void): Promise<void> {
+export async function sourceLoop(team: Board, leases: Leases, source: CheckedSource, stop: AbortSignal, options: { lease?: { ttl?: number; every?: number; wait?: number }; host?: string; steady?: number; random?: () => number }, log: (line: string) => void): Promise<void> {
+  if (!source.enabled) {
+    log(`disabled  ${source.name}  enabled: false in the board module`)
+    return
+  }
   const here = options.host ?? thisHost()
   if (source.on !== null && source.on !== here) {
     log(`elsewhere ${source.name}  runs on ${source.on}, not ${here}`)
@@ -177,7 +181,7 @@ export async function sourceLoop(team: Board, leases: Leases, source: CheckedSou
         // A source that ran a good while and then failed (a followed command that ended) was working: it starts over at the shortest pause.
         if (Date.now() - began >= (options.steady ?? SOURCE_STEADY)) failing = 0
         failing += 1
-        const pause = Math.min(SOURCE_PAUSE_MAX, SOURCE_PAUSE * 2 ** (failing - 1))
+        const pause = jittered(Math.min(SOURCE_PAUSE_MAX, SOURCE_PAUSE * 2 ** (failing - 1)), options.random)
         log(`error     ${source.name}  ${(error as Error).message}  (starts again in ${Math.round(pause / 1000)}s)`)
         run.abort()
         await sleep(pause)
