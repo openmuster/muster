@@ -172,6 +172,7 @@ code { border: var(--hairline) solid var(--line); border-radius: var(--radius-sm
 .error { margin: 0; padding: ${s(2)} ${s(4)}; border-bottom: var(--hairline) solid var(--line); transition: opacity var(--duration) var(--ease-out), transform var(--duration) var(--ease-out); }
 /* What went wrong with a read or a write lies over the top of the list, hung under the header, rather
    than pushing the list down: nothing moves after it is drawn. A click takes it away. */
+.error.page { flex: none; user-select: text; }
 .error.banner { position: absolute; top: 100%; inset-inline: 0; z-index: var(--z-banner); margin-top: var(--hairline); background: var(--bg); user-select: text; }
 @starting-style { .error { opacity: 0; transform: translateY(calc(var(--spacing) * -1)); } }
 .composer { border-top: var(--hairline) dashed var(--line); padding: ${s(2.5)} ${s(4)}; display: flex; flex-direction: column; gap: ${s(1.5)}; }

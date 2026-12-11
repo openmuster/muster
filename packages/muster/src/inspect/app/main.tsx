@@ -635,12 +635,13 @@ function App() {
           {view.kind === 'channel' && (
             <button className="quiet connect-open" aria-label={`connect an agent to #${view.path}`} aria-haspopup="dialog" onClick={(event) => ((connectFrom.current = event.currentTarget), setConnecting(view.path))}><Plug size={ICON} /> connect</button>
           )}
-          {state.error && (
-            <p className="error banner" role="alert" onClick={() => dispatch({ type: 'error', error: null })}>
-              {state.error}
-            </p>
-          )}
         </header>
+        {/* In the page's flow, under the header: laid over what is below it, the tabs' own line showed under it. */}
+        {state.error && (
+          <p className="error page" role="alert" onClick={() => dispatch({ type: 'error', error: null })}>
+            {state.error}
+          </p>
+        )}
         {view.kind === 'tasks' && (
           <>
             <div className="tabs">
