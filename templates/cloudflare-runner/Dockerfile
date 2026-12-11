@@ -2,8 +2,8 @@
 # when the image is built: a run's container has no internet. The one thing a run installs is the
 # repository's dependencies, while the Worker lets it read the npm registry and nothing else.
 # Named by its digest, so the image is built on what was looked at. `docker buildx imagetools inspect
-# node:24-trixie-slim` says the current one.
-FROM node:24-trixie-slim@sha256:4d00acb4bcc42c454c4eb801526f7ad7f772ea3bd4fd168c5cc2e384abcbb9d4
+# node:26-trixie-slim` says the current one.
+FROM node:26-trixie-slim@sha256:0266f6c9d930c7e62881a56f737231ea23fc02b0e96703da0784a09032f71389
 
 RUN apt-get update \
  && apt-get install -y --no-install-recommends git ca-certificates \
@@ -18,7 +18,8 @@ RUN npm install --global "@openmuster/muster@${MUSTER_VERSION}"
 
 # A `pnpm` that fetches the version a repository pins (the latest without one) while the registry is
 # open for its install, and keeps it, so the agent can still run it once the registry is closed. npm is Node's own; yarn comes through corepack or npx.
-RUN corepack enable pnpm
+# Node 25 and later ship without corepack, so it is installed from npm, by its exact version.
+RUN npm install --global corepack@0.37.0 && corepack enable pnpm
 
 # The agent you run, at a version you chose: `npm view @anthropic-ai/claude-code version` says the
 # current one. Add or swap for yours (for Codex: @openai/codex).
