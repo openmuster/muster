@@ -139,6 +139,8 @@ export type CheckedSource = {
   on: string | null
   perMinute: number
   enabled: boolean
+  /** An exec source's command, how often, and what it is passed: for `mu doctor` and `mu sources` to read. */
+  exec?: { run: readonly string[]; follow: boolean; every: number; env: readonly string[] }
   start: CustomSourceOptions['start']
 }
 
@@ -199,8 +201,12 @@ export function checkSources(sources: unknown, taken: ReadonlySet<string>): Chec
     if (given === null || typeof given !== 'object') throw fail(`Source "${name}" in ${SOURCES_CODE} has no options.`)
     for (const key of Object.keys(given)) if (!takes.has(key)) throw fail(`Source "${name}" in ${SOURCES_CODE} has "${key}", which it doesn't take. It takes ${[...takes].join(', ')}.`)
     let start: CustomSourceOptions['start']
-    if (kind === 'exec') start = execStart(checkExec(name, given, fail))
-    else {
+    let exec: CheckedSource['exec']
+    if (kind === 'exec') {
+      const spec = checkExec(name, given, fail)
+      start = execStart(spec)
+      exec = Object.freeze({ run: spec.run, follow: spec.follow, every: spec.every, env: spec.env })
+    } else {
       if (typeof given.start !== 'function') throw fail(`Source "${name}" in ${SOURCES_CODE} needs "start": a function of the api, which calls api.emit for each thing it sees.`)
       start = given.start as CustomSourceOptions['start']
     }
@@ -230,7 +236,7 @@ export function checkSources(sources: unknown, taken: ReadonlySet<string>): Chec
         throw fail(`"for" of source "${name}" in ${SOURCES_CODE} isn't a profile name: lowercase letters, numbers, ".", "_" and "-".`)
       }
     }
-    return { name, kind, channel, creates, ready: to.ready === true, for: assignee, on: typeof given.on === 'string' ? given.on.trim() : null, perMinute, enabled: given.enabled !== false, start }
+    return { name, kind, channel, creates, ready: to.ready === true, for: assignee, on: typeof given.on === 'string' ? given.on.trim() : null, perMinute, enabled: given.enabled !== false, ...(exec ? { exec } : {}), start }
   })
 }
 

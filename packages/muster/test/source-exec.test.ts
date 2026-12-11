@@ -57,7 +57,7 @@ describe('source.exec in the board module', () => {
     bad({ start: () => {} }, /has "start", which it doesn't take/)
     expect(() => board({ memory: true, sources: { feed: { [Symbol.for('muster.source')]: true, kind: 'rss', options: {} } as never } })).toThrow(/kind "rss", which this muster doesn't run/)
     const team = board({ memory: true, sources: { feed: source.exec({ to: { channel: 'ops/feed' }, run: ['gh', 'release', 'list'], every: '5m' }) } })
-    expect(team.sources).toEqual([{ name: 'feed', kind: 'exec', channel: 'ops/feed', creates: 'message', ready: false, for: null, on: null, perMinute: 60, enabled: true }])
+    expect(team.sources).toEqual([{ name: 'feed', kind: 'exec', channel: 'ops/feed', creates: 'message', ready: false, for: null, on: null, perMinute: 60, enabled: true, exec: { run: ['gh', 'release', 'list'], follow: false, every: 300_000, env: [] } }])
   })
 })
 
