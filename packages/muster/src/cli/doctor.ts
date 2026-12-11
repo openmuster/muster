@@ -3,7 +3,7 @@
 // makes it its owner's alone. A secret is said by the name of its variable, never by its value.
 import { existsSync, readdirSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { delimiter, join } from 'node:path'
+import { delimiter, isAbsolute, join } from 'node:path'
 import * as guard from '../daemon/guard.ts'
 import { managerFor, services } from '../daemon/service.ts'
 import { leftover } from '../config/retired.ts'
@@ -423,6 +423,46 @@ const inbound: Check = async (context) => {
   return ok('inbound', `${found.module.path}: ${hooks.map((hook) => `${hook.name} (${hook.channel})`).join(', ')}, every secret set`)
 }
 
+/**
+ * The module's event sources: an exec source whose program isn't found or whose `env` names aren't set here, which
+ * the daemon would start and find failing, and any source the board says is failing now. Only names are read.
+ */
+const sources: Check = async (context) => {
+  const found = await context.found()
+  if ('error' in found) return ok('sources', 'not checked: the board module did not load, and the sync check says why')
+  if (found.module === null) return ok('sources', 'no board module: no event sources')
+  if ('elsewhere' in found) return ok('sources', `${found.module.path} runs with its project's own muster: run that install's mu doctor`)
+  const declared = found.team.sources.filter((source) => source.enabled)
+  if (!found.team.sources.length) return ok('sources', `${found.module.path} declares no event sources`)
+  const wrong: string[] = []
+  const fixes: string[] = []
+  for (const source of declared) {
+    if (!source.exec) continue
+    const program = source.exec.run[0]!
+    const here = isAbsolute(program) ? (existsSync(program) ? program : null) : program.includes('/') || program.includes('\\') ? program : onPath(program, context.env)
+    if (here === null) {
+      wrong.push(`source ${source.name} runs ${program}, which isn't ${isAbsolute(program) ? 'there' : 'on PATH here'}`)
+      fixes.push(`install ${program}, or give its full path in run`)
+    }
+    const unset = source.exec.env.filter((name) => !context.env[name])
+    if (unset.length) {
+      wrong.push(`source ${source.name} passes ${unset.join(', ')}, not set here`)
+      fixes.push(`export ${unset.map((name) => `${name}=<value>`).join(' ')} where the daemon runs`)
+    }
+  }
+  // What the board says is failing now, from whichever host found it: by its code, the words are in mu sources.
+  for (const source of declared) {
+    const health = existsSync(found.team.backend.where) ? await found.team.backend.sourceState?.health(source.name) : null
+    if (health) {
+      wrong.push(`source ${source.name} is failing since ${health.since} (${health.looks} in a row): ${health.error}`)
+      fixes.push('mu sources shows why')
+    }
+  }
+  if (wrong.length) return problem('sources', wrong.join('; '), [...new Set(fixes)].join('; '))
+  const off = found.team.sources.length - declared.length
+  return ok('sources', `${found.module.path}: ${declared.map((source) => `${source.name} (${source.kind} → ${source.channel})`).join(', ') || 'none enabled'}${off ? `, ${off} disabled` : ''}`)
+}
+
 const cloud: Check = (context) => {
   const env = context.env
   const set = (name: string) => Boolean(env[name])
@@ -517,7 +557,7 @@ const cursors: Check = async (context) => {
   )
 }
 
-export const CHECKS: Check[] = [node, board, keys, claims, profile, serve, agents, sandbox, daemon, watchers, hops, sync, inbound, cloud, cursors]
+export const CHECKS: Check[] = [node, board, keys, claims, profile, serve, agents, sandbox, daemon, watchers, hops, sync, inbound, sources, cloud, cursors]
 
 /** Runs every check. A check that throws is a problem it found, said as one. */
 export async function doctor(context: Context): Promise<{ checks: Result[] }> {

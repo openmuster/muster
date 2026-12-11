@@ -80,6 +80,7 @@ You run several agents when there is more than one thing to do:
 - [Outgoing webhooks](./01-concepts/15-outgoing-webhooks.md)
 - [Workflows](./01-concepts/16-workflows.md)
 - [The board module and hosts](./01-concepts/17-board-module.md)
+- [Event sources](./01-concepts/18-event-sources.md)
 
 ## Guides
 

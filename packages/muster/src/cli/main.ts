@@ -22,6 +22,7 @@ import { accessCommands, connectCommands } from './access.ts'
 import { adminCommands, boardCommands, demoCommands, syncCommands } from './board-commands.ts'
 import { listenCommands, messageCommands } from './messages.ts'
 import { counted, daemonCommands, guardOf, serviceOf } from './daemon-command.ts'
+import { sourcesCommands } from './sources-command.ts'
 import { sayModuleFailed, serveCommands } from './serve.ts'
 
 const commands: Record<string, Command> = joined(accessCommands, messageCommands, boardCommands, {
@@ -124,7 +125,7 @@ const commands: Record<string, Command> = joined(accessCommands, messageCommands
       }
     },
   },
-}, demoCommands, connectCommands, serveCommands(main), daemonCommands, {
+}, demoCommands, connectCommands, serveCommands(main), daemonCommands, sourcesCommands, {
   tasks: {
     spec: {
       value: ['state', 'limit', 'for', 'lease', 'ready', 'wait', 'result', 'kind', 'file', 'idempotency-key', 'by', 'hold', 'reason', 'channel', 'verify', 'judge', 'verify-attempts', 'verify-timeout', 'vouch', 'while-alive'],
