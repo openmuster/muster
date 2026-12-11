@@ -243,6 +243,7 @@ export function file(options: FileOptions = {}): Backend {
       health: async (name) => sourceState.health(ctx(), name),
       failing: async (where, error, message) => sourceState.failing(ctx(), where, error, message),
       working: async (where) => sourceState.working(ctx(), where),
+      dropped: async (where, count, why) => sourceState.dropped(ctx(), where, count, why),
     },
     deliveries: {
       read: async (request) => deliveries.read(ctx(), request),

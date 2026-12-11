@@ -253,7 +253,9 @@ A channel is a path: segments of `[a-z0-9][a-z0-9_.-]*` joined by `/`, at most
 - An event source's health is two events in its channel, by `source:<name>`,
   on no thread: `source.failing { source, error, since }` on the first
   failure in a row, with a short code and never the failure's words, and
-  `source.recovered { source, looks, since, down }` once it works again. The
+  `source.recovered { source, looks, since, down }` once it works again.
+  Items dropped over `perMinute` are `source.dropped { source, count, why }`,
+  at most one a minute, summed, and said once more when the source stops. The
   state between them is a row in the board's file, read and written in the
   same transaction as the event, so a restart or a second host doesn't say
   an outage twice.

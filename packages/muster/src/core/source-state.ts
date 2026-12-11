@@ -69,6 +69,15 @@ export function failing(c: Context, where: Where, error: string, message: string
   })
 }
 
+/** Says that a source dropped `count` items over its `perMinute`, in its channel: the host writes at most one a minute. */
+export function dropped(c: Context, where: Where, count: number, why: 'rate'): void {
+  const at = c.now().toISOString()
+  c.db.write(() => {
+    channelOf(c, where, at)
+    append(c.db, { type: 'source.dropped', by: { principal: `source:${where.name}`, profile: null }, channel: where.channel, data: { source: where.name, count, why } }, at)
+  })
+}
+
 /** Notes that a source works: when it was failing, writes `source.recovered`, with how many failures and for how long. */
 export function working(c: Context, where: Where): boolean {
   if (!healthRow(c, where.name)) return false

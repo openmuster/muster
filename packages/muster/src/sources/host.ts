@@ -66,7 +66,6 @@ export function failureCode(error: unknown): string {
 
 /** What a source's `start` is given: writes and a cursor, both refused once `signal` is aborted, and a log line with its name. */
 export function sourceApi(team: Board, source: CheckedSource, signal: AbortSignal, log: (line: string) => void, limit: Rate = rate(source.perMinute)): SourceApi {
-  let full = false
   const state = () => {
     if (!team.backend.sourceState) throw new Failure('invalid_source', `Source "${source.name}" keeps its cursor in the board's file, and this board is at a URL.`)
     return team.backend.sourceState
@@ -82,17 +81,20 @@ export function sourceApi(team: Board, source: CheckedSource, signal: AbortSigna
       itemText(source.name, item)
       const slot = limit.take()
       if (slot === null) {
-        if (!full) log(`${'dropped'.padEnd(9)} ${source.name}  over ${source.perMinute} a minute: what it emits is dropped until the minute is up`)
-        full = true
+        if (limit.logNow()) log(`${'dropped'.padEnd(9)} ${source.name}  over ${source.perMinute} a minute: what it emits is dropped until there is room`)
         return { id: null }
       }
-      full = false
+      let written: { id: number }
       try {
-        return await write(team, source, item, slot.dropped)
+        written = await write(team, source, item, slot.dropped)
       } catch (error) {
         slot.undo()
         throw error
       }
+      // The drops it carried are said on the board as well, at most once a minute, summed.
+      const said = limit.report(slot.dropped)
+      if (said !== null) await state().dropped(where, said, 'rate').catch((error) => log(`error     ${source.name}  while saying what it dropped: ${(error as Error).message}`))
+      return written
     },
     log: (line) => log(`${'source'.padEnd(9)} ${source.name}  ${line}`),
     cursor: {
@@ -190,6 +192,9 @@ export async function sourceLoop(team: Board, leases: Leases, source: CheckedSou
       if (held.lost()) log(`lost      ${source.name}  another host runs it now`)
     } finally {
       stop.removeEventListener('abort', end)
+      // Drops not yet said are said before the lease goes: another host starts with none to say.
+      const owed = limit.flush()
+      if (owed > 0) await team.backend.sourceState?.dropped({ name: source.name, channel: source.channel }, owed, 'rate').catch(() => {})
       await held.release()
     }
   }
