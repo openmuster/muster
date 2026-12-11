@@ -6,6 +6,7 @@ import { basename } from 'node:path'
 import type { Filter } from '../core/reads.ts'
 import { bounded } from '../backend/http.ts'
 import { Failure, misuse } from '../failure.ts'
+import { fileType } from '../model.ts'
 import { FAILING_PAUSE } from '../daemon/daemon.ts'
 import { FillRefused, fillResults } from '../daemon/steps.ts'
 import type { Board } from '../handle.ts'
@@ -48,7 +49,6 @@ export function textOf(parsed: Parsed, at: number, io: Io): string {
   return text === '-' ? io.stdin() : text
 }
 
-const TYPES: Record<string, string> = { txt: 'text/plain', md: 'text/markdown', json: 'application/json', log: 'text/plain', png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', pdf: 'application/pdf', html: 'text/html', csv: 'text/csv', zip: 'application/zip', gz: 'application/gzip' }
 const FILE_MAX = 25 * 1024 * 1024
 
 /** Stores the files a message carries, through the board, and returns their records. */
@@ -65,7 +65,7 @@ export async function attach(run: Run, paths: string[]) {
     }
     const name = basename(path)
     if (size > FILE_MAX) throw new Failure('file_too_large', `${name} is over 25 MB.`, { hint: 'Compress it, or link to it.' })
-    attachments.push(await run.team.filePut({ name, type: TYPES[name.split('.').pop()!.toLowerCase()] ?? 'application/octet-stream', data: readFileSync(path).toString('base64') }))
+    attachments.push(await run.team.filePut({ name, type: fileType(name), data: readFileSync(path).toString('base64') }))
   }
   return { attachments }
 }

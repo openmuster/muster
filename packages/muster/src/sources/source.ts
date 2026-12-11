@@ -1,8 +1,12 @@
 import { createHash } from 'node:crypto'
+import { homedir } from 'node:os'
+import { isAbsolute, join, normalize } from 'node:path'
+import { FILE_MAX } from '../core/files.ts'
 import { Failure } from '../failure.ts'
-import { channelPath, labelKey, labelValue, LIMITS, messageText, profileName } from '../model.ts'
+import { channelPath, fileNameProblem, labelKey, labelValue, LIMITS, messageText, profileName } from '../model.ts'
 import { calendarStart } from './calendar.ts'
 import { execStart } from './exec.ts'
+import { folderStart, globProblem } from './folder.ts'
 import { HEADER_REF, pageStart, shownUrl } from './page.ts'
 import { rssStart } from './rss.ts'
 import { checkStream, declaredStream, streamStart, type StreamSourceOptions } from './stream.ts'
@@ -28,6 +32,13 @@ export type SourceItem = {
   body?: string
   /** Labels it carries, besides `source`, which the board sets to the source's name. */
   labels?: Record<string, string>
+  /**
+   * A file it carries, put on the board with it, so whoever reads the item can read the file from any machine: its
+   * name (no path, not starting with a dot), its bytes, up to the board's 25 MB for one file, and its type, else
+   * read from the name. A file that can't be put on the board is a failure with the code `attach`, and nothing is
+   * written: the item can be emitted again. A source stores at most 100 MB of files a day.
+   */
+  file?: { name: string; data: Uint8Array; type?: string }
 }
 
 /** What a source's `start` is given. */
@@ -201,10 +212,38 @@ export type CalendarSourceOptions = {
   timeout?: number | string
 }
 
+/** What `source.folder()` takes. */
+export type FolderSourceOptions = {
+  to: SourceTo
+  /** The most items it writes in any minute, 1 to 10,000. Default 60. A file dropped over it is seen, and not written later. */
+  perMinute?: number
+  /** False keeps it declared and runs it nowhere. Default true. */
+  enabled?: boolean
+  /** The machine it runs on, by host name, as for `source.custom()`. A folder is on one machine: say which. */
+  on?: string
+  /** The folder: an absolute path, or one from the home folder, `'~/Downloads'`. */
+  dir: string
+  /**
+   * Which files count, as globs: `'*.pdf'`, `['invoices/**', '*.csv']`. `*` and `?` stay within a folder's name, `**`
+   * crosses folders. A glob with no `/` is matched against the file's name, at any depth. Default every file.
+   */
+  mask?: string | string[]
+  /** Files and folders to leave out, as globs, besides those always left out: dotfiles, `.part`, `.crdownload`, `.tmp` and `~$` files. */
+  ignore?: string | string[]
+  /** Look in the folders inside it too. Default false. */
+  recursive?: boolean
+  /** How long a file's size and time must stay the same before it is written: milliseconds, or `'2s'`, up to an hour. 0 writes it at once. Default 2 seconds. */
+  settle?: number | string
+  /** Put the file on the board with its item, so an agent on another machine can read it. Default false. */
+  attach?: boolean
+  /** How often the whole folder is looked at, whatever the system says changed: milliseconds, or `'30s'`, `'5m'`, at least a second. Default a minute. */
+  every?: number | string
+}
+
 const BUILT = Symbol.for('muster.source')
 
 /** A source as a builder made it: what the board module's `sources` takes. */
-export type Source = { readonly [BUILT]: true; readonly kind: string; readonly options: CustomSourceOptions | ExecSourceOptions | PageSourceOptions | RssSourceOptions | CalendarSourceOptions | StreamSourceOptions }
+export type Source = { readonly [BUILT]: true; readonly kind: string; readonly options: CustomSourceOptions | ExecSourceOptions | PageSourceOptions | RssSourceOptions | CalendarSourceOptions | StreamSourceOptions | FolderSourceOptions }
 
 /** A source as `board()` checked it. */
 export type CheckedSource = {
@@ -227,6 +266,8 @@ export type CheckedSource = {
   calendar?: { url: string; every: number; env: readonly string[] }
   /** A stream source's URL (its origin and path only) and the names its headers read: never the headers themselves. */
   stream?: { url: string; env: readonly string[] }
+  /** A folder source's folder, as a full path, and how often it is looked at in full. */
+  folder?: { dir: string; every: number }
   start: CustomSourceOptions['start']
 }
 
@@ -271,6 +312,13 @@ export const source = {
    * `Last-Event-ID` set to the last ID it gave.
    */
   stream: (options: StreamSourceOptions): Source => ({ [BUILT]: true, kind: 'stream', options }),
+  /**
+   * A folder on this machine: each file that appears in it or changes is an item, written once its size and time
+   * have stayed the same for `settle`, its title the file's path in the folder. Its key is that path with the size
+   * and time, so a file changed is written again and one left alone never is. Its first look is the baseline and
+   * writes nothing. Temporary files are left out, and a link is never followed.
+   */
+  folder: (options: FolderSourceOptions): Source => ({ [BUILT]: true, kind: 'folder', options }),
 }
 
 /** Where a module's sources are, as their errors say. */
@@ -278,7 +326,7 @@ export const SOURCES_CODE = 'board({ sources })'
 // No "." in a name: it is the last part of the principal `source:<name>`, a lease's name and a label's value.
 const NAME = /^[a-z0-9][a-z0-9_-]{0,63}$/
 const TO_KEYS = new Set(['channel', 'creates', 'ready', 'for'])
-const OPTION_KEYS: Record<string, Set<string>> = { custom: new Set(['to', 'on', 'perMinute', 'enabled', 'start']), exec: new Set(['to', 'on', 'perMinute', 'enabled', 'run', 'every', 'follow', 'timeout', 'env']), page: new Set(['to', 'on', 'perMinute', 'enabled', 'url', 'every', 'path', 'match', 'headers', 'env', 'timeout']), rss: new Set(['to', 'on', 'perMinute', 'enabled', 'url', 'every', 'headers', 'env', 'timeout']), calendar: new Set(['to', 'on', 'perMinute', 'enabled', 'url', 'every', 'headers', 'env', 'timeout']), stream: new Set(['to', 'on', 'perMinute', 'enabled', 'url', 'headers', 'env', 'path', 'key', 'title']) }
+const OPTION_KEYS: Record<string, Set<string>> = { custom: new Set(['to', 'on', 'perMinute', 'enabled', 'start']), exec: new Set(['to', 'on', 'perMinute', 'enabled', 'run', 'every', 'follow', 'timeout', 'env']), page: new Set(['to', 'on', 'perMinute', 'enabled', 'url', 'every', 'path', 'match', 'headers', 'env', 'timeout']), rss: new Set(['to', 'on', 'perMinute', 'enabled', 'url', 'every', 'headers', 'env', 'timeout']), calendar: new Set(['to', 'on', 'perMinute', 'enabled', 'url', 'every', 'headers', 'env', 'timeout']), stream: new Set(['to', 'on', 'perMinute', 'enabled', 'url', 'headers', 'env', 'path', 'key', 'title']), folder: new Set(['to', 'on', 'perMinute', 'enabled', 'dir', 'mask', 'ignore', 'recursive', 'settle', 'attach', 'every']) }
 /** The shortest wait between two looks a source may ask for. */
 export const EVERY_MIN = 1000
 /** How long an exec source's run may take, unless it says. */
@@ -299,6 +347,12 @@ export const RSS_EVERY = 15 * 60_000
 export const RSS_TIMEOUT = 30_000
 /** How often a calendar source looks, unless it says. */
 const CALENDAR_EVERY = 15 * 60_000
+/** How often a folder source looks at its whole folder, unless it says. */
+export const FOLDER_EVERY = 60_000
+/** How long a file must stay the same before a folder source writes it, unless it says. */
+export const FOLDER_SETTLE = 2000
+/** The longest a folder source may wait for a file to settle. */
+const SETTLE_MAX = 3_600_000
 
 /** Milliseconds, from a number of them or from `'30s'`, `'5m'`, `'1h'`, `'1d'`; null for anything else. */
 export function millis(value: unknown): number | null {
@@ -337,6 +391,7 @@ export function checkSources(sources: unknown, taken: ReadonlySet<string>): Chec
     let rss: CheckedSource['rss']
     let calendar: CheckedSource['calendar']
     let stream: CheckedSource['stream']
+    let folder: CheckedSource['folder']
     if (kind === 'exec') {
       const spec = checkExec(name, given, fail)
       start = execStart(spec)
@@ -358,6 +413,10 @@ export function checkSources(sources: unknown, taken: ReadonlySet<string>): Chec
       const spec = checkStream(name, given, fail, SOURCES_CODE)
       start = streamStart(spec)
       stream = declaredStream(spec)
+    } else if (kind === 'folder') {
+      const spec = checkFolder(name, given, fail)
+      start = folderStart(spec)
+      folder = Object.freeze({ dir: spec.dir, every: spec.every })
     } else {
       if (typeof given.start !== 'function') throw fail(`Source "${name}" in ${SOURCES_CODE} needs "start": a function of the api, which calls api.emit for each thing it sees.`)
       start = given.start as CustomSourceOptions['start']
@@ -388,7 +447,7 @@ export function checkSources(sources: unknown, taken: ReadonlySet<string>): Chec
         throw fail(`"for" of source "${name}" in ${SOURCES_CODE} isn't a profile name: lowercase letters, numbers, ".", "_" and "-".`)
       }
     }
-    return { name, kind, channel, creates, ready: to.ready === true, for: assignee, on: typeof given.on === 'string' ? given.on.trim() : null, perMinute, enabled: given.enabled !== false, ...(exec ? { exec } : {}), ...(page ? { page } : {}), ...(rss ? { rss } : {}), ...(calendar ? { calendar } : {}), ...(stream ? { stream } : {}), start }
+    return { name, kind, channel, creates, ready: to.ready === true, for: assignee, on: typeof given.on === 'string' ? given.on.trim() : null, perMinute, enabled: given.enabled !== false, ...(exec ? { exec } : {}), ...(page ? { page } : {}), ...(rss ? { rss } : {}), ...(calendar ? { calendar } : {}), ...(stream ? { stream } : {}), ...(folder ? { folder } : {}), start }
   })
 }
 
@@ -492,6 +551,53 @@ function checkRss(name: string, given: Record<string, unknown>, fail: (why: stri
 export type CheckedCalendar = CheckedRss
 
 const checkCalendar = (name: string, given: Record<string, unknown>, fail: (why: string) => Failure): CheckedCalendar => checkRss(name, given, fail, true)
+/** A folder source's options, checked: the folder as a full path, which files count, and how long it waits. */
+export type CheckedFolder = { name: string; dir: string; mask: readonly string[]; ignore: readonly string[]; recursive: boolean; settle: number; attach: boolean; every: number }
+
+function checkFolder(name: string, given: Record<string, unknown>, fail: (why: string) => Failure): CheckedFolder {
+  const what = `of source "${name}" in ${SOURCES_CODE}`
+  const raw = given.dir
+  if (typeof raw !== 'string' || raw.trim() === '' || raw.includes('\0')) throw fail(`"dir" ${what} is the folder to watch: an absolute path, or one from the home folder, '~/Downloads'.`)
+  const home = raw === '~' || raw.startsWith('~/')
+  if (!home && !isAbsolute(raw)) throw fail(`"dir" ${what} is "${raw}", which isn't a full path: the daemon may run from anywhere. Write it from / or from ~/.`)
+  // The folder as the source looks at it: no trailing separator, so a cursor made for '~/Scans/' is one for '~/Scans'.
+  const dir = normalize(home ? join(homedir(), raw.slice(1)) : raw).replace(/(.)[\\/]+$/, '$1')
+  const globs = (key: 'mask' | 'ignore'): string[] => {
+    const value = given[key]
+    if (value === undefined) return []
+    const list = typeof value === 'string' ? [value] : value
+    if (!Array.isArray(list) || list.length === 0) throw fail(`"${key}" ${what} is a glob, or a list of them: '*.pdf', ['invoices/**', '*.csv'].`)
+    for (const glob of list) {
+      const problem = typeof glob === 'string' ? globProblem(glob) : 'it is not text'
+      if (problem) throw fail(`${JSON.stringify(glob)} in "${key}" ${what} isn't a glob it takes: ${problem}.`)
+    }
+    return list as string[]
+  }
+  const mask = globs('mask')
+  const ignore = globs('ignore')
+  for (const key of ['recursive', 'attach'] as const) if (given[key] !== undefined && typeof given[key] !== 'boolean') throw fail(`"${key}" ${what} is true or false.`)
+  const settle = given.settle === undefined ? FOLDER_SETTLE : given.settle === 0 ? 0 : millis(given.settle)
+  if (settle === null || settle > SETTLE_MAX) throw fail(`"settle" ${what} is how long a file must stay the same before it is written: '2s', '1m', or milliseconds, from 0 to an hour.`)
+  const every = given.every === undefined ? FOLDER_EVERY : millis(given.every)
+  if (every === null || every < EVERY_MIN || every > PAGE_EVERY_MAX) throw fail(`"every" ${what} is how often the whole folder is looked at: '30s', '5m', '1h', or milliseconds, from a second to 7 days.`)
+  return { name, dir, mask: Object.freeze(mask), ignore: Object.freeze(ignore), recursive: given.recursive === true, settle, attach: given.attach === true, every }
+}
+
+/** The file an item carries, checked, or null when it carries none. A bad one is the source code's mistake. */
+export function itemFile(name: string, item: SourceItem): { name: string; data: Uint8Array; type?: string } | null {
+  const file = (item as { file?: unknown }).file
+  if (file === undefined) return null
+  const fail = (why: string) => new Failure('invalid_item', `Source "${name}" emitted an item whose file ${why}`, { exit: 2 })
+  if (file === null || typeof file !== 'object' || Array.isArray(file)) throw fail('is not { name, data, type? }.')
+  const { name: called, data, type } = file as Record<string, unknown>
+  if (typeof called !== 'string') throw fail('has no name.')
+  const problem = fileNameProblem(called)
+  if (problem) throw fail(`the board won't take: ${problem}`)
+  if (!(data instanceof Uint8Array)) throw fail('has no bytes: data is a Uint8Array, such as a Buffer.')
+  if (data.byteLength > FILE_MAX) throw fail(`is ${data.byteLength} bytes: the board takes at most 25 MB in one file.`)
+  if (type !== undefined && (typeof type !== 'string' || type === '')) throw fail('has a type that is not text.')
+  return { name: called, data, ...(type === undefined ? {} : { type }) }
+}
 
 /** The idempotency key an item's key becomes: the source's name, and the key hashed, so a key of any length or shape is one key. */
 export const itemKey = (name: string, key: string) => `source:${name}:${createHash('sha256').update(key).digest('hex')}`

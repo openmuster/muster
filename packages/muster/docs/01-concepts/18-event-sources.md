@@ -347,12 +347,79 @@ of a header is written to the board. An SSE connection follows redirects
 within the URL's own origin only; a WebSocket handshake follows none. A
 user name and password in `url` are refused. `mu sources` shows the URL's
 origin and path, never its query.
+## Folders: `source.folder`
+
+`source.folder({ dir, to })` writes one item for each file that appears in a
+folder on this machine, or changes there. `dir` is a full path, or one from
+the home folder such as `'~/Scans'`. Each item is a file:
+
+- Its title is the file's path in the folder: `invoices/2026-03.pdf`.
+- Its body says how big it is, and whether it is new or changed.
+- Its key is the path with the size and the time it was last changed, so a
+  file changed is written again and a file left alone never is.
+
+```ts board.ts
+import { board, source } from '@openmuster/muster'
+
+export default board({
+  sources: {
+    scans: source.folder({
+      dir: '~/Scans',
+      mask: '*.pdf',
+      attach: true,
+      on: 'office-mac',
+      to: { channel: 'ops/scans', creates: 'task', for: 'clerk' },
+    }),
+  },
+})
+```
+
+The first look is the baseline: the files there then are seen, and nothing
+is written. After that, a file waits until its size and time have stayed
+the same for `settle` (default 2 seconds) before it is written, so a
+download or a scanner still writing waits until it is done. A file that is
+removed is forgotten: put back, it is new again.
+
+The whole folder is looked at every minute, or as often as `every` says,
+and that look decides what is new. The system's word that something in the
+folder changed (`fs.watch`, which macOS, Linux and Windows each report
+differently) only brings the next look forward. A change the system never
+reports, or one made while nothing ran, is found by the next full look.
+
+Some files are always left out: dotfiles and dot-folders such as
+`.DS_Store`, partial downloads (`.part`, `.crdownload`), `.tmp` files and
+Office lock files (`~$`). `recursive: true` looks in the folders inside it
+too. `mask` and `ignore` each take a glob or a list of them, added to what
+is always left out: `*` and `?` match within one name, and `**` crosses
+folders. A glob with no `/`, such as `'*.pdf'`, matches a file's name at any
+depth. A change to `dir`, `mask`, `ignore` or `recursive` takes a new
+baseline.
+
+A link is never followed, to a file or a folder, so nothing outside `dir`
+is read. Before a file is attached, the file opened must be the very one
+the look found, and still inside `dir` once links are resolved: a file or
+folder swapped for a link in between is written without the file, and the
+look fails with `attach`.
+
+`attach: true` puts the file on the board with its item, so an agent on
+another machine can read it with `mu download <id>`. A file over the
+board's 25 MB for one file is written without it, and its body says so. A
+source stores at most 100 MB of files a day.
+
+A look fails with `dir` when the folder isn't there or can't be read,
+`size` past 10,000 files, and `attach` when a file can't be read or the
+board won't store it. A file that fails to attach is tried again at the
+next look, and the files after it are written meanwhile. Looks that keep failing
+wait longer between them, as an exec source's do. Put `on` on a folder
+source when other machines run the same module: the folder is on one
+machine.
 
 ## Your own: `source.custom`
 
 `source.custom({ to, start })` runs your code. `start(api)` sets up whatever
-it watches and calls `api.emit({ key, title, body?, labels? })` for each
-thing it sees. It runs until `api.signal` aborts, and may return a function
+it watches and calls `api.emit({ key, title, body?, labels?, file? })` for
+each thing it sees. `file: { name, data, type? }` puts a file on the board
+with the item, up to 25 MB. It runs until `api.signal` aborts, and may return a function
 that is called when it stops. `api.cursor.get()` and `api.cursor.set(value)`
 keep where it has got to on the board, up to 1 MiB of JSON.
 
@@ -382,4 +449,5 @@ writes `source.recovered`. The failure's own words go to the host's log and to
 `mu sources`, never into the board's log. A watcher tailing the channel gets
 all three; see the [events reference](../04-reference/04-events.md).
 `mu doctor` names a source that is failing, a program that isn't on `PATH`,
-and a name in a source's `env` that isn't set.
+a name in a source's `env` that isn't set, and a folder source's `dir` that
+isn't a folder on the machine that runs it.
