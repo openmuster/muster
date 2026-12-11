@@ -654,6 +654,26 @@ create table if not exists source_health (
 ) without rowid;
 `),
   },
+  {
+    version: 25,
+    up: (raw) =>
+      raw.exec(`
+-- The event sources and inbound webhooks the board module declares, as the last host that loaded it said: only where
+-- each writes and what it makes there, never its command, URL, folder or secrets. Replaced whole each time a host
+-- starts on the module, so the inspector can list them without the module. Bookkeeping: not in the log.
+create table if not exists source_declared (
+  name text primary key,
+  kind text not null,
+  channel text not null,
+  creates text not null,
+  ready integer not null,
+  assignee text,
+  enabled integer not null,
+  auth text,
+  at integer not null
+) without rowid;
+`),
+  },
 ]
 
 /** The version of the tables this muster uses: the last step's. A file with a newer one is refused. */

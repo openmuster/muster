@@ -1,6 +1,7 @@
 import { misuse } from '../failure.ts'
 import { append } from '../store/log.ts'
-import type { Context } from './context.ts'
+import { allowed, type Context } from './context.ts'
+import type { Caller } from '../model.ts'
 
 /**
  * Where each event source has got to, by its name: what its last good look saw, as the source keeps it (JSON), so
@@ -89,4 +90,56 @@ export function working(c: Context, where: Where): boolean {
     append(c.db, { type: 'source.recovered', by: { principal: `source:${where.name}`, profile: null }, channel: where.channel, data: { source: where.name, looks: was.looks, since: new Date(was.since).toISOString(), down: now.getTime() - was.since } }, now.toISOString())
     return true
   })
+}
+
+/** A source or inbound webhook as a host declares it to the board: where it writes and what it makes, nothing else. */
+export type Declared = { name: string; kind: string; channel: string; creates: 'message' | 'task'; ready: boolean; for: string | null; enabled: boolean; auth: 'signature' | 'bearer' | null }
+
+/** A declared source as `sourceList` gives it: whether a host runs it now, and how it is failing, by its code alone. */
+export type Listed = Declared & { running: boolean; failing: { since: string; looks: number; error: string } | null }
+
+type DeclaredRow = { name: string; kind: string; channel: string; creates: string; ready: number; assignee: string | null; enabled: number; auth: string | null }
+
+const declaredOf = (row: DeclaredRow): Declared => ({ name: row.name, kind: row.kind, channel: row.channel, creates: row.creates as Declared['creates'], ready: row.ready === 1, for: row.assignee, enabled: row.enabled === 1, auth: row.auth as Declared['auth'] })
+
+/**
+ * Replaces the declared sources with the ones a host's module has: what a host starting on the module says. Nothing
+ * is written when they are the same. True when they changed.
+ */
+export function declare(c: Context, sources: readonly Declared[]): boolean {
+  const wanted = [...sources].sort((a, b) => (a.name < b.name ? -1 : 1))
+  return c.db.write(() => {
+    const had = (c.db.raw.prepare('select name, kind, channel, creates, ready, assignee, enabled, auth from source_declared order by name').all() as DeclaredRow[]).map(declaredOf)
+    if (JSON.stringify(had) === JSON.stringify(wanted.map((each) => declaredOf(rowOf(each))))) return false
+    c.db.raw.prepare('delete from source_declared').run()
+    const insert = c.db.raw.prepare('insert into source_declared (name, kind, channel, creates, ready, assignee, enabled, auth, at) values (?, ?, ?, ?, ?, ?, ?, ?, ?)')
+    const at = c.now().getTime()
+    for (const each of wanted) {
+      const row = rowOf(each)
+      insert.run(row.name, row.kind, row.channel, row.creates, row.ready, row.assignee, row.enabled, row.auth, at)
+    }
+    return true
+  })
+}
+
+const rowOf = (each: Declared): DeclaredRow => ({ name: each.name, kind: each.kind, channel: each.channel, creates: each.creates, ready: each.ready ? 1 : 0, assignee: each.for, enabled: each.enabled ? 1 : 0, auth: each.auth })
+
+/**
+ * The declared sources whose channel the caller may read, in name order: whether a host holds each one's lease now,
+ * and, for one failing, since when, how many failures in a row and its short code. Never a failure's own words: they
+ * are outside text, kept for the owner's `mu sources`.
+ */
+export function list(c: Context, caller: Caller): { sources: Listed[] } {
+  const rows = c.db.raw.prepare('select name, kind, channel, creates, ready, assignee, enabled, auth from source_declared order by name').all() as DeclaredRow[]
+  const now = c.now().getTime()
+  const lease = c.db.raw.prepare('select expires from leases where name = ? and holder is not null')
+  const sources = rows
+    .map(declaredOf)
+    .filter((each) => allowed(caller, each.channel, 'read'))
+    .map((each): Listed => {
+      const held = each.kind !== 'webhook' && each.enabled ? (lease.get(`source:${each.name}`) as { expires: number } | undefined) : undefined
+      const failing = each.kind === 'webhook' ? null : health(c, each.name)
+      return { ...each, running: held !== undefined && held.expires > now, failing: failing ? { since: failing.since, looks: failing.looks, error: failing.error } : null }
+    })
+  return { sources }
 }

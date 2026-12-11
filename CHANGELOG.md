@@ -176,11 +176,20 @@ versions are affected.
   `actorMaker`, and `mu serve` takes the claim as `x-muster-client`. See
   [Who an agent says it is](./packages/muster/docs/01-concepts/06-actors.md#who-an-agent-says-it-is).
 
+- `sourceList`, a board route closed to sandboxes: the event sources and
+  inbound webhooks the board module declares, as each host that starts on the
+  module tells the board, so the inspector can list them without the module.
+  Each gives its kind, channel, what it makes, whether a host runs it now,
+  and, for one failing, since when and its short code. Never its command,
+  URL, folder, secrets or a failure's own words; a caller sees only sources in
+  channels it can read.
+
 ### Changed
 
-- Opening a board upgrades it to store version 24, which keeps where each
-  event source has got to (`source_state`) and which are failing now
-  (`source_health`). As with version 22, back up and
+- Opening a board upgrades it to store version 25, which keeps where each
+  event source has got to (`source_state`), which are failing now
+  (`source_health`), and which sources and inbound webhooks the board module
+  declares (`source_declared`), as the last host started on it said. As with version 22, back up and
   update every `mu` that opens the board's file first.
 - Opening a board upgrades it to store version 22. It changes no table: a
   `mu` from before event sources would read their trust mark as none, and so

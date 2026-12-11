@@ -153,7 +153,7 @@ const METHODS = [
   'readChannel', 'readThread', 'events', 'channels', 'search', 'actors', 'actorMaker', 'presence', 'head', 'cursorGet', 'cursorSet',
   'taskCreate', 'taskPlan', 'taskPlanStages', 'taskClaim', 'taskRenew', 'taskRelease', 'taskComplete', 'taskFail', 'taskVerdict', 'taskBlock',
   'taskUnblock', 'taskAnswer', 'taskReopen', 'taskCancel', 'taskAssign', 'taskDropWorkspace', 'taskNeeds', 'taskList', 'task', 'taskReport',
-  'scheduleCreate', 'scheduleCancel', 'scheduleList', 'scheduleTick', 'schemaAdd', 'schemaList', 'filePut', 'fileGet', 'budgetSet', 'budgets',
+  'scheduleCreate', 'scheduleCancel', 'scheduleList', 'scheduleTick', 'sourceList', 'schemaAdd', 'schemaList', 'filePut', 'fileGet', 'budgetSet', 'budgets',
   'syncHeld', 'syncRelease',
 ] as const satisfies readonly (keyof Methods)[]
 
