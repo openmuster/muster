@@ -8,6 +8,7 @@ import { commandWords } from './watch/command.ts'
 import { checkSync, envNames, resolveSync } from './sync/declare.ts'
 import { checkHooks, IN_CODE, type Hook, type HookOptions } from './daemon/hooks.ts'
 import { checkInbound, type InboundOptions, type InboundWebhook } from './serve/inbound.ts'
+import { checkSources, type CheckedSource, type Source } from './sources/source.ts'
 import { Failure, misuse } from './failure.ts'
 import type { Filter } from './core/reads.ts'
 import { VERSION } from './version.ts'
@@ -37,6 +38,8 @@ export type DeclaredSync = { readonly key: string; readonly type: string; readon
 export type DeclaredHook = Readonly<Hook>
 /** An inbound webhook a handle declares: its secret by the name of its variable, never its value. */
 export type DeclaredInbound = Readonly<InboundWebhook>
+/** An event source a handle declares, as anyone may read it: its name, kind, where it writes and what it makes there. */
+export type DeclaredSource = Readonly<Omit<CheckedSource, 'start'>>
 
 export type BoardOptions = FileOptions & {
   /** Where the board lives. Default: `file()` with the options beside it. */
@@ -57,6 +60,11 @@ export type BoardOptions = FileOptions & {
    * or makes a task in one channel, with the secret named by `env()`. Declaring them reads nothing.
    */
   inbound?: Record<string, InboundOptions>
+  /**
+   * Event sources by name: what happens outside the board, written onto it as messages or held tasks in one
+   * channel, marked as from outside. Declaring them starts nothing: `start()` runs each, under its own lease.
+   */
+  sources?: Record<string, Source>
   /** How `fetch` serves the board: the path it is mounted at, and the host names it answers for. */
   serve?: MountOptions
   /**
@@ -93,6 +101,8 @@ export type Board = { [K in keyof Methods]: Bound<Methods[K]> } & {
   readonly hooks: readonly DeclaredHook[]
   /** The inbound webhooks this handle declares. `mu serve` and `fetch` take their deliveries. */
   readonly inbound: readonly DeclaredInbound[]
+  /** The event sources this handle declares, in the order given. `start()` runs them. */
+  readonly sources: readonly DeclaredSource[]
   /** The same board, writing as one of your profiles. */
   as(profile: string | null): Board
   /**
@@ -163,7 +173,7 @@ function checkClient(given: ClientClaim | null | undefined): ClientClaim | null 
 
 /** A handle on a board: `board()` is the default board in `~/.muster`, as you. */
 export function board(options: BoardOptions = {}): Board {
-  const { backend: given, as: profile, watch, hooks: hookOptions, inbound: inboundOptions, serve, hopLimit: limit, cause: givenCause, client: givenClient, ...fileOptions } = options
+  const { backend: given, as: profile, watch, hooks: hookOptions, inbound: inboundOptions, sources: sourceOptions, serve, hopLimit: limit, cause: givenCause, client: givenClient, ...fileOptions } = options
   const client = checkClient(givenClient)
   const hopLimit = limit ?? HOP_LIMIT
   if (!Number.isSafeInteger(hopLimit) || hopLimit < 0) throw misuse('invalid_hop_limit', '`hopLimit` is a whole number of hops, 0 or more: how far from a person an event may be and still wake something.')
@@ -185,6 +195,9 @@ export function board(options: BoardOptions = {}): Board {
       Object.freeze({ ...hook, map: Object.freeze({ ...hook.map, labels: Object.freeze({ ...hook.map.labels }) }) }),
     ),
   )
+  // An event source's name is on the same `source` label as an inbound webhook's, and is its principal's last part.
+  const sources = checkSources(sourceOptions, new Set([...watchers.map((watcher) => watcher.name), ...hooks.map((hook) => hook.name), ...Object.keys(sync), ...inbound.map((hook) => hook.name)]))
+  const declaredSources: readonly DeclaredSource[] = Object.freeze(sources.map(({ start: _start, ...declared }) => Object.freeze(declared)))
   // Where each watcher's reading has got to, shared by start() and deliver() on this handle.
   const states = new Map<string, WatchState>()
   const declared: readonly DeclaredWatcher[] = Object.freeze(watchers.map((watcher) => Object.freeze({ name: watcher.name, tail: structuredClone(watcher.tail), as: watcher.as ?? null, runs: commandWords(watcher.run) })))
@@ -201,6 +214,7 @@ export function board(options: BoardOptions = {}): Board {
       sync: syncs,
       hooks: declaredHooks,
       inbound,
+      sources: declaredSources,
       hopLimit,
       as: (next: string | null) => make(next, cause),
       causedBy: (next: string | null) => make(as, next === null ? null : checkCause(next)),
@@ -210,7 +224,7 @@ export function board(options: BoardOptions = {}): Board {
       },
       start: (startOptions?: StartOptions) => {
         if (syncs.length) ready()
-        return start(root, watchers, states, startOptions, syncs.length > 0, hooks)
+        return start(root, watchers, states, startOptions, syncs.length > 0, hooks, sources)
       },
       deliver: () => deliver(root, watchers, states),
       fetch: served,

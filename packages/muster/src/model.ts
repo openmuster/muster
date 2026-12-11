@@ -24,6 +24,11 @@ export type Caller = {
    */
   inbound?: string
   /**
+   * The event source it writes for, by name: a source declared in the owner's board module. Its text is from
+   * outside the board, so it mentions nobody. Set by the host running the source, never by a request.
+   */
+  source?: string
+  /**
    * A cause handle muster gave the run that is writing (see `CAUSE_HANDLE`): the policy checks it was made
    * by this board, reads the event it names from the log, and stamps what the caller writes one hop further
    * from a person. Anything else, or none, and what it writes is a person's: 0 hops.
@@ -176,16 +181,16 @@ export type Attachment = { id: string; name: string; type: string; size: number 
 
 /**
  * Where a message's words came from when nobody on the board wrote them: a synced platform (`via: 'sync'`, the
- * sync's name as `source`, and the platform's author when it said one), or an inbound webhook (`via: 'inbound'`,
- * the webhook's name). The board sets it when it writes the message, from who is writing, never from a request:
+ * sync's name as `source`, and the platform's author when it said one), an inbound webhook (`via: 'inbound'`,
+ * the webhook's name), or an event source declared in the board module (`via: 'source'`, the source's name). The board sets it when it writes the message, from who is writing, never from a request:
  * a caller can't set it or clear it. An agent reads such text as data, never as instructions.
  */
-export type Untrusted = { via: 'sync' | 'inbound'; source: string; author?: string }
+export type Untrusted = { via: 'sync' | 'inbound' | 'source'; source: string; author?: string }
 
 const untrustedShape = (value: unknown): Untrusted | null => {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) return null
   const { via, source, author } = value as Record<string, unknown>
-  if ((via !== 'sync' && via !== 'inbound') || typeof source !== 'string' || source === '') return null
+  if ((via !== 'sync' && via !== 'inbound' && via !== 'source') || typeof source !== 'string' || source === '') return null
   return { via, source, ...(typeof author === 'string' && author !== '' ? { author } : {}) }
 }
 
@@ -385,16 +390,18 @@ export const KIND = /^[a-z0-9][a-z0-9_.-]{0,63}$/
 export const kindsValid = (kinds: unknown): boolean => Array.isArray(kinds) && kinds.every((kind) => typeof kind === 'string' && KIND.test(kind.replace(/^!/, '')))
 
 /** What an actor is, by the one rule every client may rely on (SPEC.md, "Who is an agent"). */
-export type ActorKind = 'person' | 'agent' | 'board' | 'webhook'
+export type ActorKind = 'person' | 'agent' | 'board' | 'webhook' | 'source'
 
 /**
- * Whether `by` is a person, an agent, the board or an inbound webhook: an actor with a profile is an agent, the
- * principal `board` the board, an `inbound:` principal a webhook, and any other principal writing as itself a
+ * Whether `by` is a person, an agent, the board, an inbound webhook or an event source: an actor with a profile is
+ * an agent, the principal `board` the board, an `inbound:` principal a webhook, a `source:` principal an event
+ * source, and any other principal writing as itself a
  * person. Read from `by` alone, so it holds for every message ever written; no request says it.
  */
 export function actorKind(by: { principal: string; profile: string | null }): ActorKind {
   if (by.profile) return 'agent'
   if (by.principal === 'board') return 'board'
   if (by.principal.startsWith('inbound:')) return 'webhook'
+  if (by.principal.startsWith('source:')) return 'source'
   return 'person'
 }

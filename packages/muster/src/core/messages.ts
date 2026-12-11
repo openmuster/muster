@@ -89,15 +89,19 @@ const inert = (text: string) => text.replaceAll('@[', '@ [')
 
 /**
  * The trust mark the board writes on a message, from who is writing and never from the request: an inbound
- * webhook's words are a stranger's, and the server alone says a caller is one. Anything else a caller writes
- * is the board's own (null). Sync marks what it imports itself, as it writes it (`src/sync/engine.ts`).
+ * webhook's words are a stranger's, and the server alone says a caller is one; so are an event source's, and the
+ * host running it alone says a caller is one. Anything else a caller writes is the board's own (null). Sync marks
+ * what it imports itself, as it writes it (`src/sync/engine.ts`).
  */
-const untrustedFor = (caller: Caller): Untrusted | null => (caller.inbound === undefined ? null : { via: 'inbound', source: caller.inbound })
+const untrustedFor = (caller: Caller): Untrusted | null =>
+  caller.inbound !== undefined ? { via: 'inbound', source: caller.inbound } : caller.source !== undefined ? { via: 'source', source: caller.source } : null
+/** Whether the caller writes words from outside the board: an inbound webhook's or an event source's. */
+const outside = (caller: Caller) => caller.inbound !== undefined || caller.source !== undefined
 
 export function post(ctx: Context, caller: Caller, request: PostRequest): Message {
   const channel = channelPath(request.channel)
   authorize(caller, channel, 'post')
-  const text = messageText(caller.inbound === undefined ? request.text : inert(request.text))
+  const text = messageText(outside(caller) ? inert(request.text) : request.text)
   const labels = cleanLabels(request.labels)
   const attachments = cleanAttachments(request.attachments)
   return once(
@@ -108,8 +112,8 @@ export function post(ctx: Context, caller: Caller, request: PostRequest): Messag
     (emit) => {
       checkBlocks(ctx, text)
       knownFiles(ctx, caller, attachments)
-      // What an inbound webhook posts, a stranger wrote: like a synced platform's text, it wakes nobody by naming them.
-      const settled = caller.inbound === undefined ? settleMentions(ctx, text) : { text, mentions: [] }
+      // What an inbound webhook or an event source posts, a stranger wrote: like a synced platform's text, it wakes nobody by naming them.
+      const settled = outside(caller) ? { text, mentions: [] } : settleMentions(ctx, text)
       const event = emit({
         type: 'message.posted',
         by: byOf(caller),

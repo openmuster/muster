@@ -52,12 +52,17 @@ wakes no watcher, is sent to no outgoing webhook and starts no workflow: see
 `mentions` is the list of actor IDs the board settled when a person or agent
 posted or edited the message. Reads, watchers and notifications match it and
 never the text. It is empty on what sync imports or a platform edits, what an
-inbound webhook posts and what a schedule sends, whatever their text says.
+inbound webhook or an event source posts and what a schedule sends, whatever
+their text says.
 
 `untrusted` says where the words came from when nobody on the board wrote
 them: `{ via: 'sync', source, author? }` for what sync imported or a platform
 edited, with the sync's name and the platform's author, and
-`{ via: 'inbound', source }` for what an inbound webhook posted. It is `null`
+`{ via: 'inbound', source }` for what an inbound webhook posted, and
+`{ via: 'source', source }` for what an event source in the board module
+wrote, by its name. A reader from before `'source'` existed reads that mark
+as `null`, so update every `mu` that reads a board whose module has sources.
+It is `null`
 for words written on the board. The board sets it from who is writing, never
 from a request. On an edit, `null` leaves the message's mark as it was: an
 edit never clears one.

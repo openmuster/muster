@@ -5,6 +5,8 @@ import type { Board } from '../handle.ts'
 import { DELIVERY_ATTEMPTS, RETRY_MOST, type Fence } from '../core/deliveries.ts'
 import { hopsOf, hopsText, MODEL_USED, WAKE_REFUSED, WAKE_SKIPPED } from '../model.ts'
 import { armHooks, hostHooks, IN_CODE, type Hook } from '../daemon/hooks.ts'
+import { sourceLoop } from '../sources/host.ts'
+import type { CheckedSource } from '../sources/source.ts'
 import { boardOpened, holderId, holdLease, LEASE_TTL, type Held, type Leases } from '../daemon/lease.ts'
 import { MAX_BATCH, type Batch, type TriageDecision, type Watcher, type WatchEvent } from './watch.ts'
 import { armTriage, settle, triageOnce, triageState, type Armed, type TriageState } from './triage.ts'
@@ -555,8 +557,8 @@ const namesOf = (watchers: Watcher[]) => watchers.map((watcher) => watcher.name)
  * handle, or on another copy of the same module (the same watchers), returns the host already running;
  * one with other watchers for a board this process already runs is refused.
  */
-export function start(team: Board, watchers: Watcher[], states: Map<string, WatchState>, options: StartOptions = {}, sync = false, hooks: readonly Hook[] = []): Host {
-  if (watchers.length > 0 || sync || hooks.length > 0) leasesOf(team)
+export function start(team: Board, watchers: Watcher[], states: Map<string, WatchState>, options: StartOptions = {}, sync = false, hooks: readonly Hook[] = [], sources: readonly CheckedSource[] = []): Host {
+  if (watchers.length > 0 || sync || hooks.length > 0 || sources.length > 0) leasesOf(team)
   if (watchers.length > 0) {
     leasesOf(team)
     deliveriesOf(team)
@@ -564,7 +566,7 @@ export function start(team: Board, watchers: Watcher[], states: Map<string, Watc
   const backend = team.backend
   // A board in memory is its own: two of them share a path (":memory:") and nothing else.
   const key = backend.kind === 'file' && backend.where !== ':memory:' ? backend.where : backend
-  const names = [namesOf(watchers), ...hooks.map((hook) => `hook ${hook.name}`)].join(', ')
+  const names = [namesOf(watchers), ...hooks.map((hook) => `hook ${hook.name}`), ...sources.map((source) => `source ${source.name}`)].join(', ')
   const running = hosts().get(key)
   if (running) {
     if (running.team === team || running.names === names) return running.host
@@ -588,7 +590,7 @@ export function start(team: Board, watchers: Watcher[], states: Map<string, Watc
   if (options.signal?.aborted) controller.abort()
   options.signal?.addEventListener('abort', stopNow, { once: true })
   // Every role starts once the board's file is open, waited for without blocking this thread.
-  const opened = watchers.length > 0 || sync || armed.length > 0 ? boardOpened(backend, controller.signal) : Promise.resolve(false)
+  const opened = watchers.length > 0 || sync || armed.length > 0 || sources.length > 0 ? boardOpened(backend, controller.signal) : Promise.resolve(false)
   const once = (run: () => Promise<unknown>) => opened.then((open) => (open ? run() : undefined))
   const loops = watchers.map((watcher) =>
     // A loop doesn't throw; if one ever did, the host says so rather than leave a rejection nobody awaits.
@@ -598,6 +600,8 @@ export function start(team: Board, watchers: Watcher[], states: Map<string, Watc
   if (sync) loops.push(once(() => syncLoop(team, leasesOf(team), controller.signal, options, log)).catch((error) => log(`stopped   sync  ${(error as Error).message}`)))
   // The module's hooks, all on one lease: one host sends them, in order.
   if (armed.length > 0) loops.push(once(() => hostHooks(team, armed, controller.signal, { log, ...(options.lease ? { lease: options.lease } : {}) })).catch((error) => log(`stopped   hooks  ${(error as Error).message}`)))
+  // Each event source under its own lease: one host runs it, whichever runs the watchers.
+  for (const source of sources) loops.push(once(() => sourceLoop(team, leasesOf(team), source, controller.signal, options, log)).catch((error) => log(`stopped   ${source.name}  ${(error as Error).message}`)))
   const done = Promise.all(loops).then(() => {
     options.signal?.removeEventListener('abort', stopNow)
     if (hosts().get(key)?.host === host) hosts().delete(key)

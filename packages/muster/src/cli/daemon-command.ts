@@ -299,6 +299,7 @@ export const daemonCommands: Record<string, Command> = {
         if (run.module) run.io.out(`watching  ${run.team.watchers.length ? run.team.watchers.map((watcher) => watcher.name).join(' ') : 'none'}`)
         if (run.team.sync.length) run.io.out(`syncing   ${run.team.sync.map((each) => each.key).join(' ')}`)
         if (run.team.hooks.length) run.io.out(`hooks     ${run.team.hooks.length}`)
+        if (run.team.sources.length) run.io.out(`sources   ${run.team.sources.map((each) => each.name).join(' ')}`)
         if (workflows.length) run.io.out(`workflows ${workflows.length}`)
         // The module's watchers, each on its own lease, its sync on `sync` and its hooks on `hooks`: another host running one leaves this one standing by.
         let host: Host | null = null
@@ -321,8 +322,8 @@ export const daemonCommands: Record<string, Command> = {
             run.io.out('another process already ticks for this board')
             // With a module's watchers to run it stays up, and keeps asking for the tick: when the process
             // that has it stops, this one ticks, so schedules, hooks and workflows never go unrun.
-            if (run.team.watchers.length > 0 || run.team.sync.length > 0 || run.team.hooks.length > 0) {
-              run.io.out(`standing by: its ${run.team.watchers.length ? 'watchers' : run.team.sync.length ? 'sync' : 'hooks'} run${run.team.watchers.length ? '' : 's'} here, and it ticks when the other stops`)
+            if (run.team.watchers.length > 0 || run.team.sync.length > 0 || run.team.hooks.length > 0 || run.team.sources.length > 0) {
+              run.io.out(`standing by: its ${run.team.watchers.length ? 'watchers' : run.team.sync.length ? 'sync' : run.team.hooks.length ? 'hooks' : 'sources'} run${run.team.watchers.length || run.team.sources.length ? '' : 's'} here, and it ticks when the other stops`)
               while (ended === 'held' && !run.io.stop.aborted) ended = await tick()
             }
           }

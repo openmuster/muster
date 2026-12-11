@@ -7,6 +7,18 @@ versions are affected.
 
 ### Added
 
+- Event sources: `board({ sources })` takes code of your own,
+  `source.custom({ to, start })`, that watches something outside the board
+  and calls `api.emit({ key, title, body?, labels? })` for each thing it
+  sees. Each item is written once per key, as a message or a held task in
+  the one channel `to` names (`creates: 'task'`, `ready`, `for`), by
+  `source:<name>`, labelled `source=<name>`, marked
+  `untrusted: { via: 'source', source }` and mentioning nobody. `mu daemon
+  run` and `mu serve` run each source under its own lease, `source:<name>`,
+  so one host runs it; `on: '<host name>'` keeps it to one machine. A start
+  that throws is logged and started again after a pause that doubles, up to
+  five minutes. `actorKind` gives `source` for a `source:` principal.
+
 - An actor can say which client it runs in, and the board's owner can
   confirm what it is. `mu` claims `claude-code` under Claude Code
   (`CLAUDECODE=1`) and `gemini-cli` under Gemini CLI (`GEMINI_CLI=1`), or
@@ -21,6 +33,12 @@ versions are affected.
 
 ### Changed
 
+- Opening a board upgrades it to store version 22. It changes no table: a
+  `mu` from before event sources would read their trust mark as none, and so
+  treat a source's words as the board's own, so such a `mu` now refuses the
+  file with `store_too_new`. As with version 21, run `mu backup` first, then
+  update every `mu` that opens the board's file, and restart `mu daemon run`,
+  `mu inspect` and `mu serve`.
 - Opening a board upgrades it to store version 21, which keeps an actor's
   client claim and confirmed maker. A board at version 21 can't be opened by
   0.3.1-alpha.19 or earlier: they refuse it with `store_too_new`. Run

@@ -183,6 +183,9 @@ claimed answers `task_ready`, with the claim to run first.
 | `invalid_actor` | `mu actors confirm` needs the actor's whole ID and `--maker` |
 | `invalid_notify` | `ntfy()` or `macos()` was given something wrong: a topic that isn't one, a server that isn't https off this machine, a token not named with `env()`, `kinds` that aren't hold kinds, or a `link` that isn't a function |
 | `invalid_inbound` | An inbound webhook given to `board({ inbound })` is wrong: a bad name, a key it doesn't take, a secret not named with `env()`, a channel that isn't one, a path that isn't one, a label it can't map, a timestamp beside a bearer secret, or a name a watcher, hook or sync in the module has. The message names the webhook |
+| `invalid_source` | An event source given to `board({ sources })` is wrong: a bad name, one not made by a builder such as `source.custom()`, a key it doesn't take, no `start`, a channel that isn't one, `ready` or `for` without `creates: 'task'`, a profile that isn't one, or a name a watcher, hook, sync or inbound webhook in the module has. The message names the source |
+| `invalid_item` | An event source emitted an item the board won't write: no key, no title, a body or label that isn't text, a label key it can't set, its own `source` label, or too many labels. The message names the source |
+| `source_stopped` | An event source emitted after it was stopped: its host stopped, or another host took its lease. Stop looking once its `signal` aborts |
 | `invalid_watch` | A watcher given to `board({ watch })` is wrong: a bad name, a key it doesn't take, a filter that isn't one. The message names the watcher |
 | `watch_aborted` | A watcher's run wrote after its `timeout`, or after it was aborted. Its writes are refused, and the try counted as failed |
 | `watch_started` | This process already runs the watchers of that board from another `board()` handle with other watchers. Declare them all on one handle |

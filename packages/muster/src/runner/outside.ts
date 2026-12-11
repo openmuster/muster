@@ -11,13 +11,14 @@ const PAGE = 500
 /**
  * Who wrote an event's text, when it came from outside the board: the author's principal, as `untrustedOf` reads
  * the event's mark. A synced platform's is `<key>:user:<author>`, or `<key>` when the platform names no author,
- * and an inbound webhook's is `inbound:<name>`. Undefined for words written on the board, and for an event that
+ * an inbound webhook's is `inbound:<name>`, and an event source's is `source:<name>`. Undefined for words written on the board, and for an event that
  * puts no text in a thread.
  */
 export function outsideAuthor(event: BoardEvent): string | undefined {
   const mark = untrustedOf(event)
   if (mark === null) return undefined
   if (mark.via === 'inbound') return `inbound:${mark.source}`
+  if (mark.via === 'source') return `source:${mark.source}`
   return mark.author === undefined ? mark.source : `${mark.source}:user:${mark.author}`
 }
 

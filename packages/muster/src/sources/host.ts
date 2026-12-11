@@ -1,0 +1,121 @@
+import { hostname } from 'node:os'
+import { Failure } from '../failure.ts'
+import type { Board } from '../handle.ts'
+import { holdLease, LEASE_TTL, type Held, type Leases } from '../daemon/lease.ts'
+import type { Caller } from '../model.ts'
+import { itemKey, itemText, type CheckedSource, type SourceApi } from './source.ts'
+
+/** The longest a source that keeps failing waits before it is started again. */
+export const SOURCE_PAUSE_MAX = 300_000
+/** How long a source that failed once waits before it is started again; each failure in a row doubles it. */
+export const SOURCE_PAUSE = 1000
+
+/** A sleep that a stop cuts short. */
+const sleeper = (stop: AbortSignal) => (ms: number) =>
+  new Promise<void>((resolve) => {
+    if (stop.aborted) return resolve()
+    const timer = setTimeout(done, ms)
+    function done() {
+      clearTimeout(timer)
+      stop.removeEventListener('abort', done)
+      resolve()
+    }
+    stop.addEventListener('abort', done)
+  })
+
+/** Resolves once `signal` aborts. */
+const stopped = (signal: AbortSignal) => new Promise<void>((resolve) => (signal.aborted ? resolve() : signal.addEventListener('abort', () => resolve(), { once: true })))
+
+/** This machine's name, as a source's `on` is compared with it. */
+export const thisHost = () => hostname()
+
+/**
+ * The caller a source writes as: `source:<name>`, holding post in its one channel and nothing else, marked as
+ * writing for that source, so what it writes is marked as from outside, mentions nobody and is 0 hops. Made by
+ * the host here, never by a request: no token can say it writes for a source.
+ */
+export const sourceCaller = (source: Pick<CheckedSource, 'name' | 'channel'>): Caller => ({ principal: `source:${source.name}`, profile: null, can: { [source.channel]: ['post'] }, meter: '', source: source.name })
+
+/** Writes one item, once per key: a message, or a task (held unless the module said `ready`). */
+export async function write(team: Board, source: CheckedSource, item: unknown): Promise<{ id: number }> {
+  const { key, text, labels } = itemText(source.name, item)
+  const caller = sourceCaller(source)
+  // An item emitted again answers with what it wrote the first time, whatever its text says now: nothing is written twice.
+  const request = { channel: source.channel, text, labels, idempotencyKey: itemKey(source.name, key), idempotencyMatch: 'shape' as const }
+  if (source.creates === 'message') return { id: (await team.backend.post(caller, request)).id }
+  // Held unless the owner said otherwise: its brief is words from outside, and somebody looks before an agent works on it.
+  const hold = source.ready ? {} : { hold: { kind: 'source', reason: `From the source "${source.name}".` } }
+  return { id: (await team.backend.taskCreate(caller, { ...request, ...(source.for ? { for: source.for } : {}), ...hold })).message.id }
+}
+
+/**
+ * Runs one source in this process, under its own lease, `source:<name>`, so one host runs it however many run the
+ * module, and another takes over within a lease once this one stops renewing. A source with `on` runs only on that
+ * machine. A start that throws is said in the log and started again after a pause that doubles with each failure
+ * in a row. Nothing it meets ends this but a stop.
+ */
+export async function sourceLoop(team: Board, leases: Leases, source: CheckedSource, stop: AbortSignal, options: { lease?: { ttl?: number; every?: number; wait?: number }; host?: string }, log: (line: string) => void): Promise<void> {
+  const here = options.host ?? thisHost()
+  if (source.on !== null && source.on !== here) {
+    log(`elsewhere ${source.name}  runs on ${source.on}, not ${here}`)
+    return
+  }
+  const sleep = sleeper(stop)
+  const ttl = options.lease?.ttl ?? LEASE_TTL
+  let failing = 0
+  while (!stop.aborted) {
+    let held: Held | null = null
+    // Aborted when this host stops or loses the lease: the source stops looking, and its emits are refused.
+    const run = new AbortController()
+    const end = () => run.abort()
+    stop.addEventListener('abort', end, { once: true })
+    try {
+      held = await holdLease(leases, `source:${source.name}`, { ...options.lease, sleep, stop, onLost: end })
+    } catch (error) {
+      log(`error     ${source.name}  ${(error as Error).message}`)
+      stop.removeEventListener('abort', end)
+      await sleep(SOURCE_PAUSE)
+      continue
+    }
+    if (!held) {
+      stop.removeEventListener('abort', end)
+      // Another host runs it. Look again once its lease could have lapsed.
+      await sleep(ttl)
+      continue
+    }
+    const api: SourceApi = {
+      name: source.name,
+      signal: run.signal,
+      emit: async (item) => {
+        if (run.signal.aborted) throw new Failure('source_stopped', `Source "${source.name}" has stopped here: it emits nothing more until it is started again.`)
+        return write(team, source, item)
+      },
+      log: (line) => log(`${'source'.padEnd(9)} ${source.name}  ${line}`),
+    }
+    try {
+      log(`started   ${source.name}`)
+      let cleanup: void | (() => void) = undefined
+      try {
+        cleanup = await source.start(api)
+        failing = 0
+        await stopped(run.signal)
+      } catch (error) {
+        failing += 1
+        const pause = Math.min(SOURCE_PAUSE_MAX, SOURCE_PAUSE * 2 ** (failing - 1))
+        log(`error     ${source.name}  ${(error as Error).message}  (starts again in ${Math.round(pause / 1000)}s)`)
+        run.abort()
+        await sleep(pause)
+      } finally {
+        try {
+          if (typeof cleanup === 'function') cleanup()
+        } catch (error) {
+          log(`error     ${source.name}  while stopping: ${(error as Error).message}`)
+        }
+      }
+      if (held.lost()) log(`lost      ${source.name}  another host runs it now`)
+    } finally {
+      stop.removeEventListener('abort', end)
+      await held.release()
+    }
+  }
+}
