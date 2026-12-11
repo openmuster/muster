@@ -15,7 +15,7 @@ import { Connect } from './connect.tsx'
 import { paletteItems, said as sayCount, SEARCH_MIN, searchItems, type Item } from './palette.ts'
 import { notices, permission, show, type Permission } from './notify.ts'
 import { eventText, names, Said, type Names } from './mentions.tsx'
-import { ICON, ICON_SMALL, STYLE } from './style.ts'
+import { ICON, ICON_SMALL, PLACEHOLDER_DELAY, STYLE } from './style.ts'
 import { Link } from './nav-link.tsx'
 import { Schedules } from './schedules.tsx'
 
@@ -131,13 +131,20 @@ const opens = (key: string, open: () => void) => ({
  */
 const SKELETON = [28, 40, 22]
 function Skeleton(props: { kind: 'row' | 'event' | 'thread' }) {
+  // Hidden, in its room, until the wait is long enough to notice: a board that answers at once flashes nothing.
+  const [shown, setShown] = useState(false)
+  useEffect(() => {
+    const timer = setTimeout(() => setShown(true), PLACEHOLDER_DELAY)
+    return () => clearTimeout(timer)
+  }, [])
+  const later = shown ? '' : ' later'
   const dots = (n: number) => '·'.repeat(n)
   return (
     <>
       {SKELETON.map((width) =>
         props.kind === 'event' ? (
           // An event says who and when on a line of its own on a narrow screen, and so does this.
-          <div key={width} className="row event skeleton" aria-hidden="true">
+          <div key={width} className={`row event skeleton${later}`} aria-hidden="true">
             <span className="id">{dots(3)}</span>
             <span className="state">{dots(12)}</span>
             <span className="text">{dots(width)}</span>
@@ -145,13 +152,13 @@ function Skeleton(props: { kind: 'row' | 'event' | 'thread' }) {
             <span className="meta">{dots(16)}</span>
           </div>
         ) : props.kind === 'row' ? (
-          <div key={width} className="row skeleton" aria-hidden="true">
+          <div key={width} className={`row skeleton${later}`} aria-hidden="true">
             <span className="state">{dots(7)}</span>
             <span className="id">{dots(3)}</span>
             <span className="text">{dots(width)}</span>
           </div>
         ) : (
-          <div key={width} className="thread skeleton" aria-hidden="true">
+          <div key={width} className={`thread skeleton${later}`} aria-hidden="true">
             <div className="by">{dots(12)}</div>
             <div className="text">{dots(width)}</div>
           </div>

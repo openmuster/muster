@@ -13,6 +13,8 @@ const ROWS = { labels: 900, where: 560 } as const
 /** Icon sizes, in px, for lucide's `size`. */
 export const ICON = 14
 export const ICON_SMALL = 12
+/** How long, in ms, a list waits for the board before it draws its placeholder rows. */
+export const PLACEHOLDER_DELAY = 300
 
 /** `n` steps of the spacing scale. */
 const s = (n: number) => `calc(var(--spacing) * ${n})`
@@ -30,7 +32,7 @@ export const STYLE = `
   --radius-full: 999px;
   --header-h: 48px; --actions-h: 44px; --sidebar-w: 240px; --drawer-w: min(280px, 85vw); --pane-w: 420px;
   --scrollbar: 6px; --tap: 40px; --col-state: 100px; --glyph-w: 2ch; --col-event: 124px; --col-id: 44px; --col-does: 20ch; --text-min: 180px;
-  --duration-pulse: 1.6s; --placeholder-delay: 300ms;
+  --duration-pulse: 1.6s;
   --press: 0.97; --faded: 0.5; --disabled: 0.4;
   --z-banner: 5; --z-pane: 10; --z-scrim: 20; --z-drawer: 30; --z-keys: 40; --keys-w: 360px; --palette-w: 560px; --col-label: 4ch; --prompt-h: 240px;
   color-scheme: dark;
@@ -142,8 +144,7 @@ code { border: var(--hairline) solid var(--line); border-radius: var(--radius-sm
 .skeleton, .skeleton .state, .skeleton .text, .skeleton .meta { color: var(--dim); pointer-events: none; user-select: none; }
 /* Its rows hold their room from the first paint but are drawn only once the wait is long enough to notice: a board
    that answers at once shows no placeholder flashing past, and a slow one shows it, with nothing moving either way. */
-.skeleton { animation: placeholder 0s var(--placeholder-delay) both; }
-@keyframes placeholder { from { opacity: 0; } }
+.skeleton.later { visibility: hidden; }
 .empty { color: var(--dim); padding: ${s(4)}; margin: 0; }
 /* A board with no tasks yet: three commands to start with, in three columns (what it does, the command, its
    button), so the commands are one width and the buttons line up. */

@@ -716,12 +716,12 @@ describe('the inspector, in a browser', () => {
   })
 
   it('draws no placeholder for a board that answers at once, and draws it once a wait is long enough to notice', async () => {
-    const opacity = (page: Page) => page.locator('.rows .skeleton').first().evaluate((row) => getComputedStyle(row).opacity)
+    const shown = (page: Page) => page.locator('.rows .skeleton').first().evaluate((row) => getComputedStyle(row).visibility)
     for (const [path, route] of [['/', 'taskList'], ['/c/general', 'readChannel']] as const) {
       const { page, release, errors } = await open(path, { hold: [route] })
       await page.locator('.rows .skeleton').first().waitFor({ state: 'attached' })
-      expect(await opacity(page), `${path}, at first`).toBe('0')
-      await expect.poll(() => opacity(page), { timeout: 2000 }).toBe('1')
+      expect(await shown(page), `${path}, at first`).toBe('hidden')
+      await expect.poll(() => shown(page), { timeout: 2000 }).toBe('visible')
       release()
       await page.locator('.rows .skeleton').first().waitFor({ state: 'detached' })
       expect(await shifts(page), path).toEqual([])
