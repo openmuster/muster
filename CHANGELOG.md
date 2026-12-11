@@ -208,6 +208,12 @@ versions are affected.
   `mu serve`. There is no way back: a file at version 21 stays there, and
   only the backup opens in an older `mu`.
 
+### Fixed
+
+- `mu inspect`: an error about the board covers the tabs fully. A one-line
+  error was a little shorter than the tab row, so a second line and the open
+  tab's underline showed beneath it.
+
 ## 0.3.1-alpha.19
 
 ### Added
