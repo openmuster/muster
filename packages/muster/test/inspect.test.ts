@@ -10,6 +10,8 @@ import { Author, isAgent } from '../src/inspect/app/author.tsx'
 import { held, left } from '../src/inspect/app/lease.ts'
 import { hrefOf, label, repeats, Schedules, until } from '../src/inspect/app/schedules.tsx'
 import type { Schedule } from '../src/core/schedules.ts'
+import { hrefOf as sourceHref, makes, Sources, stands } from '../src/inspect/app/sources.tsx'
+import type { Listed } from '../src/core/source-state.ts'
 import { actorKind } from '../src/index.ts'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
@@ -733,5 +735,47 @@ describe("the sidebar's schedules", () => {
     expect(first.schedules).toEqual([one])
     expect(reduce(first, { type: 'snapshot', channels: [], tasks: [], cursor: 2 }).schedules).toEqual([one])
     expect(reduce(first, { type: 'snapshot', channels: [], tasks: [], cursor: 3, schedules: [] }).schedules).toEqual([])
+  })
+})
+
+describe("the sidebar's sources", () => {
+  const source = (over: Partial<Listed> = {}): Listed => ({ name: 'releases', kind: 'rss', channel: 'eng/deps', creates: 'task', ready: false, for: 'coder', enabled: true, auth: null, running: true, failing: null, ...over })
+  const html = (sources: Listed[]) => renderToStaticMarkup(createElement(Sources, { sources, go: () => {} }))
+
+  it('shows nothing on a board with none, and each by name, the leaf of its channel and the profile its tasks are for', () => {
+    expect(html([])).toBe('')
+    const shown = html([source(), source({ name: 'status', kind: 'page', channel: 'ops/status', creates: 'message', for: null })])
+    expect(shown).toContain('releases')
+    expect(shown).toContain('→ deps')
+    expect(shown).toContain('coder')
+    expect(shown).toContain('status')
+    expect(shown).toContain(`href="${sourceHref(source())}"`)
+    expect(shown).toContain('aria-expanded="true"')
+    expect(shown).not.toContain('failing')
+  })
+
+  it("marks one failing with a dot, counts them on the heading, and says its code and since when in the tooltip, never more", () => {
+    const shown = html([source({ failing: { since: '2026-12-10T13:40:00.000Z', looks: 4, error: 'status' } }), source({ name: 'ok' })])
+    expect(shown).toContain('aria-label="failing"')
+    expect(shown).toContain('1 failing')
+    expect(stands(source({ failing: { since: '2026-12-10T13:40:00.000Z', looks: 4, error: 'status' } }))).toMatch(/^failing since .+: status, 4 failures in a row$/)
+  })
+
+  it('says what each makes and where it stands: disabled, not running, or a webhook taken as deliveries come', () => {
+    expect(makes(source())).toBe('a held task for coder')
+    expect(makes(source({ ready: true, for: null }))).toBe('a ready task')
+    expect(makes(source({ creates: 'message' }))).toBe('a message')
+    expect(stands(source({ enabled: false }))).toBe('disabled in the board module')
+    expect(stands(source({ running: false }))).toBe('not running: no host holds it')
+    expect(stands(source({ kind: 'webhook', running: false }))).toBe('taken by mu serve as deliveries come')
+    expect(html([source({ enabled: false })])).toContain('class="source disabled"')
+  })
+
+  it('shows a name as text, never as markup, and a snapshot without sources keeps those the page has', () => {
+    expect(html([source({ name: '<img src=x>' as string })])).not.toContain('<img')
+    const one = source()
+    const first = reduce(initial, { type: 'snapshot', channels: [], tasks: [], cursor: 1, sources: [one] })
+    expect(first.sources).toEqual([one])
+    expect(reduce(first, { type: 'snapshot', channels: [], tasks: [], cursor: 2 }).sources).toEqual([one])
   })
 })

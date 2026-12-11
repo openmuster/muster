@@ -176,6 +176,11 @@ versions are affected.
   `actorMaker`, and `mu serve` takes the claim as `x-muster-client`. See
   [Who an agent says it is](./packages/muster/docs/01-concepts/06-actors.md#who-an-agent-says-it-is).
 
+- `mu inspect` lists the board module's event sources and inbound webhooks in
+  the sidebar, above schedules: each by name, with the channel it writes in,
+  the profile its tasks are for, and a dot when it is failing, counted on the
+  heading. Its tooltip says what it makes and where it stands. See
+  [The inspector](./packages/muster/docs/03-guides/04-inspector.md).
 - `sourceList`, a board route closed to sandboxes: the event sources and
   inbound webhooks the board module declares, as each host that starts on the
   module tells the board, so the inspector can list them without the module.

@@ -1,5 +1,6 @@
 import type { FeedEvent, ThreadSummary } from '../../core/reads.ts'
 import type { Schedule } from '../../core/schedules.ts'
+import type { Listed } from '../../core/source-state.ts'
 import type { TaskListing, TaskState } from '../../core/tasks.ts'
 import type { By, Message, Permission } from '../../model.ts'
 import { readable, type Names } from './mentions.tsx'
@@ -26,9 +27,11 @@ export type State = {
   names: Names
   /** The schedules still to send that the page may see, read with each snapshot: none until the board answers. */
   schedules: Schedule[]
+  /** The board module's sources, as its hosts told the board, read with each snapshot: none until the board answers, or on a server that doesn't list them. */
+  sources: Listed[]
 }
 
-export const initial: State = { cursor: 0, connected: false, loaded: false, heard: false, channels: [], tasks: [], threads: {}, open: null, activity: [], pending: [], error: null, viewer: null, names: new Map(), schedules: [] }
+export const initial: State = { cursor: 0, connected: false, loaded: false, heard: false, channels: [], tasks: [], threads: {}, open: null, activity: [], pending: [], error: null, viewer: null, names: new Map(), schedules: [], sources: [] }
 
 export const TABS = ['open', 'waiting', 'ready', 'claimed', 'blocked', 'completed', 'failed', 'canceled', 'all'] as const
 export type Tab = (typeof TABS)[number]
@@ -277,7 +280,7 @@ export function announcements(before: State, after: State, watching: Watching, m
 export const newer = (have: Message | undefined, next: Message) => !have || next.revision >= have.revision
 
 export type Action =
-  | { type: 'snapshot'; channels: State['channels']; tasks: TaskListing[]; cursor: number; viewer?: Viewer | null; names?: Names; schedules?: Schedule[] }
+  | { type: 'snapshot'; channels: State['channels']; tasks: TaskListing[]; cursor: number; viewer?: Viewer | null; names?: Names; schedules?: Schedule[]; sources?: Listed[] }
   | { type: 'threads'; channel: string; threads: ThreadSummary[] }
   | { type: 'thread'; message: Message; replies: Message[] }
   | { type: 'close' }
@@ -293,7 +296,7 @@ export function reduce(state: State, action: Action): State {
     case 'snapshot':
       // An older snapshot never replaces a newer one.
       if (action.cursor < state.cursor) return state
-      return { ...state, channels: action.channels, tasks: action.tasks, cursor: action.cursor, connected: true, loaded: true, viewer: action.viewer === undefined ? state.viewer : action.viewer, names: action.names ?? state.names, schedules: action.schedules ?? state.schedules }
+      return { ...state, channels: action.channels, tasks: action.tasks, cursor: action.cursor, connected: true, loaded: true, viewer: action.viewer === undefined ? state.viewer : action.viewer, names: action.names ?? state.names, schedules: action.schedules ?? state.schedules, sources: action.sources ?? state.sources }
     case 'threads':
       return { ...state, threads: { ...state.threads, [action.channel]: action.threads } }
     case 'thread': {
