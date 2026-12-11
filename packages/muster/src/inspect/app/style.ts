@@ -55,7 +55,8 @@ aside { position: fixed; inset: 0 auto 0 0; z-index: var(--z-drawer); width: var
 .app.menu aside { transform: none; visibility: visible; transition-delay: 0s; }
 .scrim { position: fixed; inset: 0; z-index: var(--z-scrim); background: var(--scrim); opacity: 0; pointer-events: none; transition: opacity var(--duration) var(--ease-out); }
 .app.menu .scrim { opacity: 1; pointer-events: auto; }
-.board { padding: ${s(3.5)} ${s(4)}; border-bottom: var(--hairline) solid var(--line); display: flex; flex-direction: column; }
+/* The board's name is the height of the view's header, so the hairline under it runs on under the header as one line. */
+.board { height: var(--header-h); padding: 0 ${s(4)}; border-bottom: var(--hairline) solid var(--line); display: flex; flex-direction: column; justify-content: center; }
 .board b { display: flex; align-items: center; gap: ${s(2)}; }
 .board .mark { flex: none; }
 .board span { color: var(--dim); font-size: var(--text-xs); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -68,7 +69,10 @@ nav a.on { background: var(--hover); font-weight: var(--weight-strong); }
 nav button.ask, nav button.find { display: flex; align-items: center; gap: ${s(2)}; width: 100%; margin: 0; padding: ${s(1.5)} ${s(2)}; border-radius: var(--radius); background: none; color: var(--dim); text-align: left; transition: background-color var(--duration-fast); }
 nav button.ask svg, nav button.find svg { flex: none; }
 nav a.on svg { color: var(--fg); }
-nav a i { margin-left: auto; padding: 0 ${s(1.5)}; border: var(--hairline) solid var(--line); border-radius: var(--radius-full); font-style: normal; font-weight: normal; font-size: var(--text-xs); color: var(--dim); }
+nav a i { margin-left: auto; font-variant-numeric: tabular-nums; padding: 0 ${s(1.5)}; border: var(--hairline) solid var(--line); border-radius: var(--radius-full); font-style: normal; font-weight: normal; font-size: var(--text-xs); color: var(--dim); }
+/* No open tasks: the count keeps its room, so the first task drawing it moves nothing, and says nothing. */
+nav a i.none { visibility: hidden; }
+nav .hint { margin: ${s(1)} ${s(2)}; font-size: var(--text-xs); color: var(--dim); overflow-wrap: anywhere; }
 nav h6 { margin: ${s(3.5)} ${s(2)} ${s(1)}; font-size: var(--text-xs); font-weight: normal; color: var(--dim); }
 nav h6.fold { margin-left: ${s(0.5)}; } nav h6.fold button { display: inline-flex; align-items: center; gap: ${s(1)}; padding: ${s(0.5)} ${s(1.5)}; border-radius: var(--radius); background: none; color: inherit; font: inherit; } nav h6.fold button[aria-expanded="false"] svg { transform: rotate(-90deg); }
 nav a.schedule .when { flex: none; margin-left: auto; padding-left: ${s(2)}; color: var(--dim); font-size: var(--text-xs); font-variant-numeric: tabular-nums; }
@@ -137,17 +141,22 @@ code { border: var(--hairline) solid var(--line); border-radius: var(--radius-sm
 /* A list before the board's first answer: real rows of dim dots, still, that nothing can press. */
 .skeleton, .skeleton .state, .skeleton .text, .skeleton .meta { color: var(--dim); pointer-events: none; user-select: none; }
 .empty { color: var(--dim); padding: ${s(4)}; margin: 0; }
-/* A board with no tasks yet: three commands to start with, each on its own line with its button. */
+/* A board with no tasks yet: three commands to start with, in three columns (what it does, the command, its
+   button), so the commands are one width and the buttons line up. */
 .welcome { padding: ${s(4)}; }
 .welcome p { margin: 0 0 ${s(3)}; color: var(--dim); }
-.welcome ol { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: ${s(2)}; }
-.welcome li { display: flex; flex-wrap: wrap; align-items: center; gap: ${s(1)} ${s(3)}; }
-.welcome .does { flex: none; width: var(--col-does); color: var(--dim); }
-.welcome .command { flex: 0 1 auto; min-width: 0; padding: ${s(1)} ${s(2)}; font-size: var(--text-sm); color: var(--fg); overflow-wrap: anywhere; user-select: all; cursor: text; }
+.welcome ol { margin: 0; padding: 0; list-style: none; display: grid; grid-template-columns: var(--col-does) minmax(0, max-content) auto; gap: ${s(2)} ${s(3)}; align-items: center; }
+.welcome li { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; align-items: center; }
+.welcome .does { color: var(--dim); }
+.welcome .command { min-width: 0; padding: ${s(1)} ${s(2)}; font-size: var(--text-sm); color: var(--fg); overflow-wrap: anywhere; user-select: all; cursor: text; }
 /* As wide as "selected", the longest thing it says, from the first paint, and its word starts in one place: what it says moves nothing. */
+/* The welcome's copy is a quiet button, an icon and its word with no outline, so it doesn't read as a box to type in. */
+.welcome .copy { display: inline-flex; align-items: center; gap: ${s(1.5)}; border-color: transparent; transition: background-color var(--duration-fast), color var(--duration-fast), transform var(--duration-fast) var(--ease-out); }
+.welcome .copy svg { flex: none; }
 .welcome .copy, .connect .copy { flex: none; margin-left: 0; padding: ${s(1)} ${s(2)}; font-size: var(--text-xs); min-width: calc(8ch + ${s(4)} + var(--hairline) * 2); text-align: start; }
+.welcome .copy { min-width: calc(8ch + ${s(5.5)} + ${ICON_SMALL}px + var(--hairline) * 2); }
 /* On a narrow screen what a command does goes on a line of its own, above it. */
-@container (max-width: ${ROWS.where}px) { .welcome .does { width: 100%; } }
+@container (max-width: ${ROWS.where}px) { .welcome ol { grid-template-columns: minmax(0, 1fr) auto; row-gap: ${s(3)}; } .welcome li { row-gap: ${s(1)}; } .welcome .does { grid-column: 1 / -1; } }
 .error { margin: 0; padding: ${s(2)} ${s(4)}; border-bottom: var(--hairline) solid var(--line); transition: opacity var(--duration) var(--ease-out), transform var(--duration) var(--ease-out); }
 /* What went wrong with a read or a write lies over the top of the list, hung under the header, rather
    than pushing the list down: nothing moves after it is drawn. A click takes it away. */
@@ -227,7 +236,7 @@ article { padding: ${s(2.5)} ${s(4)}; }
 .transcript .note { margin: ${s(2)} 0 0; }
 .transcript pre { margin: ${s(1)} 0 0; font: inherit; color: var(--fg); white-space: pre-wrap; overflow-wrap: anywhere; }
 
-${hover} { nav a:hover, nav button.ask:hover, nav button.find:hover, .row:hover, .thread:hover, .icon:hover { background: var(--hover); transition-duration: 0s; } .tabs a:hover { color: var(--fg); } }
+${hover} { nav a:hover, nav button.ask:hover, nav button.find:hover, .row:hover, .thread:hover, .icon:hover, .welcome .copy:hover { background: var(--hover); transition-duration: 0s; } .welcome .copy:hover { color: var(--fg); } .tabs a:hover { color: var(--fg); } }
 @media (pointer: coarse) { nav a, nav button.ask, nav button.find, .tabs a, .row, .welcome .copy, .actions button, .palette [role="option"], .transcript summary, header .connect-open, .connect button { min-height: var(--tap); } :root { --actions-h: calc(var(--tap) + ${s(2)}); } .icon { width: var(--tap); height: var(--tap); } input, textarea, select, .connect textarea.prompt { font-size: var(--text-base); } }
 ${sm} {
   aside { position: static; width: var(--sidebar-w); flex: none; transform: none; visibility: visible; transition: none; }

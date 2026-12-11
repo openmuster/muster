@@ -1,4 +1,4 @@
-import { Activity, Bell, Hash, ListTodo, Menu, Paperclip, Plug, Search, Tag, UserPlus, X } from 'lucide-react'
+import { Activity, Bell, Check, Copy, Hash, ListTodo, Menu, Paperclip, Plug, Search, Tag, UserPlus, X } from 'lucide-react'
 import { useEffect, useReducer, useRef, useState, type KeyboardEvent, type RefObject } from 'react'
 import { createRoot } from 'react-dom/client'
 import type { FeedEvent, ThreadSummary } from '../../core/reads.ts'
@@ -202,6 +202,7 @@ function Step(props: { does: string; command: string }) {
       <span className="does">{props.does}</span>
       <code className="command" ref={command}>{props.command}</code>
       <button className="quiet copy" aria-label={`copy ${props.command}`} onClick={() => void copy()}>
+        {said === 'copy' ? <Copy size={ICON_SMALL} aria-hidden="true" /> : <Check size={ICON_SMALL} aria-hidden="true" />}
         <span aria-live="polite">{said}</span>
       </button>
     </li>
@@ -566,8 +567,9 @@ function App() {
         </div>
         <nav>
           <Link href="/activity" go={go} on={view.kind === 'activity'}><Activity size={ICON} /> activity</Link>
-          <Link href="/" go={go} on={view.kind === 'tasks'}><ListTodo size={ICON} /> tasks {state.loaded && <i>{openCount(state)}</i>}</Link>
+          <Link href="/" go={go} on={view.kind === 'tasks'}><ListTodo size={ICON} /> tasks {state.loaded && <i className={openCount(state) === 0 ? 'none' : undefined}>{openCount(state)}</i>}</Link>
           <h6>channels</h6>
+          {state.loaded && state.channels.length === 0 && <p className="hint">none yet. Post to start one:<br /><code>mu post &lt;channel&gt; &lt;text&gt;</code></p>}
           {state.channels.map((channel) => {
             // The last part is what tells two channels apart, so it is the part that is never cut short.
             const cut = channel.path.lastIndexOf('/') + 1

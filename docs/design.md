@@ -152,6 +152,10 @@ not push the rest.
   `reconnecting`, the longest, from the first paint, and the word
   after its dot starts in one place. A copy button takes the room of
   `selected`, the longest word it says, and `copied` starts where `copy` did.
+  The sidebar's count of open tasks keeps its room at zero and shows nothing,
+  so the first task drawing it moves nothing.
+- **Hairlines that meet run on as one.** The board's name in the sidebar is
+  the height of the view's header, so the line under each is one line.
 - **Something that appears over a list lies over it.** The error banner
   hangs under the header, over the top of the list, rather than being
   inserted above the tabs. A click takes it away.

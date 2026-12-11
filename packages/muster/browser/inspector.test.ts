@@ -28,15 +28,16 @@ afterAll(async () => {
 })
 
 /** A board with a little on it, the real inspector server in front, and the built page open in a browser. */
-async function open(path = '/', options: { context?: BrowserContextOptions; channels?: string[]; hold?: string[]; down?: boolean; noTasks?: boolean; can?: Record<string, ('read' | 'post' | 'react' | 'label' | 'manage')[]>; transcript?: string } = {}) {
+async function open(path = '/', options: { context?: BrowserContextOptions; channels?: string[]; hold?: string[]; down?: boolean; noTasks?: boolean; empty?: boolean; can?: Record<string, ('read' | 'post' | 'react' | 'label' | 'manage')[]>; transcript?: string } = {}) {
   const backend = file({ memory: true, principal: 'local:user:ada' })
   const team = board({ backend })
-  const kickoff = await team.as('lead').post({ channel: 'general', text: 'kickoff: fix the login redirect' })
+  // With `empty`, a new board: no message, no channel and no task.
+  const kickoff = options.empty ? (undefined as never) : await team.as('lead').post({ channel: 'general', text: 'kickoff: fix the login redirect' })
   // With `noTasks`, a board that has a message and no task, as a new one does once someone has posted.
-  const make = (text: string) => (options.noTasks ? { task: undefined as never } : team.as('lead').taskCreate({ channel: 'work/api', text }))
+  const make = (text: string) => (options.noTasks || options.empty ? { task: undefined as never } : team.as('lead').taskCreate({ channel: 'work/api', text }))
   const { task: ready } = await make('Follow only same-origin paths')
   const { task: taken } = await make('Add a test for the redirect')
-  if (!options.noTasks) await team.as('claude').taskClaim({ id: taken.id })
+  if (!options.noTasks && !options.empty) await team.as('claude').taskClaim({ id: taken.id })
   for (const channel of options.channels ?? []) await team.as('lead').post({ channel, text: `first in ${channel}` })
   // With `can`, the inspector reaches the board as `mu inspect` does a served one: over HTTP, with a token held to those channels.
   let served: { close(): Promise<void> } | null = null
@@ -662,6 +663,23 @@ describe('the inspector, in a browser', () => {
       if (touch) for (const copy of await welcome.locator('button.copy').all()) expect((await copy.boundingBox())!.height, at).toBeGreaterThanOrEqual(40)
       expect(await page.locator('.rows .empty').count()).toBe(0)
       expect(await welcome.locator('.command').allTextContents()).toEqual(FIRST_RUN.map((step) => step.command))
+      // The copy buttons line up in one column, whatever the length of the command before each.
+      const lefts = await welcome.locator('button.copy').evaluateAll((copies) => copies.map((copy) => copy.getBoundingClientRect().left))
+      expect(new Set(lefts).size, at).toBe(1)
+      // Each beside its command, on the same line.
+      for (const step of await welcome.locator('li').all()) {
+        const [command, copy] = await Promise.all([step.locator('.command').boundingBox(), step.locator('button.copy').boundingBox()])
+        expect(copy!.x, at).toBeGreaterThan(command!.x + command!.width)
+        expect(Math.abs(copy!.y + copy!.height / 2 - (command!.y + command!.height / 2)), at).toBeLessThan(1)
+      }
+      // With no open task the count says nothing but keeps its room; with no channel, the sidebar says how to make one.
+      expect(await page.locator('nav a i').isVisible(), at).toBe(false)
+      expect(await page.locator('nav .hint').count(), 'a board with a channel needs no hint').toBe(0)
+      // On a screen with the sidebar beside the list, the hairline under the board's name runs on under the view's header.
+      if (context.viewport.width >= 640) {
+        const bottoms = await page.evaluate(() => ['aside .board', 'main > header'].map((at) => document.querySelector(at)!.getBoundingClientRect().bottom))
+        expect(bottoms[0], at).toBe(bottoms[1])
+      }
       // On every tab: the board has no tasks, whichever state you look at.
       await page.locator('.tabs a', { hasText: /^completed$/ }).click()
       await welcome.waitFor()
@@ -682,6 +700,8 @@ describe('the inspector, in a browser', () => {
       await page.locator('.tabs a', { hasText: /^open$/ }).click()
       await expect.poll(() => rows(page).allTextContents(), { timeout: 5000 }).toEqual(['fix the login redirect'])
       expect(await welcome.count()).toBe(0)
+      expect(await page.locator('nav a i').isVisible()).toBe(context.viewport.width >= 640)
+      expect(await page.locator('nav a i').textContent()).toBe('1')
       await page.locator('.tabs a', { hasText: /^completed$/ }).click()
       expect(await page.locator('.rows .empty').textContent()).toBe('no completed tasks')
       expect(errors).toEqual([])
@@ -693,6 +713,17 @@ describe('the inspector, in a browser', () => {
     release()
     await page.locator('.rows .empty').waitFor()
     expect(await page.locator('.welcome').count()).toBe(0)
+  })
+
+  it('says how to make a channel on a board with none, until the first one is made', async () => {
+    const { page, team, errors } = await open('/', { empty: true })
+    await page.locator('.rows .welcome').waitFor()
+    expect(await page.locator('nav .hint code').textContent()).toBe('mu post <channel> <text>')
+    await team.as('lead').post({ channel: 'general', text: 'kickoff' })
+    await expect.poll(() => page.locator('nav a[title="general"]').count(), { timeout: 5000 }).toBe(1)
+    expect(await page.locator('nav .hint').count()).toBe(0)
+    expect(await shifts(page)).toEqual([])
+    expect(errors).toEqual([])
   })
 
   it('tells a screen reader what changes under the open view, marks the row the keys are on as selected, and names every box you type in', async () => {
