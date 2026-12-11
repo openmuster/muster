@@ -1,4 +1,4 @@
-import { Activity, Bell, Hash, ListTodo, Menu, Paperclip, Plug, Search, Tag, UserPlus, X } from 'lucide-react'
+import { Activity, Bell, Check, Copy, Hash, ListTodo, Menu, Paperclip, Plug, Search, Tag, UserPlus, X } from 'lucide-react'
 import { useEffect, useReducer, useRef, useState, type KeyboardEvent, type RefObject } from 'react'
 import { createRoot } from 'react-dom/client'
 import type { FeedEvent, ThreadSummary } from '../../core/reads.ts'
@@ -16,7 +16,7 @@ import { Connect } from './connect.tsx'
 import { paletteItems, said as sayCount, SEARCH_MIN, searchItems, type Item } from './palette.ts'
 import { notices, permission, show, type Permission } from './notify.ts'
 import { eventText, names, Said, type Names } from './mentions.tsx'
-import { ICON, ICON_SMALL, STYLE } from './style.ts'
+import { ICON, ICON_SMALL, PLACEHOLDER_DELAY, STYLE } from './style.ts'
 import { Link } from './nav-link.tsx'
 import { Schedules } from './schedules.tsx'
 import { Sources } from './sources.tsx'
@@ -133,13 +133,20 @@ const opens = (key: string, open: () => void) => ({
  */
 const SKELETON = [28, 40, 22]
 function Skeleton(props: { kind: 'row' | 'event' | 'thread' }) {
+  // Hidden, in its room, until the wait is long enough to notice: a board that answers at once flashes nothing.
+  const [shown, setShown] = useState(false)
+  useEffect(() => {
+    const timer = setTimeout(() => setShown(true), PLACEHOLDER_DELAY)
+    return () => clearTimeout(timer)
+  }, [])
+  const later = shown ? '' : ' later'
   const dots = (n: number) => '·'.repeat(n)
   return (
     <>
       {SKELETON.map((width) =>
         props.kind === 'event' ? (
           // An event says who and when on a line of its own on a narrow screen, and so does this.
-          <div key={width} className="row event skeleton" aria-hidden="true">
+          <div key={width} className={`row event skeleton${later}`} aria-hidden="true">
             <span className="id">{dots(3)}</span>
             <span className="state">{dots(12)}</span>
             <span className="text">{dots(width)}</span>
@@ -147,13 +154,13 @@ function Skeleton(props: { kind: 'row' | 'event' | 'thread' }) {
             <span className="meta">{dots(16)}</span>
           </div>
         ) : props.kind === 'row' ? (
-          <div key={width} className="row skeleton" aria-hidden="true">
+          <div key={width} className={`row skeleton${later}`} aria-hidden="true">
             <span className="state">{dots(7)}</span>
             <span className="id">{dots(3)}</span>
             <span className="text">{dots(width)}</span>
           </div>
         ) : (
-          <div key={width} className="thread skeleton" aria-hidden="true">
+          <div key={width} className={`thread skeleton${later}`} aria-hidden="true">
             <div className="by">{dots(12)}</div>
             <div className="text">{dots(width)}</div>
           </div>
@@ -204,6 +211,7 @@ function Step(props: { does: string; command: string }) {
       <span className="does">{props.does}</span>
       <code className="command" ref={command}>{props.command}</code>
       <button className="quiet copy" aria-label={`copy ${props.command}`} onClick={() => void copy()}>
+        {said === 'copy' ? <Copy size={ICON_SMALL} aria-hidden="true" /> : <Check size={ICON_SMALL} aria-hidden="true" />}
         <span aria-live="polite">{said}</span>
       </button>
     </li>
@@ -568,8 +576,9 @@ function App() {
         </div>
         <nav>
           <Link href="/activity" go={go} on={view.kind === 'activity'}><Activity size={ICON} /> activity</Link>
-          <Link href="/" go={go} on={view.kind === 'tasks'}><ListTodo size={ICON} /> tasks {state.loaded && <i>{openCount(state)}</i>}</Link>
+          <Link href="/" go={go} on={view.kind === 'tasks'}><ListTodo size={ICON} /> tasks {state.loaded && <i className={openCount(state) === 0 ? 'none' : undefined}>{openCount(state).toLocaleString()}</i>}</Link>
           <h6>channels</h6>
+          {state.loaded && state.channels.length === 0 && <p className="hint">none yet. Post to start one:<br /><code>mu post &lt;channel&gt; &lt;text&gt;</code></p>}
           {state.channels.map((channel) => {
             // The last part is what tells two channels apart, so it is the part that is never cut short.
             const cut = channel.path.lastIndexOf('/') + 1
@@ -894,24 +903,33 @@ function Joins() {
   )
 }
 
+/** When a request to join runs out: the time today, and the date as well on any other day. */
+const until = (at: number) => (new Date(at).toDateString() === new Date().toDateString() ? new Date(at).toLocaleTimeString() : new Date(at).toLocaleString())
+
 function JoinRow(props: { join: JoinRecord; onAnswered: () => void; onError: (message: string) => void }) {
   const { join } = props
   const [channel, setChannel] = useState('work/')
   const [allowed, setAllowed] = useState<string[]>(['read', 'post'])
   const [ttl, setTtl] = useState<number>(7 * 86_400)
-  const answer = (route: 'joinApprove' | 'joinDeny', request: object) =>
-    call(route, [{ code: join.code, ...request }])
+  // One answer at a time: a second click while the first is on its way would answer twice.
+  const [busy, setBusy] = useState(false)
+  const answer = (route: 'joinApprove' | 'joinDeny', request: object) => {
+    setBusy(true)
+    return call(route, [{ code: join.code, ...request }])
       .then(props.onAnswered)
       .catch((failure: Error) => props.onError(failure.message))
+      .finally(() => setBusy(false))
+  }
   return (
     <div className="thread">
       <div className="by">
-        <code>{join.code}</code> {join.profile} · {join.state} · until {new Date(join.expires * 1000).toLocaleTimeString()}
+        <code>{join.code}</code> {join.profile} · {join.state} · <span className="until">until {until(join.expires * 1000)}</span>
       </div>
       {join.note && <div className="text">{join.note}</div>}
       {join.state === 'pending' && (
         <div className="bar wrap">
           <input aria-label="channel" value={channel} onChange={(event) => setChannel(event.target.value.trim())} />
+          <span className="perms">
           {PERMISSIONS.map((permission) => (
             <label key={permission}>
               <input
@@ -922,13 +940,14 @@ function JoinRow(props: { join: JoinRecord; onAnswered: () => void; onError: (me
               {permission}
             </label>
           ))}
+          </span>
           <select aria-label="for how long" value={ttl} onChange={(event) => setTtl(Number(event.target.value))}>
             {TTLS.map(([name, seconds]) => (
               <option key={seconds} value={seconds}>{name}</option>
             ))}
           </select>
-          <button disabled={!channel || allowed.length === 0} onClick={() => void answer('joinApprove', { can: { [channel]: allowed }, ttl })}>approve</button>
-          <button className="quiet" onClick={() => void answer('joinDeny', {})}>deny</button>
+          <button disabled={busy || !channel || allowed.length === 0} onClick={() => void answer('joinApprove', { can: { [channel]: allowed }, ttl })}>approve</button>
+          <button className="quiet" disabled={busy} onClick={() => void answer('joinDeny', {})}>deny</button>
         </div>
       )}
     </div>

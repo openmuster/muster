@@ -152,13 +152,19 @@ not push the rest.
   `reconnecting`, the longest, from the first paint, and the word
   after its dot starts in one place. A copy button takes the room of
   `selected`, the longest word it says, and `copied` starts where `copy` did.
+  The sidebar's count of open tasks keeps its room at zero and shows nothing,
+  so the first task drawing it moves nothing.
+- **Hairlines that meet run on as one.** The board's name in the sidebar is
+  the height of the view's header, so the line under each is one line.
 - **Something that appears over a list lies over it.** The error banner
   hangs under the header, over the top of the list, rather than being
   inserted above the tabs. A click takes it away.
 - **A list that hasn't heard from the board draws placeholder rows.** Until
   the board's first answer, the tasks, a channel and Activity show three
   rows of dim dots, each a real row's height, where the real rows will be.
-  They don't move, nothing presses them, and a screen reader hears the list
+  They hold that room from the first paint but are drawn only after
+  `PLACEHOLDER_DELAY` (300ms, in `app/style.ts`), so a board that answers at once flashes
+  nothing. They don't move, nothing presses them, and a screen reader hears the list
   is busy (`aria-busy`). A list says it is empty only once it knows. A count
   that isn't known yet, such as the open tasks in the sidebar, isn't drawn.
 - **A task's thread keeps one row for its actions,** one height whatever it
