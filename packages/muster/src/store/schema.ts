@@ -637,6 +637,23 @@ create table if not exists source_state (
 ) without rowid;
 `),
   },
+  {
+    version: 24,
+    up: (raw) =>
+      raw.exec(`
+-- Event sources failing now, by name: since when (ms), how many failures in a row, the short code its
+-- source.failing event said, and the last failure's own words, kept here and never in the log, bounded. A row
+-- goes when the source works again, with source.recovered. Bookkeeping: not in the log.
+create table if not exists source_health (
+  name text primary key,
+  since integer not null,
+  looks integer not null,
+  error text not null,
+  message text not null,
+  at integer not null
+) without rowid;
+`),
+  },
 ]
 
 /** The version of the tables this muster uses: the last step's. A file with a newer one is refused. */

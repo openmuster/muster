@@ -250,6 +250,13 @@ A channel is a path: segments of `[a-z0-9][a-z0-9_.-]*` joined by `/`, at most
   and an edit on the board leaves it. Events from before store version 17
   have no `untrusted`; their mark is read from `origin.key` and an
   `inbound:` principal (`untrustedOf`).
+- An event source's health is two events in its channel, by `source:<name>`,
+  on no thread: `source.failing { source, error, since }` on the first
+  failure in a row, with a short code and never the failure's words, and
+  `source.recovered { source, looks, since, down }` once it works again. The
+  state between them is a row in the board's file, read and written in the
+  same transaction as the event, so a restart or a second host doesn't say
+  an outage twice.
 - `labels` is a map. Key: `[a-z0-9][a-z0-9_.-]{0,63}`. Value: at most 256
   characters, no control characters. Keys under `board.` are written only by
   the board (`reserved_label`).
