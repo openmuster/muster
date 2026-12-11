@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
-import { keepSecret } from '../config/redact.ts'
 import { Failure } from '../failure.ts'
 import { lookAfter, sleep } from './exec.ts'
+import { failed, fetchText } from './fetch.ts'
 import { childNamed, childrenNamed, decodeEntities, localName, markupOf, parseXml, shown, textOf, type XmlElement } from './feed-xml.ts'
 import type { CheckedRss, SourceApi, SourceItem } from './source.ts'
 
@@ -24,8 +24,6 @@ export const TITLE_MAX = 200
 export const SUMMARY_MAX = 500
 /** A link longer than this is left out of the body. */
 const LINK_MAX = 2048
-/** How many redirects one look follows. */
-const REDIRECTS_MAX = 5
 
 /** What an rss source keeps between looks: which URL, the keys it has seen (hashed, newest first), and the feed's validators. */
 type Cursor = { feed: string; keys: string[]; etag?: string; modified?: string }
@@ -35,9 +33,6 @@ export type FeedEntry = { id?: string; link?: string; title: string; date?: stri
 
 const hash = (text: string) => createHash('sha256').update(text).digest('hex').slice(0, 32)
 
-/** A failure with a short code, which its `source.failing` event says: `status`, `network`, `timeout`, `size`, `redirect`, `env` or `parse`. */
-const failed = (code: string, message: string) => Object.assign(new Error(message), { code })
-
 // The named entities feeds put in HTML, beside XML's five. Others are left as they are.
 const HTML_ENTITIES: Record<string, string> = {
   lt: '<', gt: '>', amp: '&', quot: '"', apos: "'", nbsp: ' ', ndash: '–', mdash: '—', hellip: '…', lsquo: '‘', rsquo: '’', ldquo: '“', rdquo: '”',
@@ -46,10 +41,10 @@ const HTML_ENTITIES: Record<string, string> = {
 
 /** Text on one line: whitespace collapsed, control characters gone, trimmed. */
 // eslint-disable-next-line no-control-regex
-const oneLine = (text: string) => text.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '').replace(/\s+/g, ' ').trim()
+export const oneLine = (text: string) => text.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '').replace(/\s+/g, ' ').trim()
 
 /** Text cut to `max` characters, with "…" when it was. */
-function clip(text: string, max: number): string {
+export function clip(text: string, max: number): string {
   if (text.length <= max) return text
   const chars = [...text]
   return chars.length <= max ? text : `${chars.slice(0, max - 1).join('').trimEnd()}…`
@@ -223,117 +218,9 @@ export function entryItem(entry: FeedEntry): SourceItem {
   return body ? { key, title, body } : { key, title }
 }
 
-/** The headers a look sends: the module's, each `${NAME}` in them read from the environment now. A secret read is kept, so the log never says it. */
-export function headersFor(spec: Pick<CheckedRss, 'headers'>, from: NodeJS.ProcessEnv = process.env): Record<string, string> {
-  const out: Record<string, string> = {}
-  for (const [name, value] of Object.entries(spec.headers)) {
-    out[name] = value.replace(/\$\{([A-Za-z_][A-Za-z0-9_]*)\}/g, (_, variable: string) => {
-      const read = from[variable]
-      if (!read) throw failed('env', `${variable} ${read === undefined ? "isn't set" : 'is empty'}, and the header "${name}" needs it`)
-      if (/[\r\n\0]/.test(read)) throw failed('env', `${variable} has a line break in it, which no header can carry`)
-      keepSecret(read)
-      return read
-    })
-  }
-  return out
-}
-
-/** A URL as the log says it: its host and path, never its query, which may hold a key. */
-const where = (url: URL) => `${url.host}${url.pathname}`
-
-/** What a look got: the feed's text and validators, or that it hasn't changed. */
-type Got = { unchanged: true } | { unchanged: false; body: string; url: string; etag?: string; modified?: string }
-
-/** The charset a response is in: its Content-Type's, the XML declaration's, or UTF-8. */
-function decode(bytes: Uint8Array, contentType: string | null): string {
-  const declared = /charset\s*=\s*"?([A-Za-z0-9._:-]+)/i.exec(contentType ?? '')?.[1] ?? /^\s*<\?xml[^>]*encoding\s*=\s*["']([A-Za-z0-9._:-]+)["']/.exec(Buffer.from(bytes.subarray(0, 200)).toString('latin1'))?.[1]
-  try {
-    return new TextDecoder(declared ?? 'utf-8').decode(bytes)
-  } catch {
-    return new TextDecoder('utf-8').decode(bytes)
-  }
-}
-
-/**
- * Fetches the feed once, following up to five redirects within the URL's own origin, and answers with its text. A
- * redirect to another origin (another host, port or scheme, https down to http included) is a failed look: it could
- * point at this machine or its network, and what it answered would be written to the board. Null when `signal`
- * stopped it.
- */
-export async function fetchFeed(spec: CheckedRss, signal: AbortSignal, validators: { etag?: string; modified?: string } = {}, from: NodeJS.ProcessEnv = process.env): Promise<Got | null> {
-  if (signal.aborted) return null
-  const own = headersFor(spec, from)
-  const origin = new URL(spec.url).origin
-  const timeout = AbortSignal.timeout(spec.timeout)
-  const both = AbortSignal.any([signal, timeout])
-  const sent: Record<string, string> = { accept: 'application/rss+xml, application/atom+xml, application/feed+json, application/xml;q=0.9, text/xml;q=0.9, */*;q=0.5', 'user-agent': 'muster (event source)' }
-  if (validators.etag) sent['if-none-match'] = validators.etag
-  if (validators.modified) sent['if-modified-since'] = validators.modified
-  let url = new URL(spec.url)
-  const trouble = (error: unknown): Error | null => {
-    if (signal.aborted) return null
-    if (timeout.aborted) return failed('timeout', `GET ${where(url)} took longer than ${Math.round(spec.timeout / 1000)}s, and was stopped`)
-    if ((error as { code?: unknown })?.code === 'size') return error as Error
-    // fetch's own words may repeat a header: only the cause's code is said.
-    const cause = (error as { cause?: { code?: unknown } })?.cause?.code
-    return failed('network', `GET ${where(url)} got no answer${typeof cause === 'string' && /^[A-Z0-9_]{1,40}$/.test(cause) ? ` (${cause})` : ''}`)
-  }
-  try {
-    for (let hops = 0; ; hops++) {
-      const response = await fetch(url, { headers: { ...sent, ...own }, redirect: 'manual', signal: both })
-      const location = response.headers.get('location')
-      if ([301, 302, 303, 307, 308].includes(response.status) && location) {
-        await response.body?.cancel().catch(() => {})
-        if (hops >= REDIRECTS_MAX) throw failed('redirect', `GET ${where(url)} redirected more than ${REDIRECTS_MAX} times`)
-        let next: URL
-        try {
-          next = new URL(location, url)
-        } catch {
-          throw failed('redirect', `GET ${where(url)} redirected to something that isn't a URL`)
-        }
-        if (next.origin !== origin) throw failed('redirect', `GET ${where(url)} redirected to another origin, which a feed source doesn't follow: give the URL it ends at`)
-        url = next
-        continue
-      }
-      if (response.status === 304) {
-        await response.body?.cancel().catch(() => {})
-        return { unchanged: true }
-      }
-      if (response.status < 200 || response.status > 299) {
-        await response.body?.cancel().catch(() => {})
-        throw failed('status', `GET ${where(url)} answered ${response.status}`)
-      }
-      const length = Number(response.headers.get('content-length'))
-      if (length > BODY_MAX) {
-        await response.body?.cancel().catch(() => {})
-        throw failed('size', `GET ${where(url)} is more than ${BODY_MAX / 1024 / 1024} MiB`)
-      }
-      const chunks: Uint8Array[] = []
-      let size = 0
-      if (response.body) {
-        const reader = response.body.getReader()
-        for (;;) {
-          const { done, value } = await reader.read()
-          if (done) break
-          size += value.byteLength
-          if (size > BODY_MAX) {
-            await reader.cancel().catch(() => {})
-            throw failed('size', `GET ${where(url)} is more than ${BODY_MAX / 1024 / 1024} MiB`)
-          }
-          chunks.push(value)
-        }
-      }
-      const body = decode(Buffer.concat(chunks), response.headers.get('content-type'))
-      return { unchanged: false, body, url: url.href, etag: response.headers.get('etag') ?? undefined, modified: response.headers.get('last-modified') ?? undefined }
-    }
-  } catch (error) {
-    const code = (error as { code?: unknown })?.code
-    if (code === 'redirect' || code === 'status') throw error
-    const said = trouble(error)
-    if (said === null) return null
-    throw said
-  }
-}
+/** Fetches the feed once, as `fetchText` does, with a feed's Accept and a 4 MiB cap. Null when `signal` stopped it. */
+const fetchFeed = (spec: CheckedRss, signal: AbortSignal, validators: { etag?: string; modified?: string }, from: NodeJS.ProcessEnv) =>
+  fetchText(spec, signal, { accept: 'application/rss+xml, application/atom+xml, application/feed+json, application/xml;q=0.9, text/xml;q=0.9, */*;q=0.5', max: BODY_MAX }, validators, from)
 
 /** New entries, oldest first: by their dates when every one has a date that reads, else the feed's order reversed. */
 function oldestFirst(entries: { entry: FeedEntry; at: number }[]) {
