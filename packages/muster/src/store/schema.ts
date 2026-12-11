@@ -617,14 +617,10 @@ create table if not exists actor_makers (
     },
   },
   {
-    // Event sources: what one writes is marked `untrusted: { via: 'source' }`, which a muster from before them reads as
-    // no mark at all, and so as words written on the board. No table changes: the step is here so such a muster
-    // refuses the file (`store_too_new`) rather than give an agent the owner's token in a thread a source started.
+    // Event sources. What one writes is marked `untrusted: { via: 'source' }`, which a muster from before them reads as
+    // no mark at all, and so as words written on the board: the step is here too so such a muster refuses the file
+    // (`store_too_new`) rather than give an agent the owner's token in a thread a source started.
     version: 22,
-    up: () => {},
-  },
-  {
-    version: 23,
     up: (raw) =>
       raw.exec(`
 -- Where each event source in the board module has got to, by its name: what its last good look saw, as the source
@@ -635,12 +631,6 @@ create table if not exists source_state (
   value text not null,
   at integer not null
 ) without rowid;
-`),
-  },
-  {
-    version: 24,
-    up: (raw) =>
-      raw.exec(`
 -- Event sources failing now, by name: since when (ms), how many failures in a row, the short code its
 -- source.failing event said, and the last failure's own words, kept here and never in the log, bounded. A row
 -- goes when the source works again, with source.recovered. Bookkeeping: not in the log.
@@ -652,12 +642,6 @@ create table if not exists source_health (
   message text not null,
   at integer not null
 ) without rowid;
-`),
-  },
-  {
-    version: 25,
-    up: (raw) =>
-      raw.exec(`
 -- The event sources and inbound webhooks the board module declares, as the last host that loaded it said: only where
 -- each writes and what it makes there, never its command, URL, folder or secrets. Replaced whole each time a host
 -- starts on the module, so the inspector can list them without the module. Bookkeeping: not in the log.
