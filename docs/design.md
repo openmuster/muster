@@ -176,6 +176,13 @@ not push the rest.
   arriving fills them.
 - **A list's rows may grow downward.** Nothing in the list's region is
   under them; the composer is pinned below it.
+- **A long task list lays out only the rows near the screen.** The rest are
+  in the page, so find still finds them, but skipped (`content-visibility:
+  auto`) at the size a drawn row takes, one line inside its padding, so
+  scrolling to them moves nothing. The page reads at most 1,000 open tasks
+  and the 1,000 last active. When a read leaves some out, the count ends in
+  `+` and a line under the tab's list says some may be missing and how to
+  list one channel's.
 - **A layer slides or fades.** The thread pane, the drawer, the list of
   keys, the palette and the dialog that connects an agent move by `transform` and `opacity`, which aren't
   layout shifts. The palette's count is one line from the first paint, and

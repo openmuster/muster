@@ -113,6 +113,10 @@ header a.icon { margin-left: auto; }
 .rows { flex: 1; overflow: auto; container-type: inline-size; }
 .row { display: flex; align-items: center; gap: ${s(2.5)}; padding: ${s(2)} ${s(4)}; white-space: nowrap; overflow: hidden; }
 .row, .thread { transition: background-color var(--duration-fast); }
+/* A long list lays out and paints only the rows near the screen: the rest keep their place in the page and their
+   words for find. The size given is a row's content, one line, inside its padding (and the taller row on a touch screen);
+   each remembers its own size once drawn. */
+.rows .row:not(.skeleton) { content-visibility: auto; contain-intrinsic-size: auto calc(1em * var(--leading)); }
 .row.on, .thread.on, .row:focus-visible, .thread:focus-visible { background: var(--hover); }
 .row code { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .row .meta { flex: none; }

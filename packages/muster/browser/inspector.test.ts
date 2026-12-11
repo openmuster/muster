@@ -28,7 +28,7 @@ afterAll(async () => {
 })
 
 /** A board with a little on it, the real inspector server in front, and the built page open in a browser. */
-async function open(path = '/', options: { context?: BrowserContextOptions; channels?: string[]; hold?: string[]; down?: boolean; noTasks?: boolean; empty?: boolean; can?: Record<string, ('read' | 'post' | 'react' | 'label' | 'manage')[]>; transcript?: string } = {}) {
+async function open(path = '/', options: { context?: BrowserContextOptions; channels?: string[]; hold?: string[]; down?: boolean; noTasks?: boolean; empty?: boolean; extraTasks?: number; closeExtra?: number; can?: Record<string, ('read' | 'post' | 'react' | 'label' | 'manage')[]>; transcript?: string } = {}) {
   const backend = file({ memory: true, principal: 'local:user:ada' })
   const team = board({ backend })
   // With `empty`, a new board: no message, no channel and no task.
@@ -38,6 +38,12 @@ async function open(path = '/', options: { context?: BrowserContextOptions; chan
   const { task: ready } = await make('Follow only same-origin paths')
   const { task: taken } = await make('Add a test for the redirect')
   if (!options.noTasks && !options.empty) await team.as('claude').taskClaim({ id: taken.id })
+  // With `extraTasks`, that many more open tasks, to pass what the page reads at once.
+  for (let n = 1; n <= (options.extraTasks ?? 0); n++) {
+    const made = await team.as('lead').taskCreate({ channel: 'work/bulk', text: `bulk task ${n}` })
+    // With `closeExtra`, the first that many are completed.
+    if (n <= (options.closeExtra ?? 0)) await team.as('lead').taskComplete({ id: made.task.id, token: (await team.as('lead').taskClaim({ id: made.task.id })).token, result: 'ok' })
+  }
   for (const channel of options.channels ?? []) await team.as('lead').post({ channel, text: `first in ${channel}` })
   // With `can`, the inspector reaches the board as `mu inspect` does a served one: over HTTP, with a token held to those channels.
   let served: { close(): Promise<void> } | null = null
@@ -743,6 +749,57 @@ describe('the inspector, in a browser', () => {
     expect(await tops('.thread .until'), 'the expiry on one line').toBe(1)
     expect(await tops('.thread .bar label'), 'the permissions on one line').toBe(1)
     expect([...tasks.errors, ...errors]).toEqual([])
+  })
+
+  it('says when the board has more tasks than the page reads, on the tabs missing some, and only then', async () => {
+    // 1,010 more open tasks, 5 of them then completed: more than 1,000 open and more than 1,000 in all, so both reads leave tasks out.
+    const many = await open('/', { extraTasks: 1010, closeExtra: 5 })
+    await many.page.locator('.rows .row').first().waitFor()
+    // The same two reads the page makes both leave tasks out. The page may still show every open task, as the latest
+    // read can cover what the first one left out, which is why it says "may be missing" and counts "at least".
+    expect((await many.team.as('lead').taskList({ state: 'open', limit: 1000 })).more).toBe(true)
+    expect((await many.team.as('lead').taskList({ state: 'all', latest: true, limit: 1000 })).more).toBe(true)
+    expect(await many.page.locator('nav a i').textContent()).toMatch(/^1,0\d\d\+$/)
+    const note = many.page.locator('.rows p.empty', { hasText: 'may be missing here' })
+    expect(await note.textContent()).toContain('so some open tasks may be missing here')
+    expect(await note.locator('code').textContent()).toBe('mu tasks <channel> --state open')
+    for (const tab of ['completed', 'all']) {
+      await many.page.goto(`${many.serving.url}/?state=${tab}`)
+      await many.page.locator('.rows p.empty', { hasText: 'may be missing here' }).waitFor()
+      expect(await many.page.locator('.rows p.empty').count(), tab).toBe(1)
+      expect(await many.page.locator('.rows p.empty code').textContent()).toBe(`mu tasks <channel> --state ${tab}`)
+      expect(await many.page.locator('.rows p.empty').textContent()).toContain(tab === 'all' ? 'so some tasks may' : `so some ${tab} tasks may`)
+    }
+    expect(many.errors).toEqual([])
+    const few = await open('/')
+    await few.page.locator('.rows .row').first().waitFor()
+    expect(await few.page.locator('nav a i').textContent()).not.toContain('+')
+    expect(await few.page.locator('.rows p.empty').count()).toBe(0)
+  })
+
+  it('lays out only the task rows near the screen, the rest at the size they draw at, so scrolling a long list moves nothing', async () => {
+    for (const context of [DESKTOP, { ...PHONE, hasTouch: true, isMobile: true }]) {
+      const { page } = await open('/', { context, extraTasks: 300 })
+      await page.locator('.rows .row:not(.skeleton)').nth(300).waitFor({ state: 'attached' })
+      const where = `${context.viewport.width}px`
+      const sizes = () => page.evaluate(() => {
+        const rows = Array.from(document.querySelectorAll('.rows .row:not(.skeleton)'))
+        const last = rows[rows.length - 1]!
+        return { drawn: rows[0]!.getBoundingClientRect().height, waiting: last.getBoundingClientRect().height, skipped: !last.firstElementChild!.checkVisibility({ contentVisibilityAuto: true }) }
+      })
+      const before = await sizes()
+      // The last row hasn't been laid out, yet takes the room it will take once drawn.
+      expect(before.skipped, where).toBe(true)
+      expect(before.waiting, where).toBe(before.drawn)
+      await page.evaluate(() => ((window as unknown as { shifts: unknown[] }).shifts.length = 0))
+      const list = page.locator('.rows')
+      for (let step = 0; step < 40 && (await list.evaluate((el) => el.scrollTop + el.clientHeight < el.scrollHeight - 1)); step++) {
+        await list.evaluate((el) => el.scrollBy(0, el.clientHeight))
+        await page.evaluate(() => new Promise(requestAnimationFrame))
+      }
+      expect((await sizes()).skipped, where).toBe(false)
+      expect(await shifts(page), `scrolling to the end, ${where}`).toEqual([])
+    }
   })
 
   it('answers a request to join once: approve and deny wait while the first answer is on its way', async () => {
