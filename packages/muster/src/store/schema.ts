@@ -623,6 +623,20 @@ create table if not exists actor_makers (
     version: 22,
     up: () => {},
   },
+  {
+    version: 23,
+    up: (raw) =>
+      raw.exec(`
+-- Where each event source in the board module has got to, by its name: what its last good look saw, as the source
+-- keeps it (JSON), and when (ms). A restart, or another host taking its lease, carries on from here, and a source
+-- with no row takes its first look as the baseline. Bookkeeping: not in the log.
+create table if not exists source_state (
+  name text primary key,
+  value text not null,
+  at integer not null
+) without rowid;
+`),
+  },
 ]
 
 /** The version of the tables this muster uses: the last step's. A file with a newer one is refused. */

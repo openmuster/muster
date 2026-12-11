@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import { Failure } from '../failure.ts'
-import { channelPath, labelKey, LIMITS, profileName } from '../model.ts'
+import { channelPath, labelKey, labelValue, LIMITS, messageText, profileName } from '../model.ts'
+import { execStart } from './exec.ts'
 
 /**
  * Event sources: what happens outside the board (a command's output, a feed, a folder, anything the owner's
@@ -35,6 +36,12 @@ export type SourceApi = {
   emit(item: SourceItem): Promise<{ id: number }>
   /** A line for the host's log, with the source's name before it. */
   log(line: string): void
+  /**
+   * Where the source has got to, kept on the board between looks (JSON, up to 1 MiB): `get()` is null until it
+   * first `set`s one, so a source can take its first look as the baseline and report nothing. Kept across
+   * restarts, and for whichever host runs it next. `set` is refused once `signal` is aborted.
+   */
+  readonly cursor: { get(): Promise<unknown>; set(value: unknown): Promise<void> }
 }
 
 /** Where a source's items go, and what they make there. */
@@ -65,10 +72,25 @@ export type CustomSourceOptions = {
   start: (api: SourceApi) => void | (() => void) | Promise<void | (() => void)>
 }
 
+/** What `source.exec()` takes. */
+export type ExecSourceOptions = {
+  to: SourceTo
+  /** The machine it runs on, by host name, as for `source.custom()`. */
+  on?: string
+  /** The command, as its words, the first the program: never a string a shell splits. */
+  run: string[]
+  /** How often it is run: milliseconds, or `'30s'`, `'5m'`, `'1h'`. At least a second. */
+  every: number | string
+  /** How long one run may take before it is stopped and the look counts as failed. Default 60 seconds. */
+  timeout?: number | string
+  /** Names to pass on from this process's environment, beside PATH, HOME and the board's own. Nothing else is. */
+  env?: string[]
+}
+
 const BUILT = Symbol.for('muster.source')
 
 /** A source as a builder made it: what the board module's `sources` takes. */
-export type Source = { readonly [BUILT]: true; readonly kind: string; readonly options: CustomSourceOptions }
+export type Source = { readonly [BUILT]: true; readonly kind: string; readonly options: CustomSourceOptions | ExecSourceOptions }
 
 /** A source as `board()` checked it. */
 export type CheckedSource = {
@@ -86,6 +108,14 @@ export type CheckedSource = {
 export const source = {
   /** A source of your own: `start` watches whatever it likes and calls `api.emit` for each thing it sees. */
   custom: (options: CustomSourceOptions): Source => ({ [BUILT]: true, kind: 'custom', options }),
+  /**
+   * A command run every so often: each line it prints is an item, written once. A plain line is its own key and
+   * title; a line that is a JSON object is an item, `{ key?, title, body?, labels? }`, its key the line itself when
+   * it gives none. Its first look is the baseline: what it prints then is seen, and nothing is written. After that,
+   * a line that wasn't there the look before is new. A run that fails, or takes longer than `timeout`, writes
+   * nothing and leaves the cursor as it was.
+   */
+  exec: (options: ExecSourceOptions): Source => ({ [BUILT]: true, kind: 'exec', options }),
 }
 
 /** Where a module's sources are, as their errors say. */
@@ -93,7 +123,19 @@ export const SOURCES_CODE = 'board({ sources })'
 // No "." in a name: it is the last part of the principal `source:<name>`, a lease's name and a label's value.
 const NAME = /^[a-z0-9][a-z0-9_-]{0,63}$/
 const TO_KEYS = new Set(['channel', 'creates', 'ready', 'for'])
-const OPTION_KEYS = new Set(['to', 'on', 'start'])
+const OPTION_KEYS: Record<string, Set<string>> = { custom: new Set(['to', 'on', 'start']), exec: new Set(['to', 'on', 'run', 'every', 'timeout', 'env']) }
+/** The shortest wait between two looks a source may ask for. */
+export const EVERY_MIN = 1000
+/** How long an exec source's run may take, unless it says. */
+export const EXEC_TIMEOUT = 60_000
+
+/** Milliseconds, from a number of them or from `'30s'`, `'5m'`, `'1h'`, `'1d'`; null for anything else. */
+export function millis(value: unknown): number | null {
+  if (typeof value === 'number') return Number.isFinite(value) && value > 0 ? value : null
+  if (typeof value !== 'string') return null
+  const match = /^([0-9]+(?:\.[0-9]+)?)(ms|s|m|h|d)$/.exec(value.trim())
+  return match ? Number(match[1]) * { ms: 1, s: 1000, m: 60_000, h: 3_600_000, d: 86_400_000 }[match[2] as 'ms']! : null
+}
 /** The label every item carries, with the source's name: set by the board, after the item's own. */
 export const SOURCE_LABEL = 'source'
 
@@ -112,9 +154,16 @@ export function checkSources(sources: unknown, taken: ReadonlySet<string>): Chec
     if (entry === null || typeof entry !== 'object' || !(entry as Record<symbol, unknown>)[BUILT]) throw fail(`Source "${name}" in ${SOURCES_CODE} isn't made by a builder: write source.custom({ to, start }).`)
     const { kind, options } = entry as Source
     const given = options as unknown as Record<string, unknown>
-    if (given === null || typeof given !== 'object') throw fail(`Source "${name}" in ${SOURCES_CODE} has no options: { to, start }.`)
-    for (const key of Object.keys(given)) if (!OPTION_KEYS.has(key)) throw fail(`Source "${name}" in ${SOURCES_CODE} has "${key}", which it doesn't take. It takes ${[...OPTION_KEYS].join(', ')}.`)
-    if (typeof given.start !== 'function') throw fail(`Source "${name}" in ${SOURCES_CODE} needs "start": a function of the api, which calls api.emit for each thing it sees.`)
+    const takes = OPTION_KEYS[kind]
+    if (!takes) throw fail(`Source "${name}" in ${SOURCES_CODE} is of kind "${kind}", which this muster doesn't run. Update muster, or use source.custom().`)
+    if (given === null || typeof given !== 'object') throw fail(`Source "${name}" in ${SOURCES_CODE} has no options.`)
+    for (const key of Object.keys(given)) if (!takes.has(key)) throw fail(`Source "${name}" in ${SOURCES_CODE} has "${key}", which it doesn't take. It takes ${[...takes].join(', ')}.`)
+    let start: CustomSourceOptions['start']
+    if (kind === 'exec') start = execStart(checkExec(name, given, fail))
+    else {
+      if (typeof given.start !== 'function') throw fail(`Source "${name}" in ${SOURCES_CODE} needs "start": a function of the api, which calls api.emit for each thing it sees.`)
+      start = given.start as CustomSourceOptions['start']
+    }
     if (given.on !== undefined && (typeof given.on !== 'string' || given.on.trim() === '')) throw fail(`"on" of source "${name}" in ${SOURCES_CODE} is a host name.`)
     const to = given.to as Record<string, unknown> | undefined
     if (to === null || typeof to !== 'object' || Array.isArray(to)) throw fail(`Source "${name}" in ${SOURCES_CODE} needs "to": { channel }, the one channel it writes to.`)
@@ -138,8 +187,23 @@ export function checkSources(sources: unknown, taken: ReadonlySet<string>): Chec
         throw fail(`"for" of source "${name}" in ${SOURCES_CODE} isn't a profile name: lowercase letters, numbers, ".", "_" and "-".`)
       }
     }
-    return { name, kind, channel, creates, ready: to.ready === true, for: assignee, on: typeof given.on === 'string' ? given.on.trim() : null, start: given.start as CustomSourceOptions['start'] }
+    return { name, kind, channel, creates, ready: to.ready === true, for: assignee, on: typeof given.on === 'string' ? given.on.trim() : null, start }
   })
+}
+
+/** An exec source's options, checked: the command's words, how often, how long a run may take, and what it is passed. */
+export type CheckedExec = { name: string; run: readonly string[]; every: number; timeout: number; env: readonly string[] }
+
+function checkExec(name: string, given: Record<string, unknown>, fail: (why: string) => Failure): CheckedExec {
+  const run = given.run
+  if (!Array.isArray(run) || run.length === 0 || !run.every((word) => typeof word === 'string') || run[0] === '') throw fail(`"run" of source "${name}" in ${SOURCES_CODE} is the command as its words, the first the program: ['gh', 'release', 'list'].`)
+  const every = millis(given.every)
+  if (every === null || every < EVERY_MIN) throw fail(`"every" of source "${name}" in ${SOURCES_CODE} is how often it runs: '30s', '5m', '1h', or milliseconds, at least a second.`)
+  const timeout = given.timeout === undefined ? EXEC_TIMEOUT : millis(given.timeout)
+  if (timeout === null) throw fail(`"timeout" of source "${name}" in ${SOURCES_CODE} is how long one run may take: '30s', '5m', or milliseconds.`)
+  const env = given.env ?? []
+  if (!Array.isArray(env) || !env.every((each) => typeof each === 'string' && /^[A-Za-z_][A-Za-z0-9_]*$/.test(each))) throw fail(`"env" of source "${name}" in ${SOURCES_CODE} is a list of environment variable names to pass on.`)
+  return { name, run: Object.freeze([...(run as string[])]), every, timeout, env: Object.freeze([...(env as string[])]) }
 }
 
 /** The idempotency key an item's key becomes: the source's name, and the key hashed, so a key of any length or shape is one key. */
@@ -167,10 +231,21 @@ export function itemText(name: string, item: unknown): { key: string; text: stri
         throw fail(`an item labelled "${label}", which isn't a label key it can set.`)
       }
       if (typeof value !== 'string') throw fail(`an item whose label "${label}" is not text.`)
+      try {
+        labelValue(label, value)
+      } catch (error) {
+        throw fail(`an item whose label "${label}" the board won't take: ${(error as Error).message}`)
+      }
       kept[label] = value
     }
     if (Object.keys(kept).length >= LIMITS.labels) throw fail(`an item with ${Object.keys(kept).length} labels: a message carries at most ${LIMITS.labels}, one of them "${SOURCE_LABEL}".`)
   }
   const more = typeof body === 'string' ? body.trim() : ''
-  return { key, text: more ? `${title.trim()}\n\n${more}` : title.trim(), labels: { ...kept, [SOURCE_LABEL]: name } }
+  const text = more ? `${title.trim()}\n\n${more}` : title.trim()
+  try {
+    messageText(text)
+  } catch (error) {
+    throw fail(`an item the board won't write (key ${JSON.stringify(key.slice(0, 80))}): ${(error as Error).message}`)
+  }
+  return { key, text, labels: { ...kept, [SOURCE_LABEL]: name } }
 }

@@ -18,6 +18,18 @@ versions are affected.
   so one host runs it; `on: '<host name>'` keeps it to one machine. A start
   that throws is logged and started again after a pause that doubles, up to
   five minutes. `actorKind` gives `source` for a `source:` principal.
+- `source.exec({ to, run, every, timeout?, env? })`: a command run every so
+  often, each line it prints an item. A plain line is its own key and title;
+  a line that is a JSON object is an item, `{ key?, title, body?, labels? }`.
+  The first look is the baseline and writes nothing; after that a line the
+  look before didn't have is written. A run that fails, prints more than
+  1 MiB or outlasts `timeout` (default 60 seconds) writes nothing, and its
+  process group is stopped. A line the board won't take is skipped and said
+  in the log. The command gets PATH, HOME and the board's own variables, the
+  names `env` lists and `MUSTER_SOURCE`, nothing else.
+- A source's `api.cursor.get()` and `api.cursor.set(value)` keep where it has
+  got to on the board, up to 1 MiB of JSON, across restarts and for whichever
+  host runs it next.
 
 - An actor can say which client it runs in, and the board's owner can
   confirm what it is. `mu` claims `claude-code` under Claude Code
@@ -33,6 +45,9 @@ versions are affected.
 
 ### Changed
 
+- Opening a board upgrades it to store version 23, which keeps where each
+  event source has got to (`source_state`). As with version 22, back up and
+  update every `mu` that opens the board's file first.
 - Opening a board upgrades it to store version 22. It changes no table: a
   `mu` from before event sources would read their trust mark as none, and so
   treat a source's words as the board's own, so such a `mu` now refuses the

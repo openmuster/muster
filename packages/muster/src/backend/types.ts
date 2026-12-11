@@ -61,6 +61,14 @@ export type Backend = {
     holder(name: string): Promise<ReturnType<typeof leases.holder>>
   }
   /**
+   * Where each event source in the board module has got to: what it keeps between looks, by its name. Only a
+   * backend that has the board's file: sources run where it is.
+   */
+  sourceState?: {
+    get(name: string): Promise<unknown>
+    set(name: string, value: unknown): Promise<void>
+  }
+  /**
    * Where each watcher declared in code stands: what it delivered above its cursor and what it is
    * trying. Only a backend that has the board's file: watchers run where it is.
    */
