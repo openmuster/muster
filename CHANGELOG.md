@@ -210,9 +210,9 @@ versions are affected.
 
 ### Fixed
 
-- `mu inspect`: an error about the board shows under the header and moves
-  what is below it down, rather than lying over the tabs, where a second line
-  and the open tab's underline showed beneath it.
+- `mu inspect`: an error about the board covers the tabs fully. A one-line
+  error was a little shorter than the tab row, so a second line and the open
+  tab's underline showed beneath it.
 
 ## 0.3.1-alpha.19
 
