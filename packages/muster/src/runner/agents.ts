@@ -231,6 +231,8 @@ export const codex: Agent = {
       if ((event.type === 'thread.started' || event.type === 'turn.started' || event.type === 'turn.completed') && isModelId(event.model)) model = event.model
       if (event.type === 'thread.started' && typeof event.thread_id === 'string') out.sessionId = event.thread_id
       if (event.type === 'turn.completed') {
+        // A successful terminal event supersedes transient reconnect errors.
+        delete out.error
         out.terminal = true
         const usage = event.usage ?? {}
         out.usage = { input: Math.max(0, (usage.input_tokens ?? 0) - (usage.cached_input_tokens ?? 0)) + (usage.cached_input_tokens ?? 0), output: usage.output_tokens ?? 0 }
