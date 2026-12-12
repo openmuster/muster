@@ -40,3 +40,4 @@ export { loadWorkflows, workflowsPath, type Workflow, type WorkflowStep, type Wo
 export { workflowResult } from './daemon/steps.ts'
 export { fenced } from './daemon/runs.ts'
 export { pullRequests, type PullRequest } from './runner/github.ts'
+export { signedSource, type DeliveryKind } from './sources/delivery.ts'

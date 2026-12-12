@@ -66,6 +66,13 @@ describe('agent descriptors', () => {
     expect(claude.classify({ code: null, signal: 'SIGTERM', parsed: { terminal: false }, stderr: '' })).toBe('stopped')
   })
 
+  it('codex: a reconnect error clears only after a successful turn', () => {
+    const transient = JSON.stringify({ type: 'error', message: 'Reconnecting…' })
+    expect(codex.parse(transient).error).toBe('Reconnecting…')
+    expect(codex.parse([transient, '{"type":"turn.completed"}'].join('\n')).error).toBeUndefined()
+    expect(codex.parse([transient, '{"type":"turn.failed","error":{"message":"failed"}}'].join('\n')).error).toBe('failed')
+  })
+
   it('codex: exec --json with the prompt on stdin, the thread as its session, usage from the turn', () => {
     expect(codex.command({ permissionMode: 'safe' })).toEqual({ bin: 'codex', args: ['exec', '--json', '--skip-git-repo-check', '--sandbox', 'workspace-write', '-'] })
     expect(codex.command({ permissionMode: 'safe', resume: 't-9', writable: ['/boards'] }).args).toEqual(['exec', '--json', '--skip-git-repo-check', '--sandbox', 'workspace-write', '--add-dir', '/boards', 'resume', 't-9', '-'])
