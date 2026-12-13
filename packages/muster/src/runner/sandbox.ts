@@ -84,6 +84,8 @@ export function sandboxSupport(options: { platform?: NodeJS.Platform; within?: s
 }
 
 export type SandboxPlan = {
+  /** The claim held by this local runner. Never supplied by the brief or agent environment. */
+  completionTask?: number
   home: string
   cwd: string
   /**
@@ -756,6 +758,11 @@ export function claudeSettings(plan: SandboxPlan): Record<string, unknown> {
       credentials: { envVars: plan.hiddenEnv.map((name) => ({ name, mode: 'deny' })) },
     },
     // A secret is often a file, and `/**` matches only what is inside a folder: both are denied.
-    permissions: { deny: [...plan.secrets.flatMap((path) => [`Read(${abs(path)})`, `Read(${abs(path)}/**)`]), ...plan.locked.flatMap((path) => [`Edit(${abs(path)})`, `Edit(${abs(path)}/**)`])] },
+    permissions: {
+      ...(plan.completionTask && Number.isSafeInteger(plan.completionTask) && plan.completionTask > 0
+        ? { allow: [`Bash(mu tasks complete ${plan.completionTask})`] }
+        : {}),
+      deny: [...plan.secrets.flatMap((path) => [`Read(${abs(path)})`, `Read(${abs(path)}/**)`]), ...plan.locked.flatMap((path) => [`Edit(${abs(path)})`, `Edit(${abs(path)}/**)`])],
+    },
   }
 }
