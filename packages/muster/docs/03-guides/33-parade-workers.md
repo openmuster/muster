@@ -31,3 +31,19 @@ without host mounts. Checks that need a network download can fail.
 Open **Changes** in Parade to inspect each task and the combined diff.
 Approving an agent's request lets that task proceed. Merging into the
 original repository is a separate decision.
+
+### When multiple workers edit the same file
+
+Each worker returns its own checked tree. Successful checks can
+still leave conflicting edits. On a coordinator with conflict review,
+open **Changes → Combined diff** before merging any branch. Parade
+combines clean edits and shows the original and each competing version
+where they disagree. Choose which lines to keep or ask Claude for an
+editable suggestion. Check the task numbers beside each version. With three or more writers,
+select a task or use **Keep all** to combine distinct edits in task order.
+
+Applying a resolution changes the preview only. Review the combined
+patch and approve the new result before merging. Integration checks
+cover conflicts, whitespace and file contents. The individual project
+commands ran on the worker branches. Run project tests on the final
+result as well if the edits interact.
