@@ -17,6 +17,15 @@ const argsOf = (args: string[], flag: string) => args[args.indexOf(flag) + 1]
 
 // muster's sandbox runs on macOS and Linux only: its plan, settings and watch are made from POSIX paths and modes.
 describe.skipIf(WINDOWS)('claudeSettings', () => {
+  it('permits only the standalone completion for this claim inside the sandbox', () => {
+    const plan = sandboxPlan(base)
+    const settings = claudeSettings({ ...plan, completionTask: 42 }) as any
+    expect(settings.permissions.allow).toEqual(['Bash(mu tasks complete 42)'])
+    expect(settings.sandbox.allowUnsandboxedCommands).toBe(false)
+    expect((claudeSettings(plan) as any).permissions.allow).toBeUndefined()
+    expect((claudeSettings({ ...plan, completionTask: -1 }) as any).permissions.allow).toBeUndefined()
+  })
+
   it('writes every absolute path as //path and closes home', () => {
     const plan = sandboxPlan({ ...base, hiddenEnv: ['ANTHROPIC_API_KEY'], hosts: ['api.anthropic.com'] })
     const { sandbox } = claudeSettings(plan) as any

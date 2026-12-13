@@ -64,6 +64,8 @@ export function http(options: HttpOptions): Backend {
         redirect: options.redirect ?? 'error',
         ...(requestSignal.getStore() ? { signal: requestSignal.getStore()! } : {}),
         headers: {
+          // Synchronous clone setup can outlast the local server’s idle timeout. Avoid stale sockets without replaying writes.
+          ...(to.startsWith("http://127.0.0.1:") ? { connection: "close" } : {}),
           // Asking to join is the one thing done with no token yet.
           ...(options.token ? { authorization: `Bearer ${options.token}` } : {}),
           ...(caller.profile ? { 'x-muster-profile': caller.profile } : {}),

@@ -465,3 +465,32 @@ all three; see the [events reference](../04-reference/04-events.md).
 `mu doctor` names a source that is failing, a program that isn't on `PATH`,
 a name in a source's `env` that isn't set, and a folder source's `dir` that
 isn't a folder on the machine that runs it.
+
+## Accept signed deliveries
+
+Use `signedSource` when your application already receives webhooks. It
+creates no HTTP route. Keep the receiver separate from the owner API.
+Use a different secret of at least 16 characters for each source.
+
+```ts
+import { board, signedSource } from '@openmuster/muster'
+
+const incoming = signedSource('github', process.env.ISSUE_SECRET!, {
+  channel: 'triage', creates: 'task',
+})
+const team = board({ sources: { issues: incoming.declaration } })
+const host = team.start()
+```
+
+In that same process, pass the original request body as a Node Buffer
+and the request Headers to `await incoming.receive(raw, headers)`. Return
+its numeric HTTP status. Limit the body to 2 MiB before buffering it.
+Parsing and encoding the body again breaks the signature.
+
+Choose `github` for newly opened issues, `ci` for failed GitHub Actions
+runs or `linear` for new issues. Linear timestamps must be within one
+minute of the receiver's clock. A matching delivery returns 202, including
+a repeat. Other actions return 204. A bad signature returns 401. If the
+source is inactive, retry a matching delivery after the host starts (503).
+The source allows 30 emissions per minute. Leave `ready` unset so new
+tasks wait for review.
