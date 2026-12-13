@@ -6,7 +6,8 @@ import {join} from 'node:path'
 import {Readable} from 'node:stream'
 
 const worker=await import(new URL('../scripts/worker.mjs',import.meta.url).href)
-it('checks out a pack and runs checks against staged edits',async()=>{
+// The paired checkout worker requires macOS or Linux (/usr/bin/git and /dev/null).
+it.skipIf(process.platform === 'win32')('checks out a pack and runs checks against staged edits',async()=>{
  const root=mkdtempSync(join(tmpdir(),'git-')),dir=mkdtempSync(join(tmpdir(),'worker-'))
  const signal=AbortSignal.timeout(15000)
  const git=(...args:string[])=>execFileSync('/usr/bin/git',['-c','user.name=QA','-c','user.email=test@localhost','-c','commit.gpgsign=false',...args],{cwd:root,encoding:'utf8'}).trim()
